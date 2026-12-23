@@ -469,8 +469,11 @@ cursor where it is, and `KeepMeasured` keeps the cached prefix, advances the cur
 and re-synthesizes from the first cacheless paragraph. An unedited document runs `Recompute` at the
 top, which maps to `KeepInPlace` for a caption and a generic list and to `Recompute` for a table cell:
 that is base behaviour, so a caption, a generic list and a table nested inside either are synthesized
-exactly as before ([#509](https://github.com/STAIxBWLB/agent-hwp/pull/509)). Only an edited document's
-body runs `KeepMeasured`, and it keeps it through captions and cells on that path.
+exactly as before ([#509](https://github.com/STAIxBWLB/agent-hwp/pull/509)). An edited document's
+body runs `KeepMeasured`, and it keeps it through captions and cells on that path. The one other user
+is a header or footer that follows the measured line box rule (rule 07, #912): it reads `KeepInPlace`
+as `KeepMeasured` for its own paragraphs, so text after a saved line starts below that line and a saved
+line after new text is laid out again. A table inside it still recomputes its cells.
 
 Inside one list the seam is positional, not per paragraph. A list's saved `v_pos` values are
 cumulative, so only the part before its first *moved* paragraph still describes it:

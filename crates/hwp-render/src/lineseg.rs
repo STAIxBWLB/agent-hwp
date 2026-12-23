@@ -960,13 +960,16 @@ enum ListCaches {
     Recompute,
     /// Keep a paragraph's own cache and leave the list cursor where it was, which is the unedited
     /// convention for captions and generic paragraph lists. A kept cache does not move the cursor
-    /// here, so unseeded synthesis publishes the same positions it always did (#509).
+    /// here, so unseeded synthesis publishes the same positions it always did (#509). A header or
+    /// footer that follows the measured rule reads its own list as [`Self::KeepMeasured`] instead
+    /// ([`Self::for_list`]).
     KeepInPlace,
     /// Keep the cached prefix of the list, advancing the cursor by each kept paragraph's block, and
-    /// re-synthesize from the first paragraph without a cache (#509). Only an edited document whose
-    /// retained caches were restored first uses this: the prefix is what the output keeps, so it is
-    /// what the table height must be measured from, and a cache after the seam is stale because an
-    /// earlier paragraph in the same list moved.
+    /// re-synthesize from the first paragraph without a cache (#509). An edited document whose
+    /// retained caches were restored first uses this for every nested list: the prefix is what the
+    /// output keeps, so it is what the table height must be measured from, and a cache after the
+    /// seam is stale because an earlier paragraph in the same list moved. A measured header or
+    /// footer uses it for its own paragraphs in any document (#912).
     KeepMeasured,
 }
 
@@ -985,6 +988,17 @@ impl ListCaches {
         match self {
             Self::KeepMeasured => Self::KeepMeasured,
             Self::Recompute | Self::KeepInPlace => Self::Recompute,
+        }
+    }
+
+    /// How the paragraphs of a list in `area` read this policy. Under the measured rule each start
+    /// includes the space before it, so text placed without counting a kept line would overlap it
+    /// (#912). Lists nested in those paragraphs still get the unchanged policy.
+    fn for_list(self, area: CacheArea) -> Self {
+        if self == Self::KeepInPlace && area.follows_list_rule() {
+            Self::KeepMeasured
+        } else {
+            self
         }
     }
 }
@@ -1249,7 +1263,8 @@ fn caption_width(width: Option<u32>, body_width: i32) -> i32 {
 /// table_height reads the last paragraph's v_pos as the whole cell's height on that basis.
 /// [`ListCaches::KeepInPlace`] keeps a paragraph's own cache without moving the cursor, and
 /// [`ListCaches::KeepMeasured`] keeps the cached prefix while advancing by it and re-synthesizes
-/// from the first paragraph without a cache.
+/// from the first paragraph without a cache. [`ListCaches::for_list`] picks between them for a
+/// header or footer; `caches` itself goes on to the lists nested in the paragraphs.
 #[allow(clippy::too_many_arguments)]
 fn fill_list(
     paras: &mut [Paragraph],
@@ -1261,19 +1276,20 @@ fn fill_list(
     store: &mut FontStore,
     warnings: &mut RenderIssueAccumulator,
 ) {
+    let own = caches.for_list(area);
     let mut v = 0i32;
     // Set once KeepMeasured re-synthesized a paragraph: an earlier paragraph in this list moved, so
     // every later cache was measured against a position that no longer holds (#509).
     let mut past_seam = false;
     for para in paras.iter_mut() {
         fill_nested(para, body, snap, store, warnings, caches);
-        let keep = match caches {
+        let keep = match own {
             ListCaches::Recompute => false,
             ListCaches::KeepInPlace => !para.line_segs.is_empty(),
             ListCaches::KeepMeasured => !past_seam && !para.line_segs.is_empty(),
         };
         if keep {
-            if caches == ListCaches::KeepMeasured {
+            if own == ListCaches::KeepMeasured {
                 // The retained prefix moves the cursor: the paragraph after it has to start below
                 // it, and that is the height the table is measured from.
                 if let Some(bottom) = saved_list_cursor(para, 0) {

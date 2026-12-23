@@ -86,11 +86,12 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   high. The container width is rounded down to a multiple of 4 HWPUNIT before the margins come off,
   text wraps at the reduced width, and a line narrower than 1440 falls back to 1440 from the left
   edge. Captions, text boxes, notes, and headers in landscape, multi-column or gutter sections keep
-  their previous caches. An `.hwp` cell edit that leaves the table's height unchanged now more often
-  keeps the saved line records of the paragraphs after the table. Text after a table also starts
-  below a vertically merged cell that is taller than the rows it covers; it used to overlap the
-  cell, in 2.8.0 also for a merged cell with long text. When two merged cells overlap in rows, the
-  renderer no longer makes the table taller than they need.
+  their previous caches. A header or footer with only some saved lines keeps those before its first
+  paragraph without one and lays out the rest below them. An `.hwp` cell edit that leaves the
+  table's height unchanged now more often keeps the saved line records of the paragraphs after the
+  table. Text after a table also starts below a vertically merged cell that is taller than the rows
+  it covers; it used to overlap the cell, in 2.8.0 also for a merged cell with long text. When two
+  merged cells overlap in rows, the renderer no longer makes the table taller than they need.
 - A report path that names the input or the output no longer replaces that document (#900).
   `edit --report` and the MCP `hwp_edit` `report` argument wrote the JSON report over it, in refused
   runs too. The run is now refused before anything is written, and the message names both arguments;

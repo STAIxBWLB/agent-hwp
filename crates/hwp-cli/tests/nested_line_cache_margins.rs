@@ -538,7 +538,6 @@ fn partly_cached(
         &source,
         &hwpx::HwpxWriteOptions {
             preserve_linesegs: true,
-            ..Default::default()
         },
     )
     .unwrap();
