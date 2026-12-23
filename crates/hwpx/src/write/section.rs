@@ -1160,8 +1160,9 @@ const DEFAULT_TAB_WIDTH: i32 = 4000;
 
 /// `<hp:tab .../>` XML for the paragraph's `ordinal`th (0-based) tab.
 ///
-/// The #902 inline payload carries the reached stop's one-based type and
-/// leader. Without a measured control, use the same-ordinal definition item
+/// Compose fills the #902 payload with the reached stop's one-based type
+/// and leader. Imported controls can describe an earlier layout, so retain
+/// the ordinal rule for those. Without a measurement, use the definition item
 /// or the default left tab. Keep the cacheless HWPX width and attribute order.
 fn tab_xml(doc: &Document, para: &Paragraph, ordinal: usize, payload: &[u8]) -> String {
     let definition = doc
@@ -1173,8 +1174,11 @@ fn tab_xml(doc: &Document, para: &Paragraph, ordinal: usize, payload: &[u8]) -> 
     let Some(definition) = definition.filter(|def| !def.items.is_empty()) else {
         return DEFAULT_TAB_XML.to_owned();
     };
-    let (kind, fill) = match payload {
-        [_, _, _, _, fill, wire @ 1..=4, 32, 0, 32, 0, 32, 0] => (wire - 1, *fill),
+    let (kind, fill) = match (doc.meta.source_format.as_str(), payload) {
+        (
+            "document-spec-v1" | "document-spec-v2",
+            [_, _, _, _, fill, wire @ 1..=4, 32, 0, 32, 0, 32, 0],
+        ) => (wire - 1, *fill),
         _ => definition
             .items
             .get(ordinal)
