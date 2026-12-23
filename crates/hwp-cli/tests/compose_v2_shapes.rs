@@ -1089,6 +1089,13 @@ fn an_outline_the_picture_cannot_show_is_refused() {
     };
     report(compose(&dir, &group(2), "few.hwp", false));
     refused(&dir, &group(20), "many.hwp", "too many dashes");
+    // 999,998 dashes by the exact length. The rasterizer adds the length up in `f32`, gets over a
+    // million and draws nothing.
+    let mut near = zigzag("dot", 774);
+    let mut points = vec![[1.0, 1.0], [477.25, 491.50928]].repeat(387);
+    points[773][0] = 477.35;
+    near["visuals"][0]["content"]["points_mm"] = json!(points);
+    refused(&dir, &near, "near.hwp", "too many dashes");
 }
 
 /// The first page of `out.hwpx` at 254 dpi, ten pixels a millimetre.
@@ -1303,15 +1310,16 @@ fn a_label_narrower_than_8_pt_is_refused() {
         group["visuals"][0]["height_mm"] = json!(40);
         [alone, group]
     };
-    for (width, padding) in [(22.0, 10.0), (2.8, 0.0)] {
+    // 2.819 mm is 799 HWPUNIT.
+    for (width, padding) in [(22.0, 10.0), (2.8, 0.0), (2.819, 0.0)] {
         let [alone, group] = spec(width, padding);
         let at = "$.visuals[0].content.text.padding_mm";
         refused(&dir, &alone, "out.hwpx", at);
         let at = "$.visuals[0].content.children[0].shape.text.padding_mm";
         refused(&dir, &group, "out.hwpx", at);
     }
-    // 2.83 mm is 802 HWPUNIT, just over 8 pt, and 12.83 mm less 2 x 5 mm leaves 803.
-    for (width, padding) in [(2.83, 0.0), (12.83, 5.0)] {
+    // 2.823 mm is 800 HWPUNIT, exactly 8 pt, and so is what 2 x 10 mm leaves of 22.824 mm.
+    for (width, padding) in [(2.823, 0.0), (2.826, 0.0), (22.824, 10.0), (12.83, 5.0)] {
         for spec in spec(width, padding) {
             report(compose(&dir, &spec, "fits.hwpx", true));
         }
