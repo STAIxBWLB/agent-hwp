@@ -126,6 +126,21 @@ Without `--bib`, `paper build` removes the template's sample reference list when
 safe. If the range is unsafe, it keeps the list and warns, so built lint judges the retained sample
 list.
 
+A map may assign several roles to one style. Built lint checks every role that shares a style
+among the body, body-first and reference roles, so sharing those styles never drops a check.
+When a front-matter field role or a heading role shares a style with any other role, the two
+cannot be told apart by style alone, so built lint refuses the map and asks for one style per
+role instead of reporting clean on the dropped role. The refused field roles are `title`,
+`title_en`, `abstract`, `abstract_en`, `keywords`, `keywords_en`, `author`, `acknowledgement`
+and `bio`, plus every heading role. The three front-matter roles `author_en`, `affiliation`
+and `affiliation_en` are not refused on their own: built lint reads them but does not
+distinguish them. When the profile's blind-review rule applies, one of these roles sharing
+its style with a role that does not identify the authors is refused instead, because every
+paragraph in that style would count as identifying; sharing among `author_en`, `affiliation`
+and `affiliation_en` only is accepted (`author`, `acknowledgement`, `bio` and `bio_heading`
+are refused by the front-matter rule above). Sharing among roles built lint does not read (captions, table text, and
+similar) is accepted.
+
 ### Render and inspect the pages
 
 Render the built copy for a page-by-page check. PDF is convenient for scrolling and counting pages;
