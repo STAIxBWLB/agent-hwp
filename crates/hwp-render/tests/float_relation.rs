@@ -1440,6 +1440,7 @@ fn chart_control(p: GsoPlacement) -> Control {
             description: None,
             placement: p,
             part_id: None,
+            reversed_categories: false,
             data: Some(std::sync::Arc::new(ChartData {
                 kind: ChartKind::Bar,
                 title: String::new(),
