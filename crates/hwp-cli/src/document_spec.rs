@@ -3884,6 +3884,33 @@ impl<'a> BlockCompiler<'a> {
     }
 }
 
+/// Report the actual placement before normalization loses the authored position.
+pub(crate) fn report_chart_positions(
+    data: &hwp_model::ChartData,
+    path: &str,
+    warnings: &mut Vec<String>,
+) {
+    let mut check = |labels: &hwp_model::ChartLabels, series: Option<usize>| {
+        let position = data.label_position(Some(labels));
+        if position != labels.position {
+            let field = series.map(|i| format!(".series[{i}]")).unwrap_or_default();
+            warnings.push(format!(
+                "chart_label_position: {path}{field}.data_labels.position {} -> {}",
+                serde_json::json!(labels.position),
+                serde_json::json!(position)
+            ));
+        }
+    };
+    if let Some(labels) = &data.data_labels {
+        check(labels, None);
+    }
+    for (i, series) in data.series.iter().enumerate() {
+        if let Some(labels) = &series.data_labels {
+            check(labels, Some(i));
+        }
+    }
+}
+
 /// Resolve implicit scatter coordinates and chart defaults for both target representations.
 pub(crate) fn chart_data(data: &hwp_model::ChartData) -> hwp_model::ChartData {
     let mut data = data.clone();
@@ -4029,10 +4056,11 @@ impl<'a> Compiler<'a> {
                 paragraphs = vec![self.compile_section_anchor(section, page, section_index)?];
                 continue;
             }
-            paragraphs.extend(self.blocks.compile_block(
-                block,
-                &format!("$.sections[{section_index}].blocks[{block_index}]"),
-            )?);
+            let path = format!("$.sections[{section_index}].blocks[{block_index}]");
+            if let BlockSpec::Chart { data, .. } = block {
+                report_chart_positions(data, &format!("{path}.data"), &mut self.report.warnings);
+            }
+            paragraphs.extend(self.blocks.compile_block(block, &path)?);
         }
         output.push(hwp_model::Section {
             paragraphs,

@@ -321,3 +321,61 @@ fn point_labels_alone_use_an_explicit_shared_position() {
     let xml = part(&dir.join("point.hwpx"), 1);
     assert!(xml.contains(r#"<c:dLblPos val="t""#), "{xml}");
 }
+
+#[test]
+fn chart_example_keeps_each_caption_after_its_own_visual() {
+    let dir = workspace("chart-captions");
+    let spec = example(2);
+    for target in ["charts.hwpx", "charts.hwp"] {
+        report(compose(&dir, &spec, target, false));
+        let path = dir.join(target);
+        let doc = if target.ends_with(".hwpx") {
+            hwpx::read_document(&path).unwrap().document
+        } else {
+            hwp5::read_document(&path).unwrap().document
+        };
+        let paragraphs = &doc.sections[0].paragraphs;
+        for (i, visual) in spec["visuals"].as_array().unwrap().iter().enumerate() {
+            let p = &paragraphs[i * 2];
+            assert!(
+                p.controls
+                    .iter()
+                    .any(|c| matches!(c, hwp_model::Control::Picture(_))
+                        || matches!(c,hwp_model::Control::Generic(g) if g.chart.is_some())),
+                "{target} visual {i}"
+            );
+            assert!(p.own_text().trim().is_empty());
+            assert_eq!(
+                paragraphs[i * 2 + 1].own_text().trim(),
+                visual["content"]["data"]["title"].as_str().unwrap()
+            );
+        }
+    }
+}
+
+#[test]
+fn mapped_label_position_is_reported_for_blocks_and_visuals() {
+    let dir = workspace("mapped-position");
+    for version in [1, 2] {
+        let mut spec = example(version);
+        let data = if version == 1 {
+            &mut spec["sections"][0]["blocks"][0]["data"]
+        } else {
+            &mut spec["visuals"][0]["content"]["data"]
+        };
+        data["stacking"] = json!("stacked");
+        data["series"][0]["data_labels"] = json!({"show":true,"position":"outside_end"});
+        for dry in [true, false] {
+            let result = report(compose(&dir, &spec, "mapped.hwpx", dry));
+            assert!(
+                result["warnings"].as_array().unwrap().iter().any(|w| {
+                    let s = w.as_str().unwrap();
+                    s.contains("chart_label_position")
+                        && s.contains("series[0]")
+                        && s.contains("center")
+                }),
+                "{result}"
+            );
+        }
+    }
+}

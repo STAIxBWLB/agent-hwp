@@ -629,10 +629,13 @@ fn axis_ticks(
     let show_x = x_axis.and_then(|a| a.visible).unwrap_or(true);
     let show_y = y_axis.and_then(|a| a.visible).unwrap_or(true);
     let y_grid = y_axis.and_then(|a| a.gridlines).unwrap_or(!horizontal);
+    let tick_format = y_axis
+        .and_then(|axis| axis.number_format.as_deref())
+        .or((data.stacking == ChartStacking::Percent).then_some("0%"));
     for step in 0..=4 {
         let relative = step as f32 / 4.0;
         let value = lo + (hi - lo) * f64::from(relative);
-        let label = number(value, y_axis.and_then(|a| a.number_format.as_deref()));
+        let label = number(value, tick_format);
         if horizontal {
             let x = plot.x + relative * plot.w;
             if y_grid {
@@ -1176,5 +1179,49 @@ mod chart_option_tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn percent_axis_defaults_to_percent_unless_formatted() {
+        let mut doc = Document::default();
+        let mut fonts = crate::fonts::tests::isolated_layout_font(&mut doc);
+        for kind in ["bar", "column", "area"] {
+            for (format, mid) in [(None, "50%"), (Some("0.00"), "0.50")] {
+                let mut spec = serde_json::json!({
+                    "kind":kind, "stacking":"percent", "legend":"none",
+                    "axes":{"x":{"visible":false}},
+                    "series":[{"name":"A","values":[1,2]}]
+                });
+                if let Some(code) = format {
+                    spec["axes"]["y"] = serde_json::json!({"number_format":code});
+                }
+                let data: ChartData = serde_json::from_value(spec).unwrap();
+                let mut page = PageList {
+                    width_pt: 500.,
+                    height_pt: 200.,
+                    items: vec![],
+                };
+                draw(
+                    &doc,
+                    &mut fonts,
+                    &mut page,
+                    &mut RenderIssueAccumulator::new(),
+                    &data,
+                    [0., 0., 500., 200.],
+                );
+                let ticks: Vec<_> = page
+                    .items
+                    .iter()
+                    .filter_map(|item| match item {
+                        Item::Glyphs { run, .. } => Some(run.text.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+                assert!(ticks.contains(&mid), "{kind} {ticks:?}");
+                if format.is_none() {
+                    assert_eq!(ticks, ["0%", "25%", "50%", "75%", "100%"]);
+                }
+            }
+        }
     }
 }

@@ -20,6 +20,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   that do not fit, and sparse point colors retain the series defaults at other indexes.
   Series labels follow their own visibility setting. Point overrides preserve the intended
   visibility, placement and number format in Hangul. Zero slices keep requested labels.
+  Percent-stacked axes default to percentages in previews and HWP pictures. Compose reports
+  label position changes, and the v2 example keeps each chart above its caption.
   Font errors identify the missing family or unreadable file and explain how to supply it.
 
 **Fixed**

@@ -1129,7 +1129,7 @@ mod tests {
                     continue;
                 }
                 for (i, first) in settings.iter().enumerate() {
-                    for second in &settings[i..] {
+                    for (pair_index, second) in settings[i..].iter().enumerate() {
                         let mut data = ChartData {
                             kind,
                             stacking,
@@ -1159,6 +1159,34 @@ mod tests {
                         second.apply(&mut data);
                         data.validate().unwrap();
                         let xml = write(&data);
+                        // Check the native token independently of the reader for each
+                        // position at chart and series level before comparing the model.
+                        if pair_index == 0
+                            && let Position(series, requested) = *first
+                        {
+                            use ChartLabelPosition::*;
+                            let expected = match (kind, requested) {
+                                (Area | Doughnut, _) => None,
+                                (Line | Scatter, OutsideEnd) => Some("t"),
+                                (Line | Scatter, InsideEnd) => Some("b"),
+                                (Bar | Column, OutsideEnd) if stacking != ChartStacking::None => {
+                                    Some("ctr")
+                                }
+                                (_, Center) => Some("ctr"),
+                                (_, OutsideEnd) => Some("outEnd"),
+                                (_, InsideEnd) => Some("inEnd"),
+                            };
+                            let (before, after) = std::str::from_utf8(&xml)
+                                .unwrap()
+                                .split_once("</c:ser>")
+                                .unwrap();
+                            let labels = if series { before } else { after };
+                            assert!(labels.contains("<c:dLbls>"));
+                            let token = labels
+                                .split_once(r#"<c:dLblPos val=""#)
+                                .map(|(_, tail)| tail.split('"').next().unwrap());
+                            assert_eq!(token, expected, "{kind:?} {stacking:?} {first:?}");
+                        }
                         data.canonicalize_options();
                         let parsed = parse(&xml);
                         assert_eq!(

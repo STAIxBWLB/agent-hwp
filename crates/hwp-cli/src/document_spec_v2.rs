@@ -739,6 +739,9 @@ fn compile_visual(
     let path = format!("$.visuals[{index}]");
     let dimensions = dimensions(visual.width_mm, visual.height_mm)?;
     let description = target_description(visual.title.as_deref(), &visual.alt);
+    if let VisualContent::Chart { data } = &visual.content {
+        document_spec::report_chart_positions(data, &format!("{path}.content.data"), warnings);
+    }
     let requested_policy = target.policy(visual.policy);
     let (native, native_reason) = native_capability(&visual.content, target);
     let (fallback, fallback_reason) = fallback_capability(&visual.content);

@@ -19,7 +19,25 @@
             "runs": [
               {
                 "type": "text",
+                "text": ""
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "runs": [
+              {
+                "type": "text",
                 "text": "Share of orders"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "runs": [
+              {
+                "type": "text",
+                "text": ""
               }
             ]
           },
@@ -37,7 +55,25 @@
             "runs": [
               {
                 "type": "text",
+                "text": ""
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "runs": [
+              {
+                "type": "text",
                 "text": "Quarterly orders"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "runs": [
+              {
+                "type": "text",
+                "text": ""
               }
             ]
           },
@@ -126,7 +162,7 @@
       "id": "share",
       "location": {
         "section": 0,
-        "paragraph": 1
+        "paragraph": 2
       },
       "policy": {
         "hwp": "force_visual_fallback",
@@ -182,7 +218,7 @@
       "id": "delivery",
       "location": {
         "section": 0,
-        "paragraph": 2
+        "paragraph": 4
       },
       "policy": {
         "hwp": "prefer_native",
@@ -223,7 +259,7 @@
       "id": "quarterly",
       "location": {
         "section": 0,
-        "paragraph": 3
+        "paragraph": 6
       },
       "policy": {
         "hwp": "force_visual_fallback",
@@ -272,7 +308,7 @@
       "id": "trend",
       "location": {
         "section": 0,
-        "paragraph": 4
+        "paragraph": 8
       },
       "policy": {
         "hwp": "prefer_native",

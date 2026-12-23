@@ -454,6 +454,8 @@ one scale, show a percentage strip, color pie slices and grouped columns, and la
   Lines and scatter plots put outside labels above the marker and inside labels below it.
   Stacked bars and columns map outside labels to the center. Area and doughnut charts use
   automatic placement with a centered preview. Point overrides inherit this placement.
+  Compose reports adjusted positions with `chart_label_position`. For percent stacks,
+  the preview and HWP picture use percentage ticks unless you specify `axes.y.number_format`.
   The render report includes `chart_label_fit` when a requested label cannot fit.
 - Use `"point_labels": {"0": false}` on a series to hide a tiny first segment's label while
   keeping its value. Indexes start at zero and must identify existing points. A nonempty
