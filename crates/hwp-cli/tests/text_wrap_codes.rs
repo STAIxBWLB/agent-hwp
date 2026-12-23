@@ -1622,7 +1622,7 @@ fn a_clone_moving_our_stamp_out_of_range_refuses_and_the_advice_works() {
 }
 
 /// The exact advice `new` gives for a wrap neither output format keeps (rule B20, #633).
-const NEW_WRAP_ADVICE: &str = "해결: 그림이나 표의 본문 배치 방식(어울림, 자리 차지 등)을 출력 형식에 그대로 기록할 수 없습니다. 배치 방식을 보존하려면 \"Tight\"/\"Through\" 그림은 .hwpx로, {\"Hwp5Code\": n} 그림은 .hwp로 출력하세요. 변경을 수용하려면 ahwp new(MCP hwp_new)로 그 형식을 먼저 만든 뒤 ahwp convert를 --strict 없이 실행하거나 MCP hwp_convert에 strict: false를 지정해 원하는 형식으로 변환하세요. 두 종류가 한 JSON에 함께 있으면 \"Tight\"/\"Through\" 그림의 \"text_wrap\"을 \"Square\"로 바꾸고(배치 방식이 Square로 바뀝니다) .hwp로 만든 뒤, .hwpx가 필요하면 같은 방법으로 변환하세요. 현재 .hwp로 만들 때 기존 그림과 새로 만드는 그림이 같은 이미지를 쓰면 기존 그림의 이미지가 빠질 수 있으니(#702), 결과에서 그림마다 이미지를 확인하세요.";
+const NEW_WRAP_ADVICE: &str = "해결: 그림이나 표의 본문 배치 방식(어울림, 자리 차지 등)을 출력 형식에 그대로 기록할 수 없습니다. 배치 방식을 보존하려면 \"Tight\"/\"Through\" 그림이나 표는 .hwpx로, {\"Hwp5Code\": n} 그림이나 표는 .hwp로 출력하세요. 변경을 수용하려면 ahwp new(MCP hwp_new)로 그 형식을 먼저 만든 뒤 ahwp convert를 --strict 없이 실행하거나 MCP hwp_convert에 strict: false를 지정해 원하는 형식으로 변환하세요. 두 종류가 한 JSON에 함께 있으면 \"Tight\"/\"Through\" 그림이나 표의 \"text_wrap\"을 \"Square\"로 바꾸고(배치 방식이 Square로 바뀝니다) .hwp로 만든 뒤, .hwpx가 필요하면 같은 방법으로 변환하세요. 현재 .hwp로 만들 때 기존 그림과 새로 만드는 그림이 같은 이미지를 쓰면 기존 그림의 이미지가 빠질 수 있으니(#702), 결과에서 그림마다 이미지를 확인하세요.";
 
 /// Writes `doc` as self-contained JSON IR (images embedded).
 fn json_ir(doc: &Document, name: &str) -> PathBuf {
@@ -1732,6 +1732,80 @@ fn new_from_json_tight_to_hwp_refuses_and_the_advice_works() {
         ".hwpx keeps the wrap"
     );
     convert_publishes(&hwpx, &temp("new-tight-converted.hwp"), 1);
+}
+
+/// A one-cell table whose placement carries `wrap`, in a document with no pictures.
+fn table_document(wrap: TextWrap) -> Document {
+    let mut doc = hwp_convert::from_markdown("anchor\n");
+    let mut t = table(vec![Paragraph::default()], None);
+    t.placement = Some(GsoPlacement {
+        treat_as_char: true,
+        vert_rel_to: 2,
+        horz_rel_to: 3,
+        text_wrap: wrap,
+        ..Default::default()
+    });
+    push_control(
+        &mut doc.sections[0].paragraphs[0],
+        11,
+        *b"tbl ",
+        Control::Table(t),
+    );
+    doc
+}
+
+fn first_table_wrap(doc: &Document) -> Option<TextWrap> {
+    for paragraph in &doc.sections[0].paragraphs {
+        for control in &paragraph.controls {
+            if let Control::Table(t) = control {
+                return t.placement.as_ref().map(|p| p.text_wrap);
+            }
+        }
+    }
+    None
+}
+
+/// Rule B20 (#633), table only: a TIGHT table in JSON IR to `.hwp` refuses with the same advice
+/// as a picture, and following it (`.hwpx` first, then a non-strict convert) works for a table.
+#[test]
+fn new_from_json_tight_table_to_hwp_refuses_and_the_advice_works() {
+    let json = json_ir(&table_document(TextWrap::Tight), "new-tight-table.json");
+    assert_new_refuses(&json, &temp("new-tight-table.hwp"));
+    let hwpx = temp("new-tight-table.hwpx");
+    new_publishes(&json, &hwpx);
+    assert_eq!(
+        first_table_wrap(&hwpx::read_document(&hwpx).unwrap().document),
+        Some(TextWrap::Tight),
+        ".hwpx keeps the table wrap"
+    );
+    convert_publishes(&hwpx, &temp("new-tight-table-converted.hwp"), 1);
+}
+
+/// Rule B20 (#633), table only: an HWP5Code table in JSON IR to `.hwpx` refuses, and creating
+/// `.hwp` first keeps the code.
+#[test]
+fn new_from_json_hwp5_code_table_to_hwpx_refuses_and_the_advice_works() {
+    let json = json_ir(
+        &table_document(TextWrap::Hwp5Code(6)),
+        "new-code-table.json",
+    );
+    assert_new_refuses(&json, &temp("new-code-table.hwpx"));
+    let hwp = temp("new-code-table.hwp");
+    new_publishes(&json, &hwp);
+    let doc = hwp5::read_document(&hwp).unwrap().document;
+    let mut found = false;
+    for paragraph in &doc.sections[0].paragraphs {
+        for control in &paragraph.controls {
+            if let Control::Table(t) = control {
+                assert!(t.common_data.len() >= 4);
+                let attr = u32::from_le_bytes(t.common_data[..4].try_into().unwrap());
+                assert_eq!((attr >> 21) & 0x7, 6, ".hwp keeps the table code");
+                found = true;
+            }
+        }
+    }
+    assert!(found, "no table in .hwp");
+    convert_publishes(&hwp, &temp("new-code-table-converted.hwpx"), 1);
 }
 
 /// Rule B20 (#633): an HWP5 wrap code 4-7 in JSON IR to `.hwpx`, with a placement and with only

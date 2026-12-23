@@ -27,6 +27,28 @@ fn tmp(name: &str) -> PathBuf {
     dir.join(name)
 }
 
+fn write_equation_hwpx(path: &Path, text_wrap: Option<&str>) {
+    let wrap_attr = text_wrap.map_or(String::new(), |w| format!(r#" textWrap="{w}""#));
+    let section = format!(
+        r##"<?xml version="1.0" encoding="UTF-8" standalone="yes" ?><hs:sec xmlns:hs="http://www.hancom.co.kr/hwpml/2011/section" xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph" xmlns:hc="http://www.hancom.co.kr/hwpml/2011/core"><hp:p id="0" paraPrIDRef="0" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0"><hp:run charPrIDRef="0"><hp:equation id="1" zOrder="0" numberingType="EQUATION"{wrap_attr} textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" lineMode="CHAR" baseUnit="1000" textColor="#000000" baseLine="0" version="Equation Version 60" font="HancomEQN"><hp:sz width="2000" widthRelTo="ABSOLUTE" height="1000" heightRelTo="ABSOLUTE" protect="0"/><hp:pos treatAsChar="1" affectLSpacing="0" flowWithText="1" allowOverlap="0" holdAnchorAndSO="0" vertRelTo="PARA" horzRelTo="PARA" vertAlign="TOP" horzAlign="LEFT" vertOffset="0" horzOffset="0"/><hp:outMargin left="0" right="0" top="0" bottom="0"/><hp:script>x = 1</hp:script></hp:equation></hp:run></hp:p></hs:sec>"##
+    );
+    let file = std::fs::File::create(path).unwrap();
+    let mut zip = ZipWriter::new(file);
+    let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    let deflated = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+    zip.start_file("mimetype", stored).unwrap();
+    zip.write_all(b"application/hwp+zip").unwrap();
+    zip.start_file("version.xml", deflated).unwrap();
+    zip.write_all(br#"<?xml version="1.0" encoding="UTF-8" standalone="yes" ?><hv:HCFVersion xmlns:hv="http://www.hancom.co.kr/hwpml/2011/version" tagetApplication="WORDPROCESSOR" major="5" minor="1" micro="1" buildNumber="0" os="1" xmlVersion="1.5" application="Hancom Office Hangul" appVersion="9.1.1.4321"/>"#)
+        .unwrap();
+    zip.start_file("Contents/header.xml", deflated).unwrap();
+    zip.write_all(br#"<?xml version="1.0" encoding="UTF-8"?><hh:head xmlns:hh="http://www.hancom.co.kr/hwpml/2011/head"/>"#)
+        .unwrap();
+    zip.start_file("Contents/section0.xml", deflated).unwrap();
+    zip.write_all(section.as_bytes()).unwrap();
+    zip.finish().unwrap();
+}
+
 fn write_hwpx(path: &Path, text_wrap: Option<&str>) {
     let wrap_attr = text_wrap.map_or(String::new(), |w| format!(r#" textWrap="{w}""#));
     let section = format!(
@@ -218,6 +240,36 @@ fn default_equation_keeps_the_082a_high_half_in_hwp() {
 }
 
 #[test]
+fn hwpx_equation_wrap_carries_to_hwp() {
+    for (wrap, code) in [
+        ("TOP_AND_BOTTOM", 1u32),
+        ("BEHIND_TEXT", 2),
+        ("IN_FRONT_OF_TEXT", 3),
+        ("SQUARE", 0),
+    ] {
+        let input = tmp(&format!("equation-{wrap}.hwpx"));
+        write_equation_hwpx(&input, Some(wrap));
+        let output = tmp(&format!("equation-{wrap}.hwp"));
+        convert(&input, &output);
+        assert_eq!(
+            (first_attr_of(&output, "equation") >> 21) & 0x7,
+            code,
+            "bits 21-23 for hp:equation textWrap={wrap} in .hwp output"
+        );
+    }
+    // Absent textWrap keeps the TOP_AND_BOTTOM default, not Square.
+    let input = tmp("equation-absent.hwpx");
+    write_equation_hwpx(&input, None);
+    let output = tmp("equation-absent.hwp");
+    convert(&input, &output);
+    assert_eq!(
+        (first_attr_of(&output, "equation") >> 21) & 0x7,
+        1,
+        "absent hp:equation textWrap must default to TOP_AND_BOTTOM"
+    );
+}
+
+#[test]
 fn tight_table_to_hwp_reports_text_wrap_unrepresentable() {
     let input = tmp("tight-loss.hwpx");
     write_hwpx(&input, Some("TIGHT"));
@@ -278,11 +330,35 @@ fn hwp5_code_table_to_hwpx_reports_text_wrap_unrepresentable() {
     );
 }
 
-#[test]
-fn paper_build_hwpx_keeps_top_and_bottom_on_generated_table() {
+/// A paper-build table's own `hp:tbl` start tag (the first one, as the manuscript below
+/// generates exactly one).
+fn first_table_head(path: &Path) -> String {
+    let section = hwpx_section(path);
+    let start = section.find("<hp:tbl").expect("no <hp:tbl> in paper build");
+    let end = section[start..].find('>').unwrap() + start;
+    section[start..=end].to_string()
+}
+
+/// The two-column variant: header, separator and one data row. With `single_column` the
+// template's cold control is rewritten to one column, so the column width equals the full
+// body width and an imported table fits without narrowing.
+fn paper_build_wrap_two(prefix: &str, header: &str, single_column: bool) -> PathBuf {
     let (template, map) =
-        paper_template::paper_build_reference_template("wrap", 1, false, true, |_| {});
-    let assets = temp_path::TempPath::new("wrap", "assets");
+        paper_template::paper_build_reference_template(prefix, 1, false, true, move |document| {
+            if single_column {
+                for paragraph in document.sections.iter_mut().flat_map(|s| &mut s.paragraphs) {
+                    for control in &mut paragraph.controls {
+                        if let hwp_model::Control::Generic(generic) = control
+                            && &generic.ctrl_id == b"cold"
+                            && let Some(column_def) = &mut generic.column_def
+                        {
+                            column_def.count = 1;
+                        }
+                    }
+                }
+            }
+        });
+    let assets = temp_path::TempPath::new(prefix, "assets");
     std::fs::create_dir(&*assets).unwrap();
     image::RgbaImage::from_pixel(1, 1, image::Rgba([240, 30, 30, 255]))
         .save(assets.join("figure.png"))
@@ -290,7 +366,9 @@ fn paper_build_hwpx_keeps_top_and_bottom_on_generated_table() {
     let manuscript = assets.join("manuscript.md");
     std::fs::write(
         &manuscript,
-        "---\ntitle: Wrap\nauthors:\n  - name: Test Author\n---\n\n# Methods {#sec:methods}\n\nA citation [@alpha].\n\n![Mapped figure](figure.png){#fig:one}\n\n| Item | Value |\n| --- | --- |\n| A | 1 |\nTable: Mapped table {#tbl:one}\n\n$$x = 1$$ {#eq:one}\n",
+        format!(
+            "---\ntitle: Wrap\nauthors:\n  - name: Test Author\n---\n\n# Methods {{#sec:methods}}\n\nA citation [@alpha].\n\n![Mapped figure](figure.png){{#fig:one}}\n\n{header}\n| --- | --- |\n| A | 1 |\nTable: Mapped table {{#tbl:one}}\n\n$$x = 1$$ {{#eq:one}}\n"
+        ),
     )
     .unwrap();
     let bibliography = assets.join("refs.bib");
@@ -299,7 +377,7 @@ fn paper_build_hwpx_keeps_top_and_bottom_on_generated_table() {
         "@article{alpha, author={Smith, Alice}, title={Alpha}, journal={Example Journal}, year={2024}}",
     )
     .unwrap();
-    let output = tmp("wrap-paper.hwpx");
+    let output = tmp(&format!("{prefix}-paper.hwpx"));
     let run = Command::new(env!("CARGO_BIN_EXE_ahwp"))
         .args(["paper", "build", "--template"])
         .arg(&*template)
@@ -318,10 +396,116 @@ fn paper_build_hwpx_keeps_top_and_bottom_on_generated_table() {
         "paper build failed: {}",
         String::from_utf8_lossy(&run.stderr)
     );
-    let section = hwpx_section(&output);
+    output
+}
+
+fn paper_build_wrap(prefix: &str, header: &str) -> PathBuf {
+    let (template, map) =
+        paper_template::paper_build_reference_template(prefix, 1, false, true, |_| {});
+    let assets = temp_path::TempPath::new(prefix, "assets");
+    std::fs::create_dir(&*assets).unwrap();
+    image::RgbaImage::from_pixel(1, 1, image::Rgba([240, 30, 30, 255]))
+        .save(assets.join("figure.png"))
+        .unwrap();
+    let manuscript = assets.join("manuscript.md");
+    std::fs::write(
+        &manuscript,
+        format!(
+            "---\ntitle: Wrap\nauthors:\n  - name: Test Author\n---\n\n# Methods {{#sec:methods}}\n\nA citation [@alpha].\n\n![Mapped figure](figure.png){{#fig:one}}\n\n{header}\n| --- | --- | --- | --- | --- |\n| A | 1 | 2 | 3 | 4 |\nTable: Mapped table {{#tbl:one}}\n\n$$x = 1$$ {{#eq:one}}\n"
+        ),
+    )
+    .unwrap();
+    let bibliography = assets.join("refs.bib");
+    std::fs::write(
+        &bibliography,
+        "@article{alpha, author={Smith, Alice}, title={Alpha}, journal={Example Journal}, year={2024}}",
+    )
+    .unwrap();
+    let output = tmp(&format!("{prefix}-paper.hwpx"));
+    let run = Command::new(env!("CARGO_BIN_EXE_ahwp"))
+        .args(["paper", "build", "--template"])
+        .arg(&*template)
+        .arg("--map")
+        .arg(&*map)
+        .arg("--from")
+        .arg(&manuscript)
+        .arg("--bib")
+        .arg(&bibliography)
+        .args(["--math", "latex", "-o"])
+        .arg(&output)
+        .output()
+        .unwrap();
     assert!(
-        section.contains(r#"textWrap="TOP_AND_BOTTOM""#),
-        "paper build HWPX must keep TOP_AND_BOTTOM on the generated table: {section}"
+        run.status.success(),
+        "paper build failed: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    output
+}
+
+#[test]
+fn paper_build_hwpx_keeps_top_and_bottom_on_narrowed_generated_table() {
+    // The reference template has two equal columns with a 2268 gap, so the column width is
+    // (42520 - 2268) / 2 = 20126. Markdown import always sizes a table to the full body
+    // width (42520, see from_markdown::table_paragraph), so every paper-build table is
+    // narrowed to the column. fit_generated_table therefore takes the narrowed branch and
+    // writes its own placement; the assertions read that table's own tags.
+    let output = paper_build_wrap("wrap-narrow", "| A | B | C | TWENTY_CHARACTERS_XX | MW |");
+    let head = first_table_head(&output);
+    assert!(
+        head.contains(r#"textWrap="TOP_AND_BOTTOM""#),
+        "narrowed generated table must carry TOP_AND_BOTTOM; head: {head}"
+    );
+    assert!(
+        head.contains(r#"colCnt="5""#),
+        "the five-column fixture is the narrowed table; head: {head}"
+    );
+    let section = hwpx_section(&output);
+    let tail = &section[section.find("<hp:tbl").unwrap()..];
+    let pos_start = tail.find("<hp:pos").unwrap();
+    let pos_head = &tail[pos_start..pos_start + tail[pos_start..].find('>').unwrap()];
+    assert!(
+        pos_head.contains(r#"treatAsChar="1""#),
+        "narrowed generated table is inline; pos: {pos_head}"
+    );
+    let sz_start = tail.find("<hp:sz").unwrap();
+    let sz_head = &tail[sz_start..sz_start + tail[sz_start..].find('>').unwrap()];
+    assert!(
+        sz_head.contains(r#"width="20126""#),
+        "narrowed table takes the 20126 column width; sz: {sz_head}"
+    );
+    let om_start = tail.find("<hp:outMargin").unwrap();
+    let om_head = &tail[om_start..om_start + tail[om_start..].find('>').unwrap()];
+    assert!(
+        om_head.contains(r#"left="0" right="0""#),
+        "narrowed table zeroes the left and right outer margins; outMargin: {om_head}"
+    );
+}
+
+#[test]
+fn paper_build_hwpx_keeps_top_and_bottom_on_unnarrowed_generated_table() {
+    // The control: a one-column template makes the column width the full body width
+    // (42520), which equals the table's import width, so fit_table_to_width does not
+    // narrow and fit_generated_table returns before adding a placement; the writer
+    // synthesizes the wrap. Its own start tag must still carry TOP_AND_BOTTOM, with
+    // the synthesized 283 outer margins rather than the narrowed branch's zeroing.
+    let output = paper_build_wrap_two("wrap-fit", "| Item | Value |", true);
+    let head = first_table_head(&output);
+    assert!(
+        head.contains(r#"textWrap="TOP_AND_BOTTOM""#),
+        "unnarrowed generated table must keep TOP_AND_BOTTOM; head: {head}"
+    );
+    assert!(
+        head.contains(r#"colCnt="2""#),
+        "the two-column fixture is the unnarrowed table; head: {head}"
+    );
+    let section = hwpx_section(&output);
+    let tail = &section[section.find("<hp:tbl").unwrap()..];
+    let om_start = tail.find("<hp:outMargin").unwrap();
+    let om_head = &tail[om_start..om_start + tail[om_start..].find('>').unwrap()];
+    assert!(
+        om_head.contains(r#"left="283" right="283""#),
+        "unnarrowed table keeps the writer's 283 outer margins, not the narrowed zeroing; outMargin: {om_head}"
     );
 }
 

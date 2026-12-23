@@ -684,10 +684,50 @@ fn equation_with_an_unmodeled_child_still_refuses_publication() {
     );
     assert_equation_defaults(&hwp5::read_document(&supported).unwrap().document);
 
+    // A named textWrap is modeled: the reader carries it in the placement, so an
+    // IN_FRONT_OF_TEXT equation converts and keeps the wrap code (#802).
+    let wrapped = dir.join("wrap.hwpx");
+    rewrite_public_entry(&input, &wrapped, "Contents/section0.xml", |xml| {
+        let start = xml.find("<hp:equation").unwrap();
+        let end = start + xml[start..].find("</hp:equation>").unwrap();
+        assert!(xml[start..end].contains("TOP_AND_BOTTOM"));
+        format!(
+            "{}{}{}",
+            &xml[..start],
+            xml[start..end].replacen("TOP_AND_BOTTOM", "IN_FRONT_OF_TEXT", 1),
+            &xml[end..]
+        )
+    });
+    let wrapped_output = dir.join("wrap.hwp");
+    let wrapped_result = metadata_edit(&wrapped, &wrapped_output);
+    assert!(
+        wrapped_result.status.success(),
+        "named equation wrap must publish: {}",
+        String::from_utf8_lossy(&wrapped_result.stderr)
+    );
+    let wrapped_document = hwp5::read_document(&wrapped_output).unwrap().document;
+    let wrapped_equation = wrapped_document
+        .sections
+        .iter()
+        .flat_map(|section| &section.paragraphs)
+        .flat_map(|paragraph| &paragraph.controls)
+        .find_map(|control| match control {
+            hwp_model::Control::Generic(generic) => generic.equation.as_deref(),
+            _ => None,
+        })
+        .expect("converted equation");
+    assert_eq!(
+        wrapped_equation
+            .placement
+            .as_ref()
+            .map(|placement| placement.text_wrap),
+        Some(hwp_model::TextWrap::InFrontOfText),
+        "IN_FRONT_OF_TEXT must survive the .hwp round trip"
+    );
+
     for (name, original, replacement) in [
         ("floating", r#"treatAsChar="1""#, r#"treatAsChar="0""#),
         ("overlap", r#"allowOverlap="0""#, r#"allowOverlap="1""#),
-        ("wrap", "TOP_AND_BOTTOM", "IN_FRONT_OF_TEXT"),
         ("color", "#000000", "none"),
     ] {
         let source = dir.join(format!("{name}.hwpx"));

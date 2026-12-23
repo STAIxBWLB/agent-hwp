@@ -5819,7 +5819,7 @@ pub fn synthesized_table_common_data(table: &Table) -> Vec<u8> {
     let mut w = ByteWriter::new();
     if let Some(pl) = &table.placement {
         // HWPX origin: synthesize from hp:pos/hp:sz/hp:outMargin and zOrder placement. Previously
-        // forcing 0x080A2210 (treat-as-character off) made inline tables float outside body flow,
+        // forcing 0x082A2210 (treat-as-character off) made inline tables float outside body flow,
         // causing Hangul relayout overlaps/blank pages.
         w.write_u32(caption_object_attr(
             pl.synth_attr(),
