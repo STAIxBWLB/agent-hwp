@@ -12,6 +12,12 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- Citation prefixes and suffixes keep their spaces across Markdown hard breaks and
+  blockquote markers. Author-year citations now show `n.d.` before any disambiguating
+  suffix or locator, even when the author is suppressed. Strikethrough inside a citation
+  group spanning its key reports the key and source line. Strikethrough around the
+  complete group still works (#853).
+
 - A multi-column `.hwpx` written as `.hwp` (`convert`, `paper build` with an `.hwpx` template and
   any other HWP5 write of an HWPX-read or authored document) keeps its column count, gap, kind,
   direction and divider instead of becoming one column (#876). The HWP5 writer builds the column
