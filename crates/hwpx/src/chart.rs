@@ -168,6 +168,16 @@ fn label_position(node: &Element) -> ChartLabelPosition {
     }
 }
 
+// Hangul saves a hidden point with delete=0 and showVal=0. Only an
+// affirmative deletion overrides showVal. An absent value flag stays unset.
+fn label_visibility(label: &Element) -> Option<bool> {
+    if label.flag("delete") == Some(true) {
+        Some(false)
+    } else {
+        label.flag("showVal")
+    }
+}
+
 // Measured on clustered bars in Hangul 12.30.0 build 6589 (#934, comment
 // 7975623952). A series dLbls replaces the chart style, even when empty.
 // showVal must be explicit. A shown point takes the series format but not
@@ -176,7 +186,7 @@ fn label_position(node: &Element) -> ChartLabelPosition {
 fn read_labels(node: &Element) -> Option<ChartLabels> {
     let labels = node.get("dLbls")?;
     let mut style = ChartLabels {
-        show: labels.flag("showVal").unwrap_or(false) && !labels.flag("delete").unwrap_or(false),
+        show: label_visibility(labels).unwrap_or(false),
         position: label_position(labels),
         number_format: labels.number_format(),
     };
@@ -184,7 +194,7 @@ fn read_labels(node: &Element) -> Option<ChartLabels> {
         let mut shown = labels
             .children
             .iter()
-            .filter(|child| child.name == "dLbl" && child.flag("showVal") == Some(true))
+            .filter(|child| child.name == "dLbl" && label_visibility(child) == Some(true))
             .map(|point| {
                 let format = if point.get("numFmt").is_some() {
                     point.number_format()
@@ -347,11 +357,7 @@ pub(crate) fn parse(xml: &[u8]) -> Option<ChartData> {
         let mut point_labels = BTreeMap::new();
         if let Some(labels) = node.get("dLbls") {
             for point in labels.children.iter().filter(|child| child.name == "dLbl") {
-                if let Some(show) = point
-                    .flag("delete")
-                    .map(|v| !v)
-                    .or_else(|| point.flag("showVal"))
-                {
+                if let Some(show) = label_visibility(point) {
                     let index = point.val("idx")?.parse::<usize>().ok()?;
                     if index >= values.len() || point_labels.insert(index, show).is_some() {
                         return None;
