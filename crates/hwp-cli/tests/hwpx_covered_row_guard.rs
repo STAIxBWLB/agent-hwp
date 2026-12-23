@@ -532,6 +532,77 @@ fn repair_described_by_convert_and_new_works() {
     fixed_by_hand(&dir);
 }
 
+/// `convert` and `fill` do not read JSON IR for native output. A covered-row table in it does not
+/// change that answer into a document repair, which would fail on the same signature.
+#[test]
+fn json_ir_with_a_covered_row_gets_the_signature_error() {
+    let mut wrong = Vec::new();
+    for (name, formula) in [("plain", false), ("formula", true)] {
+        let dir = scratch(&format!("json-signature-{name}"));
+        let source = if formula {
+            gap_formula(&dir)
+        } else {
+            old_gap(&dir, false)
+        };
+        let input = json_ir(&dir, &source);
+        let data = dir.join("data.json");
+        std::fs::write(
+            &data,
+            json!({"tables": [{"table": 0, "start_row": 0, "rows": [["x"]]}]}).to_string(),
+        )
+        .unwrap();
+        let mut check = |case: &str, failed: bool, text: String| {
+            let rejected = failed && text.contains("시그니처 불일치") && !text.contains("해결:");
+            if !rejected || dir.join("out.hwpx").exists() || dir.join("batch/ir.hwpx").exists() {
+                wrong.push(format!("{name} {case}: {text}"));
+            }
+        };
+        for (case, arguments) in [
+            ("convert", words(&[&"convert", &input, &"-o", &"out.hwpx"])),
+            (
+                "batch convert",
+                words(&[&"convert", &input, &"--to", &"hwpx", &"--out-dir", &"batch"]),
+            ),
+            (
+                "fill tables",
+                words(&[&"fill", &input, &"-o", &"out.hwpx", &"--data", &data]),
+            ),
+            (
+                "fill --forms",
+                words(&[
+                    &"fill",
+                    &input,
+                    &"-o",
+                    &"out.hwpx",
+                    &"--forms",
+                    &"--set",
+                    &"a=b",
+                ]),
+            ),
+        ] {
+            let result = run_in(&dir, &arguments);
+            let stderr = String::from_utf8_lossy(&result.stderr).into_owned();
+            check(case, !result.status.success(), stderr);
+        }
+        let out = dir.join("out.hwpx");
+        for (tool, arguments) in [
+            (
+                "hwp_convert",
+                json!({"input": input, "output": out, "strict": false}),
+            ),
+            (
+                "hwp_fill",
+                json!({"input": input, "output": out, "values": {"a": "b"}, "forms": true}),
+            ),
+        ] {
+            let response = mcp_call(&dir, tool, arguments);
+            let failed = response["result"]["isError"] == true;
+            check(tool, failed, tool_text(&response));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 fn convert_refusal(dir: &Path, arguments: &[String]) -> String {
     let result = run_in(dir, arguments);
     let stderr = String::from_utf8_lossy(&result.stderr).into_owned();
