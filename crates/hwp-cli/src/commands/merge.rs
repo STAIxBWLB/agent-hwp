@@ -267,7 +267,7 @@ pub(crate) fn execute(
         if let Some(report_path) = loss_report {
             crate::commands::convert::write_loss_report(report_path, &report.preservation)?;
             crate::commands::output::withdraw_report_on_output(
-                "--loss-report",
+                ("--loss-report", "-o"),
                 report_path,
                 output,
             )?;

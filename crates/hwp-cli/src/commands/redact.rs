@@ -230,6 +230,11 @@ pub fn execute(request: &RedactRequest<'_>) -> anyhow::Result<Value> {
     execute_inner(request).map_err(|error| DocumentPhase::Boundary.refusal(error))
 }
 
+// The MCP response cannot rely on a stderr warning. Keep file names and
+// raw I/O errors out of the content-free refusal report.
+const REPORT_WRITE_HINT: &str =
+    "보고서를 저장하지 못했습니다. --report에 -o와 다른 쓰기 가능한 경로를 지정하세요.";
+
 fn execute_inner(request: &RedactRequest<'_>) -> anyhow::Result<Value> {
     let input_format =
         detect(request.input).map_err(|error| safe_diagnostic(format!("{error:#}")))?;
@@ -270,6 +275,10 @@ fn execute_inner(request: &RedactRequest<'_>) -> anyhow::Result<Value> {
         });
         if let Err(error) = emit(request, &report) {
             eprintln!("경고: redact 보고서를 쓰지 못했습니다: {error:#}");
+            report["refusal"]["message"] = json!(format!(
+                "{} {REPORT_WRITE_HINT}",
+                super::protection::refusal(&verdict)
+            ));
         }
         return Err(ProtectionRefusal(report).into());
     }
@@ -481,15 +490,20 @@ fn execute_inner(request: &RedactRequest<'_>) -> anyhow::Result<Value> {
     report["protection"] = protection;
     if let Err(error) = result {
         // A refused run still leaves its content-free report when one was asked for.
-        if let Err(write_error) = emit(request, &report) {
-            eprintln!("경고: redact 보고서를 쓰지 못했습니다: {write_error:#}");
-        }
+        let report_error = emit(request, &report).err();
         // In-place staging rechecks protection before it invokes our writer.
-        if error
+        let error = if error
             .chain()
             .any(|cause| cause.is::<hwp5::Hwp5Error>() || cause.is::<hwpx::HwpxError>())
         {
-            return Err(DocumentPhase::Write.refusal(error));
+            DocumentPhase::Write.refusal(error)
+        } else {
+            error
+        };
+        if let Some(write_error) = report_error {
+            eprintln!("경고: redact 보고서를 쓰지 못했습니다: {write_error:#}");
+            let original = DocumentPhase::Boundary.refusal(error);
+            return Err(safe_diagnostic(format!("{original} {REPORT_WRITE_HINT}")));
         }
         return Err(error);
     }
@@ -1149,6 +1163,13 @@ fn emit(request: &RedactRequest<'_>, report: &Value) -> anyhow::Result<()> {
                 }
                 Ok(())
             },
+        )?;
+        // The pre-write check protects an already published document. A dry
+        // run or refusal can instead create the first file under both names.
+        crate::commands::output::withdraw_report_on_output(
+            ("--report", "-o"),
+            path,
+            request.output,
         )?;
     } else if request.dry_run && request.print_dry_run_report {
         println!("{}", String::from_utf8(bytes)?);
