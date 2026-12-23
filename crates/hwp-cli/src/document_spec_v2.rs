@@ -240,27 +240,7 @@ pub struct CompiledSpecV2 {
 }
 
 pub fn parse_spec_v2(input: &str, format: SpecInputFormat) -> Result<DocumentSpecV2, ComposeError> {
-    if input.len() > document_spec::MAX_SPEC_BYTES {
-        return Err(validation_issue(
-            "limit_exceeded",
-            "$",
-            format!(
-                "spec is {} bytes; maximum is {}",
-                input.len(),
-                document_spec::MAX_SPEC_BYTES
-            ),
-        ));
-    }
-    match format {
-        SpecInputFormat::Json => serde_json::from_str(input).map_err(|error| ComposeError::Parse {
-            format,
-            message: error.to_string(),
-        }),
-        SpecInputFormat::Yaml => serde_yaml::from_str(input).map_err(|error| ComposeError::Parse {
-            format,
-            message: error.to_string(),
-        }),
-    }
+    document_spec::parse_wire(input, format, true)
 }
 
 pub fn compile_spec_v2(
@@ -890,7 +870,7 @@ fn semantic_sha256(
 /// Validates a bounded, closed SVG subset. External references, scripts,
 /// event handlers, CSS URLs, DTDs, processing instructions, and text nodes are
 /// rejected. The function never dereferences a network or filesystem resource.
-/// 구현의 단일 원천은 `hwp_convert::svg`다 (from_html과 공용).
+/// Share the SVG implementation in `hwp_convert::svg` with from_html.
 pub fn sanitize_svg(input: &str) -> Result<String, ComposeError> {
     hwp_convert::svg::sanitize_svg(input).map_err(|e| compile_error("$.visuals", e))
 }
