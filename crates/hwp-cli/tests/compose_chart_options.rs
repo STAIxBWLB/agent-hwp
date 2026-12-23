@@ -378,14 +378,120 @@ fn mapped_label_position_is_reported_for_blocks_and_visuals() {
         data["series"][0]["data_labels"] = json!({"show":true,"position":"outside_end"});
         for dry in [true, false] {
             let result = report(compose(&dir, &spec, "mapped.hwpx", dry));
-            assert!(
-                result["warnings"].as_array().unwrap().iter().any(|w| {
-                    let s = w.as_str().unwrap();
-                    s.contains("chart_label_position")
-                        && s.contains("series[0]")
-                        && s.contains("center")
-                }),
+            let path = if version == 1 {
+                "$.sections[0].blocks[0].data"
+            } else {
+                "$.visuals[0].content.data"
+            };
+            let prefix = format!("chart_label_position: {path}.series[0].data_labels.position ");
+            assert_eq!(
+                result["warnings"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|w| {
+                        let s = w.as_str().unwrap();
+                        s.starts_with(&prefix) && s.contains("center")
+                    })
+                    .count(),
+                1,
                 "{result}"
+            );
+        }
+    }
+}
+
+fn imported_chart(kind: &str, edit: impl FnOnce(String) -> String) -> hwp_model::ChartData {
+    let dir = workspace(&format!("{kind}-{:?}", std::thread::current().id()));
+    let mut data = json!({"kind":kind,"title":"Keep","legend":"top","categories":["A","B"],
+        "series":[{"name":"Series","values":[1,2],"color":"#ABCDEF"}]});
+    if kind == "column" {
+        data["x_label"] = json!("Horizontal");
+        data["y_label"] = json!("Vertical");
+    }
+    let spec = json!({"version":"1.0","sections":[{"blocks":[
+        {"type":"chart","width_mm":90,"height_mm":45,"data":data}]}]});
+    report(compose(&dir, &spec, "import.hwpx", false));
+    let file = dir.join("import.hwpx");
+    let xml = part(&file, 1);
+    let changed = edit(xml.clone());
+    assert_ne!(changed, xml);
+    hwpx::patch::replace_entry(&file, "Chart/chart1.xml", changed.as_bytes()).unwrap();
+    let doc = hwpx::read_document(&file).unwrap().document;
+    let chart = doc.sections[0]
+        .paragraphs
+        .iter()
+        .flat_map(|p| &p.controls)
+        .find_map(|c| match c {
+            hwp_model::Control::Generic(g) => g.chart.as_deref()?.data.as_deref(),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("{kind} lost its data"));
+    assert_eq!(chart.series[0].name, "Series");
+    assert_eq!(chart.series[0].values, [1.0, 2.0]);
+    assert_eq!(chart.legend, hwp_model::ChartLegend::Top);
+    chart.clone()
+}
+
+#[test]
+fn circular_charts_ignore_titled_axes() {
+    for kind in ["pie", "doughnut"] {
+        let data = imported_chart(kind, |xml| {
+            xml.replace("</c:plotArea>",
+            "<c:catAx><c:title><a:t>X</a:t></c:title></c:catAx><c:valAx><c:title><a:t>Y</a:t></c:title></c:valAx></c:plotArea>")
+        });
+        assert_eq!(data.title, "Keep");
+        assert!(data.x_label.is_empty() && data.y_label.is_empty() && data.axes.is_none());
+    }
+}
+
+#[test]
+fn import_omits_only_overlong_titles() {
+    let limit = "가".repeat(hwp_model::ChartData::MAX_LABEL_CHARS);
+    let data = imported_chart("column", |xml| {
+        xml.replace("Keep", &format!("{limit}a"))
+            .replace("Horizontal", &limit)
+            .replace("Vertical", &format!("{limit}b"))
+    });
+    assert!(data.title.is_empty() && data.y_label.is_empty());
+    assert_eq!(data.x_label, limit);
+}
+
+#[test]
+fn import_omits_invalid_series_color() {
+    let data = imported_chart("column", |xml| xml.replace("ABCDEF", "ZZZZZZ"));
+    assert!(data.series[0].color.is_none());
+    assert_eq!(data.y_label, "Vertical");
+}
+
+#[test]
+fn mapped_positions_warn_once_at_each_block_path() {
+    let dir = workspace("nested-position");
+    let chart = json!({"type":"chart","width_mm":90,"height_mm":45,"data":{
+        "kind":"column","stacking":"stacked","categories":["A"],"series":[{"name":"S","values":[1]}],
+        "data_labels":{"show":true,"position":"outside_end"}}});
+    let spec = json!({"version":"1.0","sections":[{"header":{"default":[chart]},"blocks":[chart,
+        {"type":"table","columns":[{"width_mm":125}],"rows":[{"cells":[{"blocks":[chart]}]}]},
+        {"type":"break","kind":"section"},{"type":"paragraph","runs":[{"type":"text","text":"Next"}]}]}]});
+    for dry in [true, false] {
+        let result = report(compose(&dir, &spec, "nested.hwpx", dry));
+        for location in [
+            "blocks[0]",
+            "blocks[1].rows[0].cells[0].blocks[0]",
+            "header.default[0]",
+        ] {
+            let prefix = format!(
+                "chart_label_position: $.sections[0].{location}.data.data_labels.position "
+            );
+            assert_eq!(
+                result["warnings"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|w| w.as_str().unwrap().starts_with(&prefix))
+                    .count(),
+                1,
+                "{prefix} in {result}"
             );
         }
     }
