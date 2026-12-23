@@ -30,6 +30,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   unsupported. It ignores axes on pie and doughnut charts and omits overlong titles
   and invalid series colors. Series with an unsupported grouping appear unstacked.
 
+- Compose editable HTTPS hyperlinks in body paragraphs and table cells in HWP
+  and HWPX. Identical labels can point to different destinations, including
+  addresses with multiple query parameters (#886).
+
 **Fixed**
 
 - A table's `textWrap` now survives conversion instead of being dropped. The HWPX reader carries
@@ -56,6 +60,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   document `ahwp` wrote always reads back. The writer's check covers tables held in the model; a
   table that exists only inside a verbatim `hwpx_raw_xml` capture in hand-written JSON IR is not
   counted by it (#901).
+
+- Composed HWPX tabs use the alignment and leader of the stop the text reaches,
+  even when a long run skips an earlier stop (#908). Compose reports missing or
+  substituted fonts and layout limits encountered while measuring these tabs.
 
 - `edit --verify` now accepts HWP output when a table with one unset dimension
   reads back at the cell grid's width and height. The writer is unchanged (#916).

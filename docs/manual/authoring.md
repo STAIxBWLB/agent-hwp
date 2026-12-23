@@ -28,6 +28,21 @@ Normative schemas are in [`schemas/`](../../schemas/) and the contracts in
 [14-template-spec-v1](../design/14-template-spec-v1.md) and
 [15-document-spec-v2](../design/15-document-spec-v2.md). Examples are in [`examples/`](../../examples/).
 
+### Native hyperlinks
+
+Use a `hyperlink` run in a body or table cell paragraph. Both HWP and HWPX store an
+editable hyperlink field with blue underlined display text. Each run has its own
+destination, even when two labels match. A URL in a normal text run stays literal.
+
+```json
+{"type":"hyperlink","text":"Open guide","url":"https://example.org/guide"}
+```
+
+Both `text` and `url` take 1 to 4096 Unicode characters. The label must contain
+visible text on one line. The URL must be absolute HTTPS with a host and no user
+information or whitespace. Neither value accepts control characters. Compose
+checks the address without visiting it. See the [body and table example](../../examples/document-spec-v1/hyperlinks.json).
+
 ### Typography and tab stops
 
 [`typography.json`](../../examples/document-spec-v1/typography.json) shows the four fields below on

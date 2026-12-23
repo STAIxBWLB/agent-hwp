@@ -1,0 +1,29 @@
+{
+  "version": "1.0",
+  "sections": [{
+    "blocks": [
+      {
+        "type": "paragraph",
+        "runs": [
+          {"type": "text", "text": "전체 안내서 "},
+          {"type": "hyperlink", "text": "열기", "url": "https://example.org/guide?lang=ko&edition=2"},
+          {"type": "text", "text": " (https://example.org/guide)"}
+        ]
+      },
+      {
+        "type": "table",
+        "columns": [{"width_mm": 60}, {"width_mm": 50}],
+        "rows": [
+          {"cells": [
+            {"blocks": [{"type": "paragraph", "runs": [{"type": "text", "text": "지원 절차"}]}]},
+            {"blocks": [{"type": "paragraph", "runs": [{"type": "hyperlink", "text": "열기", "url": "https://example.org/guide/apply"}]}]}
+          ]},
+          {"cells": [
+            {"blocks": [{"type": "paragraph", "runs": [{"type": "text", "text": "자주 묻는 질문"}]}]},
+            {"blocks": [{"type": "paragraph", "runs": [{"type": "hyperlink", "text": "열기", "url": "https://example.org/guide/faq"}]}]}
+          ]}
+        ]
+      }
+    ]
+  }]
+}

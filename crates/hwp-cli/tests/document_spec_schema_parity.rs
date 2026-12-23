@@ -21,6 +21,8 @@ fn styles_and_runs_match_the_schema_for_null_and_integer_inputs() {
             if key != "type" {
                 seed[key] = if key == "width_mm" {
                     json!(15)
+                } else if key == "url" {
+                    json!("https://example.org")
                 } else {
                     json!("x")
                 };
