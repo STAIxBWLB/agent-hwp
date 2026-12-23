@@ -445,7 +445,8 @@ fn legacy_json_without_text_wrap_writes_top_and_bottom() {
     let mut stripped = false;
     for paragraph in ir["sections"][0]["paragraphs"].as_array_mut().unwrap() {
         for control in paragraph["controls"].as_array_mut().unwrap() {
-            if let Some(table) = control.get_mut("Table")
+            if let Some(table) = control
+                .get_mut("Table")
                 .and_then(|t| t.get_mut("placement"))
                 .and_then(|p| p.as_object_mut())
             {
