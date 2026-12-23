@@ -1836,7 +1836,7 @@ mod tests {
             ),
             (
                 include_bytes!("../../../schemas/document-spec-v2.schema.json").as_slice(),
-                "7eaf55b68b1a3d9eb4ecf7916ec1e2585033256d86c21918a9eb95a32a0f3f90",
+                "cd8365c680c7fdd62eeea085b07de5abd14973138ed03714e764155025aded1b",
             ),
             (
                 include_bytes!("../../../schemas/document-report-v2.schema.json").as_slice(),

@@ -75,6 +75,46 @@ fn the_native_text_box_example_still_composes() {
     );
 }
 
+/// The five diagrams of the example keep every child, its order and its label.
+#[test]
+fn the_diagram_example_keeps_every_child_in_order() {
+    let dir = workspace("diagrams");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/document-spec-v2/shape-diagrams.json");
+    let spec: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert!(schema_accepts("document-spec-v2.schema.json", &spec));
+    let report = report(compose(&dir, &spec, "out.hwpx", false));
+    assert!(
+        warnings(&report)
+            .iter()
+            .all(|w| !w.contains("shape_text_fit:")),
+        "{report}"
+    );
+    let groups = drawings(&dir.join("out.hwpx"));
+    let visuals = spec["visuals"].as_array().unwrap();
+    assert_eq!(groups.len(), visuals.len());
+    for (group, visual) in groups.iter().zip(visuals) {
+        let children = visual["content"]["children"].as_array().unwrap();
+        assert_eq!(group.gso_shapes.len(), children.len(), "{}", visual["id"]);
+        for (shape, child) in group.gso_shapes.iter().zip(children) {
+            for (actual, field) in [
+                (shape.x, "x_mm"),
+                (shape.y, "y_mm"),
+                (shape.w, "width_mm"),
+                (shape.h, "height_mm"),
+            ] {
+                let wanted = hu(child[field].as_f64().unwrap() as f32);
+                assert!((actual - wanted).abs() <= 2, "{} {field}", visual["id"]);
+            }
+        }
+        let labels: Vec<_> = children
+            .iter()
+            .filter_map(|c| c["shape"]["text"]["blocks"][0]["runs"][0]["text"].as_str())
+            .collect();
+        assert_eq!(texts(group), labels, "{}", visual["id"]);
+    }
+}
+
 /// Every child of a group wraps its text in its own width between its own margins.
 #[test]
 fn group_children_cache_lines_at_their_own_width() {

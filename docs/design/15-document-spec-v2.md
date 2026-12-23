@@ -101,6 +101,11 @@ HWPX reports `native_hwpx_shape_available`. HWP has no native writer for shapes:
 is refused, and `prefer_native` or `force_visual_fallback` renders the shape or the whole group as one
 picture, with `shape_picture` in the reason. The picture cannot be edited, so keep the source spec.
 
+A group holds shapes only, not pictures. Draw a simple icon from shapes, or place an image visual and a
+shape in the same paragraph. `ahwp render` stacks several inline objects of one paragraph from the left
+edge, whereas Hangul sets them along the line after the text, so give an object its own paragraph when
+the rendered page matters.
+
 ## Accessibility and placement
 
 `alt` is mandatory. The embedded object description is derived as `title + "\n\n" + alt` when a
@@ -109,6 +114,8 @@ carriage return, and fit 65,535 UTF-16 code units. Text-box content has the same
 
 Version 2 supports `inline` placement only. Multiple objects at one paragraph location retain visual
 array order through paragraph control order; inline z-order is canonically zero in both HWP and HWPX.
+`location.paragraph` counts the paragraphs of the compiled section. Paragraph 0 holds the section
+settings, so the first block of a section is paragraph 1.
 
 ## Contained assets and SVG fallback
 
