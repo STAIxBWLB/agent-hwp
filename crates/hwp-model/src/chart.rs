@@ -247,6 +247,18 @@ impl ChartData {
         ) {
             labels.position = labels.position.resolved(self.kind, self.stacking);
         }
+        // A point override needs explicit series defaults in Hangul. Once written,
+        // those defaults are indistinguishable from an identical authored style.
+        let default_labels = ChartLabels {
+            position: self.label_position(None),
+            ..Default::default()
+        };
+        let effective = self.data_labels.as_ref().unwrap_or(&default_labels);
+        for series in &mut self.series {
+            if !series.point_labels.is_empty() && series.data_labels.as_ref() == Some(effective) {
+                series.data_labels = None;
+            }
+        }
         if let Some(axes) = &mut self.axes {
             let horizontal = self.kind == ChartKind::Bar;
             for (axis, grid) in [(&mut axes.x, horizontal), (&mut axes.y, !horizontal)] {

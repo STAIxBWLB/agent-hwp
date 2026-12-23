@@ -56,7 +56,12 @@ impl<'a> ChartFonts<'a> {
                 for file in files {
                     fonts
                         .load_file(file)
-                        .map_err(|e| format!("chart_font_load: {e}"))?;
+                        .map_err(|e| {
+                            format!(
+                                "chart_font_load: {} 글꼴을 읽을 수 없습니다 ({e}). 격리 글꼴 목록에서 해당 경로를 확인하거나 읽을 수 있는 글꼴 파일로 교체하세요.",
+                                file.display()
+                            )
+                        })?;
                 }
                 if !fonts.use_first_family_as_sans() {
                     let mut families: Vec<_> = doc
@@ -1085,6 +1090,25 @@ mod chart_option_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn chart_font_load_names_the_file_and_recovery() {
+        let files = [std::path::PathBuf::from(
+            "missing-chart-font-dir/unavailable.ttf",
+        )];
+        let mut fonts = ChartFonts::new(Some(&files));
+        let error = fonts
+            .store(&Document::default())
+            .err()
+            .expect("missing file");
+        assert!(
+            error.starts_with("chart_font_load:")
+                && error.contains("unavailable.ttf")
+                && error.contains("격리 글꼴 목록")
+                && error.contains("교체"),
+            "{error}"
+        );
     }
 
     #[test]

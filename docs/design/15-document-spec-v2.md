@@ -47,9 +47,17 @@ HWPX native selection reports `native_hwpx_chart_available`. HWP requires explic
 `prefer_native` or `force_visual_fallback` to render a picture. The affected visual's reason
 contains `chart_picture`. The picture cannot carry editable chart values. Keep the source spec
 for edits. Inspect `chart_font_resolved` and `chart_font_substituted` for the rendering fonts.
-Missing fonts fail with `chart_font_missing`. Set `HWP_FONT_DIR` to the font directory or add the requested font to the isolated font list. A `chart_label_fit` warning calls for checking the
+Missing fonts fail with `chart_font_missing`. Set `HWP_FONT_DIR` to the font directory or add
+the requested font to the isolated font list. If `chart_font_load` names a file, check its path or replace it
+with a readable font in the isolated list. A `chart_label_fit` warning calls for checking the
 rendered labels at the requested size. Native editing and save/reopen fidelity require separate
 verification in Hangul.
+
+In [Hangul tests on clustered bars](https://github.com/STAIxBWLB/agent-hwp/pull/934#issuecomment-7975623952),
+a series with its own label settings ignored chart defaults and hid values unless explicitly
+enabled. The writer sets series visibility and writes the format and supported position on
+each enabled point. For imported charts with conflicting point styles, the preview uses the
+single style available for that series.
 
 ## Accessibility and placement
 

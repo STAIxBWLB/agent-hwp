@@ -160,42 +160,44 @@ fn numbers(node: &Element) -> Option<Vec<f64>> {
         .collect()
 }
 
-fn read_labels(node: &Element, inherited: Option<&ChartLabels>) -> Option<ChartLabels> {
+fn label_position(node: &Element) -> ChartLabelPosition {
+    match node.val("dLblPos") {
+        Some("inEnd" | "b") => ChartLabelPosition::InsideEnd,
+        Some("ctr") => ChartLabelPosition::Center,
+        _ => ChartLabelPosition::OutsideEnd,
+    }
+}
+
+// Measured on clustered bars in Hangul 12.30.0 build 6589 (#934, comment
+// 7975623952). A series dLbls replaces the chart style, even when empty.
+// showVal must be explicit. A shown point takes the series format but not
+// its position. Keep the shared style when mixed placements cannot be
+// represented by the model's one style per series.
+fn read_labels(node: &Element) -> Option<ChartLabels> {
     let labels = node.get("dLbls")?;
-    let show = labels
-        .flag("showVal")
-        .or_else(|| labels.flag("delete").map(|v| !v));
-    let position = match labels.val("dLblPos") {
-        Some("inEnd" | "b") => Some(ChartLabelPosition::InsideEnd),
-        Some("ctr") => Some(ChartLabelPosition::Center),
-        Some("outEnd" | "t") => Some(ChartLabelPosition::OutsideEnd),
-        _ => None,
+    let mut style = ChartLabels {
+        show: labels.flag("showVal").unwrap_or(false) && !labels.flag("delete").unwrap_or(false),
+        position: label_position(labels),
+        number_format: labels.number_format(),
     };
-    let number_format = labels.number_format();
-    if show.is_none() && position.is_none() && number_format.is_none() {
-        return None;
-    }
-    // An explicit show/delete defines a complete style in DocumentSpec. A style-only
-    // override must inherit visibility and unspecified fields: the renderer selects
-    // the series style as a whole before consulting chart defaults.
-    let mut style = if let Some(show) = show {
-        ChartLabels {
-            show,
-            ..Default::default()
+    if !style.show && node.name == "ser" {
+        let mut shown = labels
+            .children
+            .iter()
+            .filter(|child| child.name == "dLbl" && child.flag("showVal") == Some(true))
+            .map(|point| {
+                let format = if point.get("numFmt").is_some() {
+                    point.number_format()
+                } else {
+                    style.number_format.clone()
+                };
+                (label_position(point), format)
+            });
+        if let Some(first) = shown.next()
+            && shown.all(|point| point == first)
+        {
+            (style.position, style.number_format) = first;
         }
-    } else {
-        inherited.cloned().unwrap_or_default()
-    };
-    if let Some(position) = position {
-        style.position = position;
-    }
-    if number_format.is_some() {
-        style.number_format = number_format;
-    }
-    // Point-only output repeats the effective style for native consumers, without
-    // showVal. Avoid promoting that copy to a new series override on re-export.
-    if show.is_none() && labels.get("dLbl").is_some() && inherited == Some(&style) {
-        return None;
     }
     Some(style)
 }
@@ -269,11 +271,11 @@ pub(crate) fn parse(xml: &[u8]) -> Option<ChartData> {
     let mut categories = Vec::new();
     let mut overrides = Vec::new();
     let mut series = Vec::new();
-    let nodes = series_root
+    for node in series_root
         .children
         .iter()
-        .filter(|node| node.name == "ser");
-    for node in nodes.clone() {
+        .filter(|node| node.name == "ser")
+    {
         if series.len() == ChartData::MAX_SERIES {
             return None;
         }
@@ -321,7 +323,7 @@ pub(crate) fn parse(xml: &[u8]) -> Option<ChartData> {
         overrides.push(read_colors(node, values.len()));
         series.push(ChartSeries {
             point_colors: Vec::new(),
-            data_labels: None,
+            data_labels: read_labels(node),
             point_labels,
             name,
             values,
@@ -358,7 +360,7 @@ pub(crate) fn parse(xml: &[u8]) -> Option<ChartData> {
         gap_width_percent: series_root
             .val("gapWidth")
             .and_then(|v| v.trim_end_matches('%').parse().ok()),
-        data_labels: read_labels(series_root, None),
+        data_labels: read_labels(series_root),
         axes: (x.is_some() || y.is_some()).then_some(ChartAxes { x, y }),
         kind,
         title: label(chart, "title"),
@@ -368,11 +370,8 @@ pub(crate) fn parse(xml: &[u8]) -> Option<ChartData> {
         x_label: x_axis.map_or_else(String::new, |axis| label(axis, "title")),
         y_label: y_axis.map_or_else(String::new, |axis| label(axis, "title")),
     };
-    // Resolve sparse DrawingML overrides after chart defaults and the palette are known.
-    let mut defaults = result.data_labels.clone().unwrap_or_default();
-    defaults.position = result.label_position(result.data_labels.as_ref());
-    for (index, (node, colors)) in nodes.zip(overrides).enumerate() {
-        result.series[index].data_labels = read_labels(node, Some(&defaults));
+    // Resolve sparse DrawingML overrides only after the complete series palette is known.
+    for (index, colors) in overrides.into_iter().enumerate() {
         if let Some(mut colors) = colors {
             result.series[index].point_colors = (0..result.series[index].values.len())
                 .map(|point| {
@@ -430,26 +429,9 @@ fn number_format(out: &mut String, code: Option<&str>) {
     }
 }
 
-// DrawingML CT_DLbls orders individual overrides before the shared defaults.
-fn write_labels(
-    out: &mut String,
-    data: &ChartData,
-    labels: Option<&ChartLabels>,
-    points: &BTreeMap<usize, bool>,
-) {
-    if labels.is_none() && points.is_empty() {
-        return;
-    }
-    out.push_str("<c:dLbls>");
-    for (index, show) in points {
-        let tag = if *show { "showVal" } else { "delete" };
-        let _ = write!(
-            out,
-            r#"<c:dLbl><c:idx val="{index}"/><c:{tag} val="1"/></c:dLbl>"#
-        );
-    }
-    let style = labels.or(data.data_labels.as_ref());
-    number_format(out, style.and_then(|l| l.number_format.as_deref()));
+fn write_label_style(out: &mut String, data: &ChartData, style: Option<&ChartLabels>, point: bool) {
+    let format = style.and_then(|l| l.number_format.as_deref());
+    number_format(out, format.or(point.then_some("General")));
     // MS-OI29500 §2.1.1456: area and doughnut use automatic center.
     // Give point-only overrides the same placement as the preview.
     if !matches!(data.kind, ChartKind::Area | ChartKind::Doughnut) {
@@ -464,10 +446,35 @@ fn write_labels(
         };
         let _ = write!(out, r#"<c:dLblPos val="{value}"/>"#);
     }
-    if let Some(labels) = labels {
-        let show = u8::from(labels.show);
-        let _ = write!(out, r#"<c:showVal val="{show}"/>"#);
+}
+
+// DrawingML CT_DLbls orders individual overrides before the shared defaults.
+fn write_labels(
+    out: &mut String,
+    data: &ChartData,
+    labels: Option<&ChartLabels>,
+    points: &BTreeMap<usize, bool>,
+) {
+    if labels.is_none() && points.is_empty() {
+        return;
     }
+    // Hangul needs the effective visibility on the series and explicit
+    // formatting and placement on shown points (#934, comment 7975623952).
+    let style = labels.or(data.data_labels.as_ref());
+    out.push_str("<c:dLbls>");
+    for (index, show) in points {
+        let _ = write!(out, r#"<c:dLbl><c:idx val="{index}"/>"#);
+        if *show {
+            write_label_style(out, data, style, true);
+            out.push_str(r#"<c:showVal val="1"/>"#);
+        } else {
+            out.push_str(r#"<c:delete val="1"/>"#);
+        }
+        out.push_str("</c:dLbl>");
+    }
+    write_label_style(out, data, style, false);
+    let show = u8::from(style.is_some_and(|l| l.show));
+    let _ = write!(out, r#"<c:showVal val="{show}"/>"#);
     out.push_str("</c:dLbls>");
 }
 
@@ -822,16 +829,137 @@ mod tests {
         assert!(!area.contains("<a:ln"), "{area}");
     }
 
+    fn measured_bar(shared: &str, chart: &str) -> ChartData {
+        let xml = format!(
+            r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart">
+            <c:chart><c:plotArea><c:barChart><c:barDir val="bar"/><c:grouping val="clustered"/>
+            <c:ser><c:idx val="0"/><c:order val="0"/>{shared}
+            <c:val><c:numLit><c:ptCount val="2"/><c:pt idx="0"><c:v>20.5</c:v></c:pt>
+            <c:pt idx="1"><c:v>40.5</c:v></c:pt></c:numLit></c:val>
+            </c:ser>{chart}</c:barChart></c:plotArea></c:chart></c:chartSpace>"#
+        );
+        parse(xml.as_bytes()).unwrap()
+    }
+
     #[test]
-    fn sparse_label_styles_inherit_visibility_without_losing_point_overrides() {
-        let sample = |shared: &str, chart: &str| {
+    fn measured_series_label_visibility_is_independent_of_chart_style() {
+        let chart = r#"<c:dLbls><c:numFmt formatCode="0.00"/><c:dLblPos val="ctr"/><c:showVal val="1"/></c:dLbls>"#;
+        for (content, show, position, format) in [
+            (
+                r#"<c:showVal val="1"/>"#,
+                true,
+                ChartLabelPosition::OutsideEnd,
+                None,
+            ),
+            (
+                r#"<c:dLblPos val="inEnd"/>"#,
+                false,
+                ChartLabelPosition::InsideEnd,
+                None,
+            ),
+            (
+                r#"<c:numFmt formatCode="0.00"/>"#,
+                false,
+                ChartLabelPosition::OutsideEnd,
+                Some("0.00"),
+            ),
+            ("", false, ChartLabelPosition::OutsideEnd, None),
+        ] {
+            let data = measured_bar(&format!("<c:dLbls>{content}</c:dLbls>"), chart);
+            assert_eq!(
+                data.series[0].data_labels,
+                Some(ChartLabels {
+                    show,
+                    position,
+                    number_format: format.map(str::to_owned),
+                }),
+                "{content}"
+            );
+            assert_eq!(parse(&write(&data)), Some(data));
+        }
+        assert_eq!(measured_bar("", chart).series[0].data_labels, None);
+    }
+
+    #[test]
+    fn measured_point_uses_series_format_but_not_series_position() {
+        let point = r#"<c:dLbl><c:idx val="0"/><c:showVal val="1"/></c:dLbl>"#;
+        for (shared, chart, format) in [
+            (
+                r#"<c:dLblPos val="inEnd"/>"#,
+                r#"<c:dLbls><c:numFmt formatCode="0.00"/><c:dLblPos val="ctr"/><c:showVal val="1"/></c:dLbls>"#,
+                None,
+            ),
+            (
+                r#"<c:numFmt formatCode="0.00"/><c:dLblPos val="ctr"/>"#,
+                "",
+                Some("0.00"),
+            ),
+        ] {
+            let data = measured_bar(&format!("<c:dLbls>{point}{shared}</c:dLbls>"), chart);
+            let series = &data.series[0];
+            assert_eq!(series.point_labels, BTreeMap::from([(0, true)]));
+            let effective = series
+                .data_labels
+                .as_ref()
+                .or(data.data_labels.as_ref())
+                .cloned()
+                .unwrap_or_default();
+            assert_eq!(
+                effective,
+                ChartLabels {
+                    show: false,
+                    position: ChartLabelPosition::OutsideEnd,
+                    number_format: format.map(str::to_owned),
+                }
+            );
+            assert_eq!(parse(&write(&data)), Some(data));
+        }
+    }
+
+    #[test]
+    fn point_overrides_write_effective_visibility_and_local_style() {
+        for (show, point) in [(true, false), (false, true), (true, true)] {
+            let chart = format!(
+                r#"<c:dLbls><c:numFmt formatCode="0.00"/><c:dLblPos val="ctr"/><c:showVal val="{}"/></c:dLbls>"#,
+                u8::from(show)
+            );
+            let mut data = measured_bar("", &chart);
+            data.series[0].point_labels.insert(0, point);
+            let bytes = write(&data);
+            let xml = String::from_utf8(bytes.clone()).unwrap();
+            let series = xml.split_once("</c:ser>").unwrap().0;
+            let style = r#"<c:numFmt formatCode="0.00" sourceLinked="0"/><c:dLblPos val="ctr"/>"#;
+            assert!(
+                series.contains(&format!(
+                    r#"</c:dLbl>{style}<c:showVal val="{}"/></c:dLbls>"#,
+                    u8::from(show)
+                )),
+                "{series}"
+            );
+            if point {
+                assert!(
+                    series.contains(&format!(
+                        r#"<c:dLbl><c:idx val="0"/>{style}<c:showVal val="1"/></c:dLbl>"#
+                    )),
+                    "{series}"
+                );
+            } else {
+                assert!(series.contains(r#"<c:dLbl><c:idx val="0"/><c:delete val="1"/></c:dLbl>"#));
+            }
+            assert_eq!(parse(&bytes), Some(data));
+        }
+    }
+
+    #[test]
+    fn sparse_label_styles_respect_local_visibility_and_position() {
+        let sample = |shared: &str, chart: &str, point: &str| {
             let xml = format!(
                 r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
                 <c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:grouping val="clustered"/>
                 <c:ser><c:idx val="0"/><c:order val="0"/>
                 <c:dPt><c:idx val="1"/><c:spPr><a:solidFill><a:srgbClr val="ABCDEF"/></a:solidFill></c:spPr></c:dPt>
                 <c:dLbls><c:dLbl><c:idx val="0"/><c:delete val="1"/></c:dLbl>
-                <c:dLbl><c:idx val="2"/><c:showVal val="1"/></c:dLbl>{shared}</c:dLbls>
+                <c:dLbl><c:idx val="2"/>{point}<c:showVal val="1"/></c:dLbl>{shared}</c:dLbls>
                 <c:val><c:numLit><c:ptCount val="3"/><c:pt idx="0"><c:v>1</c:v></c:pt>
                 <c:pt idx="1"><c:v>2</c:v></c:pt><c:pt idx="2"><c:v>3</c:v></c:pt></c:numLit></c:val>
                 </c:ser>{chart}</c:barChart></c:plotArea></c:chart></c:chartSpace>"#
@@ -847,7 +975,7 @@ mod tests {
         let center = r#"<c:dLblPos val="ctr"/>"#;
         let format = r#"<c:numFmt formatCode="0.00%" sourceLinked="0"/>"#;
         let on = r#"<c:dLbls><c:showVal val="1"/></c:dLbls>"#;
-        for (chart, show) in [("", false), (on, true)] {
+        for chart in ["", on] {
             for (style, position, number_format) in [
                 (center, ChartLabelPosition::Center, None),
                 (format, ChartLabelPosition::OutsideEnd, Some("0.00%")),
@@ -857,11 +985,19 @@ mod tests {
                     Some("0.00%"),
                 ),
             ] {
-                let data = sample(style, chart);
+                let data = sample(
+                    style,
+                    chart,
+                    if position == ChartLabelPosition::Center {
+                        center
+                    } else {
+                        ""
+                    },
+                );
                 assert_eq!(
                     data.series[0].data_labels,
                     Some(ChartLabels {
-                        show,
+                        show: false,
                         position,
                         number_format: number_format.map(str::to_owned)
                     }),
@@ -869,9 +1005,9 @@ mod tests {
                 );
             }
         }
-        let hidden = sample(r#"<c:delete val="1"/>"#, on);
+        let hidden = sample(r#"<c:delete val="1"/>"#, on, "");
         assert!(!hidden.series[0].data_labels.as_ref().unwrap().show);
-        let chart = sample("", &format!("<c:dLbls>{format}{center}</c:dLbls>"));
+        let chart = sample("", &format!("<c:dLbls>{format}{center}</c:dLbls>"), "");
         assert_eq!(
             chart.data_labels,
             Some(ChartLabels {
@@ -880,14 +1016,19 @@ mod tests {
                 number_format: Some("0.00%".into()),
             })
         );
-        assert_eq!(chart.series[0].data_labels, None);
-        let inherited = sample(
+        assert_eq!(chart.series[0].data_labels, Some(ChartLabels::default()));
+        let local = sample(
             format,
             r#"<c:dLbls><c:dLblPos val="inEnd"/><c:showVal val="1"/></c:dLbls>"#,
+            r#"<c:numFmt formatCode="0.0"/><c:dLblPos val="ctr"/>"#,
         );
         assert_eq!(
-            inherited.series[0].data_labels.as_ref().unwrap().position,
-            ChartLabelPosition::InsideEnd
+            local.series[0].data_labels,
+            Some(ChartLabels {
+                show: false,
+                position: ChartLabelPosition::Center,
+                number_format: Some("0.0".into())
+            })
         );
     }
 
