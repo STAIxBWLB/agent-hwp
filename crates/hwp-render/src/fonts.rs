@@ -1,8 +1,7 @@
-//! Font resolution.
+//! Font resolution chain.
 //!
-//! Try the document's FACE_NAME, its alternate name, Korean fallback families,
-//! then an available system font. Report every decision because font metrics
-//! affect rendering accuracy.
+//! Resolve the requested family, its alternate, Korean fallbacks, then the system default.
+//! Record every result because font choice affects pixel placement.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -15,7 +14,7 @@ use crate::issues::{RenderIssueAccumulator, RenderIssueCode};
 
 pub const MAX_FONT_RESOLUTIONS: usize = 512;
 
-/// Korean fallback families in priority order for an unclassified face.
+/// Korean fallback priority for unclassified requests.
 const FALLBACKS: &[&str] = &[
     "함초롬바탕",
     "함초롬돋움",
@@ -27,7 +26,7 @@ const FALLBACKS: &[&str] = &[
     "Noto Sans KR",
 ];
 
-/// Sans-serif fallbacks for Gothic, Dotum and headline faces.
+/// Sans-serif fallbacks.
 const GOTHIC_FALLBACKS: &[&str] = &[
     "함초롬돋움",
     "Apple SD Gothic Neo",
@@ -40,7 +39,7 @@ const GOTHIC_FALLBACKS: &[&str] = &[
     "Noto Sans KR",
 ];
 
-/// Serif fallbacks for Myeongjo, Batang and Sinmyeongjo faces.
+/// Serif fallbacks.
 const SERIF_FALLBACKS: &[&str] = &[
     "함초롬바탕",
     "AppleMyungjo",
@@ -58,8 +57,8 @@ enum FontClass {
     Serif,
 }
 
-/// Infer Gothic or Myeongjo from Korean and Latin keywords in the family name.
-/// Prefer fallbacks in the same class to preserve the appearance of glyphs.
+/// Use Korean and Latin name fragments to keep substitutions in the same class
+/// and minimize glyph changes.
 fn classify(name: &str) -> Option<FontClass> {
     let lower = name.to_ascii_lowercase();
     const GOTHIC: &[&str] = &["돋움", "돋음", "고딕", "헤드라인", "굴림"];
@@ -80,7 +79,7 @@ fn classify(name: &str) -> Option<FontClass> {
 pub struct LoadedFont {
     pub data: Arc<Vec<u8>>,
     pub index: u32,
-    /// Resolved family name for the report.
+    /// Resolved family name for reports.
     pub family: String,
 }
 
@@ -110,8 +109,7 @@ enum FontCacheKey {
 
 /// Font resolution observed during rendering.
 ///
-/// The certifier consumes these stable fields directly and never parses the
-/// human-readable report.
+/// Certification uses this stable record independently of the human-readable report.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FontResolution {
     pub requested: String,
@@ -137,19 +135,19 @@ pub enum FontResolutionOutcome {
     /// directly requested family.
     Substituted,
     Missing,
-    /// A missing glyph in the primary face required a per-character fallback.
+    /// A character-specific fallback supplied a missing glyph.
     CoverageSubstituted,
 }
 
 pub struct FontStore {
     db: Database,
-    /// Loaded fonts keyed by fontdb ID.
+    /// Loaded fonts by fontdb ID.
     loaded: HashMap<fontdb::ID, Arc<LoadedFont>>,
     /// Resolution cache keyed by requested family, alternate family, and weight.
     resolved: HashMap<FontCacheKey, Option<FontSelection>>,
     /// Source-bounded resolution diagnostics without document text.
     pub issues: RenderIssueAccumulator,
-    /// Machine-readable results. The cache records each request only once.
+    /// Record each machine-readable result once per cached request.
     pub resolutions: Vec<FontResolution>,
     pub resolutions_complete: bool,
     /// Table-cell content heights from the layout measure pass, for one document
@@ -182,8 +180,8 @@ impl FontStore {
         Self::from_database(db)
     }
 
-    /// Isolated resolver without system fonts. Certification uses only the
-    /// directories explicitly added through `load_dir`.
+    /// Start without system fonts. Certification loads only explicitly named directories
+    /// to exclude ambient fallback.
     pub fn new_isolated() -> Self {
         Self::from_database(Database::new())
     }
@@ -203,21 +201,35 @@ impl FontStore {
         }
     }
 
-    /// Load an additional font directory (`--font-dir`).
+    /// Load an additional font directory for --font-dir.
     pub fn load_dir(&mut self, dir: &std::path::Path) {
         self.db.load_fonts_dir(dir);
         self.resolved.clear();
     }
 
-    /// Load one file in call order. Certification follows the verified manifest
-    /// order so directory enumeration cannot affect face selection.
+    /// Load one file in caller order. Certification uses the verified manifest order
+    /// so directory enumeration cannot affect face selection.
     pub fn load_file(&mut self, path: &std::path::Path) -> std::io::Result<()> {
         let result = self.db.load_font_file(path);
         self.resolved.clear();
         result
     }
 
-    /// Resolve a document language slot and font ID to a loaded font.
+    /// Give an isolated chart font set a generic fallback before its first lookup.
+    pub(crate) fn use_first_family_as_sans(&mut self) -> bool {
+        let family = self
+            .db
+            .faces()
+            .find_map(|face| face.families.first().map(|(name, _)| name.clone()));
+        if let Some(family) = family {
+            self.db.set_sans_serif_family(family);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Resolve a document language slot and face ID.
     pub fn resolve(
         &mut self,
         doc: &Document,
@@ -257,8 +269,8 @@ impl FontStore {
         self.resolve_by_name(requested, alt, bold)
     }
 
-    /// Resolve an external family name such as WMF LOGFONT using the body text
-    /// fallback rules. Substitution emits the same `font_substituted` issue.
+    /// Resolve an external family such as WMF LOGFONT through the regular fallback chain.
+    /// The font_substituted issue records replacements.
     pub(crate) fn resolve_family_selection(
         &mut self,
         name: &str,
@@ -267,7 +279,7 @@ impl FontStore {
         self.resolve_by_name(name.to_string(), None, bold)
     }
 
-    /// Resolve a family and alternate name, maintaining the cache, issues and log.
+    /// Keep family caching, diagnostics and resolution records together.
     fn resolve_by_name(
         &mut self,
         requested: String,
@@ -291,7 +303,7 @@ impl FontStore {
         if let Some(alt) = &alt {
             candidates.push(alt);
         }
-        // Prefer the requested serif or sans-serif class to preserve glyph shape.
+        // Minimize glyph changes with same-class fallbacks.
         let class = classify(&requested).or_else(|| alt.as_deref().and_then(classify));
         candidates.extend(match class {
             Some(FontClass::Gothic) => GOTHIC_FALLBACKS,
@@ -334,7 +346,7 @@ impl FontStore {
                 break;
             }
         }
-        // Last resort on systems without a Korean font, including some CI images.
+        // Last resort when Korean fonts are unavailable.
         if result.is_none()
             && let Some(id) = self.db.query(&Query {
                 families: &[Family::SansSerif],
@@ -374,9 +386,8 @@ impl FontStore {
         result
     }
 
-    /// Find a face covering the character with a glyph other than .notdef.
-    /// Prefer HCR, then CJK fallbacks. Replace only the missing character
-    /// and cache the result per character.
+    /// Find a non-.notdef glyph using HCR then CJK fallbacks.
+    /// Cache coverage per character so a missing glyph changes only that character.
     pub fn font_covering(&mut self, c: char) -> Option<Arc<LoadedFont>> {
         self.font_covering_with_style(c, false)
     }
@@ -527,7 +538,7 @@ impl Default for FontStore {
     }
 }
 
-/// Whether the font covers this character with a glyph other than .notdef.
+/// Whether a character has a glyph other than .notdef.
 fn font_has_char(font: &LoadedFont, c: char) -> bool {
     rustybuzz::ttf_parser::Face::parse(&font.data, font.index)
         .ok()

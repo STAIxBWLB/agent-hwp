@@ -397,31 +397,82 @@
         "type": { "const": "chart" },
         "width_mm": { "$ref": "#/$defs/positiveDimension" },
         "height_mm": { "$ref": "#/$defs/positiveDimension" },
-        "data": {
+        "data": { "$ref": "#/$defs/chartData" }
+      }
+    },
+    "chartData": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "series"],
+      "properties": {
+        "kind": { "enum": ["column", "bar", "line", "pie", "doughnut", "area", "scatter"] },
+        "title": { "$ref": "#/$defs/chartLabel" },
+        "categories": { "type": "array", "maxItems": 512, "items": { "$ref": "#/$defs/chartLabel" } },
+        "legend": { "enum": ["none", "top", "bottom", "left", "right"] },
+        "x_label": { "$ref": "#/$defs/chartLabel" },
+        "y_label": { "$ref": "#/$defs/chartLabel" },
+        "stacking": { "enum": ["none", "stacked", "percent"] },
+        "data_labels": { "$ref": "#/$defs/chartLabels" },
+        "axes": { "$ref": "#/$defs/chartAxes" },
+        "gap_width_percent": { "type": "integer", "minimum": 0, "maximum": 500 },
+        "series": {
+          "type": "array", "minItems": 1, "maxItems": 32,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "values"],
+            "properties": {
+              "name": { "$ref": "#/$defs/chartLabel" },
+              "values": { "allOf": [{ "$ref": "#/$defs/chartValues" }, { "minItems": 1 }] },
+              "x_values": { "$ref": "#/$defs/chartValues" },
+              "data_labels": { "$ref": "#/$defs/chartLabels" },
+              "point_colors": {
+                "type": "array", "maxItems": 512,
+                "items": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" }
+              },
+              "point_labels": {
+                "type": "object", "maxProperties": 512,
+                "propertyNames": { "pattern": "^(0|[1-9][0-9]?|[1-4][0-9]{2}|50[0-9]|51[01])$" },
+                "additionalProperties": { "type": "boolean" }
+              },
+              "color": { "type": ["string", "null"], "pattern": "^#[0-9A-Fa-f]{6}$" }
+            }
+          }
+        }
+      }
+    },
+    "chartNumberFormat": { "enum": ["0", "0.0", "0.00", "0%", "0.0%", "0.00%"] },
+    "chartLabels": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["show"],
+      "properties": {
+        "show": { "type": "boolean" },
+        "position": { "enum": ["outside_end", "inside_end", "center"], "default": "outside_end" },
+        "number_format": { "$ref": "#/$defs/chartNumberFormat" }
+      }
+    },
+    "chartAxes": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "x": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["kind", "series"],
           "properties": {
-            "kind": { "enum": ["column", "bar", "line", "pie", "doughnut", "area", "scatter"] },
-            "title": { "$ref": "#/$defs/chartLabel" },
-            "categories": { "type": "array", "maxItems": 512, "items": { "$ref": "#/$defs/chartLabel" } },
-            "legend": { "enum": ["none", "top", "bottom", "left", "right"] },
-            "x_label": { "$ref": "#/$defs/chartLabel" },
-            "y_label": { "$ref": "#/$defs/chartLabel" },
-            "series": {
-              "type": "array", "minItems": 1, "maxItems": 32,
-              "items": {
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["name", "values"],
-                "properties": {
-                  "name": { "$ref": "#/$defs/chartLabel" },
-                  "values": { "allOf": [{ "$ref": "#/$defs/chartValues" }, { "minItems": 1 }] },
-                  "x_values": { "$ref": "#/$defs/chartValues" },
-                  "color": { "type": ["string", "null"], "pattern": "^#[0-9A-Fa-f]{6}$" }
-                }
-              }
-            }
+            "visible": { "type": "boolean" },
+            "gridlines": { "type": "boolean" }
+          }
+        },
+        "y": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "visible": { "type": "boolean" },
+            "gridlines": { "type": "boolean" },
+            "min": { "type": "number", "minimum": -1e100, "maximum": 1e100 },
+            "max": { "type": "number", "minimum": -1e100, "maximum": 1e100 },
+            "number_format": { "$ref": "#/$defs/chartNumberFormat" }
           }
         }
       }

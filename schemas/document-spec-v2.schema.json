@@ -5,8 +5,14 @@
   "type": "object",
   "additionalProperties": false,
   "required": ["version", "document"],
+  "if": { "properties": { "version": { "const": "2.0" } } },
+  "then": {
+    "properties": {
+      "visuals": { "items": { "properties": { "content": { "not": {"properties": {"type": {"const": "chart"}}} } } } }
+    }
+  },
   "properties": {
-    "version": { "const": "2.0" },
+    "version": { "enum": ["2.0", "2.1"] },
     "document": { "$ref": "document-spec-v1.schema.json", "description": "Document body, including additive native chart blocks." },
     "visuals": {
       "type": "array",
@@ -31,6 +37,15 @@
     }
   },
   "$defs": {
+    "chart": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "data"],
+      "properties": {
+        "type": { "const": "chart" },
+        "data": { "$ref": "document-spec-v1.schema.json#/$defs/chartData" }
+      }
+    },
     "visual": {
       "type": "object",
       "additionalProperties": false,
@@ -61,6 +76,7 @@
         "placement": { "const": "inline", "default": "inline" },
         "content": {
           "oneOf": [
+            { "$ref": "#/$defs/chart" },
             { "$ref": "#/$defs/image" },
             { "$ref": "#/$defs/svg" },
             { "$ref": "#/$defs/textBox" }
