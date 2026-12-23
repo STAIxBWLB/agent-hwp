@@ -183,7 +183,10 @@ fn label_visibility(label: &Element) -> Option<bool> {
 // showVal must be explicit. A shown point takes the series format but not
 // its position. Keep the shared style when mixed placements cannot be
 // represented by the model's one style per series.
-fn read_labels(node: &Element) -> Option<ChartLabels> {
+fn read_labels<'a>(
+    node: &Element,
+    points: impl Iterator<Item = &'a Element>,
+) -> Option<ChartLabels> {
     let labels = node.get("dLbls")?;
     let mut style = ChartLabels {
         show: label_visibility(labels).unwrap_or(false),
@@ -191,10 +194,8 @@ fn read_labels(node: &Element) -> Option<ChartLabels> {
         number_format: labels.number_format(),
     };
     if !style.show && node.name == "ser" {
-        let mut shown = labels
-            .children
-            .iter()
-            .filter(|child| child.name == "dLbl" && label_visibility(child) == Some(true))
+        let mut shown = points
+            .filter(|child| label_visibility(child) == Some(true))
             .map(|point| {
                 let format = if point.get("numFmt").is_some() {
                     point.number_format()
@@ -289,6 +290,66 @@ fn plot_axes<'a>(
     (x, y)
 }
 
+/// Optional DrawingML styles have a wider domain than DocumentSpec. Try one
+/// group against the same authoring rules and roll back only that group.
+fn try_style<T>(data: &mut ChartData, field: impl Fn(&mut ChartData) -> &mut T, value: T) {
+    let previous = std::mem::replace(field(data), value);
+    if data.validate().is_err() {
+        *field(data) = previous;
+    }
+}
+
+// Retain only uniquely addressed points, including when inferring shared
+// placement. A third occurrence cannot restore a duplicate.
+fn indexed_labels(node: &Element, len: usize) -> BTreeMap<usize, &Element> {
+    let mut unique = BTreeMap::new();
+    if let Some(labels) = node.get("dLbls") {
+        for point in labels.children.iter().filter(|child| child.name == "dLbl") {
+            if let Some(index) = point.val("idx").and_then(|v| v.parse::<usize>().ok())
+                && index < len
+            {
+                unique
+                    .entry(index)
+                    .and_modify(|entry| *entry = None)
+                    .or_insert(Some(point));
+            }
+        }
+    }
+    unique
+        .into_iter()
+        .filter_map(|(i, point)| Some((i, point?)))
+        .collect()
+}
+
+fn import_series_style(data: &mut ChartData, index: usize, node: &Element) {
+    let len = data.series[index].values.len();
+    // The complete series palette must be known before filling sparse colors.
+    if let Some(mut colors) = read_colors(node, len) {
+        let values = (0..len)
+            .map(|point| {
+                colors
+                    .remove(&point)
+                    .unwrap_or_else(|| format!("#{}", rgb_hex(data.point_color(index, point))))
+            })
+            .collect();
+        try_style(data, |d| &mut d.series[index].point_colors, values);
+    }
+    let points = indexed_labels(node, len);
+    if let Some(labels) = read_labels(node, points.values().copied()) {
+        try_style(data, |d| &mut d.series[index].data_labels, Some(labels));
+    }
+    if !points.is_empty() {
+        let overrides = points
+            .into_iter()
+            .filter_map(|(i, p)| label_visibility(p).map(|v| (i, v)))
+            .collect();
+        try_style(data, |d| &mut d.series[index].point_labels, overrides);
+    }
+}
+
+/// Read the core chart or return None if its data cannot be represented.
+/// Unsupported styling is omitted independently. In particular, unsupported
+/// groupings render as unstacked series. The original XML is retained separately.
 pub(crate) fn parse(xml: &[u8]) -> Option<ChartData> {
     let root = tree(xml)?;
     if root.name != "chartSpace" {
@@ -318,7 +379,7 @@ pub(crate) fn parse(xml: &[u8]) -> Option<ChartData> {
         _ => return None,
     };
     let mut categories = Vec::new();
-    let mut overrides = Vec::new();
+    let mut series_nodes = Vec::new();
     let mut series = Vec::new();
     for node in series_root
         .children
@@ -354,22 +415,11 @@ pub(crate) fn parse(xml: &[u8]) -> Option<ChartData> {
                 .or_else(|| style.get("ln")?.get("solidFill"))?;
             Some(format!("#{}", fill.get("srgbClr")?.value("val")?))
         });
-        let mut point_labels = BTreeMap::new();
-        if let Some(labels) = node.get("dLbls") {
-            for point in labels.children.iter().filter(|child| child.name == "dLbl") {
-                if let Some(show) = label_visibility(point) {
-                    let index = point.val("idx")?.parse::<usize>().ok()?;
-                    if index >= values.len() || point_labels.insert(index, show).is_some() {
-                        return None;
-                    }
-                }
-            }
-        }
-        overrides.push(read_colors(node, values.len()));
+        series_nodes.push(node);
         series.push(ChartSeries {
             point_colors: Vec::new(),
-            data_labels: read_labels(node),
-            point_labels,
+            data_labels: None,
+            point_labels: BTreeMap::new(),
             name,
             values,
             x_values,
@@ -389,19 +439,11 @@ pub(crate) fn parse(xml: &[u8]) -> Option<ChartData> {
         None => ChartLegend::None,
     };
     let (x_axis, y_axis) = plot_axes(plot, series_root, kind);
-    let x = x_axis.and_then(|axis| read_axis(axis, false));
-    let y = y_axis.and_then(|axis| read_axis(axis, true));
     let mut result = ChartData {
-        stacking: match series_root.val("grouping") {
-            Some("stacked") => ChartStacking::Stacked,
-            Some("percentStacked") => ChartStacking::Percent,
-            _ => ChartStacking::None,
-        },
-        gap_width_percent: series_root
-            .val("gapWidth")
-            .and_then(|v| v.trim_end_matches('%').parse().ok()),
-        data_labels: read_labels(series_root),
-        axes: (x.is_some() || y.is_some()).then_some(ChartAxes { x, y }),
+        stacking: ChartStacking::None,
+        gap_width_percent: None,
+        data_labels: None,
+        axes: None,
         kind,
         title: label(chart, "title"),
         categories,
@@ -410,20 +452,45 @@ pub(crate) fn parse(xml: &[u8]) -> Option<ChartData> {
         x_label: x_axis.map_or_else(String::new, |axis| label(axis, "title")),
         y_label: y_axis.map_or_else(String::new, |axis| label(axis, "title")),
     };
-    // Resolve sparse DrawingML overrides only after the complete series palette is known.
-    for (index, colors) in overrides.into_iter().enumerate() {
-        if let Some(mut colors) = colors {
-            result.series[index].point_colors = (0..result.series[index].values.len())
-                .map(|point| {
-                    colors.remove(&point).unwrap_or_else(|| {
-                        format!("#{}", rgb_hex(result.point_color(index, point)))
-                    })
-                })
-                .collect();
-        }
+    result.validate().ok()?;
+
+    let stacking = match series_root.val("grouping") {
+        Some("stacked") => ChartStacking::Stacked,
+        Some("percentStacked") => ChartStacking::Percent,
+        _ => ChartStacking::None,
+    };
+    if stacking != ChartStacking::None {
+        try_style(&mut result, |d| &mut d.stacking, stacking);
+    }
+    if let Some(width) = series_root
+        .val("gapWidth")
+        .and_then(|v| v.trim_end_matches('%').parse().ok())
+    {
+        try_style(&mut result, |d| &mut d.gap_width_percent, Some(width));
+    }
+    if let Some(labels) = read_labels(series_root, std::iter::empty()) {
+        try_style(&mut result, |d| &mut d.data_labels, Some(labels));
+    }
+    if let Some(x) = x_axis.and_then(|axis| read_axis(axis, false)) {
+        try_style(
+            &mut result,
+            |d| &mut d.axes,
+            Some(ChartAxes {
+                x: Some(x),
+                y: None,
+            }),
+        );
+    }
+    if let Some(y) = y_axis.and_then(|axis| read_axis(axis, true)) {
+        let mut axes = result.axes.clone().unwrap_or_default();
+        axes.y = Some(y);
+        try_style(&mut result, |d| &mut d.axes, Some(axes));
+    }
+    for (index, node) in series_nodes.into_iter().enumerate() {
+        import_series_style(&mut result, index, node);
     }
     result.canonicalize_options();
-    result.validate().ok().map(|()| result)
+    Some(result)
 }
 
 fn title(out: &mut String, text: &str) {

@@ -59,6 +59,12 @@ enabled. The writer sets series visibility and writes the format and supported p
 each enabled point. For imported charts with conflicting point styles, the preview uses the
 single style available for that series.
 
+When importing a readable HWPX chart, ahwp keeps the values and supported styles.
+It omits unsupported style groups independently. An unsupported grouping displays
+the series unstacked. A missing or out-of-range point index is ignored, and a
+repeated index has no point label override. The original chart part is retained.
+DocumentSpec validation still rejects unsupported options.
+
 ## Accessibility and placement
 
 `alt` is mandatory. The embedded object description is derived as `title + "\n\n" + alt` when a
