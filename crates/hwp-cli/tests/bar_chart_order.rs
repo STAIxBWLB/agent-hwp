@@ -47,8 +47,12 @@ fn chart(kind: &str, stacking: &str) -> Value {
 
 /// Compose the chart as `stem.hwpx`; `reversed` says which axes get `maxMin`, category axis first.
 fn compose(dir: &Path, stem: &str, data: &Value, reversed: [bool; 2]) {
+    compose_at(dir, stem, data, 50, reversed);
+}
+
+fn compose_at(dir: &Path, stem: &str, data: &Value, height_mm: u32, reversed: [bool; 2]) {
     let spec = json!({"version":"1.0","sections":[{"blocks":[
-        {"type":"chart","width_mm":110,"height_mm":50,"data":data}]}]});
+        {"type":"chart","width_mm":110,"height_mm":height_mm,"data":data}]}]});
     fs::write(dir.join("spec.json"), spec.to_string()).unwrap();
     ahwp(dir, &["compose", "spec.json", "-o", "plain.hwpx"]);
     let mut source = zip::ZipArchive::new(fs::File::open(dir.join("plain.hwpx")).unwrap()).unwrap();
@@ -123,6 +127,15 @@ fn values(bars: &[Mark], longest: f64) -> Vec<(&'static str, f64)> {
         .collect()
 }
 
+/// Glyph positions need a host font, so REVIEW.md keeps their assertions out of CI.
+fn golden() -> bool {
+    let on = std::env::var_os("HWP_GOLDEN").is_some();
+    if !on {
+        eprintln!("SKIP: HWP_GOLDEN is unset; this test asserts glyph positions");
+    }
+    on
+}
+
 /// Baseline origins of the drawn glyphs.
 fn glyphs(svg: &str) -> Vec<(f64, f64)> {
     let glyph = Regex::new(
@@ -177,6 +190,23 @@ fn reversed_category_axis_reads_from_the_top() {
 }
 
 #[test]
+fn a_low_chart_keeps_its_bars_when_reversed() {
+    let dir = workspace("low");
+    let mut data = chart("bar", "none");
+    data["legend"] = json!("none");
+    // 54 pt: the plot is 15 pt high, and the value labels need 11 pt.
+    let [plain, reversed] = [false, true].map(|reversed| {
+        compose_at(&dir, "chart", &data, 19, [reversed, false]);
+        marks(&svg(&dir, "chart.hwpx")).0
+    });
+    assert_eq!(plain.len(), 4);
+    assert_eq!(reversed.len(), 4, "the reversed chart lost its bars");
+    for (a, b) in plain.iter().zip(&reversed) {
+        assert!((a.h - b.h).abs() < 0.02, "{plain:?} {reversed:?}");
+    }
+}
+
+#[test]
 fn stacked_segments_keep_their_order_along_the_axis() {
     let dir = workspace("stacked");
     for (stacking, longest, north, south) in [
@@ -200,7 +230,10 @@ fn stacked_segments_keep_their_order_along_the_axis() {
 }
 
 #[test]
-fn value_axis_labels_sit_at_the_first_category() {
+fn golden_value_axis_labels_sit_at_the_first_category() {
+    if !golden() {
+        return;
+    }
     let dir = workspace("value-labels");
     let mut data = chart("bar", "none");
     data["legend"] = json!("none");
@@ -220,7 +253,10 @@ fn value_axis_labels_sit_at_the_first_category() {
 }
 
 #[test]
-fn category_and_data_labels_stay_with_their_bars() {
+fn golden_category_and_data_labels_stay_with_their_bars() {
+    if !golden() {
+        return;
+    }
     let dir = workspace("labels");
     let mut data = chart("bar", "none");
     data["legend"] = json!("none");

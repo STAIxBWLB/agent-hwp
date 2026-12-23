@@ -430,8 +430,8 @@ pub(crate) fn draw(
         && reversed_categories
         && value_axis.and_then(|axis| axis.visible) != Some(false)
     {
+        // The value labels leave the row below the plot for one above it.
         plot.y += VALUE_LABELS;
-        plot.h -= VALUE_LABELS;
     }
     if plot.w < 8.0 || plot.h < 8.0 {
         for (s, series) in data.series.iter().enumerate() {
@@ -724,10 +724,16 @@ fn axis_ticks(
             }
         }
     }
+    // `draw` moved the plot down by this much; the axis titles stay where they were.
+    let raised = if horizontal && canvas.reversed_categories && show_y {
+        VALUE_LABELS
+    } else {
+        0.0
+    };
     canvas.text(
         if show_x { &data.x_label } else { "" },
         plot.x + plot.w / 2.0,
-        plot.y + plot.h + 23.0,
+        plot.y + plot.h + 23.0 - raised,
         8.0,
         true,
         plot.w,
@@ -735,12 +741,7 @@ fn axis_ticks(
     canvas.text(
         if show_y { &data.y_label } else { "" },
         plot.x + 4.0,
-        plot.y
-            - if horizontal && canvas.reversed_categories {
-                VALUE_LABELS + 2.0
-            } else {
-                2.0
-            },
+        plot.y - 2.0 - raised,
         8.0,
         false,
         plot.w,
