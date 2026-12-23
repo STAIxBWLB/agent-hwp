@@ -1017,7 +1017,10 @@ render. The invariant is that the printed steps work on the input they were prin
 `tests/hwpx_covered_row_guard.rs` runs them. JSON IR input is repaired with `ahwp new --from`
 (MCP `hwp_new`), because `convert` does not read it. Operation notes: `split --pages` adds the Hancom re-save
 step for the line layout, a typed range reselects its anchors and refreshes `--source-sha256`,
-`--split-cell` splits a `.hwp` copy first and converts that, and an encrypted input that `split` or `merge` unlocks names `--password-stdin` (MCP: the
+an edit batch that splits a cell takes the
+manual `.hwp` copy route of a formula table (convert would shorten the merge it wants to split; the
+repair never prints the caller's own edit options, and says to leave out a split that fixing the
+merge already made), and an encrypted input that `split` or `merge` unlocks names `--password-stdin` (MCP: the
 per-call `password`) and warns that the repaired copy is plaintext. Order kept from before: an
 in-place edit of a protected document gets its protection refusal first, and form bindings apply
 their 64 MiB input limit before the check. A byte copy is not a document writer: MCP

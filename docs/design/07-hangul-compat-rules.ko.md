@@ -915,7 +915,8 @@ edit-report-v1로 기록한다. 복구 안내의 출처는 `commands/covered_row
 메시지와 `validate`, `template` 오류가 그 값을 표시한다. 출력한 단계는 그 안내를 받은 입력에서 실제로 동작해야
 하며, `tests/hwpx_covered_row_guard.rs`가 그 단계를 실행한다. `convert`는 JSON IR을 읽지 않으므로 JSON IR 입력은
 `ahwp new --from`(MCP `hwp_new`)으로 고친다. 작업별 안내: `split --pages`는 줄 배치를 위한 한컴 재저장 단계를, 범위
-분할은 앵커 재선택과 `--source-sha256` 갱신을, `--split-cell`은 `.hwp` 사본에서 먼저 나누고 변환하는 순서를, `split`·`merge`가 푼 암호 입력은
+분할은 앵커 재선택과 `--source-sha256` 갱신을, 셀을 나누는 편집 묶음은 계산식 표와 같은 수동 `.hwp` 사본 경로를
+(convert는 나눌 병합까지 줄이기 때문이다. 호출자의 편집 옵션은 출력하지 않고, 병합을 고치며 이미 나눈 셀은 빼라고 알린다), `split`·`merge`가 푼 암호 입력은
 `--password-stdin`(MCP는 호출별 `password`)과 고친 사본이 평문이라는 경고를 덧붙인다. 기존 순서 유지:
 보호된 문서의 제자리 편집은 보호 거부가 먼저이고, 양식 바인딩은 64 MiB 입력 제한을 먼저 적용한다. 바이트
 복사는 문서 writer가 아니다: MCP `hwp_put_file`은 손상된 업로드를 저장해 `hwp_validate`와

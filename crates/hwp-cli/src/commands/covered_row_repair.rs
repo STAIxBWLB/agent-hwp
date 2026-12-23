@@ -43,7 +43,8 @@ impl RepairInput {
 pub(crate) enum RepairOperation {
     /// Rerun on the repaired file: edit, fill, redact, merge, anonymize.
     Rerun,
-    /// An edit whose batch splits cells.
+    /// An edit whose batch splits cells. Dropping the row also shortens the merge to split, so
+    /// the merge is repaired by hand. The caller's own edit options are never printed.
     SplitCell,
     SplitPages,
     SplitRange {
@@ -146,8 +147,6 @@ impl Placeholder {
 enum Argument {
     Literal(&'static str),
     Named(Placeholder),
-    /// The caller's own `--split-cell` options.
-    SplitCellOptions,
     /// JSON `false`, for a tool argument.
     False,
 }
@@ -157,8 +156,6 @@ impl Argument {
         match (self, language) {
             (Self::Literal(text), _) => text,
             (Self::Named(placeholder), _) => placeholder.text(language),
-            (Self::SplitCellOptions, Language::Korean) => "<셀나누기>",
-            (Self::SplitCellOptions, Language::English) => "<split-cell>",
             (Self::False, _) => "false",
         }
     }
@@ -166,8 +163,8 @@ impl Argument {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ManualStep {
-    /// Repair the merge and check the formula in the `.hwp` copy.
-    FixCopy,
+    /// Repair the merge in the `.hwp` copy, and check the formula when the table holds one.
+    FixCopy { formula: bool },
     /// Save the repaired file so it holds a line layout.
     SaveLayout,
     /// Give every row a starting cell in the Markdown, HTML or manuscript source.
@@ -188,9 +185,12 @@ enum Note {
     Paths,
     Plaintext,
     ReadAddresses,
-    SplitDone,
+    /// Which edits of a batch that splits cells are still to run.
+    RemainingEdits,
     CheckPages,
-    ReselectAnchors { source_sha256: bool },
+    ReselectAnchors {
+        source_sha256: bool,
+    },
     PointTemplate,
 }
 
@@ -264,32 +264,11 @@ pub(crate) fn covered_row_repair(facts: &RepairFacts) -> Repair {
     };
 
     let mut steps = Vec::new();
-    if facts.operation == RepairOperation::SplitCell {
-        // Dropping the row also shortens the merge to split, so the split comes first.
-        steps.push(match facts.caller {
-            Caller::Cli => Step::Command(vec![
-                Literal("edit"),
-                Named(Placeholder::Input),
-                Literal("-o"),
-                copy,
-                Argument::SplitCellOptions,
-            ]),
-            Caller::Mcp => Step::Tool(
-                "hwp_edit",
-                vec![
-                    ("input", Named(Placeholder::Input)),
-                    ("output", copy),
-                    ("split_cell", Argument::SplitCellOptions),
-                ],
-            ),
-        });
-        if facts.formula {
-            steps.push(Step::Manual(ManualStep::FixCopy));
-        }
-        steps.push(convert_copy);
-    } else if facts.formula {
+    if facts.formula || facts.operation == RepairOperation::SplitCell {
         steps.push(read_input(copy));
-        steps.push(Step::Manual(ManualStep::FixCopy));
+        steps.push(Step::Manual(ManualStep::FixCopy {
+            formula: facts.formula,
+        }));
         steps.push(convert_copy);
     } else {
         steps.push(read_input(repaired));
@@ -304,7 +283,7 @@ pub(crate) fn covered_row_repair(facts: &RepairFacts) -> Repair {
     }
     match facts.operation {
         RepairOperation::Rerun | RepairOperation::Validate => notes.push(Note::ReadAddresses),
-        RepairOperation::SplitCell => notes.extend([Note::SplitDone, Note::ReadAddresses]),
+        RepairOperation::SplitCell => notes.push(Note::RemainingEdits),
         RepairOperation::SplitPages => {
             // Page mode reads the saved line layout, which the commands above do not write.
             steps.push(Step::Manual(ManualStep::SaveLayout));
@@ -374,11 +353,18 @@ impl Step {
 impl ManualStep {
     fn text(self, language: Language) -> &'static str {
         match (self, language) {
-            (Self::FixCopy, Language::Korean) => {
+            (Self::FixCopy { formula: false }, Language::Korean) => {
+                "한글에서 그 .hwp 사본을 열어(.hwp는 그 행을 유지해 한글이 엽니다) 표의 병합을 고친 뒤 \
+                 같은 파일에 저장하세요."
+            }
+            (Self::FixCopy { formula: false }, Language::English) => {
+                "Open that .hwp copy in Hancom (it opens the .hwp form), fix the merge and save it."
+            }
+            (Self::FixCopy { formula: true }, Language::Korean) => {
                 "한글에서 그 .hwp 사본을 열어(.hwp는 그 행을 유지해 한글이 엽니다) 표의 병합을 고치고, \
                  계산식이 가리키는 셀을 확인한 뒤 같은 파일에 저장하세요."
             }
-            (Self::FixCopy, Language::English) => {
+            (Self::FixCopy { formula: true }, Language::English) => {
                 "Open that .hwp copy in Hancom (it opens the .hwp form), fix the merge, check the \
                  cells the formula names and save it."
             }
@@ -418,12 +404,15 @@ impl Note {
             (Self::ReadAddresses, Language::English) => {
                 "Then work on repaired.hwpx, and read cell addresses again: row numbers change."
             }
-            (Self::SplitDone, Language::Korean) => {
-                "변환은 빈 행을 가로지른 병합도 줄이므로 셀 나누기를 .hwp 사본에서 먼저 합니다. \
-                 repaired.hwpx에는 셀 나누기가 이미 들어 있으니 나머지 편집만 다시 실행하세요."
+            (Self::RemainingEdits, Language::Korean) => {
+                "바로 .hwpx로 바꾸면 빈 행과 함께 나눌 병합도 줄어들어 병합을 먼저 고칩니다. 그다음 \
+                 repaired.hwpx에서 셀 주소를 다시 읽고 아직 필요한 편집만 실행하세요. 병합을 고치면서 \
+                 이미 나눈 셀이 있으면 그 셀 나누기는 빼세요."
             }
-            (Self::SplitDone, Language::English) => {
-                "repaired.hwpx already holds the split; rerun only the other edits."
+            (Self::RemainingEdits, Language::English) => {
+                "Writing .hwpx directly would shorten the merge to split along with the empty row. \
+                 Then read cell addresses again on repaired.hwpx and run only the edits still \
+                 needed: leave out a split that fixing the merge already made."
             }
             (Self::CheckPages, Language::Korean) => {
                 "그다음 쪽 범위를 다시 확인하고 repaired.hwpx를 분할하세요."
@@ -462,6 +451,81 @@ impl Note {
                 "그다음 템플릿의 참조 경로를 repaired.hwpx로 바꾸세요."
             }
             (Self::PointTemplate, Language::English) => "Then point the template at repaired.hwpx.",
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// #904: a batch that splits cells takes the formula route for every input kind and caller,
+    /// and no repair prints an edit option of the caller.
+    #[test]
+    fn split_cell_takes_the_formula_route_and_no_repair_prints_edit_options() {
+        let operations = [
+            RepairOperation::Rerun,
+            RepairOperation::SplitCell,
+            RepairOperation::SplitPages,
+            RepairOperation::SplitRange {
+                source_sha256: true,
+            },
+            RepairOperation::Create,
+            RepairOperation::Validate,
+            RepairOperation::TemplateReference,
+        ];
+        for input in [
+            RepairInput::Document,
+            RepairInput::JsonIr,
+            RepairInput::Source,
+        ] {
+            for protected in [false, true] {
+                for formula in [false, true] {
+                    for caller in [Caller::Cli, Caller::Mcp] {
+                        let facts = |operation, formula| RepairFacts {
+                            input,
+                            protected,
+                            formula,
+                            operation,
+                            caller,
+                        };
+                        let comparable = |repair: Repair| -> Vec<Step> {
+                            repair
+                                .steps
+                                .into_iter()
+                                .map(|step| match step {
+                                    Step::Manual(ManualStep::FixCopy { .. }) => {
+                                        Step::Manual(ManualStep::FixCopy { formula: true })
+                                    }
+                                    step => step,
+                                })
+                                .collect()
+                        };
+                        assert_eq!(
+                            comparable(covered_row_repair(&facts(
+                                RepairOperation::SplitCell,
+                                formula
+                            ))),
+                            comparable(covered_row_repair(&facts(RepairOperation::Rerun, true))),
+                        );
+                        for operation in operations {
+                            let repair = covered_row_repair(&facts(operation, formula));
+                            for language in [Language::Korean, Language::English] {
+                                let text = repair.render(language);
+                                for option in [
+                                    "--split-cell",
+                                    "split_cell",
+                                    "셀나누기",
+                                    "ahwp edit",
+                                    "hwp_edit",
+                                ] {
+                                    assert!(!text.contains(option), "{option}: {text}");
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

@@ -1539,7 +1539,7 @@ pub(crate) fn emit_edit_report(plan: &EditPlan, report: &EditReport) -> anyhow::
 }
 
 /// The covered-row repair this batch needs: dropping the row also shortens the merges that crossed
-/// it, so a batch that splits cells has its split done in the repair.
+/// it, so a batch that splits cells gets the manual route, in which the merge is fixed by hand.
 fn covered_row_operation(plan: &EditPlan) -> RepairOperation {
     let splits = plan
         .operations

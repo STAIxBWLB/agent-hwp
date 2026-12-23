@@ -344,6 +344,11 @@ fn unrelated_edit_verify_accepts_a_covered_row_in_verbatim_container_xml() {
 /// Runs `ahwp` with `args` and asserts the #877 guard refused: non-zero exit, the repair named,
 /// keyed on the input, and no file at `out`.
 fn assert_refused(args: &[&std::ffi::OsStr], out: &Path, what: &str) {
+    assert_refused_with(args, out, what, &["행 번호를 당기므로", "discovery"]);
+}
+
+/// [`assert_refused`] with the advice this operation gets about its addresses.
+fn assert_refused_with(args: &[&std::ffi::OsStr], out: &Path, what: &str, advice: &[&str]) {
     let result = ahwp().args(args).output().unwrap();
     let stderr = String::from_utf8_lossy(&result.stderr);
     assert!(
@@ -360,8 +365,8 @@ fn assert_refused(args: &[&std::ffi::OsStr], out: &Path, what: &str) {
         "{what}: the refusal keys on the input, before any work: {stderr}"
     );
     assert!(
-        stderr.contains("행 번호를 당기므로") && stderr.contains("discovery"),
-        "{what}: the refusal warns that convert renumbers rows: {stderr}"
+        advice.iter().all(|part| stderr.contains(part)),
+        "{what}: the refusal says to read addresses again ({advice:?}): {stderr}"
     );
     assert!(!out.exists(), "{what}: no output is published");
 }
@@ -731,9 +736,10 @@ fn split_cell_on_a_covered_row_input_is_refused_at_the_input() {
     let scratch_dir = scratch("guard-split-cell");
     let dir: &Path = &scratch_dir;
     let gap = old_gap(dir, false);
+    let advice = ["셀 주소를 다시 읽고", "이미 나눈 셀"];
     let out = dir.join("out.hwpx");
     let args = os(&[&"edit", &gap, &"-o", &out, &"--split-cell", &"0:0:0"]);
-    assert_refused(&refs(&args), &out, "edit --split-cell (gap)");
+    assert_refused_with(&refs(&args), &out, "edit --split-cell (gap)", &advice);
     let all = old_allspan(dir);
     let args = os(&[
         &"edit",
@@ -744,7 +750,12 @@ fn split_cell_on_a_covered_row_input_is_refused_at_the_input() {
         &"0:0:0",
         &"--verify",
     ]);
-    assert_refused(&refs(&args), &out, "edit --split-cell --verify (all-span)");
+    assert_refused_with(
+        &refs(&args),
+        &out,
+        "edit --split-cell --verify (all-span)",
+        &advice,
+    );
 }
 
 /// #877 round 5 (D): `fill` from an `.hwp` that holds a covered row to `.hwpx` is refused, with
