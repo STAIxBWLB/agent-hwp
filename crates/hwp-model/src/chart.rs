@@ -17,6 +17,11 @@ pub struct Chart {
     /// Absent when an original chart has an unsupported or unreadable chart part.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data: Option<std::sync::Arc<ChartData>>,
+    /// The category axis of a horizontal bar chart has `c:orientation val="maxMin"`, so the first
+    /// category is at the top. False for every other chart kind. Read from the chart part; not a
+    /// DocumentSpec option, which is why it is not in [`ChartData`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reversed_categories: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

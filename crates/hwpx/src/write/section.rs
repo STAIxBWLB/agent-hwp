@@ -82,9 +82,10 @@ impl BinCollector {
         Some(self.allocate(ext, mime, bytes))
     }
 
-    fn register_chart(&mut self, doc: &Document, data: &hwp_model::ChartData) -> Option<String> {
+    fn register_chart(&mut self, doc: &Document, chart: &hwp_model::Chart) -> Option<String> {
+        let data = chart.data.as_deref()?;
         data.validate().ok()?;
-        let bytes = crate::chart::write(data);
+        let bytes = crate::chart::write(data, chart.reversed_categories);
         if bytes.len() > crate::chart::MAX_PART {
             return None;
         }
@@ -1051,11 +1052,7 @@ fn write_paragraph(
                         let chart = g.chart.as_deref().expect("checked chart");
                         if let Some(raw) = &g.hwpx_raw_xml {
                             out.push_str(raw);
-                        } else if let Some(key) = chart
-                            .data
-                            .as_deref()
-                            .and_then(|data| bins.register_chart(doc, data))
-                        {
+                        } else if let Some(key) = bins.register_chart(doc, chart) {
                             out.push_str(&chart_wrapper(
                                 chart,
                                 &format!("Chart/{key}.xml"),
@@ -1774,7 +1771,7 @@ pub fn generated_chart_part<'a>(doc: &Document, control: &'a GenericControl) -> 
     }
     let href = format!("Chart/{part}.xml");
     let data = chart.data.as_deref()?;
-    let bytes = crate::chart::write(data);
+    let bytes = crate::chart::write(data, chart.reversed_categories);
     if doc
         .hwpx_opf_extra_items
         .iter()

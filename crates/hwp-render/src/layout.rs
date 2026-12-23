@@ -6300,6 +6300,7 @@ fn layout_para_objects<'s>(
                         page,
                         warnings,
                         data,
+                        chart.reversed_categories,
                         [left, top, width, height],
                     );
                     if placement.treat_as_char {

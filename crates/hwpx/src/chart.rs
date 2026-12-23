@@ -355,7 +355,8 @@ fn import_series_style(data: &mut ChartData, index: usize, node: &Element) {
 /// exceeding ChartData::MAX_LABEL_CHARS and each invalid series color independently.
 /// Unsupported styling is omitted independently. In particular, unsupported
 /// groupings render as unstacked series. The original XML is retained separately.
-pub(crate) fn parse(xml: &[u8]) -> Option<ChartData> {
+/// The flag is `hwp_model::Chart::reversed_categories`.
+pub(crate) fn parse(xml: &[u8]) -> Option<(ChartData, bool)> {
     let root = tree(xml)?;
     if root.name != "chartSpace" {
         return None;
@@ -438,6 +439,10 @@ pub(crate) fn parse(xml: &[u8]) -> Option<ChartData> {
         None => ChartLegend::None,
     };
     let (x_axis, y_axis) = plot_axes(plot, series_root, kind);
+    let reversed = kind == ChartKind::Bar
+        && x_axis
+            .and_then(|axis| axis.get("scaling")?.val("orientation"))
+            .is_some_and(|orientation| orientation == "maxMin");
     let mut result = ChartData {
         stacking: ChartStacking::None,
         gap_width_percent: None,
@@ -507,7 +512,7 @@ pub(crate) fn parse(xml: &[u8]) -> Option<ChartData> {
         import_series_style(&mut result, index, node);
     }
     result.canonicalize_options();
-    Some(result)
+    Some((result, reversed))
 }
 
 fn title(out: &mut String, text: &str) {
@@ -605,15 +610,16 @@ fn write_labels(
 fn axis(
     out: &mut String,
     tag: &str,
-    id: u32,
-    cross: u32,
+    [id, cross]: [u32; 2],
     pos: &str,
     text: &str,
     options: Option<&ChartAxis>,
+    reversed: bool,
 ) {
+    let orientation = if reversed { "maxMin" } else { "minMax" };
     let _ = write!(
         out,
-        r#"<c:{tag}><c:axId val="{id}"/><c:scaling><c:orientation val="minMax"/>"#
+        r#"<c:{tag}><c:axId val="{id}"/><c:scaling><c:orientation val="{orientation}"/>"#
     );
     if let Some(max) = options.and_then(|v| v.max) {
         let _ = write!(out, r#"<c:max val="{max}"/>"#);
@@ -643,7 +649,8 @@ fn axis(
     let _ = write!(out, "</c:{tag}>");
 }
 
-pub(crate) fn write(data: &ChartData) -> Vec<u8> {
+/// `reversed` is `hwp_model::Chart::reversed_categories`; only a bar chart uses it.
+pub(crate) fn write(data: &ChartData, reversed: bool) -> Vec<u8> {
     use ChartKind::*;
     let mut out = String::from(
         r#"<?xml version="1.0" encoding="UTF-8"?><c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart>"#,
@@ -770,20 +777,20 @@ pub(crate) fn write(data: &ChartData) -> Vec<u8> {
         axis(
             &mut out,
             x_tag,
-            1,
-            2,
+            [1, 2],
             x,
             &data.x_label,
             data.axes.as_ref().and_then(|axes| axes.x.as_ref()),
+            reversed && data.kind == Bar,
         );
         axis(
             &mut out,
             "valAx",
-            2,
-            1,
+            [2, 1],
             y,
             &data.y_label,
             data.axes.as_ref().and_then(|axes| axes.y.as_ref()),
+            false,
         );
     }
     out.push_str("</c:plotArea>");
@@ -809,6 +816,42 @@ pub(crate) fn write(data: &ChartData) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn parse(xml: &[u8]) -> Option<ChartData> {
+        super::parse(xml).map(|(data, _)| data)
+    }
+
+    fn write(data: &ChartData) -> Vec<u8> {
+        super::write(data, false)
+    }
+
+    /// #938: a rewritten bar chart keeps its category order, and only a bar chart has one.
+    #[test]
+    fn reversed_categories_survive_a_rewrite_for_bar_charts_only() {
+        for kind in [
+            ChartKind::Bar,
+            ChartKind::Column,
+            ChartKind::Line,
+            ChartKind::Area,
+        ] {
+            let source = br#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart><c:plotArea><c:barChart><c:barDir val="bar"/><c:ser><c:cat><c:strLit><c:pt idx="0"><c:v>A</c:v></c:pt></c:strLit></c:cat><c:val><c:numLit><c:pt idx="0"><c:v>1</c:v></c:pt></c:numLit></c:val></c:ser></c:barChart></c:plotArea></c:chart></c:chartSpace>"#;
+            let mut data = parse(source).unwrap();
+            data.kind = kind;
+            data = parse(&write(&data)).unwrap();
+            let xml = super::write(&data, true);
+            let bar = kind == ChartKind::Bar;
+            assert_eq!(super::parse(&xml), Some((data.clone(), bar)), "{kind:?}");
+            assert_eq!(xml == write(&data), !bar, "{kind:?}");
+            let text = String::from_utf8(xml).unwrap();
+            assert_eq!(text.matches("maxMin").count(), usize::from(bar));
+            // Swap the two axes of the bar chart, reverse both axes of the others.
+            let other = text
+                .replace("maxMin", "first")
+                .replace("minMax", "maxMin")
+                .replace("first", "minMax");
+            assert!(!super::parse(other.as_bytes()).unwrap().1, "{kind:?}");
+        }
+    }
 
     #[test]
     fn sparse_point_colors_preserve_indexes_and_default_fills() {

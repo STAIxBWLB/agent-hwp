@@ -976,6 +976,23 @@ Hancom Office on macOS drew the strokes, markers and legend swatches of both kin
 color. Unverified there: whether those exact width, dash and symbol values are required rather
 than sufficient, and how Windows Hancom draws the same parts.
 
+A horizontal bar chart (`c:barDir val="bar"`) follows `c:orientation` of its category axis (#938).
+Measured in Hancom Office on macOS (12.30.0) with categories North and South, series Before and
+After, the legend at the bottom and the value axis at `minMax`:
+
+| Grouping | Category axis | Bars, top to bottom | Value labels | Legend, left to right |
+|---|---|---|---|---|
+| clustered | `minMax` | South/After, South/Before, North/After, North/Before | bottom | After, Before |
+| clustered | `maxMin` | North/Before, North/After, South/Before, South/After | top | Before, After |
+| stacked | `minMax` | South, North (segments Before, After) | bottom | Before, After |
+| stacked | `maxMin` | North, South (segments Before, After) | top | Before, After |
+
+`ahwp` writes `minMax`. The renderer draws all four rows of the table, percent-stacked charts like
+stacked ones, and the chart picture in an `.hwp` as `minMax`. A legend in another position reverses
+its entries in the same case as the bottom one; that is our choice, not a measurement. Also not
+measured: where Hancom puts the axis titles of a `maxMin` chart, a reversed value axis, and a
+`c:crosses` other than `autoZero`.
+
 ## HWPX tables with a row in which no cell starts (#877)
 
 Hancom Office on macOS (12.30.0) refuses an HWPX file whose table has a row in which no cell

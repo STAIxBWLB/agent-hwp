@@ -32,6 +32,12 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- Horizontal bar charts now draw in the order Hangul uses: categories run from the bottom up, and
+  the series of a clustered chart, with its legend, are reversed to match. A chart whose category
+  axis is reversed (`maxMin`) runs from the top down with its value labels above the plot. This
+  applies to renders and to the chart picture in an `.hwp`; the native chart data is unchanged. The
+  JSON document model records a reversed axis as `reversed_categories` (#938).
+
 - A table row with more than 65,535 cells no longer panics the HWPX reader or wraps its
   `row_cell_counts` entry. The reader refuses such a table with a typed error naming the row and
   count, and the writer refuses the same table from IR before any output is written, so a
