@@ -180,11 +180,10 @@ fn repair_section_records(decoded: &[u8]) -> Result<Option<(Vec<u8>, SectionRepa
             return 0;
         };
         let mut cut = 0;
-        // Cell headers follow the TABLE record; a list header before it is the caption.
-        for cell in node.children[table..]
-            .iter_mut()
-            .filter(|child| child.tag == tag::LIST_HEADER)
-        {
+        // Cell headers follow the TABLE record. A caption comes before it or after the cells.
+        for cell in node.children[table..].iter_mut().filter(|child| {
+            child.tag == tag::LIST_HEADER && crate::body_text::is_cell_list_header(&child.data)
+        }) {
             let (Some(row), Some(span)) = (word(&cell.data, 10), word(&cell.data, 14)) else {
                 continue;
             };

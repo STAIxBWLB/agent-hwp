@@ -1170,7 +1170,9 @@ it is about to write, so tables kept from a source `.hwp` or as raw records are 
 `.hwp` that is copied to `.hwp` stays byte-identical. The HWPX writer keeps the value. `validate`
 reports the span as an error in `.hwp` and as a warning in `.hwpx`. It reports a cell that starts past
 the last row of a `.hwp` table as lost, not as a file Hancom refuses. The reader took such a cell for
-a caption. It now does so only when the table's common attribute has the caption bit (bit 29). A
+a caption. It now tells them apart by the size of the list header: the fixed cell fields take 34
+bytes, and in 298 local files (1,424 tables) caption headers have 22 or 30 bytes and cell headers at
+least 46. Bit 29 cannot decide this, because uncaptioned objects can have it (A14). A
 table without cells, or with a cell outside `rowCnt`, keeps the advice to rebuild it at the source:
 the `.hwp` route loses the table or the cells. A table inside `hp:container` keeps its advice too,
 because converting to `.hwp` drops that table. Not checked: column spans past the last column.
