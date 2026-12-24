@@ -832,12 +832,9 @@ fn column_objects_without_flow_geometry_are_diagnosed() {
     for file in ["unsupported.hwpx", "unsupported.hwp"] {
         for object in [
             json!({"type":"equation","script":"x"}),
-            json!({"type":"image","path":"band.png","width_mm":30,"height_mm":10}),
-            json!({"type":"chart","width_mm":30,"height_mm":20,"data":{"kind":"bar","categories":["A"],"series":[{"name":"S","values":[1]}]}}),
+            json!({"type":"image","path":"band.png","width_mm":30,"height_mm":10,"placement":"floating"}),
+            json!({"type":"paragraph","runs":[{"type":"text","text":"Mixed"},{"type":"image","path":"band.png","width_mm":30,"height_mm":10}]}),
         ] {
-            if file.ends_with(".hwp") && object["type"] == "chart" {
-                continue;
-            }
             let input = spec(json!([para("Head"), change(), object]));
             refused(&dir, &input, file, "column layout");
         }
@@ -845,13 +842,83 @@ fn column_objects_without_flow_geometry_are_diagnosed() {
 }
 
 #[test]
-fn column_visual_added_after_v1_compilation_cannot_disable_flow() {
+fn measured_column_visual_lines() {
     let dir = workspace("visual");
-    let mut input: Value = serde_json::from_str(include_str!(
-        "../../../examples/document-spec-v2/chart-options.json"
-    ))
-    .unwrap();
-    input["document"]["sections"][0]["columns"] = json!({"count":2,"gap_mm":8});
-    input["visuals"].as_array_mut().unwrap().truncate(1);
-    refused(&dir, &input, "visual.hwpx", "column layout");
+    image::RgbImage::new(14, 1)
+        .save(dir.join("band.png"))
+        .unwrap();
+    for (chart, height, gap, next) in [(false, 8504, 7228, 11304), (true, 11339, 9638, 14139)] {
+        for v2 in [false, true] {
+            for file in ["visual.hwpx", "visual.hwp"] {
+                if chart && file.ends_with(".hwp") {
+                    continue;
+                }
+                let object = if chart {
+                    json!({"type":"chart","width_mm":70,"height_mm":40,"data":{"kind":"bar","categories":["A","B"],"series":[{"name":"S","values":[1,2]}]}})
+                } else {
+                    json!({"type":"image","path":"band.png","width_mm":60,"height_mm":30})
+                };
+                let mut input = spec(
+                    json!([para("Title"),change(),para("Left"),object,para("Next"),{"type":"break","kind":"column"},para("Right"),{"type":"columns","count":1},para("End")]),
+                );
+                if v2 {
+                    input["sections"][0]["blocks"][3] = para("");
+                    let content = if chart {
+                        json!({"type":"chart","data":object["data"]})
+                    } else {
+                        json!({"type":"image","path":"band.png"})
+                    };
+                    input = json!({"version":"2.1","document":input,"visuals":[{"id":"visual","location":{"section":0,"paragraph":3},"alt":"Visual","width_mm":object["width_mm"],"height_mm":object["height_mm"],"content":content}]});
+                }
+                let mut doc = compose(&dir, &input, file);
+                assert!(divider_origin(&doc).is_some(), "{file} {chart} {v2}");
+                if file.ends_with(".hwpx") {
+                    hwp_render::lineseg::synthesize_linesegs(
+                        &mut doc,
+                        &mut hwp_render::FontStore::new_isolated(),
+                        &mut Default::default(),
+                    );
+                }
+                let ps = &doc.sections[0].paragraphs;
+                let line = ps[3].line_segs[0];
+                assert_eq!(
+                    (
+                        line.v_pos,
+                        line.line_height,
+                        line.text_height,
+                        line.baseline_gap,
+                        line.line_spacing,
+                        line.seg_width
+                    ),
+                    (1900, height, height, gap, 600, 22960),
+                    "{file} {chart} {v2}"
+                );
+                assert_eq!(ps[4].line_segs[0].v_pos, next);
+            }
+        }
+    }
+}
+
+#[test]
+fn right_column_picture_precedes_a_full_width_return() {
+    let dir = workspace("right-image");
+    image::RgbImage::new(14, 1)
+        .save(dir.join("band.png"))
+        .unwrap();
+    let input = spec(
+        json!([para("Title"),change(),para("Left"),{"type":"break","kind":"column"},para("Right"),{"type":"image","path":"band.png","width_mm":60,"height_mm":30},{"type":"columns","count":1},para("End")]),
+    );
+    for file in ["right.hwp", "right.hwpx"] {
+        let mut doc = compose(&dir, &input, file);
+        assert!(divider_origin(&doc).is_some());
+        if file.ends_with(".hwpx") {
+            hwp_render::lineseg::synthesize_linesegs(
+                &mut doc,
+                &mut hwp_render::FontStore::new_isolated(),
+                &mut Default::default(),
+            );
+        }
+        let line = doc.sections[0].paragraphs[5].line_segs[0];
+        assert_eq!((line.v_pos, line.seg_width), (0, 48188));
+    }
 }
