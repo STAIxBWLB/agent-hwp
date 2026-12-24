@@ -1856,6 +1856,7 @@ fn layout_document_pages(
             }
         }
         let furniture = Furniture {
+            measured: crate::lineseg::has_measured_body(section),
             header: header_ctrls,
             footer: footer_ctrls,
             page_def: &page_def,
@@ -3861,6 +3862,7 @@ fn cached_cell_split_plan(
 /// Header/footer entries retain their apply target and are selected by printed
 /// page parity (GG-16).
 struct Furniture<'a> {
+    measured: bool,
     header: Vec<(&'a hwp_model::GenericControl, u8)>,
     footer: Vec<(&'a hwp_model::GenericControl, u8)>,
     page_def: &'a PageDef,
@@ -3914,7 +3916,11 @@ impl Furniture<'_> {
                     top,
                     self.body_width,
                     warnings,
-                    None,
+                    if self.measured {
+                        BoxTextKind::HeaderFooter
+                    } else {
+                        BoxTextKind::Other
+                    },
                     page_number,
                 );
             }
@@ -3933,7 +3939,11 @@ impl Furniture<'_> {
                     top,
                     self.body_width,
                     warnings,
-                    None,
+                    if self.measured {
+                        BoxTextKind::HeaderFooter
+                    } else {
+                        BoxTextKind::Other
+                    },
                     page_number,
                 );
             }
@@ -4133,7 +4143,7 @@ fn render_one_note(
             bottom,
             width,
             warnings,
-            None,
+            BoxTextKind::Other,
             None,
         );
     }
@@ -4365,7 +4375,7 @@ fn layout_caption_items(
         0.0,
         wrap_width.max(4.0),
         warnings,
-        None,
+        BoxTextKind::Other,
         None,
     );
     (scratch.items, bottom)
@@ -8581,7 +8591,7 @@ fn layout_box_paragraphs(
     origin_y: f32,
     width: f32,
     warnings: &mut RenderIssueAccumulator,
-    list_state: Option<&mut crate::list::ListState>,
+    text_kind: BoxTextKind,
     page_number: Option<u32>,
 ) -> f32 {
     layout_box_para_iter(
@@ -8593,7 +8603,7 @@ fn layout_box_paragraphs(
         origin_y,
         width,
         warnings,
-        list_state,
+        None,
         page_number,
         0,
         None,
@@ -8603,7 +8613,7 @@ fn layout_box_paragraphs(
         // to nothing. Cell measurement calls layout_box_para_iter directly with no recorder.
         None,
         None,
-        BoxTextKind::Other,
+        text_kind,
         false,
         None,
         &[],
@@ -8625,26 +8635,9 @@ enum BoxParaSelection {
 #[derive(Clone, Copy)]
 enum BoxTextKind {
     Cell,
+    HeaderFooter,
     TextBox,
     Other,
-}
-
-// Render-only cell caches are not serialized by synthesize_linesegs.
-fn compute_cell_render_linesegs(
-    store: &mut FontStore,
-    doc: &Document,
-    para: &Paragraph,
-    width: i32,
-    v: &mut i32,
-    warnings: &mut RenderIssueAccumulator,
-) -> Vec<hwp_model::LineSeg> {
-    // Keep paragraph margins within the rendered cell box. These temporary lines are
-    // never written: the caches saved in native files come from `lineseg::fill_list` (#912).
-    let shape = doc.header.para_shapes.get(para.para_shape.0 as usize);
-    let left = shape.map_or(0, |shape| shape.margin_left.max(0) / 2);
-    let right = shape.map_or(0, |shape| shape.margin_right.max(0) / 2);
-    let width = width.saturating_sub(left).saturating_sub(right).max(1);
-    crate::lineseg::compute_box_linesegs(store, doc, para, width, v, warnings)
 }
 
 /// Project only the single-line cell paragraphs measured in the Hancom #689
@@ -8678,9 +8671,11 @@ fn cacheless_cell_fragment_lines(
         if shape.is_some_and(|shape| shape.head_type() != 0) {
             return None;
         }
-        let before = shape.map_or(0, |shape| shape.spacing_top.max(0) / 2);
+        let before = crate::lineseg::list_space_before(doc, para);
         v = v.saturating_add(before);
-        let lines = compute_cell_render_linesegs(store, doc, para, width_hu, &mut v, warnings);
+        let lines = crate::lineseg::compute_box_linesegs(
+            store, doc, para, width_hu, true, &mut v, warnings,
+        );
         let [line] = lines.as_slice() else {
             return None;
         };
@@ -8712,7 +8707,7 @@ fn cacheless_cell_fragment_lines(
                 return None;
             }
         }
-        v = v.saturating_add(shape.map_or(0, |shape| shape.spacing_bottom.max(0) / 2));
+        v = v.saturating_add(crate::lineseg::list_space_after(doc, para));
         projection.lines.push(lines);
         projection.space_before.push(before);
     }
@@ -8789,8 +8784,8 @@ fn layout_box_para_iter<'a>(
     let mut uncached_next_v = v_origin;
     // A mixed list still uses its saved cache and existing flow-floor contract.
     // Only wholly cache-less lists receive ephemeral synthesized geometry.
-    let synthesize_uncached =
-        cell_paragraphs && paras.clone().all(|(para, _)| para.line_segs.is_empty());
+    let synthesize_uncached = (cell_paragraphs || matches!(text_kind, BoxTextKind::HeaderFooter))
+        && paras.clone().all(|(para, _)| para.line_segs.is_empty());
     // Enumerated before the `Empty` skip: the index is the paragraph's own position in the
     // cell, which is what the envelope's path component for it is.
     for (para_index, (para, selection)) in paras.enumerate() {
@@ -8818,13 +8813,12 @@ fn layout_box_para_iter<'a>(
                 page.height_pt,
                 notes,
             ),
-            BoxTextKind::Other => None,
+            BoxTextKind::HeaderFooter | BoxTextKind::Other => None,
         };
         let inline_shape = inline_table.as_ref().map(InlineTable::shape);
         let mut synthesized;
         let was_uncached = para.line_segs.is_empty();
-        // Text boxes share the render-only wrapper for cacheless lists. Stored text-box
-        // geometry is outside the measured body/cell cases.
+        // Keep the stored geometry of text boxes when measuring equations.
         let measure_equations = measure_equations && (cell_paragraphs || was_uncached);
         let line_segs = if let Some(lines) = projected_lines {
             lines.as_slice()
@@ -8833,20 +8827,25 @@ fn layout_box_para_iter<'a>(
             && !para.chars.is_empty()
             && !(measure_equations && crate::shape::has_unsized_inline_equation(para))
         {
-            let mut v = (((content_bottom - origin_y) * 100.0).round() as i32)
-                .saturating_add(v_origin)
-                .max(uncached_next_v)
-                .saturating_add(crate::lineseg::list_space_before(doc, para));
-            synthesized = compute_cell_render_linesegs(
+            // Keep the logical cursor separate from the painted floor. A short
+            // fixed advance can put the next start inside the previous line.
+            // Apply space-before once, then let para_shift clamp the result
+            // exactly as it does for a saved line.
+            let mut v =
+                uncached_next_v.saturating_add(crate::lineseg::list_space_before(doc, para));
+            synthesized = crate::lineseg::compute_box_linesegs(
                 store,
                 doc,
                 para,
                 (width * 100.0).round() as i32,
+                cell_paragraphs,
                 &mut v,
                 warnings,
             );
             // Keep the cursor from the same lines we draw, including B24 picture growth.
-            crate::lineseg::raise_inline_picture_line(para, &mut synthesized, &mut v);
+            if cell_paragraphs {
+                crate::lineseg::raise_inline_picture_line(para, &mut synthesized, &mut v);
+            }
             uncached_next_v = v;
             synthesized.as_slice()
         } else {
@@ -8878,7 +8877,7 @@ fn layout_box_para_iter<'a>(
                     let line_bottom = origin_y
                         + (uncached_next_v.saturating_add(metrics.height) - v_origin) as f32
                             / 100.0;
-                    content_bottom = content_bottom.max(line_bottom);
+                    content_bottom = line_bottom.max(flow_floor + metrics.height as f32 / 100.0);
                     uncached_next_v = uncached_next_v.saturating_add(metrics.advance);
                 } else {
                     content_bottom += metrics.height as f32 / 100.0;
@@ -9226,8 +9225,8 @@ fn layout_box_para_iter<'a>(
             BoxParaSelection::Segments(range) => range.start == 0,
             BoxParaSelection::Empty => false,
         };
+        let before_objects = content_bottom;
         if render_objects {
-            let before_objects = content_bottom;
             let mut disabled = SegmentRecorder::disabled();
             let (objects_bottom, _no_split, _, _) = layout_para_objects(
                 doc,
@@ -9276,14 +9275,16 @@ fn layout_box_para_iter<'a>(
         // (#222). No-op for cell-cumulative caches, which already sit below.
         flow_floor = flow_floor.max(content_bottom);
         if synthesize_uncached && was_uncached && projected_lines.is_none() {
-            // Match fill_list for synthesized cell lines (#933). Generic wrapping
+            // Match fill_list for measured lists (#933, #950). Generic wrapping
             // already includes spacing. Saved and projected positions stand alone.
             if !line_segs.is_empty() || para.chars.is_empty() {
                 uncached_next_v =
-                    uncached_next_v.saturating_add(crate::lineseg::cell_space_after(doc, para));
-            } else if inline_table.is_some() {
-                // The mixed paragraph used generic wrapping. Its measured bottom
-                // is the start of the next uncached line, including a blank line.
+                    uncached_next_v.saturating_add(crate::lineseg::list_space_after(doc, para));
+            }
+            // Generic wrapping and detached objects can occupy space outside
+            // the measured line (#738). Carry that extra extent forward,
+            // without using a clamped text baseline as the logical cursor.
+            if content_bottom > before_objects || (line_segs.is_empty() && !para.chars.is_empty()) {
                 let bottom = ((content_bottom - origin_y) * 100.0).round() as i32;
                 uncached_next_v = uncached_next_v.max(v_origin.saturating_add(bottom));
             }
@@ -14975,12 +14976,13 @@ mod cell_render_cache_tests {
         let para = &doc.sections[0].paragraphs[0];
         let mut store = crate::FontStore::new_isolated();
         let mut warnings = crate::RenderIssueAccumulator::new();
-        let width = 10000;
-        let lines = super::compute_cell_render_linesegs(
+        let width = 10003;
+        let lines = crate::lineseg::compute_box_linesegs(
             &mut store,
             &doc,
             para,
             width,
+            true,
             &mut 0,
             &mut warnings,
         );
@@ -14998,21 +15000,10 @@ mod cell_render_cache_tests {
                 width - 2000
             );
         }
-        let unadjusted = crate::lineseg::compute_box_linesegs(
-            &mut store,
-            &doc,
-            para,
-            width,
-            &mut 0,
-            &mut warnings,
-        );
+        assert_eq!(lines[0].seg_width, 7000, "round before subtracting margins");
         assert_eq!(
-            unadjusted[0].seg_width, width,
-            "the render-only helper uses the supplied width"
-        );
-        assert_eq!(
-            unadjusted[0].col_start, 1000,
-            "the render-only helper keeps the paragraph start"
+            lines[0].col_start, 1000,
+            "start at the left paragraph margin"
         );
     }
 }
