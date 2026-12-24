@@ -1425,12 +1425,18 @@ fn raw_fields_in_the_model() -> std::collections::BTreeSet<String> {
                 .or_else(|| trimmed.strip_prefix("struct "))
                 .or_else(|| trimmed.strip_prefix("enum "));
             if let Some(name) = item {
-                current = Some(
-                    name.split(|c: char| !c.is_alphanumeric() && c != '_')
-                        .next()
-                        .unwrap()
-                        .to_string(),
-                );
+                let ident = name
+                    .split(|c: char| !c.is_alphanumeric() && c != '_')
+                    .next()
+                    .unwrap()
+                    .to_string();
+                // A type named with a `Shadow` suffix is a deserialize-only mirror of a
+                // real IR type, so its fields are not classified separately.
+                current = if ident.ends_with("Shadow") {
+                    None
+                } else {
+                    Some(ident)
+                };
                 continue;
             }
             let Some(owner) = &current else { continue };

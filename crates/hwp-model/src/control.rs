@@ -644,7 +644,10 @@ mod table_placement {
 /// `text_wrap`, and the wrap lives in the `common_data` attr word (bits 21-23). A missing
 /// `text_wrap` therefore recovers from that word when `common_data` carries one; only a table
 /// without `common_data` falls back to the TOP_AND_BOTTOM default. An explicit `text_wrap` wins.
+/// `#[doc(hidden)]`: not part of the IR surface, so the verbatim-field closure does not
+/// classify its fields separately from `Table`'s.
 #[derive(Deserialize)]
+#[doc(hidden)]
 struct TableShadow {
     #[serde(with = "hex_bytes")]
     common_data: Vec<u8>,
