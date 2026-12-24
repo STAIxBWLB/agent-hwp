@@ -1609,7 +1609,7 @@ mod temp_path;
 
 // #950: the test face contains A. The body holds no A, so only the
 // paragraph list being compared contributes to these positions.
-fn compare_unsaved_list(id: [u8; 4]) {
+fn compare_unsaved_list(id: [u8; 4], fixed: bool, blank: bool) {
     let mut doc = hwp_convert::from_markdown("AA\n");
     let family = "HWP Layout Fixture";
     let file =
@@ -1625,18 +1625,26 @@ fn compare_unsaved_list(id: [u8; 4]) {
     let p = paragraph(&doc);
     let shape = &mut doc.header.para_shapes[p.para_shape.0 as usize];
     shape.spacing_top = 1000;
-    shape.spacing_bottom = 600;
-    shape.line_spacing_type = 0;
-    shape.line_spacing = 160;
+    shape.spacing_bottom = if fixed { 0 } else { 600 };
+    shape.line_spacing_type = u8::from(fixed);
+    shape.line_spacing = if fixed { 600 } else { 160 };
     shape.margin_left = 2000;
     shape.margin_right = 1200;
     let fill_color = 0x0009_5000;
     let fill = add_fill(&mut doc, fill_color);
-    let paras = vec![p.clone(), p];
+    let mut paras = vec![p.clone(), p];
+    if blank {
+        let mut empty = paras[0].clone();
+        empty.chars.clear();
+        paras.insert(1, empty);
+    }
     let ctrl = if id == *b"cell" {
         // After cell margins only 2103 remain. Rounding and the two
         // paragraph margins leave 500, so #912 starts the line at zero.
         let mut t = table(paras, fill, 1);
+        if fixed {
+            t.cells[0].height = HwpUnit(6000);
+        }
         t.cells[0].width = HwpUnit(2303);
         Control::Table(t)
     } else {
@@ -1686,24 +1694,49 @@ fn compare_unsaved_list(id: [u8; 4]) {
     );
     assert_eq!(
         cached.0[1].1 - cached.0[0].1,
-        1600 + 300 + 500,
-        "line advance plus both spacings"
+        if fixed {
+            if blank { 2000 } else { 1000 }
+        } else {
+            1600 + 300 + 500
+        },
+        "line positions include spacing and respect the painted floor"
     );
 }
 
 #[test]
 fn cacheless_narrow_cell_matches_synthesized_positions() {
-    compare_unsaved_list(*b"cell");
+    compare_unsaved_list(*b"cell", false, false);
 }
 
 #[test]
 fn cacheless_header_matches_synthesized_positions() {
-    compare_unsaved_list(*b"head");
+    compare_unsaved_list(*b"head", false, false);
 }
 
 #[test]
 fn cacheless_footer_matches_synthesized_positions() {
-    compare_unsaved_list(*b"foot");
+    compare_unsaved_list(*b"foot", false, false);
+}
+
+#[test]
+fn short_fixed_cell_advance_keeps_the_same_floor() {
+    for blank in [false, true] {
+        compare_unsaved_list(*b"cell", true, blank);
+    }
+}
+
+#[test]
+fn short_fixed_head_advance_keeps_the_same_floor() {
+    for blank in [false, true] {
+        compare_unsaved_list(*b"head", true, blank);
+    }
+}
+
+#[test]
+fn short_fixed_foot_advance_keeps_the_same_floor() {
+    for blank in [false, true] {
+        compare_unsaved_list(*b"foot", true, blank);
+    }
 }
 
 // Hangul 12.30, s912-b: four lines in the middle paragraph.
