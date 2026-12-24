@@ -5938,6 +5938,16 @@ fn emit_table(
                     let patched = (attr & !(0x7 << 21)) | (code << 21);
                     common[..4].copy_from_slice(&patched.to_le_bytes());
                 }
+            } else {
+                // A header shorter than the 4-byte attr word cannot carry the requested
+                // wrap: report it like an unrepresentable code instead of writing the
+                // placement away silently.
+                report.loss(
+                    PreservationCode::TextWrapUnrepresentable,
+                    PreservationResourceKind::Control,
+                    PreservationDisposition::Unrepresentable,
+                    1,
+                );
             }
         }
         w.write_bytes(&common);

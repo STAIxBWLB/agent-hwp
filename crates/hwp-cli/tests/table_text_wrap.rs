@@ -756,6 +756,46 @@ fn changed_wrap_on_common_data_table_patches_attr_bits() {
     }
 }
 
+/// A table with a nonempty `common_data` shorter than the 4-byte attr word cannot carry
+/// the placement's wrap. The writer must report `text_wrap_unrepresentable` instead of
+/// writing the header verbatim and dropping the requested wrap silently (#802).
+#[test]
+fn short_common_data_table_reports_the_wrap_it_cannot_write() {
+    let input = tmp("short-header.hwpx");
+    write_hwpx(&input, Some("TOP_AND_BOTTOM"));
+    let hwp_path = tmp("short-header.hwp");
+    convert(&input, &hwp_path);
+    let mut doc = hwp5::read_document(&hwp_path).unwrap().document;
+    let mut seeded = false;
+    for paragraph in &mut doc.sections[0].paragraphs {
+        for control in &mut paragraph.controls {
+            if let hwp_model::Control::Table(table) = control {
+                table.common_data.truncate(2);
+                table.placement = Some(hwp_model::GsoPlacement {
+                    text_wrap: hwp_model::TextWrap::BehindText,
+                    ..hwp_model::GsoPlacement::default()
+                });
+                seeded = true;
+            }
+        }
+    }
+    assert!(seeded, "seeded table not found");
+    let output = tmp("short-header-out.hwp");
+    let report =
+        hwp5::write_document_with_report(&doc, &output, &hwp5::WriteOptions::default()).unwrap();
+    let unrepresentable = report
+        .preservation
+        .events
+        .iter()
+        .filter(|e| e.code == hwp_model::PreservationCode::TextWrapUnrepresentable)
+        .map(|e| e.count)
+        .sum::<usize>();
+    assert_eq!(
+        unrepresentable, 1,
+        "a wrap that cannot fit a 2-byte common_data must be reported, not dropped"
+    );
+}
+
 #[test]
 fn table_default_wrap_keeps_top_and_bottom() {
     let input = tmp("default.hwpx");
