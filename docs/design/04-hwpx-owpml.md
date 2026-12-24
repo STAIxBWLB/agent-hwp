@@ -292,7 +292,8 @@ An hwpx table or shape reads `<hp:pos>`, `<hp:sz>`, `<hp:outMargin>` and `zOrder
 Without reading them, the writer overwrites with the floating constant and an inline table drops out
 of the text flow.
 
-The `GsoPlacement::synth_attr` bit layout (the upper 16 bits are the observed constant `0x082a`):
+The `GsoPlacement::synth_attr` bit layout (the upper 16 bits are the observed constant `0x080a`,
+with the wrap code in bits 21-23):
 
 | Bit | Field |
 |------|------|
@@ -303,9 +304,10 @@ The `GsoPlacement::synth_attr` bit layout (the upper 16 bits are the observed co
 | bits 8-9 | `horz_rel_to` |
 | bits 10-12 | `horz_align` |
 | bit13 | `flow_with_text` |
+| bits 21-23 | `text_wrap` (SQUARE 0, TOP_AND_BOTTOM 1, BEHIND_TEXT 2, IN_FRONT_OF_TEXT 3) |
 
 A measured genuine example: an inline table with `treatAsChar=1, vertRelTo=PARA(2),
-horzRelTo=PARA(3), flowWithText=1` gives `0x082a_2311`.
+horzRelTo=PARA(3), flowWithText=1` and the default TOP_AND_BOTTOM wrap gives `0x082a_2311`.
 
 ### 4.3 Reconstructing pos for an hwp5-origin gso (`gso_pos_xml`)
 
@@ -490,7 +492,7 @@ run-level controls: their verbatim XML is carried in `GenericControl.hwpx_raw_xm
    Curve and center/axes for Arc. The pt of Rect, Ellipse and Arc is ignored but re-synthesized by the
    writer. fillBrush is emitted only when there is a fill, and curSz is (0,0) for Ellipse and Arc.
 4. **Placement:** treatAsChar, vertRelTo, horzRelTo, vertAlign, horzAlign and offsets map to the
-   GsoPlacement bits (the 0x082a constant plus the low bits). Negative offsets are parsed as u32 two's
+   GsoPlacement bits (the 0x080a constant plus wrap bits 21-23 and the low bits). Negative offsets are parsed as u32 two's
    complement.
 5. **Control payloads:** head_foot (8B), pgnp (12B), pghd (4B), atno (12B) and nwno (6B) in exactly
    that LE layout. Fields use CTRL_DATA (0x0057) with LIFO pairing.

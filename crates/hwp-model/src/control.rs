@@ -451,16 +451,17 @@ pub fn picture_relations_named(p: &GsoPlacement) -> bool {
 pub const PICTURE_PLACEMENT_ATTR_BITS: u32 = 0x1ff8 | (0x7 << 21);
 
 /// The HWP5 wrap code a text wrap is stored as, or None for a mode with no measured HWP5 code
-/// (TIGHT, THROUGH). Codes 0-3 are the ones Hancom writes (rule B20, #633); `Hwp5Code(n)` is a
-/// code kept as read and is stored as is.
+/// (TIGHT, THROUGH) or a `Hwp5Code(n)` outside the 4-7 range no reader produces. Codes 0-3 are
+/// the ones Hancom writes (rule B20, #633); `Hwp5Code(n)` is a code kept as read and is stored
+/// as is, but never masked into a different code.
 pub fn hwp5_wrap_code(wrap: TextWrap) -> Option<u32> {
     match wrap {
         TextWrap::Square => Some(0),
         TextWrap::TopAndBottom => Some(1),
         TextWrap::BehindText => Some(2),
         TextWrap::InFrontOfText => Some(3),
-        TextWrap::Hwp5Code(code) => Some(u32::from(code & 0x7)),
-        TextWrap::Tight | TextWrap::Through => None,
+        TextWrap::Hwp5Code(code) if (4..=7).contains(&code) => Some(u32::from(code)),
+        TextWrap::Hwp5Code(_) | TextWrap::Tight | TextWrap::Through => None,
     }
 }
 
@@ -597,8 +598,10 @@ pub fn apply_picture_placement(attr: u32, p: &GsoPlacement) -> u32 {
 }
 
 impl GsoPlacement {
-    /// hwp5 개체 공통 속성 attr(u32)로 합성. 상위 16비트는 관측 상수(0x082a:
-    /// widthRelTo/heightRelTo=ABSOLUTE, textWrap 등)로 둔다.
+    /// Synthesizes the HWP5 object-common attr word. The high half keeps the observed
+    /// constants (0x080a: widthRelTo/heightRelTo=ABSOLUTE) and encodes the placement's
+    /// text wrap in bits 21-23 via [`hwp5_wrap_code`] (#802, rule B20). A wrap with no
+    /// measured HWP5 code (TIGHT, THROUGH) is stored as SQUARE, as Hancom stored them.
     pub fn synth_attr(&self) -> u32 {
         let mut low: u32 = 0;
         low |= u32::from(self.treat_as_char); // bit0
@@ -608,12 +611,127 @@ impl GsoPlacement {
         low |= (u32::from(self.horz_rel_to) & 0x3) << 8; // bits8-9
         low |= (u32::from(self.horz_align) & 0x7) << 10; // bits10-12
         low |= u32::from(self.flow_with_text) << 13; // bit13
-        0x082a_0000 | low
+        let wrap = hwp5_wrap_code(self.text_wrap).unwrap_or(0);
+        0x080a_0000 | ((wrap & 0x7) << 21) | low
+    }
+}
+
+/// Serialize-only helper for [`Table::placement`]: `GsoPlacement` omits the default
+/// `text_wrap` on serialization, but a table placement must always write it, SQUARE
+/// included, so a JSON IR round trip keeps a SQUARE table distinct from a missing field.
+mod table_placement {
+    use super::GsoPlacement;
+    use serde::{Serialize, Serializer};
+
+    pub fn serialize<S>(placement: &Option<GsoPlacement>, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        match placement {
+            Some(p) => {
+                let mut value = serde_json::to_value(p).map_err(serde::ser::Error::custom)?;
+                value["text_wrap"] =
+                    serde_json::to_value(p.text_wrap).map_err(serde::ser::Error::custom)?;
+                value.serialize(serializer)
+            }
+            None => serializer.serialize_none(),
+        }
+    }
+}
+
+/// Deserialize shadow for [`Table`]: the same fields, but `placement` stays a raw JSON value so
+/// the conversion can see `common_data` alongside it. 2.8.0 JSON IR of an .hwp table omitted
+/// `text_wrap`, and the wrap lives in the `common_data` attr word (bits 21-23). A missing
+/// `text_wrap` therefore recovers from that word when `common_data` carries one; only a table
+/// without `common_data` falls back to the TOP_AND_BOTTOM default. An explicit `text_wrap` wins.
+/// `#[doc(hidden)]`: not part of the IR surface, so the verbatim-field closure does not
+/// classify its fields separately from `Table`'s.
+#[derive(Deserialize)]
+#[doc(hidden)]
+struct TableShadow {
+    #[serde(with = "hex_bytes")]
+    common_data: Vec<u8>,
+    #[serde(default)]
+    instance_id: Option<u32>,
+    #[serde(default)]
+    placement: Option<serde_json::Value>,
+    attr: u32,
+    rows: u16,
+    cols: u16,
+    cell_spacing: u16,
+    inner_margins: [u16; 4],
+    row_cell_counts: Vec<u16>,
+    border_fill: BorderFillId,
+    #[serde(with = "hex_bytes")]
+    table_tail: Vec<u8>,
+    cells: Vec<Cell>,
+    #[serde(default)]
+    caption: Option<Caption>,
+    extras: Vec<OpaqueRecord>,
+}
+
+impl TryFrom<TableShadow> for Table {
+    type Error = serde_json::Error;
+
+    fn try_from(shadow: TableShadow) -> Result<Self, Self::Error> {
+        let TableShadow {
+            common_data,
+            instance_id,
+            placement: raw_placement,
+            attr,
+            rows,
+            cols,
+            cell_spacing,
+            inner_margins,
+            row_cell_counts,
+            border_fill,
+            table_tail,
+            cells,
+            caption,
+            extras,
+        } = shadow;
+        let placement = match raw_placement {
+            None => None,
+            Some(value) => {
+                let had_text_wrap = value.get("text_wrap").is_some();
+                let mut placement: GsoPlacement = serde_json::from_value(value)?;
+                if !had_text_wrap {
+                    placement.text_wrap = if common_data.len() >= 4 {
+                        hwp5_wrap_from_attr(u32::from_le_bytes([
+                            common_data[0],
+                            common_data[1],
+                            common_data[2],
+                            common_data[3],
+                        ]))
+                    } else {
+                        TextWrap::TopAndBottom
+                    };
+                }
+                Some(placement)
+            }
+        };
+        Ok(Table {
+            common_data,
+            instance_id,
+            placement,
+            attr,
+            rows,
+            cols,
+            cell_spacing,
+            inner_margins,
+            row_cell_counts,
+            border_fill,
+            table_tail,
+            cells,
+            caption,
+            extras,
+        })
     }
 }
 
 /// 표 컨트롤.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "TableShadow")]
 pub struct Table {
     /// CTRL_HEADER 페이로드 (개체 공통 속성) — 미해석 보존
     #[serde(with = "hex_bytes")]
@@ -623,8 +741,15 @@ pub struct Table {
     /// source has none. Read it through [`crate::object_instance_id`], never directly.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance_id: Option<u32>,
-    /// hwpx 출신 표의 배치 정보 (hwp5 출신은 common_data가 채워져 None).
-    #[serde(default)]
+    /// 배치 정보: hwpx 출신은 start 태그에서, hwp5 출신은 common_data가 24바이트 이상일 때
+    /// common_data에서 도출한다. common_data가 짧으면 None이다. Serialization always writes
+    /// `text_wrap`, SQUARE included, so a JSON IR round trip keeps a SQUARE table distinct;
+    /// a missing `text_wrap` on read is recovered from `common_data` (see [`TableShadow`]).
+    #[serde(
+        default,
+        serialize_with = "table_placement::serialize",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub placement: Option<GsoPlacement>,
     pub attr: u32,
     pub rows: u16,
@@ -1167,8 +1292,179 @@ pub struct ParagraphList {
 
 #[cfg(test)]
 mod tests {
-    use super::{Cell, GsoPlacement, Table, TablePageBreak};
+    use super::{Cell, Equation, GsoPlacement, Table, TablePageBreak, TextWrap};
     use crate::units::HwpUnit;
+
+    /// A table placement serializes `text_wrap` always, SQUARE included, so a SQUARE table
+    /// survives a JSON IR round trip (#802). A placement written by 2.8.0 omitted the field
+    /// for both the Square default and TOP_AND_BOTTOM tables, so only a *missing* field reads
+    /// as the table default TOP_AND_BOTTOM; an explicit `"Square"` stays Square.
+    #[test]
+    fn a_table_placement_without_text_wrap_reads_as_top_and_bottom() {
+        let json = serde_json::json!({
+            "common_data": "",
+            "attr": 0,
+            "rows": 1,
+            "cols": 1,
+            "cell_spacing": 0,
+            "inner_margins": [141, 141, 141, 141],
+            "row_cell_counts": [1],
+            "border_fill": 1,
+            "table_tail": "",
+            "cells": [],
+            "extras": [],
+            "placement": {
+                "treat_as_char": true,
+                "affect_line_spacing": false,
+                "flow_with_text": true,
+                "hold_anchor": false,
+                "vert_rel_to": 2,
+                "horz_rel_to": 3,
+                "vert_align": 0,
+                "horz_align": 0,
+                "vert_offset": 0,
+                "horz_offset": 0,
+                "z_order": 0,
+                "width": 1000,
+                "height": 500,
+                "out_margins": [0, 0, 0, 0]
+            }
+        });
+        let table: Table = serde_json::from_value(json).unwrap();
+        assert_eq!(
+            table.placement.unwrap().text_wrap,
+            TextWrap::TopAndBottom,
+            "a missing text_wrap reads as the table default"
+        );
+    }
+
+    fn table_with_wrap_json(text_wrap: Option<&str>) -> serde_json::Value {
+        let mut json = serde_json::json!({
+            "common_data": "",
+            "attr": 0,
+            "rows": 1,
+            "cols": 1,
+            "cell_spacing": 0,
+            "inner_margins": [141, 141, 141, 141],
+            "row_cell_counts": [1],
+            "border_fill": 1,
+            "table_tail": "",
+            "cells": [],
+            "extras": [],
+            "placement": {
+                "treat_as_char": true,
+                "affect_line_spacing": false,
+                "flow_with_text": true,
+                "hold_anchor": false,
+                "vert_rel_to": 2,
+                "horz_rel_to": 3,
+                "vert_align": 0,
+                "horz_align": 0,
+                "vert_offset": 0,
+                "horz_offset": 0,
+                "z_order": 0,
+                "width": 1000,
+                "height": 500,
+                "out_margins": [0, 0, 0, 0]
+            }
+        });
+        if let Some(wrap) = text_wrap {
+            json["placement"]["text_wrap"] = serde_json::Value::String(wrap.to_owned());
+        }
+        json
+    }
+
+    /// A 2.8.0 JSON IR of an .hwp table carries no `text_wrap`, but its `common_data`
+    /// attr word holds the wrap in bits 21-23. Reading it back must recover every code
+    /// 0-7 from that word instead of forcing TOP_AND_BOTTOM (#802).
+    #[test]
+    fn a_legacy_table_without_text_wrap_recovers_the_wrap_from_common_data() {
+        for code in 0u32..=7 {
+            let attr = (code << 21) | 0x0000_0001;
+            let mut json = table_with_wrap_json(None);
+            json["common_data"] = serde_json::Value::String(format!(
+                "{}00000000000000000000000000000000",
+                attr.to_le_bytes()
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect::<String>()
+            ));
+            let table: Table = serde_json::from_value(json).unwrap();
+            assert_eq!(
+                table.placement.unwrap().text_wrap,
+                super::hwp5_wrap_from_attr(attr),
+                "common_data attr {attr:#010x}"
+            );
+        }
+    }
+
+    /// With no `common_data` attr word to read, a missing `text_wrap` still falls back to
+    /// the table default TOP_AND_BOTTOM.
+    #[test]
+    fn a_legacy_table_without_common_data_still_defaults_to_top_and_bottom() {
+        let table: Table = serde_json::from_value(table_with_wrap_json(None)).unwrap();
+        assert_eq!(table.placement.unwrap().text_wrap, TextWrap::TopAndBottom);
+    }
+
+    /// An explicit `text_wrap` wins over the `common_data` attr word.
+    #[test]
+    fn an_explicit_table_wrap_wins_over_common_data() {
+        let mut json = table_with_wrap_json(Some("Square"));
+        json["common_data"] = serde_json::Value::String(
+            (2u32 << 21)
+                .to_le_bytes()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>(),
+        );
+        let table: Table = serde_json::from_value(json).unwrap();
+        assert_eq!(table.placement.unwrap().text_wrap, TextWrap::Square);
+    }
+
+    /// An equation without a placement serializes without a `placement` key, so JSON IR
+    /// consumers do not see a `null` that a 2.8.0 round trip never wrote (#802).
+    #[test]
+    fn an_equation_without_placement_omits_the_placement_key() {
+        let equation = Equation::default();
+        let json = serde_json::to_value(&equation).unwrap();
+        assert!(
+            json.get("placement").is_none(),
+            "a None placement must not serialize: {json}"
+        );
+        let back: Equation = serde_json::from_value(json).unwrap();
+        assert_eq!(back.placement, None);
+    }
+
+    #[test]
+    fn a_table_placement_always_serializes_text_wrap_including_square() {
+        let table: Table = serde_json::from_value(table_with_wrap_json(Some("Square"))).unwrap();
+        let json = serde_json::to_value(&table).unwrap();
+        assert_eq!(
+            json["placement"]["text_wrap"],
+            serde_json::Value::String("Square".to_owned()),
+            "a SQUARE table placement must write text_wrap: {json}"
+        );
+    }
+
+    #[test]
+    fn an_explicit_square_table_wrap_stays_square() {
+        let table: Table = serde_json::from_value(table_with_wrap_json(Some("Square"))).unwrap();
+        assert_eq!(
+            table.placement.unwrap().text_wrap,
+            TextWrap::Square,
+            "an explicit \"Square\" is a real wrap, not a missing field"
+        );
+    }
+
+    #[test]
+    fn hwp5_wrap_code_rejects_raw_codes_outside_4_to_7() {
+        assert_eq!(super::hwp5_wrap_code(TextWrap::Hwp5Code(4)), Some(4));
+        assert_eq!(super::hwp5_wrap_code(TextWrap::Hwp5Code(7)), Some(7));
+        assert_eq!(super::hwp5_wrap_code(TextWrap::Hwp5Code(0)), None);
+        assert_eq!(super::hwp5_wrap_code(TextWrap::Hwp5Code(3)), None);
+        assert_eq!(super::hwp5_wrap_code(TextWrap::Hwp5Code(8)), None);
+        assert_eq!(super::hwp5_wrap_code(TextWrap::Hwp5Code(255)), None);
+    }
 
     /// Rule B20 (#633): an unedited native picture stays byte-identical. For every combination
     /// of the placement bits (3-12 and 21-23: 2^13 words), reading the word with the reader's
@@ -1273,6 +1569,8 @@ mod tests {
 
     /// 정품 한라대 .hwp 실측 표 공통 속성 attr를 비트 합성으로 재현하는지 확인한다.
     /// (글자처럼 취급 보존 — 인라인 표가 떠 있는 개체로 빠지던 버그의 회귀 방지.)
+    /// The genuine inline-table samples carry TOP_AND_BOTTOM in wrap bits 21-23,
+    /// so the high half is 0x082a, the former constant kept by default.
     #[test]
     fn 표_공통속성_attr_정품값_재현() {
         // 인라인 표(제목바·본문·꼬리말): treatAsChar=1, vertRelTo=PARA(2),
@@ -1282,6 +1580,7 @@ mod tests {
             flow_with_text: true,
             vert_rel_to: 2,
             horz_rel_to: 3,
+            text_wrap: TextWrap::TopAndBottom,
             ..Default::default()
         };
         assert_eq!(inline.synth_attr(), 0x082a_2311);
@@ -1296,9 +1595,22 @@ mod tests {
         // 목차 박스: treatAsChar=0(떠 있음) → 0x082a2310
         let toc = GsoPlacement {
             treat_as_char: false,
-            ..inline
+            ..inline.clone()
         };
         assert_eq!(toc.synth_attr(), 0x082a_2310);
+
+        // #802: a named wrap lands in bits 21-23; TIGHT/THROUGH store as SQUARE.
+        let mut other = inline;
+        other.text_wrap = TextWrap::BehindText;
+        assert_eq!(other.synth_attr(), 0x084a_2311);
+        other.text_wrap = TextWrap::InFrontOfText;
+        assert_eq!(other.synth_attr(), 0x086a_2311);
+        other.text_wrap = TextWrap::Square;
+        assert_eq!(other.synth_attr(), 0x080a_2311);
+        other.text_wrap = TextWrap::Tight;
+        assert_eq!(other.synth_attr(), 0x080a_2311);
+        other.text_wrap = TextWrap::Through;
+        assert_eq!(other.synth_attr(), 0x080a_2311);
     }
 
     fn margin_table(inner: [u16; 4]) -> Table {

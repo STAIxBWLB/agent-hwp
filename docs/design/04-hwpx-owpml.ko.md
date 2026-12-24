@@ -222,7 +222,7 @@ hwpx-출신(`write_ir_shapes`)·hwp5-출신(`write_gso`) 도형 모두 이 함�
 
 hwpx 표/도형은 `<hp:pos>`/`<hp:sz>`/`<hp:outMargin>`/`zOrder`를 읽어 `GsoPlacement`에 담고, hwp5 CTRL_HEADER 공통 속성 `attr(u32)`로 합성한다(`synth_attr`). 이를 안 읽으면 writer가 부동 상수로 덮어써 인라인 표가 본문 흐름에서 빠진다.
 
-`GsoPlacement::synth_attr` 비트 레이아웃(상위 16비트는 관측 상수 `0x082a`):
+`GsoPlacement::synth_attr` 비트 레이아웃(상위 16비트는 관측 상수 `0x080a`, wrap 코드는 bits 21-23):
 
 | 비트 | 필드 |
 |------|------|
@@ -233,8 +233,9 @@ hwpx 표/도형은 `<hp:pos>`/`<hp:sz>`/`<hp:outMargin>`/`zOrder`를 읽어 `Gso
 | bits8-9 | `horz_rel_to` |
 | bits10-12 | `horz_align` |
 | bit13 | `flow_with_text` |
+| bits 21-23 | `text_wrap` (SQUARE 0, TOP_AND_BOTTOM 1, BEHIND_TEXT 2, IN_FRONT_OF_TEXT 3) |
 
-정품 실측 예: 인라인 표 `treatAsChar=1, vertRelTo=PARA(2), horzRelTo=PARA(3), flowWithText=1` → `0x082a_2311`.
+정품 실측 예: 인라인 표 `treatAsChar=1, vertRelTo=PARA(2), horzRelTo=PARA(3), flowWithText=1`와 기본 TOP_AND_BOTTOM wrap → `0x082a_2311`.
 
 ### 4.3 hwp5-출신 gso의 pos 역합성 (`gso_pos_xml`)
 
@@ -351,6 +352,6 @@ hwpx 표/도형은 `<hp:pos>`/`<hp:sz>`/`<hp:outMargin>`/`zOrder`를 읽어 `Gso
 1. **컨테이너:** mimetype(stored, 첫 엔트리) → version.xml → META-INF/* → content.hpf → header.xml → section*.xml → BinData/* → Preview → settings. 읽을 땐 mimetype 검증 + section 수치 정렬.
 2. **위치 산수:** 모든 개체는 8 WCHAR 확장 컨트롤 문자로 문단에 삽입(`push_ext_ctrl`), `wchar_width`로 정확히 계수. char_shape_runs/line_segs는 이 좌표계에 정렬.
 3. **도형:** collect_shape는 pos/sz/lineShape/winBrush/gradation + (Polygon/Curve의 pt, Arc의 center·ax). Rect/Ellipse/Arc의 pt는 무시하되 writer가 재합성. fillBrush는 채움 있을 때만. curSz는 Ellipse/Arc=(0,0).
-4. **배치:** treatAsChar/vertRelTo/horzRelTo/vertAlign/horzAlign/offset ↔ GsoPlacement 비트(0x082a 상수 + 저위 비트). 음수 오프셋은 u32 2의보수 파싱.
+4. **배치:** treatAsChar/vertRelTo/horzRelTo/vertAlign/horzAlign/offset ↔ GsoPlacement 비트(0x080a 상수 + wrap bits 21-23 + 저위 비트). 음수 오프셋은 u32 2의보수 파싱.
 5. **컨트롤 페이로드:** head_foot(8B)/pgnp(12B)/pghd(4B)/atno(12B)/nwno(6B) LE 레이아웃 정확히. 필드는 CTRL_DATA(0x0057) + LIFO 짝 연결.
 6. **경고 전파:** 드롭·미해석은 `warnings`로 수집해 무손실 여부를 진단 가능하게.

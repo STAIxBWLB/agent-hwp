@@ -3939,7 +3939,7 @@ impl<'a> BlockCompiler<'a> {
                 width: column_widths.iter().sum(),
                 height: heights.iter().sum(),
                 out_margins: outer_margin_mm.map_or([0; 4], TableMargins::units),
-                text_wrap: hwp_model::TextWrap::Square,
+                text_wrap: hwp_model::TextWrap::TopAndBottom,
                 picture_settings: None,
             }),
             // HWP 5.0 §4.3.9.1, table 75. TABLE (1) keeps a body row together at

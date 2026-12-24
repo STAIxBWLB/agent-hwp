@@ -5639,7 +5639,12 @@ fn synthesized_equation_common(
     let mut data = ByteWriter::new();
     let default = default_equation_placement(equation);
     let placement = equation.placement.as_ref().unwrap_or(&default);
-    let flags = caption_object_attr(placement.synth_attr() | 0x0400_0000, captioned);
+    // Equations keep the measured TOP_AND_BOTTOM high half (bits 21-23 = 1) as on
+    // main; only tables carry their wrap in the synthesized attr (#802).
+    let flags = caption_object_attr(
+        (placement.synth_attr() & !(0x7 << 21)) | (1 << 21) | 0x0400_0000,
+        captioned,
+    );
     data.write_u32(flags);
     data.write_i32(equation.y);
     data.write_i32(equation.x);
@@ -5908,9 +5913,57 @@ fn emit_table(
     let mut w = ByteWriter::new();
     w.write_bytes(b" lbt");
     if !table.common_data.is_empty() {
-        // HWP5 origin: preserve original object-common attributes unchanged.
-        w.write_bytes(&table.common_data);
+        // HWP5 origin: preserve the original object-common attributes, patching only
+        // wrap bits 21-23 when the placement wrap was edited after the read (#802).
+        // An unedited table stays byte-identical.
+        let mut common = table.common_data.clone();
+        if let Some(placement) = &table.placement {
+            // TIGHT/THROUGH have no HWP5 code: store as SQUARE, reported like the
+            // synthesized branch.
+            let code = match crate::body_text::text_wrap_code(placement.text_wrap) {
+                Some(code) => code,
+                None => {
+                    report.loss(
+                        PreservationCode::TextWrapUnrepresentable,
+                        PreservationResourceKind::Control,
+                        PreservationDisposition::Unrepresentable,
+                        1,
+                    );
+                    0
+                }
+            };
+            if common.len() >= 4 {
+                let attr = u32::from_le_bytes(common[..4].try_into().unwrap());
+                if (attr >> 21) & 0x7 != code {
+                    let patched = (attr & !(0x7 << 21)) | (code << 21);
+                    common[..4].copy_from_slice(&patched.to_le_bytes());
+                }
+            } else {
+                // A header shorter than the 4-byte attr word cannot carry the requested
+                // wrap: report it like an unrepresentable code instead of writing the
+                // placement away silently.
+                report.loss(
+                    PreservationCode::TextWrapUnrepresentable,
+                    PreservationResourceKind::Control,
+                    PreservationDisposition::Unrepresentable,
+                    1,
+                );
+            }
+        }
+        w.write_bytes(&common);
     } else {
+        // A synthesized placement whose wrap has no HWP5 code (TIGHT/THROUGH) stores
+        // as SQUARE (#802), reported like the picture branch.
+        if let Some(placement) = &table.placement
+            && crate::body_text::text_wrap_code(placement.text_wrap).is_none()
+        {
+            report.loss(
+                PreservationCode::TextWrapUnrepresentable,
+                PreservationResourceKind::Control,
+                PreservationDisposition::Unrepresentable,
+                1,
+            );
+        }
         w.write_bytes(&synthesized_table_common_data(table));
     }
 

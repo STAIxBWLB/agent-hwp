@@ -1337,6 +1337,7 @@ fn fit_generated_table(
             // in the HWP 5.0 floating attribute 0x082A2210.
             vert_rel_to: 2,
             horz_rel_to: if inline { 3 } else { 2 },
+            text_wrap: hwp_model::TextWrap::TopAndBottom,
             width,
             height,
             out_margins: [0, 0, 283, 283],
