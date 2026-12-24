@@ -616,8 +616,119 @@ impl GsoPlacement {
     }
 }
 
+/// Serialize-only helper for [`Table::placement`]: `GsoPlacement` omits the default
+/// `text_wrap` on serialization, but a table placement must always write it, SQUARE
+/// included, so a JSON IR round trip keeps a SQUARE table distinct from a missing field.
+mod table_placement {
+    use super::GsoPlacement;
+    use serde::{Serialize, Serializer};
+
+    pub fn serialize<S>(placement: &Option<GsoPlacement>, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        match placement {
+            Some(p) => {
+                let mut value = serde_json::to_value(p).map_err(serde::ser::Error::custom)?;
+                value["text_wrap"] =
+                    serde_json::to_value(p.text_wrap).map_err(serde::ser::Error::custom)?;
+                value.serialize(serializer)
+            }
+            None => serializer.serialize_none(),
+        }
+    }
+}
+
+/// Deserialize shadow for [`Table`]: the same fields, but `placement` stays a raw JSON value so
+/// the conversion can see `common_data` alongside it. 2.8.0 JSON IR of an .hwp table omitted
+/// `text_wrap`, and the wrap lives in the `common_data` attr word (bits 21-23). A missing
+/// `text_wrap` therefore recovers from that word when `common_data` carries one; only a table
+/// without `common_data` falls back to the TOP_AND_BOTTOM default. An explicit `text_wrap` wins.
+#[derive(Deserialize)]
+struct TableShadow {
+    #[serde(with = "hex_bytes")]
+    common_data: Vec<u8>,
+    #[serde(default)]
+    instance_id: Option<u32>,
+    #[serde(default)]
+    placement: Option<serde_json::Value>,
+    attr: u32,
+    rows: u16,
+    cols: u16,
+    cell_spacing: u16,
+    inner_margins: [u16; 4],
+    row_cell_counts: Vec<u16>,
+    border_fill: BorderFillId,
+    #[serde(with = "hex_bytes")]
+    table_tail: Vec<u8>,
+    cells: Vec<Cell>,
+    #[serde(default)]
+    caption: Option<Caption>,
+    extras: Vec<OpaqueRecord>,
+}
+
+impl TryFrom<TableShadow> for Table {
+    type Error = serde_json::Error;
+
+    fn try_from(shadow: TableShadow) -> Result<Self, Self::Error> {
+        let TableShadow {
+            common_data,
+            instance_id,
+            placement: raw_placement,
+            attr,
+            rows,
+            cols,
+            cell_spacing,
+            inner_margins,
+            row_cell_counts,
+            border_fill,
+            table_tail,
+            cells,
+            caption,
+            extras,
+        } = shadow;
+        let placement = match raw_placement {
+            None => None,
+            Some(value) => {
+                let had_text_wrap = value.get("text_wrap").is_some();
+                let mut placement: GsoPlacement = serde_json::from_value(value)?;
+                if !had_text_wrap {
+                    placement.text_wrap = if common_data.len() >= 4 {
+                        hwp5_wrap_from_attr(u32::from_le_bytes([
+                            common_data[0],
+                            common_data[1],
+                            common_data[2],
+                            common_data[3],
+                        ]))
+                    } else {
+                        TextWrap::TopAndBottom
+                    };
+                }
+                Some(placement)
+            }
+        };
+        Ok(Table {
+            common_data,
+            instance_id,
+            placement,
+            attr,
+            rows,
+            cols,
+            cell_spacing,
+            inner_margins,
+            row_cell_counts,
+            border_fill,
+            table_tail,
+            cells,
+            caption,
+            extras,
+        })
+    }
+}
+
 /// 표 컨트롤.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "TableShadow")]
 pub struct Table {
     /// CTRL_HEADER 페이로드 (개체 공통 속성) — 미해석 보존
     #[serde(with = "hex_bytes")]
@@ -628,8 +739,14 @@ pub struct Table {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance_id: Option<u32>,
     /// 배치 정보: hwpx 출신은 start 태그에서, hwp5 출신은 common_data가 24바이트 이상일 때
-    /// common_data에서 도출한다. common_data가 짧으면 None이다.
-    #[serde(default, with = "table_placement")]
+    /// common_data에서 도출한다. common_data가 짧으면 None이다. Serialization always writes
+    /// `text_wrap`, SQUARE included, so a JSON IR round trip keeps a SQUARE table distinct;
+    /// a missing `text_wrap` on read is recovered from `common_data` (see [`TableShadow`]).
+    #[serde(
+        default,
+        serialize_with = "table_placement::serialize",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub placement: Option<GsoPlacement>,
     pub attr: u32,
     pub rows: u16,
@@ -861,7 +978,7 @@ pub struct Equation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font_name: Option<String>,
     /// Common object placement when available in the source.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placement: Option<GsoPlacement>,
     /// Comment stored in the common object header.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1170,48 +1287,6 @@ pub struct ParagraphList {
     pub paragraphs: Vec<Paragraph>,
 }
 
-/// Table placements always write `text_wrap`, SQUARE included, so a JSON IR round trip keeps a
-/// SQUARE table distinct from one that predates the field (#802). On read, only a *missing*
-/// `text_wrap` is the table default TOP_AND_BOTTOM: 2.8.0 omitted the field for both the Square
-/// default and TOP_AND_BOTTOM tables, so legacy JSON reads as the table default. An explicit
-/// `"Square"` stays Square. Picture placements keep the shared `GsoPlacement` default and omit it.
-mod table_placement {
-    use super::{GsoPlacement, TextWrap};
-    use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
-
-    pub fn serialize<S>(placement: &Option<GsoPlacement>, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        match placement {
-            Some(p) => {
-                let mut value = serde_json::to_value(p).map_err(serde::ser::Error::custom)?;
-                value["text_wrap"] =
-                    serde_json::to_value(p.text_wrap).map_err(serde::ser::Error::custom)?;
-                value.serialize(serializer)
-            }
-            None => serializer.serialize_none(),
-        }
-    }
-
-    pub fn deserialize<'de, D>(deserializer: D) -> Result<Option<GsoPlacement>, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let raw = Option::<serde_json::Value>::deserialize(deserializer)?;
-        let Some(mut value) = raw else {
-            return Ok(None);
-        };
-        let had_text_wrap = value.get("text_wrap").is_some();
-        let mut placement: GsoPlacement =
-            serde_json::from_value(std::mem::take(&mut value)).map_err(de::Error::custom)?;
-        if !had_text_wrap {
-            placement.text_wrap = TextWrap::TopAndBottom;
-        }
-        Ok(Some(placement))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::{Cell, Equation, GsoPlacement, Table, TablePageBreak, TextWrap};
@@ -1305,7 +1380,7 @@ mod tests {
             let attr = (code << 21) | 0x0000_0001;
             let mut json = table_with_wrap_json(None);
             json["common_data"] = serde_json::Value::String(format!(
-                "{:08x}00000000000000000000000000000000",
+                "{}00000000000000000000000000000000",
                 attr.to_le_bytes()
                     .iter()
                     .map(|b| format!("{b:02x}"))
@@ -1325,10 +1400,7 @@ mod tests {
     #[test]
     fn a_legacy_table_without_common_data_still_defaults_to_top_and_bottom() {
         let table: Table = serde_json::from_value(table_with_wrap_json(None)).unwrap();
-        assert_eq!(
-            table.placement.unwrap().text_wrap,
-            TextWrap::TopAndBottom
-        );
+        assert_eq!(table.placement.unwrap().text_wrap, TextWrap::TopAndBottom);
     }
 
     /// An explicit `text_wrap` wins over the `common_data` attr word.
