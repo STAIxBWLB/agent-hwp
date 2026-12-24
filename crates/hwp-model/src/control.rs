@@ -1214,7 +1214,7 @@ mod table_placement {
 
 #[cfg(test)]
 mod tests {
-    use super::{Cell, GsoPlacement, Table, TablePageBreak, TextWrap};
+    use super::{Cell, Equation, GsoPlacement, Table, TablePageBreak, TextWrap};
     use crate::units::HwpUnit;
 
     /// A table placement serializes `text_wrap` always, SQUARE included, so a SQUARE table
@@ -1294,6 +1294,70 @@ mod tests {
             json["placement"]["text_wrap"] = serde_json::Value::String(wrap.to_owned());
         }
         json
+    }
+
+    /// A 2.8.0 JSON IR of an .hwp table carries no `text_wrap`, but its `common_data`
+    /// attr word holds the wrap in bits 21-23. Reading it back must recover every code
+    /// 0-7 from that word instead of forcing TOP_AND_BOTTOM (#802).
+    #[test]
+    fn a_legacy_table_without_text_wrap_recovers_the_wrap_from_common_data() {
+        for code in 0u32..=7 {
+            let attr = (code << 21) | 0x0000_0001;
+            let mut json = table_with_wrap_json(None);
+            json["common_data"] = serde_json::Value::String(format!(
+                "{:08x}00000000000000000000000000000000",
+                attr.to_le_bytes()
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect::<String>()
+            ));
+            let table: Table = serde_json::from_value(json).unwrap();
+            assert_eq!(
+                table.placement.unwrap().text_wrap,
+                super::hwp5_wrap_from_attr(attr),
+                "common_data attr {attr:#010x}"
+            );
+        }
+    }
+
+    /// With no `common_data` attr word to read, a missing `text_wrap` still falls back to
+    /// the table default TOP_AND_BOTTOM.
+    #[test]
+    fn a_legacy_table_without_common_data_still_defaults_to_top_and_bottom() {
+        let table: Table = serde_json::from_value(table_with_wrap_json(None)).unwrap();
+        assert_eq!(
+            table.placement.unwrap().text_wrap,
+            TextWrap::TopAndBottom
+        );
+    }
+
+    /// An explicit `text_wrap` wins over the `common_data` attr word.
+    #[test]
+    fn an_explicit_table_wrap_wins_over_common_data() {
+        let mut json = table_with_wrap_json(Some("Square"));
+        json["common_data"] = serde_json::Value::String(
+            (2u32 << 21)
+                .to_le_bytes()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>(),
+        );
+        let table: Table = serde_json::from_value(json).unwrap();
+        assert_eq!(table.placement.unwrap().text_wrap, TextWrap::Square);
+    }
+
+    /// An equation without a placement serializes without a `placement` key, so JSON IR
+    /// consumers do not see a `null` that a 2.8.0 round trip never wrote (#802).
+    #[test]
+    fn an_equation_without_placement_omits_the_placement_key() {
+        let equation = Equation::default();
+        let json = serde_json::to_value(&equation).unwrap();
+        assert!(
+            json.get("placement").is_none(),
+            "a None placement must not serialize: {json}"
+        );
+        let back: Equation = serde_json::from_value(json).unwrap();
+        assert_eq!(back.placement, None);
     }
 
     #[test]
