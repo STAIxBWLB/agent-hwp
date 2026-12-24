@@ -23,9 +23,11 @@ pub fn validate_json(path: &Path) -> Value {
 }
 
 /// [`validate_json`] plus the #877 covered-row finding: the `ahwp validate` command and MCP
-/// `hwp_validate`. The commands that validate a file before publishing it (fill, template, paper
-/// anonymize, corpus) keep [`validate_json`], so they accept the same files as before; issue #904
-/// decides their behavior.
+/// `hwp_validate`. The commands that validate a file before publishing it (`fill`, `template`,
+/// `paper build`, `paper anonymize`) keep [`validate_json`]. They need no second finding (#904):
+/// the input guard refuses a covered row in an existing document, `paper build` brings one from a
+/// manuscript to the native form, and the staged-output check refuses any that is left.
+/// `corpus` keeps it too, and does not count covered rows.
 pub(crate) fn validate_report(path: &Path) -> Value {
     validate_json_with(path, true)
 }
@@ -62,6 +64,9 @@ fn validate_json_with(path: &Path, covered_rows: bool) -> Value {
                     // #830: captioned HWP5 objects need both the common-header caption bit and
                     // the last caption paragraph flag for Hancom to open them.
                     errors.extend(hwp5::structure_check::caption_flag_errors(&r.document));
+                    // #913: Hancom refuses a cell whose row span ends past the last row, and
+                    // drops a cell that starts past it.
+                    errors.extend(hwp5::structure_check::cell_row_errors(&r.document));
                 }
                 Err(e) => errors.push(format!("파싱 실패: {e}")),
             }
@@ -192,10 +197,27 @@ fn validate_hwpx(
             warnings.extend(r.warnings);
             if covered_rows {
                 errors.extend(covered_row_errors(&r.document, path));
+                warnings.extend(long_row_span_warnings(&r.document));
             }
         }
         Err(e) => errors.push(format!("XML 파싱 실패: {e}")),
     }
+}
+
+/// #913: Hancom opens an HWPX table with a cell whose `rowSpan` reaches past `rowCnt`, and refuses
+/// the `.hwp` of the same table, so this is a warning here and an error for `.hwp`. The `.hwp`
+/// writer cuts the span. A cell that starts past the last row is not named here.
+fn long_row_span_warnings(doc: &hwp_model::Document) -> Vec<String> {
+    hwp5::structure_check::cells_outside_rows(doc)
+        .iter()
+        .filter(|cell| !cell.is_stray())
+        .map(|cell| {
+            format!(
+                "{} (한글은 이 .hwpx 파일을 엽니다. ahwp는 .hwp로 저장할 때 병합을 마지막 행까지로 줄입니다)",
+                cell.korean()
+            )
+        })
+        .collect()
 }
 
 /// #877: Hancom refuses an HWPX table whose `rowCnt` is larger than the number of rows in which a
@@ -451,9 +473,32 @@ mod tests {
     /// Writes `doc` as raw HWP5 records with paragraph 0's trailing char 13 removed, bypassing
     /// the writer's own repair, so the file carries the #660 b2-marker defect.
     fn write_unterminated_fixture(path: &Path) {
-        use std::io::Write as _;
         let document = hwp_convert::from_markdown("MARKER after table\n");
         hwp5::write_document(&document, path, &hwp5::WriteOptions::default()).unwrap();
+        patch_section0(path, |roots| {
+            let para = roots
+                .iter_mut()
+                .find(|n| n.tag == hwp5::record::tag::PARA_HEADER)
+                .unwrap();
+            let text = para
+                .children
+                .iter_mut()
+                .find(|n| n.tag == hwp5::record::tag::PARA_TEXT)
+                .unwrap();
+            assert_eq!(
+                text.data[text.data.len() - 2..],
+                [13, 0],
+                "fixture: text ends in 13"
+            );
+            text.data.truncate(text.data.len() - 2);
+            let nchars = u32::from_le_bytes(para.data[0..4].try_into().unwrap()) - 1;
+            para.data[0..4].copy_from_slice(&nchars.to_le_bytes());
+        });
+    }
+
+    /// Edits the records of the first section in place, bypassing the writer's own repairs.
+    fn patch_section0(path: &Path, edit: impl FnOnce(&mut Vec<hwp5::record::RecordNode>)) {
+        use std::io::Write as _;
         let mut container = hwp5::Hwp5Container::open(path).unwrap();
         let compressed = container.file_header().is_compressed();
         let bytes = container.read_record_stream("/BodyText/Section0").unwrap();
@@ -461,23 +506,7 @@ mod tests {
         let mut roots = hwp5::record::scan_stream(&bytes, hwp5::record::ScanMode::Strict)
             .unwrap()
             .roots;
-        let para = roots
-            .iter_mut()
-            .find(|n| n.tag == hwp5::record::tag::PARA_HEADER)
-            .unwrap();
-        let text = para
-            .children
-            .iter_mut()
-            .find(|n| n.tag == hwp5::record::tag::PARA_TEXT)
-            .unwrap();
-        assert_eq!(
-            text.data[text.data.len() - 2..],
-            [13, 0],
-            "fixture: text ends in 13"
-        );
-        text.data.truncate(text.data.len() - 2);
-        let nchars = u32::from_le_bytes(para.data[0..4].try_into().unwrap()) - 1;
-        para.data[0..4].copy_from_slice(&nchars.to_le_bytes());
+        edit(&mut roots);
         let raw = hwp5::record::RecordNode::serialize_forest(&roots);
         let encoded = if compressed {
             hwp5::codec::compress(&raw)
@@ -512,6 +541,44 @@ mod tests {
             }),
             "{result}"
         );
+    }
+
+    /// #913: Hangul refuses a `.hwp` whose cell spans past the last row. `validate` fails it, and
+    /// an edit elsewhere in the document repairs the table it copies from the source.
+    #[test]
+    fn row_span_past_the_last_row_is_a_validate_error_in_hwp() {
+        fn last_cell(nodes: &mut [hwp5::record::RecordNode]) -> Option<&mut Vec<u8>> {
+            nodes.iter_mut().rev().find_map(|node| {
+                if node.tag == hwp5::record::tag::LIST_HEADER {
+                    Some(&mut node.data)
+                } else {
+                    last_cell(&mut node.children)
+                }
+            })
+        }
+        let dir = std::env::temp_dir();
+        let path = dir.join(format!("hwp913-overlong-{}.hwp", std::process::id()));
+        let edited_path = dir.join(format!("hwp913-edited-{}.hwp", std::process::id()));
+        let options = hwp5::WriteOptions::default();
+        let document = hwp_convert::from_markdown("Body.\n\n| A |\n|---|\n| b |\n");
+        hwp5::write_document(&document, &path, &options).unwrap();
+        patch_section0(&path, |roots| {
+            let cell = last_cell(roots).expect("a cell");
+            assert_eq!(cell[10..16], [1, 0, 1, 0, 1, 0], "fixture: row 1, spans 1");
+            cell[14] = 3;
+        });
+        let result = validate_json(&path);
+        let original = hwp5::read_document(&path).unwrap().document;
+        let mut edited = original.clone();
+        edited.sections[0].paragraphs[0].para_shape.0 += 1;
+        hwp5::rewrite_document_with_report(&path, &original, &edited, &edited_path, &options)
+            .unwrap();
+        let repaired = validate_json(&edited_path);
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_file(&edited_path).unwrap();
+        assert_eq!(result["valid"], false, "{result}");
+        assert!(result["errors"].to_string().contains("행 병합"), "{result}");
+        assert_eq!(repaired["valid"], true, "{repaired}");
     }
 
     /// A terminated document (the writer's normal output) stays valid.

@@ -76,6 +76,8 @@ pub(super) fn execute(
         64 * 1024 * 1024,
         &destinations,
         |snapshot, stages, hash| {
+            #[cfg(test)]
+            tests::after_snapshot();
             let stage = &stages[0];
             let original = load_document(snapshot).map_err(|_| anyhow::anyhow!(
                 "바인딩 원본 문서를 읽을 수 없습니다. 원본을 validate로 확인한 뒤 discovery를 다시 실행하세요"))?;
@@ -275,6 +277,76 @@ fn receipt(preview: &BindingPreview, bytes: &[u8], published: bool) -> Receipt {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        static AFTER_SNAPSHOT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    /// The point between the snapshot of the input and everything that reads the document.
+    pub(super) fn after_snapshot() {
+        if let Some(step) = AFTER_SNAPSHOT.take() {
+            step();
+        }
+    }
+
+    /// #904: the covered-row refusal describes the snapshot. The live file is replaced as soon as
+    /// the snapshot is complete, so anything that read it again would report its signature.
+    #[test]
+    fn covered_row_refusal_describes_the_snapshot_not_the_live_file() {
+        let workspace = Workspace::new("live-file");
+        let mut doc = hwp_convert::from_markdown("| A | B |\n|---|---|\n| c | d |\n");
+        let table = doc.sections[0]
+            .paragraphs
+            .iter_mut()
+            .flat_map(|para| para.controls.iter_mut())
+            .find_map(|control| match control {
+                hwp_model::Control::Table(table) => Some(table),
+                _ => None,
+            })
+            .expect("a table");
+        table.rows = 3;
+        for cell in &mut table.cells {
+            if cell.row == 0 {
+                cell.row_span = 2;
+            } else {
+                cell.row = 2;
+            }
+        }
+        let input = workspace.0.join("input.hwpx");
+        hwpx::write_document(&doc, &input).unwrap();
+        let request: Request = serde_json::from_value(serde_json::json!({
+            "plan": {"version": 1, "source_sha256": "0".repeat(64),
+                "structural_sha256": "0".repeat(64),
+                "bindings": [], "repeats": [], "constraints": []},
+            "values": {}, "receipt": workspace.0.join("receipt.json"),
+        }))
+        .unwrap();
+        let plan = EditPlan {
+            operations: Vec::new(),
+            typed_operations: Vec::new(),
+            ops_input: None,
+            verify: false,
+            allow_partial: false,
+            dry_run: false,
+            report: None,
+            assets: Default::default(),
+        };
+        let live = input.clone();
+        AFTER_SNAPSHOT.set(Some(Box::new(move || {
+            std::fs::write(&live, "no document").unwrap();
+        })));
+        let output = workspace.0.join("output.hwpx");
+        let error = execute(&input, &output, &plan, &request).unwrap_err();
+        assert!(
+            AFTER_SNAPSHOT.take().is_none(),
+            "the live file was replaced"
+        );
+        let message = format!("{error:#}");
+        assert!(message.contains("입력의 표에"), "{message}");
+        assert!(!message.contains("input.snapshot"), "{message}");
+        assert!(!output.exists());
+    }
 
     struct Workspace(PathBuf);
     impl Workspace {
