@@ -33,6 +33,13 @@ impl ComposeReportOutput {
         }
     }
 
+    fn warnings(&self) -> &[String] {
+        match self {
+            Self::V1(report) => &report.warnings,
+            Self::V2(report) => &report.warnings,
+        }
+    }
+
     #[cfg(test)]
     fn dry_run(&self) -> bool {
         match self {
@@ -72,8 +79,11 @@ pub fn run(
     if print_report || dry_run {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
-        let (sections, paragraphs, tables, images) = report.counts();
         use hwp_cli::i18n::{Lang, ReportLabel as Label};
+        for warning in report.warnings() {
+            policy.warning(Label::DocumentWrite, warning);
+        }
+        let (sections, paragraphs, tables, images) = report.counts();
         let counts = match policy.language() {
             Lang::En => format!(
                 "sections {sections}, paragraphs {paragraphs}, tables {tables}, images {images}"
@@ -324,6 +334,7 @@ fn execute_spec_v2_with_source(
     }
     let document = document;
     let writer_report = crate::commands::output::write_validated(
+        crate::commands::output::Emitted::hwpx_if(!write_hwp),
         output,
         source_path,
         |staged| compose_writer(&document, staged, write_hwp, font_files),
@@ -465,6 +476,7 @@ pub(crate) fn execute_spec_with_source_and_fonts(
 
     let document = compiled.document;
     let writer_report = crate::commands::output::write_validated(
+        crate::commands::output::Emitted::hwpx_if(!write_hwp),
         output,
         source_path,
         |staged| compose_writer(&document, staged, write_hwp, font_files),

@@ -153,7 +153,7 @@ Preview text는 재생성한다. `META-INF/*`는 여전히 IR 읽기 경로가 �
 | `linesegarray` | `p` | lineseg* | `para.line_segs` | 의미파싱 | :173 → `parse_linesegs` :1255 |
 | `pic` | `p` | zOrder(시작태그) + 자식 | `ExtCtrl(11,gso )`+`Picture` | 의미파싱 | :178 → `parse_picture` :889 |
 | `rect`/`ellipse`/`line`/`polygon`/`curve`/`arc` | `p` | (도형 기하) | `ExtCtrl(11,ctrl_id)`+`Generic{gso_shapes}` | 의미파싱 | :191 → `collect_shape` :995 (`shape_kind` :981) |
-| *그 외 개체*(container/textart 등) | `p` | subList만 | `ExtCtrl(11,ctrl_id)`+`Generic{paragraph_lists}` | fallback 보존 | :191 → `collect_sub_lists` :933 |
+| *그 외 개체*(textart 등) | `p` | subList만 | `ExtCtrl(11,ctrl_id)`+`Generic{paragraph_lists}` | fallback 보존 | :191 → `collect_sub_lists` :933 |
 
 #### parse_text (`hp:t` 내부)
 
@@ -398,7 +398,7 @@ IR엔 값이 있으나(hwp5로는 나감) hwpx write가 상수/근사로 눌러 
 | `hp:chart` | `chartIDRef`의 패키지 경로와 이전 OPF ID를 해석한다. Hancom의 OOXML 차트 switch 및 대체 개체 원문과 차트 파트를 보존한다 | ECMA-376 Part 1 §21.2. macOS Hancom 저장본과 경로 참조 실험 (#618 AC4) |
 | OLE 개체(`hp:ole` 등) | read fallback→write DROP | `collect_sub_lists` :933 → DROP `write/section.rs:364` |
 | `hp:video`/미디어 | read fallback→write DROP | 동일 |
-| `hp:container`(그룹 개체) | read fallback(subList 텍스트만)→write DROP | :191 → :364 |
+| `hp:container`(그룹 개체) | `container_box`와 자식 `gso_shapes`로 읽음. 원문 XML은 그대로 다시 쓰고, compose로 만든 묶음(`authored`)은 모델에서 씀 | `collect_container` → `write_group` |
 | `hp:textart` | read fallback(텍스트만)→write DROP | 동일 |
 | `hp:formObject`(양식 개체) | read fallback→write DROP | 동일 |
 | `hp:compose`/`hp:dutmal`(겹침·덧말) | read fallback→write DROP | 동일 |
@@ -406,7 +406,7 @@ IR엔 값이 있으나(hwp5로는 나감) hwpx write가 상수/근사로 눌러 
 | 바탕쪽(`hm:` master-page) | read·write 모두 없음 | 네임스페이스 선언만 |
 | 편집 이력(`hhs:`) | read·write 모두 없음 | 네임스페이스 선언만 |
 
-**주의(범주 (c)의 뉘앙스):** `container`/`textart`/`formObject`/`compose`는 read가 **완전 무시가
+**주의(범주 (c)의 뉘앙스):** `textart`/`formObject`/`compose`는 read가 **완전 무시가
 아니라** `collect_sub_lists`로 자식 `subList` 문단을 `GenericControl.paragraph_lists`에 담는다 —
 즉 *텍스트는 IR에 남는다*. 그러나 write에서 이 Generic은 gso_shapes도 없고 알려진 ctrl_id도
 아니므로 최종 `Control::Generic(g) => warnings.push("DROP…")`(`write/section.rs:364`)로 드롭되며,
@@ -482,8 +482,8 @@ IR엔 값이 있으나(hwp5로는 나감) hwpx write가 상수/근사로 눌러 
 
 ### 12번 갭 문서 입력 요약
 
-**미구현(양쪽 없음):** ole, video, container, textart, formObject, compose/dutmal, 바탕쪽
-(hm master-page), 편집 이력(hhs). — container/textart/formObject/compose는 read가 텍스트만 fallback
+**미구현(양쪽 없음):** ole, video, textart, formObject, compose/dutmal, 바탕쪽
+(hm master-page), 편집 이력(hhs). — textart/formObject/compose는 read가 텍스트만 fallback
 보존하나 write DROP으로 소실.
 
 **skip(정보 소실) — 서브트리 소비/무시로 IR에 흔적 없음:**

@@ -99,7 +99,7 @@ body_bottom     = h - (margin_bottom + margin_footer) / 100
 `para.controls`를 순회하며 `object_y`(앵커 상단)부터 세로로 이어 배치:
 - **Table**: `layout_table`로 배치(쪽 분할 가능 — §1.5 6번). 페이지를 건너간 문단의 앵커는 새 쪽 흐름 위치로 재앵커한다: 캐시 lineseg 쪽 경계마다 `para_top`을 지워, 마지막 쪽에 첫 쪽의 stale y로 그리던 버그를 고쳤다.
 - **Picture**: `doc.resolve_bin(bin_ref)` → `Item::Image`. `gso::b20_plan`이 허용한 떠 있는 그림(규칙 B20)은 대신 `place_b20_picture`가 놓는다: 기준이 가리키는 틀(PAPER 용지, PAGE 본문 상자, COLUMN 단, PARA 앵커 문단이며 그 위쪽은 첫 줄 위쪽에서 문단 위 간격을 뺀 값)에 정렬과 오프셋을 더한 위치(`gso::resolve_float_origin`)이며, 아래 캡션은 세로로 정렬되는 상자에 포함된다. 흐름에서 자리를 차지하지 않고(`object_y`와 문단 아래쪽은 그대로), 항목은 쪽의 그리기 층(`PageLayers`)으로 간다: IN_FRONT_OF_TEXT는 그 쪽의 모든 본문 항목 뒤, BEHIND_TEXT는 그 쪽의 모든 문단 배경 채우기 뒤·첫 본문 항목 앞(뒤 층이 있으면 쪽의 배경 채우기를 순서대로 먼저 앞으로 옮김). `flush_layers`가 쪽을 마칠 때마다 이를 놓으며, 뒤 층은 `rec.content_end` 전, 앞 층은 그 뒤에 놓으므로 주석과 머리말·꼬리말은 여전히 마지막에 그려진다. 구간 기록기는 놓거나 옮긴 항목을 그것을 가진 구간의 행에만 귀속하고 다른 모든 행에서는 뺀다(`SegmentRecorder::items_attached`, `owners_at`, `page_head_reordered`). 쪽은 한 번에 다시 짜고 기록기도 한 번에 고친다. 문단의 앵커(`gso::AnchorCtx`)는 아직 한 단인 구역, 또는 #713의 실측 1단→2단 전환 뒤 두 단 어디든(단 틀은 그 단이며, 전환된 본문에는 그림과 #726·#730부터 B20/B23 배치를 받는 글상자, 도형, 수식, 떠 있는 표가 올 수 있음(`gso::b20_switch_object`). 왼쪽 단 문단에서는 프로브 L2가 측정한 가로 COLUMN 또는 PARA와 세로 PARA만 풀림(`AnchorCtx::column_relations_only`). 전환된 본문에서는 B14/B16이 표를 맡지 않음(`Scope::switched_body`). 본문 아래 끝 맞춤을 통과하지 못한 전환 본문 표는 #738이 측정한 경우 다음 쪽 오른쪽 단에서 이어지고(`b23_crossing_plan`, 조각은 `PageLayers::carry`가 들고 감), 그 밖에는 `layout_document_inner`의 두 번째 조판으로 구역이 대체 경로로 돌아감, Q9-2C)에서 첫 배치 줄로 만들고, 문단 안의 쪽·단 경계와 그 안의 표가 나뉘거나 옮겨진 뒤에는 버린다. 최상위 본문 문단의 셀과 글상자 글은 `nested`를 켠 앵커를 받으며(`layout_box_para_iter`의 `anchor`, `layout_table`의 `cell_anchor`), 중첩 그림은 그리기 층이 아니라 셀이나 글상자를 그리는 자리에서 그려진다. 흐르는 표는 `flow_table_cell_anchor`가 시작 위치에서 한 조각이 됨을 보일 때만 셀에 앵커를 주므로 셀 측정(`measure_table_rows`, 틀로 키를 잡은 메모)과 그리기가 같은 선택을 한다. 캡션, 머리말·꼬리말, 주석과 글자와 섞인 줄 안의 글자처럼 취급한 표의 셀(`inline_table_in_text`, 프로브 없음)은 `None`을 받는다. 이런 그림 뒤에 다른 개체를 가진 문단은 모든 개체가 흐름 배치를 유지하며, `layout_para_objects`가 앵커를 안 뒤 이를 정하고 본문 아래쪽 판정에 실패하는 B23 표는 가능한 개체로 세지 않는다.
-- **글상자(gso, paragraph_lists 있음)**: `gso::parse_gso_box`로 위치. `treat_as_char()`면 흐름 위치(inline), 아니면 `(horz_offset, vert_offset)` 페이지 절대(floating). 프레임은 `shape_draw::draw_gso_shapes`가 텍스트 뒤에 먼저 그림. 내부 문단은 `split_columns`(v_pos 감소=단 나누기)로 단 분할, `continuation_columns`(같은 폭·높이·세로오프셋의 더 오른쪽 떠있는 gso)로 연결 글상자 위치를 찾아 흐른다. 글자는 상자에서 왼쪽·오른쪽 글자 여백을 뺀 안쪽에 배치한다(`text_box_inset`: HWPX `ShapeGeom.text_margins`, HWP5 LIST_HEADER @8/@10, 규칙 B19).
+- **글상자(gso, paragraph_lists 있음)**: `gso::parse_gso_box`로 위치. `treat_as_char()`면 흐름 위치(inline), 아니면 `(horz_offset, vert_offset)` 페이지 절대(floating). 프레임은 `shape_draw::draw_gso_shapes`가 텍스트 뒤에 먼저 그림. 내부 문단은 `split_columns`(v_pos 감소=단 나누기)로 단 분할, `continuation_columns`(같은 폭·높이·세로오프셋의 더 오른쪽 떠있는 gso)로 연결 글상자 위치를 찾아 흐른다. 글자는 상자에서 글자 여백을 뺀 안쪽에 배치한다(`text_box_inset`, `text_box_top`: HWPX `ShapeGeom.text_margins`, HWP5 LIST_HEADER @8..@16, 규칙 B19). HWPX 도형이 세로 정렬(`hp:subList@vertAlign`)을 밝히면 `align_shape_text`가 글자를 가운데나 아래로 옮긴다(#879).
 - **순수 도형(gso, paragraph_lists 없음, `has_shape`)**: `draw_gso_shapes`.
 - **hwpx 구조화 도형(`gso_shapes` 있음)**: anchored면 흐름 위치로 clone 조정 후 `draw_ir_shapes`.
 - **수식(`equation` 있음)**: 회색 점선 상자 + `prettify_equation`(그리스/연산자 토큰→유니코드) 텍스트.
@@ -225,7 +225,7 @@ v_pos += line_advance
 
 ### 2.4 표 높이 (`table_height`, `fill_nested`, `para_line_block`)
 
-`fill_nested`가 먼저 셀/글상자 내부 문단의 줄배치를 채운다(셀 폭 = `cell.width - margins[0] - margins[1]`, 셀마다 v_pos 리셋, `content_h=i32::MAX`로 페이지 분할 없음. 글상자는 폭 `gso_shapes[0].w - 566`). 캐시가 전혀 없는 목록은 이웃 문단과 같은 임시 합성으로 그리지만, 빈 문단만은 합성하지 않는다: 그래서 `marker_for_render`에 닿지 않아 보이지 않는 목록 번호를 소비하지 않고, 대신 줄 하나는 그대로 소유한다. 그 줄이 흐름 커서를 `paragraph_metrics`만큼 전진시키고, 그 줄 하단이 행이 재는 값이 된다(셀의 마지막 문단일 때도 마찬가지다)([#422](https://github.com/STAIxBWLB/agent-hwp/issues/422)).
+`fill_nested`가 먼저 셀/글상자 내부 문단의 줄배치를 채운다(셀 폭 = `cell.width - margins[0] - margins[1]`, 셀마다 v_pos 리셋, `content_h=i32::MAX`로 페이지 분할 없음. 글자 여백을 밝힌 HWPX 도형은 그 여백 사이의 폭을 쓰며 묶음의 자식은 저마다 자기 폭을 쓴다. 그 밖의 글상자는 `gso_shapes[0].w - 566`). 캐시가 전혀 없는 목록은 이웃 문단과 같은 임시 합성으로 그리지만, 빈 문단만은 합성하지 않는다: 그래서 `marker_for_render`에 닿지 않아 보이지 않는 목록 번호를 소비하지 않고, 대신 줄 하나는 그대로 소유한다. 그 줄이 흐름 커서를 `paragraph_metrics`만큼 전진시키고, 그 줄 하단이 행이 재는 값이 된다(셀의 마지막 문단일 때도 마찬가지다)([#422](https://github.com/STAIxBWLB/agent-hwp/issues/422)).
 
 표 높이 공식(정품 실측 도출):
 ```
@@ -356,6 +356,8 @@ c2 = (C + r·(cosθ₁,sinθ₁)) − alpha·r·(−sinθ₁, cosθ₁)
 ### 4.7 그러데이션·이미지 채움
 
 `parse_gradient`(Table 28): type(i16) angle(i16) ... num(i16), num>2면 INT32[num] 위치+정규화, 이어 COLORREF[num]. `radial = (gtype==1)`. `parse_image_fill`은 끝부분 4바이트 정렬에서 유효 BinData ID를 역탐색해 `resolve_bin`.
+
+그리기 개체에 저장된 각도는 색이 퍼져 나가는 기준선의 방향이고, 기준선은 저장된 중심을 지난다. `gradient_direction`이 이를 색이 진행하는 방향으로 바꾼다(규칙 B26). 셀과 문단 배경은 측정하지 않았으므로 저장된 각도를 그대로 쓴다.
 
 ### 4.8 gso 공통 속성 (`gso.rs`, `parse_gso_box`)
 

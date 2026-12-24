@@ -1561,6 +1561,12 @@ fn copy_range(input: &mut File, output: &mut File, range: &Range<u64>) -> Result
     Ok(())
 }
 
+/// The ZIP entry and size limits [`fill_placeholders`] applies before it copies its input, for a
+/// caller that makes its own private copy first. Moves the read position of `source`.
+pub fn preflight_package(source: &mut File) -> Result<()> {
+    preflight_central_directory(source, &PackageLimits::default())
+}
+
 /// Create a bounded snapshot from one open source handle and never reopen the source path. EOCD
 /// preflight both before and after copying detects truncation/appending or same-size package replacement
 /// during the snapshot's own validation.

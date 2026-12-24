@@ -1612,8 +1612,10 @@ mod temp_path;
 fn compare_unsaved_list(id: [u8; 4], fixed: bool, blank: bool) {
     let mut doc = hwp_convert::from_markdown("AA\n");
     let family = "HWP Layout Fixture";
-    let file =
-        temp_path::TempPath::new("spacing", &format!("{}.ttf", String::from_utf8_lossy(&id)));
+    let file = temp_path::TempPath::new(
+        "spacing",
+        &format!("{}-{fixed}-{blank}.ttf", String::from_utf8_lossy(&id)),
+    );
     std::fs::write(&file, font::weight_font(family, 400)).unwrap();
     let mut fonts = FontStore::new_isolated();
     fonts.load_file(&file).unwrap();
