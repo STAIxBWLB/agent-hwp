@@ -8,7 +8,7 @@
 
 `compose`는 v1 JSON/YAML 명세를 문단·런·스타일·목록·표·수식·필드·머리말/꼬리말·쪽 번호·구역으로
 컴파일한다. v2는 그 문서를 감싸고 접근성 설명이 포함된 이미지, 닫힌 SVG→PNG fallback, HWPX 네이티브
-사각형 글상자를 더한다. v2 fallback policy는 타겟별로 명시하며 생략하면 native-only로 실패한다.
+사각형 글상자, 네이티브 도형과 도형 묶음을 더한다. v2 fallback policy는 타겟별로 명시하며 생략하면 native-only로 실패한다.
 
 ```sh
 # 쓰지 않고 스키마·참조·표 span·자산·네이티브 지원 여부 확인
@@ -17,6 +17,9 @@ ahwp compose examples/document-spec-v1/basic.json -o /tmp/basic.hwpx --dry-run -
 # 검증된 파일을 원자적으로 게시
 ahwp compose examples/document-spec-v1/comprehensive.yaml -o /tmp/report.hwpx --report
 ```
+
+`--report`나 `--dry-run`을 주면 경고는 stdout의 JSON에 들어갑니다. 둘 다 없으면 `compose`가 경고를 stderr에
+한 줄씩 출력합니다.
 
 `template`은 문자열 보간이나 표현식 실행 없이 typed `value`/`if`/`each` AST만 허용한다. `reference_hwpx`는
 기존 패키지의 지정 텍스트/필드만 외과적으로 채우며, 구조 재생성은 명시적 strict gate가 필요하다.

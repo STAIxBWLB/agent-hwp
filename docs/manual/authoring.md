@@ -8,7 +8,8 @@ How to produce new HWP/HWPX files: from a DocumentSpec or TemplateSpec, as a Kor
 
 `compose` compiles a v1 JSON/YAML specification into paragraphs, runs, styles, lists, tables,
 equations, fields, headers/footers, page numbers and sections. v2 wraps that document and adds images
-with accessibility descriptions, a closed SVG→PNG fallback, and HWPX native rectangular text boxes.
+with accessibility descriptions, a closed SVG→PNG fallback, HWPX native rectangular text boxes, and
+native shapes and shape groups.
 The v2 fallback policy is stated per target; omitting it fails as native-only.
 
 ```sh
@@ -18,6 +19,9 @@ ahwp compose examples/document-spec-v1/basic.json -o /tmp/basic.hwpx --dry-run -
 # Publish the validated file atomically
 ahwp compose examples/document-spec-v1/comprehensive.yaml -o /tmp/report.hwpx --report
 ```
+
+With `--report` or `--dry-run` the warnings are in the JSON on stdout. Without them `compose` prints
+each warning on stderr.
 
 `template` allows only a typed `value`/`if`/`each` AST, with no string interpolation and no expression
 evaluation. `reference_hwpx` surgically fills only the named text and fields of an existing package;

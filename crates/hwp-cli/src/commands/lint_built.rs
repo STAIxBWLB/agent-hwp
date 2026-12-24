@@ -211,54 +211,59 @@ pub(super) fn reference_entries_from_document(
     mut role_entry_for: impl FnMut(&Paragraph, Option<PaperRole>) -> bool,
 ) -> Vec<PaperReference> {
     let mut entries = Vec::new();
-    let mut reference_level: Option<u8> = None;
-    let mut in_bibliography = false;
 
-    for paragraph in doc.sections.iter().flat_map(|section| &section.paragraphs) {
-        let text = paragraph.own_text();
-        let role = role_for(paragraph);
-        let is_role_entry = role_entry_for(paragraph, role);
-        if role == Some(PaperRole::ReferenceHeading) {
-            in_bibliography = true;
-        } else if !is_role_entry {
-            in_bibliography = false;
-        }
+    for section in &doc.sections {
+        // A section break ends any bibliography opened in an earlier
+        // section: a later section without its own heading must not
+        // inherit the reference range.
+        let mut reference_level: Option<u8> = None;
+        let mut in_bibliography = false;
+        for paragraph in &section.paragraphs {
+            let text = paragraph.own_text();
+            let role = role_for(paragraph);
+            let is_role_entry = role_entry_for(paragraph, role);
+            if role == Some(PaperRole::ReferenceHeading) {
+                in_bibliography = true;
+            } else if !is_role_entry {
+                in_bibliography = false;
+            }
 
-        if let Some(level) = heading_level_for(paragraph, role) {
-            if reference_level.is_some_and(|reference| level <= reference) {
+            if let Some(level) = heading_level_for(paragraph, role) {
+                if reference_level.is_some_and(|reference| level <= reference) {
+                    reference_level = None;
+                }
+                if is_reference_heading(&text) {
+                    reference_level = Some(level);
+                }
+                continue;
+            }
+            if matches!(
+                role,
+                Some(
+                    PaperRole::ReferenceHeading
+                        | PaperRole::AppendixHeading
+                        | PaperRole::BioHeading
+                        | PaperRole::AbstractHeading
+                )
+            ) {
                 reference_level = None;
+                continue;
             }
-            if is_reference_heading(&text) {
-                reference_level = Some(level);
+            if text.trim().is_empty() {
+                continue;
             }
-            continue;
-        }
-        if matches!(
-            role,
-            Some(
-                PaperRole::ReferenceHeading
-                    | PaperRole::AppendixHeading
-                    | PaperRole::BioHeading
-                    | PaperRole::AbstractHeading
-            )
-        ) {
-            reference_level = None;
-            continue;
-        }
-        if text.trim().is_empty() {
-            continue;
-        }
-        if reference_level.is_some() && body_entry_for(paragraph, role) {
-            entries.push(PaperReference::new(
-                collapse_whitespace(&text),
-                list_numbered(doc, paragraph),
-            ));
-        }
-        if in_bibliography && is_role_entry {
-            entries.push(PaperReference::new(
-                collapse_whitespace(&text),
-                list_numbered(doc, paragraph),
-            ));
+            if reference_level.is_some() && body_entry_for(paragraph, role) {
+                entries.push(PaperReference::new(
+                    collapse_whitespace(&text),
+                    list_numbered(doc, paragraph),
+                ));
+            }
+            if in_bibliography && is_role_entry {
+                entries.push(PaperReference::new(
+                    collapse_whitespace(&text),
+                    list_numbered(doc, paragraph),
+                ));
+            }
         }
     }
     entries
@@ -350,7 +355,7 @@ fn reject_shared_identifying_roles(
                 let role = serde_json::to_value(role)?;
                 let identifying = serde_json::to_value(identifying)?;
                 anyhow::bail!(
-                    "{} 역할과 {} 역할이 같은 스타일을 사용합니다: {}. 맵을 열어 각 역할에 다른 문단 스타일을 지정한 뒤 `paper build`로 다시 빌드하고, 새 출력으로 린트를 다시 실행하세요",
+                    "blind-review 규칙이 적용되는 프로필에서 {} 역할과 {} 역할이 같은 스타일을 사용합니다: {}. 이 스타일의 모든 문단이 식별 문단으로 세어지므로 맵을 열어 각 역할에 다른 문단 스타일을 지정한 뒤 `paper build`로 다시 빌드하고, 새 출력으로 린트를 다시 실행하세요. 그래도 식별 문단이 남으면 `paper anonymize -o`로 익명 심사용 사본을 만드세요. 이 단계에서는 수정된 맵을 새로 빌드한 파일에 적용하세요.",
                     role.as_str().unwrap_or_default(),
                     identifying.as_str().unwrap_or_default(),
                     map_path.display()
@@ -784,6 +789,41 @@ mod tests {
             message.contains("map.json"),
             "refusal must name the map path: {message}"
         );
+        assert!(
+            message.contains("blind-review"),
+            "refusal must name the blind-review rule as the cause: {message}"
+        );
+        assert!(
+            message.contains("paper anonymize -o"),
+            "refusal must name `paper anonymize -o` as the next step: {message}"
+        );
+        // The steps come in order: fix the corrected map, rebuild, lint the new
+        // output, and only then anonymize with the corrected map on the rebuilt
+        // file. Offering `paper anonymize -o` on the refused map first would
+        // delete every paragraph of the shared style, body text included.
+        let fix = message
+            .find("각 역할에 다른 문단 스타일")
+            .expect("refusal must name giving each role its own paragraph style");
+        let rebuild = message
+            .find("`paper build`로 다시 빌드")
+            .expect("refusal must name rebuilding with `paper build`");
+        let relint = message
+            .find("새 출력으로 린트를 다시 실행")
+            .expect("refusal must name linting the new output again");
+        let anonymize = message
+            .find("`paper anonymize -o`")
+            .expect("refusal must name `paper anonymize -o`");
+        let corrected = message[anonymize..]
+            .find("수정된 맵")
+            .expect("refusal must name the corrected map for the anonymize step");
+        assert!(
+            fix < rebuild && rebuild < relint && relint < anonymize,
+            "steps must run in order: fix map, rebuild, lint, anonymize: {message}"
+        );
+        assert!(
+            message[anonymize + corrected..].contains("새로 빌드한 파일"),
+            "anonymize must run on the rebuilt file: {message}"
+        );
     }
 
     #[test]
@@ -901,5 +941,100 @@ mod tests {
             ["First reference"],
             "a blank paragraph must close the mapped Reference-role range"
         );
+    }
+
+    fn doc_with_two_sections() -> hwp_model::Document {
+        let mut first = hwp_convert::from_markdown("References\n\nFirst reference\n");
+        first.sections.truncate(1);
+        let mut second =
+            hwp_convert::from_markdown("Second section body one\n\nSecond section body two\n");
+        let mut doc = first;
+        doc.sections.push(hwp_model::Section {
+            paragraphs: std::mem::take(&mut second.sections[0].paragraphs),
+            extras: Vec::new(),
+        });
+        doc
+    }
+
+    fn role_by_text(paragraph: &hwp_model::Paragraph) -> Option<PaperRole> {
+        match paragraph.own_text().trim() {
+            "References" => Some(PaperRole::ReferenceHeading),
+            "First reference" => Some(PaperRole::Reference),
+            "Second section body one" | "Second section body two" => Some(PaperRole::Body),
+            _ => None,
+        }
+    }
+
+    fn walk_references(doc: &hwp_model::Document) -> Vec<PaperReference> {
+        reference_entries_from_document(
+            doc,
+            role_by_text,
+            |paragraph, _| {
+                if paragraph.own_text().trim() == "References" {
+                    Some(1)
+                } else {
+                    None
+                }
+            },
+            |_, role| role == Some(PaperRole::Body),
+            |_, role| role == Some(PaperRole::Reference),
+        )
+    }
+
+    #[test]
+    fn a_section_boundary_resets_the_reference_walk() {
+        let doc = doc_with_two_sections();
+        let references = walk_references(&doc);
+        assert_eq!(
+            references
+                .iter()
+                .map(|reference| reference.text.as_str())
+                .collect::<Vec<_>>(),
+            ["First reference"],
+            "Body-role paragraphs in a later section must not count as references"
+        );
+    }
+
+    #[test]
+    fn a_section_boundary_resets_the_bibliography_range() {
+        // Section one ends inside a ReferenceHeading/Reference range (no
+        // closing heading or blank). Section two opens with a Reference-role
+        // paragraph; with `in_bibliography` reset per section it must not be
+        // counted, even though nothing in section one closed the range.
+        let mut first = hwp_convert::from_markdown("References\n\nFirst reference\n");
+        first.sections.truncate(1);
+        let mut second = hwp_convert::from_markdown("Second section reference\n\nBody\n");
+        let mut doc = first;
+        doc.sections.push(hwp_model::Section {
+            paragraphs: std::mem::take(&mut second.sections[0].paragraphs),
+            extras: Vec::new(),
+        });
+        let references = reference_entries_from_document(
+            &doc,
+            |paragraph| match paragraph.own_text().trim() {
+                "References" => Some(PaperRole::ReferenceHeading),
+                "First reference" | "Second section reference" => Some(PaperRole::Reference),
+                _ => None,
+            },
+            |_, _| None,
+            |_, _| false,
+            |_, role| role == Some(PaperRole::Reference),
+        );
+        assert_eq!(
+            references
+                .iter()
+                .map(|reference| reference.text.as_str())
+                .collect::<Vec<_>>(),
+            ["First reference"],
+            "a Reference-role paragraph opening a later section must not inherit the bibliography range"
+        );
+    }
+
+    #[test]
+    fn a_bibliography_inside_one_section_keeps_its_entries() {
+        let doc = hwp_convert::from_markdown("References\n\nFirst reference\n");
+        let references = walk_references(&doc);
+        assert_eq!(references.len(), 1, "one entry in the only section");
+        assert_eq!(references[0].text, "First reference");
     }
 }

@@ -7506,6 +7506,125 @@ pub(super) fn verify_loaded_output(
     verify_loaded_output_projected(output, doc, Some(expected), true, None)
 }
 
+/// The group a builder described completely and the HWPX writer therefore writes from the model.
+fn is_authored_group(generic: &hwp_model::GenericControl) -> bool {
+    generic.hwpx_raw_xml.is_none() && generic.container_box.as_ref().is_some_and(|c| c.authored)
+}
+
+/// Whether `test` holds for a generic control anywhere the HWPX check compares one: the body,
+/// table cells, captions and the paragraph lists of other controls.
+fn any_generic(
+    paragraphs: &[hwp_model::Paragraph],
+    test: &dyn Fn(&hwp_model::GenericControl) -> bool,
+) -> bool {
+    use hwp_model::Control::{Generic, Picture, SectionDef, Table};
+    let any = |paragraphs: &[hwp_model::Paragraph]| any_generic(paragraphs, test);
+    paragraphs.iter().flat_map(|p| &p.controls).any(|control| {
+        let caption = match control {
+            Table(table) => &table.caption,
+            Picture(picture) => &picture.caption,
+            Generic(generic) => &generic.caption,
+            SectionDef(_) => &None,
+        };
+        caption.as_ref().is_some_and(|c| any(&c.paragraphs))
+            || match control {
+                Table(table) => table.cells.iter().any(|cell| any(&cell.paragraphs)),
+                Generic(generic) => {
+                    test(generic) || generic.paragraph_lists.iter().any(|l| any(&l.paragraphs))
+                }
+                _ => false,
+            }
+    })
+}
+
+/// The shapes whose text the HWPX writer centers because the model names no alignment (#879). A
+/// control the writer copies from its XML keeps what that XML says.
+fn text_centered_by_writer(generic: &hwp_model::GenericControl) -> Vec<usize> {
+    if hwpx::write::section::writes_hwpx_raw_xml(generic).is_some() {
+        return Vec::new();
+    }
+    let mut owners: Vec<usize> = generic.text_owners().into_iter().flatten().collect();
+    owners.retain(|&owner| generic.gso_shapes[owner].text_vert_align.is_none());
+    owners
+}
+
+/// Calls `visit` on the generic controls [`any_generic`] looks at.
+fn visit_generics(
+    paragraphs: &mut [hwp_model::Paragraph],
+    visit: &mut dyn FnMut(&mut hwp_model::GenericControl),
+) {
+    use hwp_model::Control::{Generic, Picture, SectionDef, Table};
+    for control in paragraphs.iter_mut().flat_map(|p| &mut p.controls) {
+        let caption = match control {
+            Table(table) => table.caption.as_mut(),
+            Picture(picture) => picture.caption.as_mut(),
+            Generic(generic) => generic.caption.as_mut(),
+            SectionDef(_) => None,
+        };
+        if let Some(caption) = caption {
+            visit_generics(&mut caption.paragraphs, visit);
+        }
+        match control {
+            Table(table) => {
+                for cell in &mut table.cells {
+                    visit_generics(&mut cell.paragraphs, visit);
+                }
+            }
+            Generic(generic) => {
+                visit(generic);
+                for list in &mut generic.paragraph_lists {
+                    visit_generics(&mut list.paragraphs, visit);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A group read from HWPX keeps its XML and is never `authored` (#879). Where the written document
+/// holds an authored group in the same place, those two differences are how the group is stored;
+/// its box, children, text and description stay compared. Groups that came from a file are left
+/// alone, so their XML is still checked.
+fn match_authored_groups(expected: &[hwp_model::Paragraph], actual: &mut [hwp_model::Paragraph]) {
+    use hwp_model::Control::{Generic, Picture, Table};
+    for (expected, actual) in expected.iter().zip(actual) {
+        for (expected, actual) in expected.controls.iter().zip(&mut actual.controls) {
+            let captions = match (expected, &mut *actual) {
+                (Table(expected), Table(actual)) => (&expected.caption, &mut actual.caption),
+                (Picture(expected), Picture(actual)) => (&expected.caption, &mut actual.caption),
+                (Generic(expected), Generic(actual)) => (&expected.caption, &mut actual.caption),
+                _ => continue,
+            };
+            if let (Some(expected), Some(actual)) = captions {
+                match_authored_groups(&expected.paragraphs, &mut actual.paragraphs);
+            }
+            match (expected, actual) {
+                (Table(expected), Table(actual)) => {
+                    for (expected, actual) in expected.cells.iter().zip(&mut actual.cells) {
+                        match_authored_groups(&expected.paragraphs, &mut actual.paragraphs);
+                    }
+                }
+                (Generic(expected), Generic(actual)) => {
+                    if is_authored_group(expected)
+                        && let Some(group) = &mut actual.container_box
+                    {
+                        group.authored = true;
+                        actual.hwpx_raw_xml = None;
+                    }
+                    let lists = expected
+                        .paragraph_lists
+                        .iter()
+                        .zip(&mut actual.paragraph_lists);
+                    for (expected, actual) in lists {
+                        match_authored_groups(&expected.paragraphs, &mut actual.paragraphs);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
 fn verify_loaded_output_projected(
     output: &Path,
     doc: &hwp_model::Document,
@@ -7531,6 +7650,37 @@ fn verify_loaded_output_projected(
         {
             verify_composed_hwp_numbering(expected, doc)?;
         }
+        let mut written = std::borrow::Cow::Borrowed(doc);
+        let mut expected = std::borrow::Cow::Borrowed(expected);
+        let holds = |test: &dyn Fn(&hwp_model::GenericControl) -> bool| {
+            matches!(target, Some(SemanticTarget::Hwpx))
+                && expected
+                    .sections
+                    .iter()
+                    .any(|s| any_generic(&s.paragraphs, test))
+        };
+        let (groups, centered) = (
+            holds(&is_authored_group),
+            holds(&|generic| !text_centered_by_writer(generic).is_empty()),
+        );
+        // Stated in the written document only: the reopened one stays as it was read, so an
+        // alignment missing from the file is still a difference.
+        if centered {
+            for section in &mut expected.to_mut().sections {
+                visit_generics(&mut section.paragraphs, &mut |generic| {
+                    for owner in text_centered_by_writer(generic) {
+                        generic.gso_shapes[owner].text_vert_align = Some(1);
+                    }
+                });
+            }
+        }
+        let expected = expected.as_ref();
+        if groups {
+            for (expected, actual) in expected.sections.iter().zip(&mut written.to_mut().sections) {
+                match_authored_groups(&expected.paragraphs, &mut actual.paragraphs);
+            }
+        }
+        let doc = written.as_ref();
         let projected = reported.filter(|_| matches!(target, Some(SemanticTarget::Hwpx)));
         let (expected_signature, actual_signature) = match projected {
             Some(reported) => (
@@ -9350,6 +9500,264 @@ mod tests {
             .secpr_raw_children
             .push("<hp:extension value=\"opaque\"/>".to_string());
         assert_ne!(signature(&base), signature(&changed));
+    }
+
+    /// A composed group is written from the model and read back as XML (#879): only that storage
+    /// difference is accepted, and a group that came from a file still has its XML compared.
+    #[test]
+    fn hwpx_verification_still_compares_the_content_of_groups() {
+        fn group(doc: &mut hwp_model::Document) -> &mut hwp_model::GenericControl {
+            doc.sections[0]
+                .paragraphs
+                .iter_mut()
+                .flat_map(|paragraph| &mut paragraph.controls)
+                .find_map(|control| match control {
+                    hwp_model::Control::Generic(g) if g.container_box.is_some() => Some(g),
+                    _ => None,
+                })
+                .expect("the example holds a group")
+        }
+        let spec = hwp_cli::document_spec_v2::parse_spec_v2(
+            include_str!("../../../../examples/document-spec-v2/shapes.json"),
+            hwp_cli::document_spec::SpecInputFormat::Json,
+        )
+        .unwrap();
+        let output = std::env::temp_dir().join(format!("ahwp-group-{}.hwpx", std::process::id()));
+        let composed = hwp_cli::document_spec_v2::compile_spec_v2(
+            &spec,
+            std::path::Path::new("."),
+            &output,
+            false,
+            &[],
+        )
+        .unwrap()
+        .document;
+        hwpx::write_document(&composed, &output).unwrap();
+        let written = hwpx::read_document(&output).unwrap().document;
+        std::fs::remove_file(&output).unwrap();
+        let verify = |expected: &hwp_model::Document| {
+            verify_loaded_output(&output, &written, expected).map_err(|e| e.to_string())
+        };
+
+        assert_eq!(verify(&composed), Ok(()));
+        let mut changed = composed.clone();
+        group(&mut changed).gso_shapes[1].fill ^= 0xff;
+        assert!(verify(&changed).is_err(), "a child's fill");
+        let mut changed = composed.clone();
+        group(&mut changed).gso_shapes.swap(0, 1);
+        assert!(verify(&changed).is_err(), "the order of the children");
+        let mut changed = composed.clone();
+        group(&mut changed).paragraph_lists.pop();
+        assert!(verify(&changed).is_err(), "a child's text");
+
+        assert_eq!(verify(&written), Ok(()));
+        let mut changed = written.clone();
+        group(&mut changed)
+            .hwpx_raw_xml
+            .as_mut()
+            .expect("a group read from a file keeps its XML")
+            .push(' ');
+        assert!(verify(&changed).is_err(), "the XML of a group from a file");
+    }
+
+    /// A composed group in the caption of a table, a picture or another object is matched to its
+    /// written form like one in the body (#879).
+    #[test]
+    fn hwpx_verification_matches_an_authored_group_in_every_caption() {
+        use hwp_model::Control::{Generic, Picture, Table};
+        fn caption(control: &mut hwp_model::Control) -> &mut Option<hwp_model::Caption> {
+            match control {
+                Table(table) => &mut table.caption,
+                Picture(picture) => &mut picture.caption,
+                Generic(generic) => &mut generic.caption,
+                _ => unreachable!(),
+            }
+        }
+        let spec = hwp_cli::document_spec_v2::parse_spec_v2(
+            include_str!("../../../../examples/document-spec-v2/shapes.json"),
+            hwp_cli::document_spec::SpecInputFormat::Json,
+        )
+        .unwrap();
+        let output = std::env::temp_dir().join(format!("ahwp-caption-{}.hwpx", std::process::id()));
+        let composed = hwp_cli::document_spec_v2::compile_spec_v2(
+            &spec,
+            std::path::Path::new("."),
+            &output,
+            false,
+            &[],
+        )
+        .unwrap()
+        .document;
+        let holding = |group: bool| {
+            let paragraphs = &composed.sections[0].paragraphs;
+            let is_wanted = |c: &hwp_model::Control| matches!(c, Generic(g) if !g.gso_shapes.is_empty() && g.container_box.is_some() == group);
+            paragraphs
+                .iter()
+                .find(|p| p.controls.iter().any(is_wanted))
+                .expect("the example holds a group and a single shape")
+                .clone()
+        };
+        let mut table = hwp_convert::from_markdown("| a | b |\n| --- | --- |\n| 1 | 2 |\n")
+            .sections[0]
+            .paragraphs
+            .clone();
+        let table = table
+            .iter_mut()
+            .flat_map(|p| p.controls.drain(..))
+            .find(|c| matches!(c, Table(_)))
+            .expect("a table");
+        let picture = Picture(hwp_model::Picture {
+            instance_id: None,
+            common_data: Vec::new(),
+            width: hwp_model::HwpUnit(1200),
+            height: hwp_model::HwpUnit(600),
+            treat_as_char: true,
+            z_order: 0,
+            vert_offset: 0,
+            horz_offset: 0,
+            description: None,
+            crop: None,
+            flip: 0,
+            rotation: None,
+            brightness: 0,
+            contrast: 0,
+            effect_flags: 0,
+            effects_raw: Vec::new(),
+            placement: None,
+            caption: None,
+            bin_ref: hwp_model::BinRef::ItemRef("owner.png".into()),
+            extras: Vec::new(),
+        });
+        let shape = holding(false)
+            .controls
+            .into_iter()
+            .find(|c| matches!(c, Generic(g) if !g.gso_shapes.is_empty()))
+            .expect("a shape");
+        for (name, mut owner) in [("table", table), ("picture", picture), ("shape", shape)] {
+            *caption(&mut owner) = Some(hwp_model::Caption {
+                side: hwp_model::CaptionSide::Bottom,
+                direction: hwp_model::CaptionDirection::Horizontal,
+                gap: 850,
+                width: None,
+                last_width: 0,
+                paragraphs: vec![holding(true)],
+            });
+            let mut expected = composed.sections[0].paragraphs[0].clone();
+            expected.controls = vec![owner];
+            let expected = [expected];
+            // What the reader makes of a written group: its XML, and no `authored`.
+            let mut read = expected.clone();
+            visit_generics(&mut read, &mut |generic| {
+                if let Some(group) = &mut generic.container_box {
+                    group.authored = false;
+                    generic.hwpx_raw_xml = Some("<hp:container/>".into());
+                }
+            });
+            assert_ne!(read, expected, "{name}");
+            match_authored_groups(&expected, &mut read);
+            assert_eq!(read, expected, "{name}");
+        }
+    }
+
+    /// The writer centers shape text that names no alignment (#879). That default belongs to the
+    /// written document: an alignment missing from the reopened file is a difference, wherever
+    /// the shape stands.
+    #[test]
+    fn hwpx_verification_requires_the_written_shape_text_alignment() {
+        use hwp_model::Control::{Generic, Table};
+        /// Clears the alignment of the text-bearing shape number `only`, or of all of them, and
+        /// returns how many there are.
+        fn clear(doc: &mut hwp_model::Document, only: Option<usize>) -> usize {
+            let mut count = 0;
+            visit_generics(&mut doc.sections[0].paragraphs, &mut |generic| {
+                for owner in generic.text_owners().into_iter().flatten() {
+                    if only.is_none_or(|only| only == count) {
+                        generic.gso_shapes[owner].text_vert_align = None;
+                    }
+                    count += 1;
+                }
+            });
+            count
+        }
+        let spec = hwp_cli::document_spec_v2::parse_spec_v2(
+            include_str!("../../../../examples/document-spec-v2/shapes.json"),
+            hwp_cli::document_spec::SpecInputFormat::Json,
+        )
+        .unwrap();
+        let output = std::env::temp_dir().join(format!("ahwp-valign-{}.hwpx", std::process::id()));
+        let mut expected = hwp_cli::document_spec_v2::compile_spec_v2(
+            &spec,
+            std::path::Path::new("."),
+            &output,
+            false,
+            &[],
+        )
+        .unwrap()
+        .document;
+        // The labelled rectangle again in a table cell, in the table's caption and in a text box,
+        // next to the example's own rectangle and its group of three.
+        let labelled = |paragraph: &&hwp_model::Paragraph| {
+            paragraph.controls.iter().any(
+                |c| matches!(c, Generic(g) if g.container_box.is_none() && !g.paragraph_lists.is_empty() && !g.gso_shapes.is_empty()),
+            )
+        };
+        let body = &mut expected.sections[0].paragraphs;
+        let shape = body
+            .iter()
+            .find(labelled)
+            .expect("a labelled rectangle")
+            .clone();
+        let mut text_box = shape.clone();
+        for control in &mut text_box.controls {
+            if let Generic(generic) = control
+                && let Some(text) = generic.paragraph_lists.first_mut()
+            {
+                text.paragraphs.push(shape.clone());
+            }
+        }
+        body.push(text_box);
+        let table = hwp_convert::from_markdown(
+            "| a | b |
+| --- | --- |
+| 1 | 2 |
+",
+        );
+        body.extend(table.sections[0].paragraphs.iter().cloned().map(|mut p| {
+            p.controls.retain_mut(|control| match control {
+                Table(table) => {
+                    table.cells[0].paragraphs.push(shape.clone());
+                    table.caption = Some(hwp_model::Caption {
+                        side: hwp_model::CaptionSide::Bottom,
+                        direction: hwp_model::CaptionDirection::Horizontal,
+                        gap: 850,
+                        width: None,
+                        last_width: 0,
+                        paragraphs: vec![shape.clone()],
+                    });
+                    true
+                }
+                _ => true,
+            });
+            p
+        }));
+        let shapes = clear(&mut expected, None);
+        assert_eq!(shapes, 8);
+
+        hwpx::write_document(&expected, &output).unwrap();
+        let written = hwpx::read_document(&output).unwrap().document;
+        std::fs::remove_file(&output).unwrap();
+        let verify = |actual: &hwp_model::Document| {
+            verify_loaded_output(&output, actual, &expected).map_err(|e| e.to_string())
+        };
+        assert_eq!(verify(&written), Ok(()));
+        for shape in 0..shapes {
+            let mut changed = written.clone();
+            assert_eq!(clear(&mut changed, Some(shape)), shapes);
+            assert!(
+                verify(&changed).is_err(),
+                "shape {shape} lost its alignment"
+            );
+        }
     }
 
     #[test]

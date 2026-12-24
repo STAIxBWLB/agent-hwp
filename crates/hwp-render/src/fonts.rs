@@ -457,6 +457,13 @@ impl FontStore {
         self.load_selection_by_id(id, bold)
     }
 
+    /// Drops the recorded results and the cache that would keep them from being recorded again.
+    pub(crate) fn forget_resolutions(&mut self) {
+        self.resolved.clear();
+        self.resolutions.clear();
+        self.resolutions_complete = true;
+    }
+
     fn record_resolution(&mut self, resolution: FontResolution) {
         if self
             .resolutions

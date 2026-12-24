@@ -369,6 +369,7 @@ fn hwpx_container_children_render_at_container_origin() {
         description: None,
         image_fill_dropped: false,
         text_margins: None,
+        text_vert_align: None,
     };
     doc.sections[0].paragraphs[0]
         .controls
@@ -395,6 +396,9 @@ fn hwpx_container_children_render_at_container_origin() {
                 anchored: false,
                 skipped_objects: 0,
                 text_boxes: Vec::new(),
+                text_owners: Vec::new(),
+                authored: false,
+                description: None,
             }),
         }));
 
@@ -433,6 +437,29 @@ fn hwpx_container_children_render_at_container_origin() {
         "container는 unsupported_control_omitted 대상이 아니다: {:?}",
         report.issues
     );
+
+    // Coordinates a file may state but no page can hold must not overflow (#879).
+    let text = hwp_convert::from_markdown("a\n").sections.remove(0);
+    let Some(Control::Generic(group)) = doc.sections[0].paragraphs[0].controls.last_mut() else {
+        panic!("group control");
+    };
+    group.gso_shapes = vec![
+        shape(ShapeKind::Polygon, i32::MAX, i32::MAX, 5000, 3000),
+        shape(ShapeKind::Arc, i32::MAX, i32::MAX, 5000, 3000),
+    ];
+    for child in &mut group.gso_shapes {
+        child.points = vec![(i32::MAX, i32::MAX), (0, 0), (5000, 3000)];
+    }
+    let frame = group.container_box.as_mut().expect("container box");
+    (frame.x, frame.y) = (i32::MAX, i32::MAX);
+    frame.text_boxes = vec![Some([i32::MAX, i32::MAX, 5000, 3000])];
+    group.paragraph_lists = vec![hwp_model::ParagraphList {
+        header_data: Vec::new(),
+        paragraphs: text.paragraphs,
+    }];
+    let mut warns = hwp_render::RenderIssueAccumulator::new();
+    let list = hwp_render::layout::layout_document(&doc, &mut store, &mut warns);
+    assert!(!list.pages.is_empty());
 }
 
 /// An unparsed visible container child (skipped_objects > 0) must produce a typed
@@ -464,6 +491,9 @@ fn hwpx_container_skipped_objects_raise_typed_loss() {
                 anchored: false,
                 skipped_objects: 2,
                 text_boxes: Vec::new(),
+                text_owners: Vec::new(),
+                authored: false,
+                description: None,
             }),
         }));
 
@@ -523,6 +553,9 @@ fn hwpx_container_child_text_layout_in_owning_boxes() {
                 skipped_objects: 0,
                 // The first list belongs to box (0, 0), the second to box (0, 4000).
                 text_boxes: vec![Some([0, 0, 4000, 2000]), Some([0, 4000, 4000, 2000])],
+                text_owners: Vec::new(),
+                authored: false,
+                description: None,
             }),
         }));
 
@@ -825,6 +858,16 @@ fn 그러데이션_채움_백엔드() {
         right.red(),
         right.blue()
     );
+
+    // The ramp must span the path at any resolution: 288 dpi is 4 pixels a point (#879).
+    let px = &hwp_render::png::render_png(&list, 288.0).unwrap()[0];
+    for (x_pt, blue) in [(30, 64), (50, 128), (70, 191)] {
+        let got = px.pixel(x_pt * 4, 200).unwrap().blue();
+        assert!(
+            got.abs_diff(blue) <= 3,
+            "blue at {x_pt}pt: {got}, not {blue}"
+        );
+    }
 }
 
 /// GG-7: a synthetic display list verifies hatch rendering in all three backends.
@@ -1467,6 +1510,7 @@ fn 글상자_내부_개요_번호_마커_렌더() {
                 description: None,
                 image_fill_dropped: false,
                 text_margins: None,
+                text_vert_align: None,
             }],
             equation: None,
             column_def: None,
@@ -1516,6 +1560,7 @@ fn nested_non_anchored_shape_is_placed_at_parent_origin_plus_its_own_offset() {
         description: None,
         image_fill_dropped: false,
         text_margins: None,
+        text_vert_align: None,
     };
 
     // Inner shape (the A3-page-1 `id="25"` construct): stored at a small, deliberately
@@ -3445,6 +3490,7 @@ fn generic_shape_caption_is_rendered() {
                 description: None,
                 image_fill_dropped: false,
                 text_margins: None,
+                text_vert_align: None,
             }],
             equation: None,
             column_def: None,

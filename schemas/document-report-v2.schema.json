@@ -22,7 +22,7 @@
   "if": { "properties": { "schema_version": { "const": "2.0" } } },
   "then": {
     "properties": {
-      "visuals": { "items": { "properties": { "kind": { "not": {"const": "chart"} } } } }
+      "visuals": { "items": { "properties": { "kind": { "not": { "enum": ["chart", "shape", "group"] } } } } }
     }
   },
   "properties": {
@@ -66,7 +66,7 @@
       ],
       "properties": {
         "id": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$" },
-        "kind": { "enum": ["image", "svg", "text_box", "chart"] },
+        "kind": { "enum": ["image", "svg", "text_box", "chart", "shape", "group"] },
         "requested_policy": {
           "enum": ["required_native", "prefer_native", "force_visual_fallback"]
         },
@@ -79,6 +79,9 @@
             "chart_control_unrepresentable; chart_picture",
             "exact_raster_embedding_available",
             "native_hwpx_rectangle_text_box_available",
+            "native_hwpx_shape_available",
+            "forced_by_policy; shape_picture",
+            "native_shape_unavailable_for_hwp; shape_picture",
             "crop_or_rotation_requires_raster_fallback; deterministic_raster_fallback_available",
             "forced_by_policy; deterministic_raster_fallback_available",
             "svg_requires_deterministic_png_fallback; sanitized_svg_to_png_fallback_available",
@@ -92,7 +95,53 @@
         "media_type": { "enum": ["image/png", "image/jpeg", "image/gif", "image/bmp"] },
         "dimensions": { "$ref": "#/$defs/dimensions" }
       },
+      "if": {
+        "properties": {
+          "kind": { "enum": ["shape", "group"] },
+          "resolved_representation": { "const": "visual_fallback" }
+        }
+      },
+      "else": {
+        "properties": {
+          "dimensions": {
+            "properties": { "width_mm": { "maximum": 500 }, "height_mm": { "maximum": 500 } }
+          }
+        }
+      },
       "oneOf": [
+        {
+          "properties": {
+            "kind": { "enum": ["shape", "group"] },
+            "requested_policy": { "enum": ["required_native", "prefer_native"] },
+            "target_format": { "const": "hwpx" },
+            "resolved_representation": { "const": "native" },
+            "capability_reason": { "const": "native_hwpx_shape_available" }
+          },
+          "not": { "anyOf": [
+            { "required": ["source_sha256"] }, { "required": ["sanitized_svg_sha256"] },
+            { "required": ["media_sha256"] }, { "required": ["media_type"] }
+          ] }
+        },
+        {
+          "required": ["media_sha256", "media_type"],
+          "properties": {
+            "kind": { "enum": ["shape", "group"] },
+            "resolved_representation": { "const": "visual_fallback" },
+            "media_type": { "const": "image/png" }
+          },
+          "not": { "anyOf": [{ "required": ["source_sha256"] }, { "required": ["sanitized_svg_sha256"] }] },
+          "oneOf": [
+            { "properties": {
+              "requested_policy": { "const": "prefer_native" },
+              "target_format": { "const": "hwp" },
+              "capability_reason": { "const": "native_shape_unavailable_for_hwp; shape_picture" }
+            } },
+            { "properties": {
+              "requested_policy": { "const": "force_visual_fallback" },
+              "capability_reason": { "const": "forced_by_policy; shape_picture" }
+            } }
+          ]
+        },
         {
           "properties": {
             "kind": { "const": "chart" },
@@ -220,8 +269,8 @@
       "additionalProperties": false,
       "required": ["width_mm", "height_mm", "width_px", "height_px"],
       "properties": {
-        "width_mm": { "type": "number", "minimum": 0.1, "maximum": 500 },
-        "height_mm": { "type": "number", "minimum": 0.1, "maximum": 500 },
+        "width_mm": { "type": "number", "minimum": 0.1, "maximum": 1084 },
+        "height_mm": { "type": "number", "minimum": 0.1, "maximum": 1084 },
         "width_px": { "type": "integer", "minimum": 1, "maximum": 4096 },
         "height_px": { "type": "integer", "minimum": 1, "maximum": 4096 }
       }

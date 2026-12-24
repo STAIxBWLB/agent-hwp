@@ -33,6 +33,14 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - Compose editable HTTPS hyperlinks in body paragraphs and table cells in HWP
   and HWPX. Identical labels can point to different destinations, including
   addresses with multiple query parameters (#886).
+- DocumentSpec 2.1 visuals can be native HWPX shapes and shape groups: rectangles, ellipses, lines
+  with arrowheads, polygons, arcs and six presets, with fills, two-color gradients, borders and
+  text. HWP output gets one picture for each shape or group, or a refusal under
+  `required_native`. The picture keeps the shape at its stated size and adds what borders and
+  arrowheads draw outside it. Compose reports a label that does not fit its shape, by the line
+  heights and paragraph spacing Hangul saves for a text box. Labels with under 8 pt of text width
+  after padding and indent, a line height under 100 percent, a line break at the end of a paragraph or over 1000 line breaks
+  in one visual are refused (#879).
 
 **Fixed**
 
@@ -43,6 +51,22 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   the span at the last row and warns. `validate` reports the span as an error in `.hwp` and as a
   warning in `.hwpx`. In `.hwp` it also reports a cell that starts past the last row, which Hangul
   drops; it took one such cell for a damaged caption before.
+- Rendered shapes match Hangul more closely: HWPX shape text follows the stated vertical alignment,
+  text boxes apply their top and bottom margins, rounded corners have the full radius, linear
+  gradients run in Hangul's direction, and PNG output no longer paints a gradient as one color. A
+  grouped shape that covers an earlier one also covers its text when every text in the group has a
+  known shape. Line caches of grouped shapes use
+  the width of each child. Text after a manual line break in a shape, text box, caption, header,
+  footer or note keeps its saved position instead of moving down one more line (#879).
+- `ahwp compose` prints its warnings on stderr when neither `--report` nor `--dry-run` is given.
+  They were in the JSON report only, so a label cut off by its shape went unnoticed (#879).
+- Built-document lint resets the reference-list walk at each section boundary, so body paragraphs
+  in a later section no longer count as reference entries after a bibliography in an earlier one.
+  The blind-review guide now describes what the built-copy scan checks (metadata, history and
+  identifying-role paragraphs) and recommends `paper anonymize -o` when it reports findings, and
+  the refusal for an identifying role sharing a style with a non-identifying role names the
+  blind-review rule and the ordered next steps: fix the map, rebuild, lint the new output, and
+  only then anonymize the rebuilt file with the corrected map (#841).
 - Commands that write `.hwpx` from an existing document (`edit` in every mode, including form
   bindings and MCP `hwp_edit`, plus `fill`, `redact`, `split`, `merge`, `template` and `paper
   anonymize`) now refuse an input holding a table that `ahwp convert` repairs, instead of writing it
