@@ -235,8 +235,12 @@ ReferenceHeading 역할 뒤의 연속된 맵 범위에 있는 Reference 역할 �
 남아 있을 수 있으며, 작성한 참고문헌과 함께 검사한다. 캡션은 표와 그림의 네이티브 캡션이다. `paper/caption-placement`는 맵의
 `caption_placement`에 따라 `paper build`가 쓴 위치를 프로필과 비교하고, `paper/caption-language`는
 `next_line`과 `same_line_brackets` 배치 모두에서 Markdown 규칙과 같이 영문 캡션만 판정한다.
-`same_line_brackets` 배치에서는 끝의 `[...]`를 영문 캡션으로 읽으므로 `caption_en` 없이 캡션 텍스트 자체가
-괄호로 끝나면 괄호 안 텍스트로 판정한다([#825](https://github.com/STAIxBWLB/agent-hwp/issues/825)).
+`same_line_brackets` 배치에서는 `paper build`가 문서 옆에 `<문서>.captions.json`을 쓴다.
+린트는 그림과 표의 종류와 번호를 포함한 첫 캡션 문단이 일치하는 기록을 찾는다. 영문 캡션이
+없다고 기록된 경우 원문 끝의 대괄호도 본문으로 판정한다. 기록을 읽을 수 없거나 일치하는
+항목이 없거나 서로 모순되면 끝의 짝이 맞는 `[...]`를 영문으로 추정한다. 이때
+`caption_language` 규칙이 있으면 stderr에 추정한 개수를 한 번 알린다. 복사본은
+`--map`과 함께 `--captions paper.hwp.captions.json`으로 원래 기록을 지정한다.
 `paper/page-limit`는 조판 단계의 쪽수를 추정값으로 보고하며 `--strict`를 실패시키지 않는 경고다. 쪽수는
 한글에서 확인한다. `paper/blind-review`는 저장된 미리보기 이미지를 보지 않고 `paper anonymize` 검사(문서 정보,
 이력, 식별 역할 문단)를 실행하므로 바뀌지 않은 한글 미리보기만으로는 지적하지 않고 `paper anonymize -o` 결과는

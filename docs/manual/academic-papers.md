@@ -124,6 +124,11 @@ findings, make a scrubbed review copy with `paper anonymize -o` and lint that in
 ahwp lint review.hwp --venue venue-profile.json --map paper-map.json --variant review --strict
 ```
 
+With `same_line_brackets`, `paper build` saves a caption record such as `paper.hwp.captions.json`
+alongside the document. Keep it with the manuscript and exclude it from your submission.
+For a copy made with `paper anonymize -o`, add `--captions paper.hwp.captions.json` to the command
+above to use the original record. Omit the flag for `next_line`, which produces no record.
+
 Without `--bib`, `paper build` removes the template's sample reference list when its mapped range is
 safe. If the range is unsafe, it keeps the list and warns, so built lint judges the retained sample
 list.

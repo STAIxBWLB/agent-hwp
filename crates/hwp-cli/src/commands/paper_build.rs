@@ -125,6 +125,15 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
             request.map.display()
         )
     })?;
+    let record_path = matches!(
+        map.caption_en_layout,
+        MapCaptionEnglishLayout::SameLineBrackets
+    )
+    .then(|| super::paper_captions::beside(request.output));
+    if let Some(path) = &record_path {
+        input_paths.push(request.output);
+        output::reject_output_aliases(path, &input_paths)?;
+    }
     let text = fs::read_to_string(request.manuscript).with_context(|| {
         format!(
             "원고를 읽을 수 없습니다: {}. 경로와 UTF-8 인코딩을 확인하세요",
@@ -267,24 +276,16 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
             section_numbering: Some(numbering.paper_patterns()),
             source_line_offset,
         };
-        let imported = if let Some(math_mode) = request.math_mode {
+        if let Some(math_mode) = request.math_mode {
             import_options.math_mode = math_mode;
-            hwp_convert::from_markdown::from_paper_manuscript_blocks_report_with_math(
-                import_markdown,
-                &import_options,
-                &markup,
-            )
-        } else {
-            hwp_convert::from_markdown::from_paper_manuscript_blocks_report_without_math(
-                import_markdown,
-                &import_options,
-                &markup,
-            )
-            .map(|(document, warnings, equation_numbers)| {
-                (document, warnings, equation_numbers, Vec::new())
-            })
-        };
-        let (fragment, warnings, equation_number_paragraphs, math_conversions) = imported
+        }
+        let imported = hwp_convert::from_markdown::import_paper_with_captions(
+            import_markdown,
+            &import_options,
+            &markup,
+            request.math_mode.is_some(),
+        );
+        let ((fragment, warnings, equation_number_paragraphs, math_conversions), captions) = imported
         .map_err(|error| {
             if hwp_convert::from_markdown::is_latex_math_conversion_error(&error) {
                 anyhow::anyhow!(
@@ -552,10 +553,12 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
             output::project_covered_rows_from(&mut built, RepairInput::Source)?;
         }
 
-        let reported_losses = output::write_validated(
+        let reported_losses = output::write_paper(
             crate::commands::output::Emitted::hwpx_if(output_format == PaperOutputFormat::Hwpx),
             request.output,
-            None,
+            record_path
+                .as_deref()
+                .map(|path| (path, super::paper_captions::Record::new(captions))),
             |staged| {
                 let (write, refusing) = match output_format {
                     PaperOutputFormat::Hwp => {
@@ -619,7 +622,10 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
             Lang::En => "Built journal manuscript",
             Lang::Ko => "학술지 원고 작성 완료",
         };
-        policy.confirmation(&format!("{message}: {}", request.output.display()))?;
+        let suffix = record_path
+            .map(|p| format!(", {}", p.display()))
+            .unwrap_or_default();
+        policy.confirmation(&format!("{message}: {}{suffix}", request.output.display()))?;
     }
     Ok(())
 }
