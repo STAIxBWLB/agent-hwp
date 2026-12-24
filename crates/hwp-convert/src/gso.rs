@@ -360,6 +360,7 @@ fn geometry(tag: u16, d: &[u8], s: &Style) -> Option<ShapeGeom> {
         description: None,
         image_fill_dropped: false,
         text_margins: None,
+        text_vert_align: None,
     })
 }
 

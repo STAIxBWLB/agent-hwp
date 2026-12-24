@@ -255,8 +255,9 @@ Walks `para.controls`, placing objects vertically from `object_y` (the anchor to
   paragraphs are split into columns by `split_columns` (a v_pos decrease is a column break), and
   `continuation_columns` (a floating gso further right with the same width, height and vertical
   offset) locates linked text boxes so text flows into them. The text is laid out inside the box
-  minus its left and right text margins (`text_box_inset`: HWPX `ShapeGeom.text_margins`, HWP5
-  LIST_HEADER @8/@10; rule B19).
+  minus its text margins (`text_box_inset` and `text_box_top`: HWPX `ShapeGeom.text_margins`, HWP5
+  LIST_HEADER @8..@16; rule B19). `align_shape_text` then moves the text of an HWPX shape to the
+  center or the bottom when the shape states it (`hp:subList@vertAlign`, #879).
 - **Pure shapes (gso with no paragraph_lists, `has_shape`)**: `draw_gso_shapes`.
 - **hwpx structured shapes (with `gso_shapes`)**: when anchored, cloned and adjusted to the flow
   position, then `draw_ir_shapes`.
@@ -567,7 +568,9 @@ the standard flag value of a genuine body line.
 
 `fill_nested` first fills the line layout of paragraphs inside cells and text boxes (cell width is
 `cell.width - margins[0] - margins[1]`, v_pos resets per cell, and `content_h=i32::MAX` disables page
-splitting; a text box uses width `gso_shapes[0].w - 566`). A wholly cache-less list is drawn through
+splitting; an HWPX shape that states its text margins
+uses the width between them, each child of a group its own, and any other text box uses
+`gso_shapes[0].w - 566`). A wholly cache-less list is drawn through
 the same ephemeral synthesis as its neighbours, with one exception: an empty paragraph is not
 synthesized, so it never reaches `marker_for_render` and cannot consume an invisible list number, but
 it still owns exactly one line: that line advances the flow cursor by `paragraph_metrics`, and its
@@ -765,6 +768,10 @@ thickness).
 `parse_gradient` (table 28): type(i16) angle(i16) ... num(i16); when num > 2 an INT32[num] position
 array follows (normalized), then COLORREF[num]. `radial = (gtype==1)`. `parse_image_fill` searches
 backwards from the 4-byte-aligned tail for a valid BinData id and calls `resolve_bin`.
+
+The stored angle of a drawing object gives the line the colours spread from, through the stored
+centre. `gradient_direction` turns it into the direction in which the stops run (rule B26). Cell and
+paragraph backgrounds still use the stored angle as it is, because that case is not measured.
 
 ### 4.8 gso common properties (`gso.rs`, `parse_gso_box`)
 

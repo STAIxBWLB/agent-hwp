@@ -71,7 +71,7 @@ pub fn draw_ir_shapes(
         let fill = match &s.fill_gradient {
             Some(g) if g.stops.len() >= 2 => Some(Fill::Gradient(Gradient {
                 radial: g.radial,
-                angle_deg: g.angle_deg,
+                angle_deg: gradient_direction(g),
                 stops: g.stops.clone(),
             })),
             _ => (s.fill != 0xFFFF_FFFF).then_some(Fill::Solid(s.fill)),
@@ -193,7 +193,10 @@ fn ir_shape_path(s: &ShapeGeom) -> Vec<PathCmd> {
     let pts_path = |close: bool| -> Vec<PathCmd> {
         let mut cmds = Vec::with_capacity(s.points.len() + 1);
         for (i, &(px, py)) in s.points.iter().enumerate() {
-            let (ax, ay) = ((s.x + px) as f32 / 100.0, (s.y + py) as f32 / 100.0);
+            let (ax, ay) = (
+                s.x.saturating_add(px) as f32 / 100.0,
+                s.y.saturating_add(py) as f32 / 100.0,
+            );
             cmds.push(if i == 0 {
                 PathCmd::MoveTo(ax, ay)
             } else {
@@ -208,7 +211,7 @@ fn ir_shape_path(s: &ShapeGeom) -> Vec<PathCmd> {
     match s.kind {
         ShapeKind::Rect => {
             let (x0, y0, w, h) = (x0 as f64, y0 as f64, w as f64, h as f64);
-            let radius = (s.round_ratio.min(100) as f64 / 100.0) * (w.abs().min(h.abs()) / 2.0);
+            let radius = corner_radius(s.round_ratio.into(), w.abs().min(h.abs()));
             if radius > 0.1 {
                 rounded_quad_path(
                     [(x0, y0), (x0 + w, y0), (x0 + w, y0 + h), (x0, y0 + h)],
@@ -228,7 +231,12 @@ fn ir_shape_path(s: &ShapeGeom) -> Vec<PathCmd> {
         // Arc: center/ax1/ax2(중심+켤레 두 축)로 1/4 타원호를 큐빅 베지에로 그린다.
         // 베지에는 어파인 불변이라 켤레 축(비수직 포함)에도 정확. points 없으면 타원 폴백.
         ShapeKind::Arc if s.points.len() >= 3 => {
-            let ab = |(px, py): (i32, i32)| ((s.x + px) as f64, (s.y + py) as f64);
+            let ab = |(px, py): (i32, i32)| {
+                (
+                    f64::from(s.x.saturating_add(px)),
+                    f64::from(s.y.saturating_add(py)),
+                )
+            };
             let (cx, cy) = ab(s.points[0]);
             let (a1x, a1y) = ab(s.points[1]);
             let (a2x, a2y) = ab(s.points[2]);
@@ -536,6 +544,36 @@ fn parse_style(d: &[u8], doc: &Document, issues: &mut RenderIssueAccumulator) ->
     })
 }
 
+/// The corner radius of a rectangle whose shorter side is `short`: `ratio` percent of that side,
+/// half of it at most. Hangul draws 20 with a radius of a fifth of the side and 50 as a
+/// semicircle (#879).
+fn corner_radius(ratio: u32, short: f64) -> f64 {
+    f64::from(ratio.min(50)) / 100.0 * short
+}
+
+/// The direction, in degrees clockwise from left-to-right, in which the colours of a shape's
+/// linear gradient run. A stored gradient names a line instead: `angle` is that line's own
+/// direction, it passes through `center_x`/`center_y` percent of the box, and the first colour lies
+/// on it. Around the centre 0/0, which its own files state, Hangul fills angle 0 from top to
+/// bottom and 90 from left to right, and draws 180 and 270 the same way (#879).
+// ponytail: a line that crosses the box fades to both sides in Hangul; that needs mirrored stops
+// here, and until then such a gradient runs one way along the line's normal. Table and page
+// backgrounds (`layout::bg_fill_item`) still take the stored angle: not measured.
+fn gradient_direction(g: &hwp_model::GradientSpec) -> f32 {
+    if g.radial {
+        return g.angle_deg;
+    }
+    let (sin, cos) = f64::from(g.angle_deg).to_radians().sin_cos();
+    // The side of the line the box centre is on, along the normal (-sin, cos).
+    let (dx, dy) = (50.0 - f64::from(g.center_x), 50.0 - f64::from(g.center_y));
+    let turn = if dy * cos - dx * sin >= 0.0 {
+        90.0
+    } else {
+        -90.0
+    };
+    (g.angle_deg + turn).rem_euclid(360.0)
+}
+
 /// Table 28 gradient: type, angle, centers, spread, and count as `i16`;
 /// positions as `INT32[num]` when `num > 2`; then `COLORREF[num]`.
 /// [`hwp_model::GradientSpec::parse_hwp5`] is the canonical parser shared
@@ -544,7 +582,7 @@ fn parse_gradient(d: &[u8], fo: usize) -> Option<Gradient> {
     let (g, _) = hwp_model::GradientSpec::parse_hwp5(d, fo)?;
     Some(Gradient {
         radial: g.radial,
-        angle_deg: g.angle_deg,
+        angle_deg: gradient_direction(&g),
         stops: g.stops,
     })
 }
@@ -601,7 +639,7 @@ fn geometry(tag: u16, d: &[u8], s: &Style, origin: (f64, f64)) -> Option<Vec<Pat
             if curv > 0 {
                 let e01 = dist(corners[0], corners[1]);
                 let e12 = dist(corners[1], corners[2]);
-                let radius = (curv as f64 / 100.0) * (e01.min(e12) / 2.0);
+                let radius = corner_radius(curv, e01.min(e12));
                 if radius > 1.0 {
                     return Some(rounded_quad_path(corners, radius, &to_pt));
                 }
@@ -955,7 +993,7 @@ mod tests {
         d[25..29].copy_from_slice(&0x00FF_0000u32.to_le_bytes()); // B=FF
         let g = parse_gradient(&d, 0).unwrap();
         assert!(!g.radial);
-        assert_eq!(g.angle_deg, 90.0);
+        assert_eq!(g.angle_deg, 0.0, "stored angle 90 runs left to right");
         assert_eq!(g.stops, vec![(0.0, 0x0000_00FF), (1.0, 0x00FF_0000)]);
     }
 
@@ -988,6 +1026,7 @@ mod tests {
             description: None,
             image_fill_dropped: false,
             text_margins: None,
+            text_vert_align: None,
         };
         let mut issues = RenderIssueAccumulator::new();
         draw_ir_shapes(&[rect], &mut page, &mut issues);
@@ -1034,6 +1073,7 @@ mod tests {
             description: None,
             image_fill_dropped: false,
             text_margins: None,
+            text_vert_align: None,
         };
         draw_ir_shapes(&[invisible], &mut p2, &mut issues);
         assert!(p2.items.is_empty(), "보이지 않는 도형은 생략");
@@ -1075,6 +1115,7 @@ mod tests {
             description: None,
             image_fill_dropped: false,
             text_margins: None,
+            text_vert_align: None,
         };
         let mut issues = RenderIssueAccumulator::new();
         draw_ir_shapes(&[shape], &mut page, &mut issues);
@@ -1132,6 +1173,7 @@ mod tests {
             description: None,
             image_fill_dropped: false,
             text_margins: None,
+            text_vert_align: None,
         };
         // 직각: Move + Line×3 + Close = 5개, CubicTo 없음.
         let sharp = ir_shape_path(&base);
@@ -1149,13 +1191,23 @@ mod tests {
             .count();
         assert_eq!(cubics, 4, "네 모서리마다 원호 1개");
         assert!(matches!(round.last(), Some(PathCmd::Close)));
-        // 반경 = 50% × min(200,100)/2 = 25pt. 시작점은 우상단으로 가는 변 위
-        // (모서리에서 radius만큼 떨어진 점) → x ≈ radius(25), y = 0.
+        // Radius = 50% of the 100pt side: Hangul draws semicircle ends (#879). The path starts
+        // one radius from the corner along the top edge.
         let PathCmd::MoveTo(sx, sy) = round[0] else {
             panic!("MoveTo로 시작해야");
         };
-        assert!((sx - 25.0).abs() < 0.5, "시작 x≈25, 실제 {sx}");
+        assert!((sx - 50.0).abs() < 0.5, "start x should be 50, got {sx}");
         assert!((sy - 0.0).abs() < 0.5, "시작 y≈0, 실제 {sy}");
+
+        // 20 is a fifth of the short side.
+        let fifth = ir_shape_path(&ShapeGeom {
+            round_ratio: 20,
+            ..base.clone()
+        });
+        let PathCmd::MoveTo(sx, _) = fifth[0] else {
+            panic!("path starts with MoveTo");
+        };
+        assert!((sx - 20.0).abs() < 0.5, "start x should be 20, got {sx}");
 
         // 곡률 100%: 반경 = min/2 = 50pt (캡), 여전히 CubicTo 4개.
         let full = ir_shape_path(&ShapeGeom {
@@ -1168,6 +1220,41 @@ mod tests {
                 .count(),
             4
         );
+    }
+
+    /// The colour runs measured in Hangul for a shape gradient around the centre 0/0 (#879).
+    #[test]
+    fn a_shape_gradient_runs_as_hangul_draws_it() {
+        let direction = |angle_deg: f32| {
+            gradient_direction(&hwp_model::GradientSpec {
+                radial: false,
+                angle_deg,
+                center_x: 0,
+                center_y: 0,
+                step: 50,
+                stops: vec![(0.0, 0x0000_00FF), (1.0, 0x00FF_0000)],
+            })
+        };
+        let (left_to_right, top_to_bottom) = (0.0, 90.0);
+        assert_eq!(direction(0.0), top_to_bottom);
+        assert_eq!(direction(90.0), left_to_right);
+        assert_eq!(direction(180.0), top_to_bottom);
+        assert_eq!(direction(270.0), left_to_right);
+    }
+
+    #[test]
+    fn a_gradient_centre_out_of_range_does_not_overflow() {
+        for center in [i32::MIN, i32::MAX] {
+            let direction = gradient_direction(&hwp_model::GradientSpec {
+                radial: false,
+                angle_deg: 30.0,
+                center_x: center,
+                center_y: center,
+                step: 50,
+                stops: vec![(0.0, 0x0000_00FF), (1.0, 0x00FF_0000)],
+            });
+            assert!((0.0..360.0).contains(&direction), "{direction}");
+        }
     }
 
     #[test]
@@ -1232,6 +1319,7 @@ mod tests {
             description: None,
             image_fill_dropped: false,
             text_margins: None,
+            text_vert_align: None,
         };
         let mut issues = RenderIssueAccumulator::new();
         draw_ir_shapes(&[line], &mut page, &mut issues);

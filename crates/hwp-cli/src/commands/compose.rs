@@ -33,6 +33,13 @@ impl ComposeReportOutput {
         }
     }
 
+    fn warnings(&self) -> &[String] {
+        match self {
+            Self::V1(report) => &report.warnings,
+            Self::V2(report) => &report.warnings,
+        }
+    }
+
     #[cfg(test)]
     fn dry_run(&self) -> bool {
         match self {
@@ -72,8 +79,11 @@ pub fn run(
     if print_report || dry_run {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
-        let (sections, paragraphs, tables, images) = report.counts();
         use hwp_cli::i18n::{Lang, ReportLabel as Label};
+        for warning in report.warnings() {
+            policy.warning(Label::DocumentWrite, warning);
+        }
+        let (sections, paragraphs, tables, images) = report.counts();
         let counts = match policy.language() {
             Lang::En => format!(
                 "sections {sections}, paragraphs {paragraphs}, tables {tables}, images {images}"

@@ -1324,10 +1324,11 @@ fn fill_nested(
                 let fallback_width = g
                     .gso_shapes
                     .first()
-                    .map_or(body.width, |s| (s.w - 566).max(1));
-                for list in &mut g.paragraph_lists {
+                    .map_or(body.width, |s| s.w.saturating_sub(566).max(1));
+                let own_widths = shape_text_widths(g);
+                for (list, own_width) in g.paragraph_lists.iter_mut().zip(own_widths) {
                     let width = if g.raw_children.is_empty() {
-                        fallback_width
+                        own_width.unwrap_or(fallback_width)
                     } else {
                         saved_generic_list_width(g.ctrl_id, &list.header_data, body.width)
                             .unwrap_or(fallback_width)
@@ -1365,6 +1366,112 @@ fn fill_nested(
             }
             Control::SectionDef(_) => {}
         }
+    }
+}
+
+/// The width each paragraph list of a drawing object has for its text; `None` for a list no shape
+/// with known text margins owns. A shape that states its text margins gives its own text the width
+/// between them; the children of a group differ in size (#879). A child without margins gives its
+/// whole width, as `layout::text_box_inset` does.
+pub(crate) fn shape_text_widths(object: &hwp_model::GenericControl) -> Vec<Option<i32>> {
+    object
+        .text_owners()
+        .into_iter()
+        .map(|owner| {
+            let shape = &object.gso_shapes[owner?];
+            let [left, right, ..] = match shape.text_margins {
+                None if object.container_box.is_some() => [0; 4],
+                margins => margins?,
+            };
+            let sides = i32::from(left) + i32::from(right);
+            Some(shape.w.saturating_sub(sides).max(1))
+        })
+        .collect()
+}
+
+/// Lays out the text of the document's drawing objects the way Hangul saves a text box (#879).
+/// The line boxes and the space before a paragraph follow the rule of the other nested lists
+/// (#912); the space after a paragraph adds to the space before the next one; and a line is as
+/// tall as the largest character size on it, with the line spacing taken from that size.
+/// Evidence: 24 text boxes saved by Hangul 12.30 (mixed sizes, manual breaks, paragraph spacing
+/// and margins, narrow and uneven widths).
+///
+/// Only for a drawing's own picture and fit check. Text boxes in a document keep the lines
+/// [`synthesize_linesegs`] writes, which take every height from the paragraph's first run.
+pub(crate) fn synthesize_drawing_text(
+    doc: &mut Document,
+    store: &mut FontStore,
+    warnings: &mut RenderIssueAccumulator,
+) {
+    let snap = doc.clone();
+    let objects = doc
+        .sections
+        .iter_mut()
+        .flat_map(|section| &mut section.paragraphs)
+        .flat_map(|paragraph| &mut paragraph.controls)
+        .filter_map(|control| match control {
+            Control::Generic(object) => Some(object),
+            _ => None,
+        });
+    for object in objects {
+        let widths = shape_text_widths(object);
+        for (list, width) in object.paragraph_lists.iter_mut().zip(widths) {
+            let Some(width) = width else { continue };
+            let mut v = 0i32;
+            for para in &mut list.paragraphs {
+                v = v.saturating_add(list_space_before(&snap, para));
+                let line_box = list_line_box(&snap, para, width);
+                let mut segs = synthesize_paragraph(
+                    store,
+                    &snap,
+                    para,
+                    line_box,
+                    CacheArea::Nested,
+                    &mut 0,
+                    warnings,
+                );
+                size_lines_by_largest_run(&snap, para, &mut segs, &mut v);
+                para.line_segs = segs;
+                v = v.saturating_add(
+                    snap.header
+                        .para_shapes
+                        .get(para.para_shape.0 as usize)
+                        .map_or(0, |shape| (shape.spacing_bottom / 2).max(0)),
+                );
+            }
+        }
+    }
+}
+
+/// Stacks a paragraph's lines from `v`, each as tall as the largest character size on it. A line
+/// that holds no character takes the size in effect where it starts.
+fn size_lines_by_largest_run(doc: &Document, para: &Paragraph, segs: &mut [LineSeg], v: &mut i32) {
+    let starts: Vec<u32> = segs.iter().map(|seg| seg.text_start).collect();
+    let length = para.wchar_len();
+    for (i, seg) in segs.iter_mut().enumerate() {
+        let end = starts.get(i + 1).copied().unwrap_or(u32::MAX);
+        let runs = &para.char_shape_runs;
+        let first = runs
+            .partition_point(|(from, _)| *from <= seg.text_start)
+            .saturating_sub(1);
+        // The run after the last character shapes only the paragraph's end.
+        let end = end.min(length.max(seg.text_start + 1));
+        let size = runs[first.min(runs.len())..]
+            .iter()
+            .enumerate()
+            .take_while(|(k, (from, _))| *k == 0 || *from < end)
+            .filter_map(|(_, (_, id))| doc.header.char_shapes.get(id.0 as usize))
+            .map(|shape| shape.base_size)
+            .max()
+            .filter(|size| *size > 0)
+            .unwrap_or(1000);
+        let advance = paragraph_advance(doc, para, size);
+        seg.v_pos = *v;
+        seg.line_height = size;
+        seg.text_height = size;
+        seg.baseline_gap = (i64::from(size) * 85 / 100) as i32;
+        seg.line_spacing = advance.saturating_sub(size);
+        *v = v.saturating_add(advance);
     }
 }
 
