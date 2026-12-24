@@ -2969,3 +2969,69 @@ fn venue_reference_style_is_unchecked_when_the_profile_omits_it() {
         "built any"
     );
 }
+
+fn caption_build(map: &Path, source: &Path, out: &Path) -> std::process::Output {
+    hwp()
+        .args(["paper", "build", "--template"])
+        .arg(repo("fixtures/samples/journal-template.hwp"))
+        .arg("--map")
+        .arg(map)
+        .arg("--from")
+        .arg(source)
+        .args(["--variant", "review", "--report", "-o"])
+        .arg(out)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn caption_record_preserves_authored_brackets() {
+    let case = BuiltCase::new("authored-brackets");
+    let map = case.map_with("same.json", |m| {
+        m["caption_en_layout"] = serde_json::json!("same_line_brackets")
+    });
+    let profile = profile_with_rule(
+        &case,
+        "profile.json",
+        "caption_language",
+        serde_json::json!("english"),
+    );
+    let mut failed = Vec::new();
+    for (kind, old, new) in [
+        (
+            "figure",
+            r#"![그림 설명](figure.png){#fig:one caption_en="Observation chart"}"#,
+            "![그림 설명 [Data]](figure.png){#fig:one}",
+        ),
+        (
+            "table",
+            r#"Table: 관측 값 {#tbl:one caption_en="Observed values"}"#,
+            "Table: 관측 값 [Data] {#tbl:one}",
+        ),
+    ] {
+        let source = case.manuscript("paper.md", &BUILT_MANUSCRIPT.replace(old, new));
+        let expected = venue_rules(&source, &profile, None).0;
+        assert_eq!(expected, rules(&["paper/caption-language"]));
+        for ext in ["hwp", "hwpx"] {
+            let built = case.dir.join(format!("{kind}.{ext}"));
+            let out = caption_build(&map, &source, &built);
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            use sha2::{Digest, Sha256};
+            eprintln!(
+                "{kind}.{ext} {:02x?}",
+                Sha256::digest(std::fs::read(&built).unwrap())
+            );
+            if venue_rules(&built, &profile, Some(&map)).0 != expected {
+                failed.push(format!("{kind}.{ext}"));
+            }
+        }
+    }
+    assert!(
+        failed.is_empty(),
+        "authored brackets treated as English in {failed:?}"
+    );
+}
