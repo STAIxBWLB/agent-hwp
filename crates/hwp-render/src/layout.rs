@@ -9149,8 +9149,8 @@ fn layout_box_para_iter<'a>(
             BoxParaSelection::Segments(range) => range.start == 0,
             BoxParaSelection::Empty => false,
         };
+        let before_objects = content_bottom;
         if render_objects {
-            let before_objects = content_bottom;
             let mut disabled = SegmentRecorder::disabled();
             let (objects_bottom, _no_split, _, _) = layout_para_objects(
                 doc,
@@ -9204,9 +9204,11 @@ fn layout_box_para_iter<'a>(
             if !line_segs.is_empty() || para.chars.is_empty() {
                 uncached_next_v =
                     uncached_next_v.saturating_add(crate::lineseg::list_space_after(doc, para));
-            } else {
-                // An inline table or unsized equation used generic wrapping. Its measured bottom
-                // is the start of the next uncached line, including a blank line.
+            }
+            // Generic wrapping and detached objects can occupy space outside
+            // the measured line (#738). Carry that extra extent forward,
+            // without using a clamped text baseline as the logical cursor.
+            if content_bottom > before_objects || (line_segs.is_empty() && !para.chars.is_empty()) {
                 let bottom = ((content_bottom - origin_y) * 100.0).round() as i32;
                 uncached_next_v = uncached_next_v.max(v_origin.saturating_add(bottom));
             }
