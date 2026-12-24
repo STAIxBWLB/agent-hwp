@@ -798,6 +798,15 @@ impl std::error::Error for ComposeError {}
 pub struct CompiledSpec {
     pub document: hwp_model::Document,
     pub report: ComposeReport,
+    pub(crate) body_tables: Vec<BodyTable>,
+}
+
+/// Where a body table with an authored id was compiled: the section and paragraph index of its
+/// anchor paragraph in the compiled document. Tables in cells, headers and footers have no entry.
+pub(crate) struct BodyTable {
+    pub(crate) id: String,
+    pub(crate) section: usize,
+    pub(crate) paragraph: usize,
 }
 
 pub fn parse_spec(input: &str, format: SpecInputFormat) -> Result<DocumentSpec, ComposeError> {
@@ -4118,6 +4127,7 @@ struct Compiler<'a> {
     spec: &'a DocumentSpec,
     blocks: BlockCompiler<'a>,
     report: ComposeReport,
+    body_tables: Vec<BodyTable>,
 }
 
 impl<'a> Compiler<'a> {
@@ -4159,6 +4169,7 @@ impl<'a> Compiler<'a> {
                 fields: 0,
                 warnings: Vec::new(),
             },
+            body_tables: Vec::new(),
         };
         compiler.blocks.compile_styles(&spec.styles)?;
         compiler.blocks.compile_lists(&spec.lists)?;
@@ -4183,6 +4194,7 @@ impl<'a> Compiler<'a> {
         Ok(CompiledSpec {
             document: self.blocks.into_document(),
             report: self.report,
+            body_tables: self.body_tables,
         })
     }
 
@@ -4212,6 +4224,13 @@ impl<'a> Compiler<'a> {
                 continue;
             }
             let path = format!("$.sections[{section_index}].blocks[{block_index}]");
+            if let BlockSpec::Table { id: Some(id), .. } = block {
+                self.body_tables.push(BodyTable {
+                    id: id.clone(),
+                    section: self.blocks.document.sections.len() + output.len(),
+                    paragraph: paragraphs.len(),
+                });
+            }
             paragraphs.extend(self.blocks.compile_block(block, &path)?);
         }
         output.push(hwp_model::Section {

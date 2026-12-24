@@ -12,6 +12,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Added**
 
+- Compose inline images with a description at table cell paragraphs (#887). A DocumentSpec 2.1 image
+  visual can name a table id, row, column and paragraph with `location.cell`, in both HWPX and HWP.
+  The source picture bytes are kept. An unknown or repeated table id, an index out of range, a place
+  covered by a merge and an image wider than the padded cell are refused with the spec path.
 - Compose charts with stacked or percentage series, data labels, per-point colors, axis controls
   and adjustable bar gaps (#883). DocumentSpec 2.1 chart visuals can keep native HWPX data and
   explicitly request a rendered picture for HWP. Dry runs now report the HWP refusal for chart
