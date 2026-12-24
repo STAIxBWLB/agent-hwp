@@ -28,7 +28,7 @@ use crate::fonts::FontStore;
 use crate::footnote::{self, Note};
 use crate::issues::{RenderIssueAccumulator, RenderIssueCode};
 use crate::segment_map::{CarriedSegments, SegmentMap, SegmentRecorder};
-use crate::shape::{InlineItem, shape_range_flow, shape_range_page};
+use crate::shape::{CharCursor, InlineItem, shape_range_flow, shape_range_page};
 use crate::tab::TabStop;
 
 /// Work and memory budgets applied before certification layout begins.
@@ -2631,6 +2631,7 @@ fn layout_document_pages(
             let last_content = last_content_seg(para);
             let marks = footnote::para_marks(&notes, para);
             let links = crate::shape::hyperlink_ranges(para);
+            let mut cursor = CharCursor::default();
             for (i, seg) in para.line_segs.iter().enumerate() {
                 // Bits0/1 declare authoritative page/column starts in saved
                 // and synthesized caches. Without either boundary flag, use
@@ -2785,7 +2786,7 @@ fn layout_document_pages(
                 let line_end = para
                     .line_segs
                     .get(i + 1)
-                    .map_or(para.wchar_len(), |next| next.text_start);
+                    .map_or_else(|| para.wchar_len(), |next| next.text_start);
                 if line_end <= line_start {
                     continue;
                 }
@@ -2797,6 +2798,7 @@ fn layout_document_pages(
                     doc,
                     para,
                     (line_start, line_end),
+                    &mut cursor,
                     &marks,
                     page_numbers.visible_number(),
                     has_inline_equation,
@@ -6640,6 +6642,7 @@ fn wrap_body(
         doc,
         para,
         (0, end),
+        &mut CharCursor::default(),
         &marks,
         page_numbers.visible_number(),
         measure_equations,
@@ -8887,6 +8890,7 @@ fn layout_box_para_iter<'a>(
                     doc,
                     para,
                     (0, end),
+                    &mut CharCursor::default(),
                     &marks,
                     page_number,
                     measure_equations,
@@ -9023,12 +9027,13 @@ fn layout_box_para_iter<'a>(
             // one its first line needs, so the run keeps its own line spacing.
             let mut run_shift = 0.0f32;
             let mut previous_v: Option<i32> = None;
+            let mut cursor = CharCursor::default();
             for i in selected {
                 let seg = &line_segs[i];
                 let line_start = seg.text_start;
                 let line_end = line_segs
                     .get(i + 1)
-                    .map_or(para.wchar_len(), |next| next.text_start);
+                    .map_or_else(|| para.wchar_len(), |next| next.text_start);
                 if line_end <= line_start {
                     continue;
                 }
@@ -9066,6 +9071,7 @@ fn layout_box_para_iter<'a>(
                     doc,
                     para,
                     (line_start, line_end),
+                    &mut cursor,
                     &marks,
                     page_number,
                     measure_equations,
@@ -9373,7 +9379,9 @@ fn last_content_seg_in(para: &Paragraph, segs: &[hwp_model::LineSeg]) -> usize {
         .rev()
         .find(|&j| {
             let ls = segs[j].text_start;
-            let le = segs.get(j + 1).map_or(para.wchar_len(), |s| s.text_start);
+            let le = segs
+                .get(j + 1)
+                .map_or_else(|| para.wchar_len(), |s| s.text_start);
             le > ls
         })
         .unwrap_or(n.saturating_sub(1))
@@ -10080,7 +10088,7 @@ fn measure_cached_equation_lines(
             let end = para
                 .line_segs
                 .get(index + 1)
-                .map_or(para.wchar_len(), |next| next.text_start);
+                .map_or_else(|| para.wchar_len(), |next| next.text_start);
             let mut items = shape_range_page(
                 store,
                 doc,
