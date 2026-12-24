@@ -9544,6 +9544,105 @@ mod tests {
         assert!(verify(&changed).is_err(), "the XML of a group from a file");
     }
 
+    /// A composed group in the caption of a table, a picture or another object is matched to its
+    /// written form like one in the body (#879).
+    #[test]
+    fn hwpx_verification_matches_an_authored_group_in_every_caption() {
+        use hwp_model::Control::{Generic, Picture, Table};
+        fn caption(control: &mut hwp_model::Control) -> &mut Option<hwp_model::Caption> {
+            match control {
+                Table(table) => &mut table.caption,
+                Picture(picture) => &mut picture.caption,
+                Generic(generic) => &mut generic.caption,
+                _ => unreachable!(),
+            }
+        }
+        let spec = hwp_cli::document_spec_v2::parse_spec_v2(
+            include_str!("../../../../examples/document-spec-v2/shapes.json"),
+            hwp_cli::document_spec::SpecInputFormat::Json,
+        )
+        .unwrap();
+        let output = std::env::temp_dir().join(format!("ahwp-caption-{}.hwpx", std::process::id()));
+        let composed = hwp_cli::document_spec_v2::compile_spec_v2(
+            &spec,
+            std::path::Path::new("."),
+            &output,
+            false,
+            &[],
+        )
+        .unwrap()
+        .document;
+        let holding = |group: bool| {
+            let paragraphs = &composed.sections[0].paragraphs;
+            let is_wanted = |c: &hwp_model::Control| matches!(c, Generic(g) if !g.gso_shapes.is_empty() && g.container_box.is_some() == group);
+            paragraphs
+                .iter()
+                .find(|p| p.controls.iter().any(is_wanted))
+                .expect("the example holds a group and a single shape")
+                .clone()
+        };
+        let mut table = hwp_convert::from_markdown("| a | b |\n| --- | --- |\n| 1 | 2 |\n")
+            .sections[0]
+            .paragraphs
+            .clone();
+        let table = table
+            .iter_mut()
+            .flat_map(|p| p.controls.drain(..))
+            .find(|c| matches!(c, Table(_)))
+            .expect("a table");
+        let picture = Picture(hwp_model::Picture {
+            instance_id: None,
+            common_data: Vec::new(),
+            width: hwp_model::HwpUnit(1200),
+            height: hwp_model::HwpUnit(600),
+            treat_as_char: true,
+            z_order: 0,
+            vert_offset: 0,
+            horz_offset: 0,
+            description: None,
+            crop: None,
+            flip: 0,
+            rotation: None,
+            brightness: 0,
+            contrast: 0,
+            effect_flags: 0,
+            effects_raw: Vec::new(),
+            placement: None,
+            caption: None,
+            bin_ref: hwp_model::BinRef::ItemRef("owner.png".into()),
+            extras: Vec::new(),
+        });
+        let shape = holding(false)
+            .controls
+            .into_iter()
+            .find(|c| matches!(c, Generic(g) if !g.gso_shapes.is_empty()))
+            .expect("a shape");
+        for (name, mut owner) in [("table", table), ("picture", picture), ("shape", shape)] {
+            *caption(&mut owner) = Some(hwp_model::Caption {
+                side: hwp_model::CaptionSide::Bottom,
+                direction: hwp_model::CaptionDirection::Horizontal,
+                gap: 850,
+                width: None,
+                last_width: 0,
+                paragraphs: vec![holding(true)],
+            });
+            let mut expected = composed.sections[0].paragraphs[0].clone();
+            expected.controls = vec![owner];
+            let expected = [expected];
+            // What the reader makes of a written group: its XML, and no `authored`.
+            let mut read = expected.clone();
+            visit_generics(&mut read, &mut |generic| {
+                if let Some(group) = &mut generic.container_box {
+                    group.authored = false;
+                    generic.hwpx_raw_xml = Some("<hp:container/>".into());
+                }
+            });
+            assert_ne!(read, expected, "{name}");
+            match_authored_groups(&expected, &mut read);
+            assert_eq!(read, expected, "{name}");
+        }
+    }
+
     /// The writer centers shape text that names no alignment (#879). That default belongs to the
     /// written document: an alignment missing from the reopened file is a difference, wherever
     /// the shape stands.
