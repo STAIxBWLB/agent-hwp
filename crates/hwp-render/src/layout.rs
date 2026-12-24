@@ -8754,10 +8754,12 @@ fn layout_box_para_iter<'a>(
             && !para.chars.is_empty()
             && !(measure_equations && crate::shape::has_unsized_inline_equation(para))
         {
-            let mut v = (((content_bottom - origin_y) * 100.0).round() as i32)
-                .saturating_add(v_origin)
-                .max(uncached_next_v)
-                .saturating_add(crate::lineseg::list_space_before(doc, para));
+            // Keep the logical cursor separate from the painted floor. A short
+            // fixed advance can put the next start inside the previous line.
+            // Apply space-before once, then let para_shift clamp the result
+            // exactly as it does for a saved line.
+            let mut v =
+                uncached_next_v.saturating_add(crate::lineseg::list_space_before(doc, para));
             synthesized = crate::lineseg::compute_box_linesegs(
                 store,
                 doc,
@@ -8802,7 +8804,7 @@ fn layout_box_para_iter<'a>(
                     let line_bottom = origin_y
                         + (uncached_next_v.saturating_add(metrics.height) - v_origin) as f32
                             / 100.0;
-                    content_bottom = content_bottom.max(line_bottom);
+                    content_bottom = line_bottom.max(flow_floor + metrics.height as f32 / 100.0);
                     uncached_next_v = uncached_next_v.saturating_add(metrics.advance);
                 } else {
                     content_bottom += metrics.height as f32 / 100.0;
@@ -9202,8 +9204,8 @@ fn layout_box_para_iter<'a>(
             if !line_segs.is_empty() || para.chars.is_empty() {
                 uncached_next_v =
                     uncached_next_v.saturating_add(crate::lineseg::list_space_after(doc, para));
-            } else if inline_table.is_some() {
-                // The mixed paragraph used generic wrapping. Its measured bottom
+            } else {
+                // An inline table or unsized equation used generic wrapping. Its measured bottom
                 // is the start of the next uncached line, including a blank line.
                 let bottom = ((content_bottom - origin_y) * 100.0).round() as i32;
                 uncached_next_v = uncached_next_v.max(v_origin.saturating_add(bottom));
