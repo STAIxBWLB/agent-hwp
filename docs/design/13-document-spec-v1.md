@@ -60,14 +60,21 @@ DocumentSpec
     ├── page override
     ├── header/footer: default, first, odd, even block lists
     ├── page_number
+    ├── columns -> count, gap_mm, divider
     └── blocks[]
         ├── paragraph -> runs[]
         ├── table -> columns[] + rows[].cells[].blocks[]
         ├── image
         ├── equation
         ├── field
+        ├── columns -> count, gap_mm, divider
         └── break: page | column | section
 ```
+
+Section `columns` sets one to four equal text columns. A body `columns` block replaces
+the setting from the next content paragraph. Tables, images and charts must fit the
+active column. Returning to one column restores the body width below the tallest
+column. See the [authoring manual](../manual/authoring.md#text-columns).
 
 Paragraph runs are `text`, `hyperlink`, `field`, `equation`, `image`, or `line_break`.
 A `hyperlink` run requires a single-line, nonblank `text` label and an absolute HTTPS `url`

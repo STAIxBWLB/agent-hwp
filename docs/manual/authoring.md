@@ -28,6 +28,51 @@ Normative schemas are in [`schemas/`](../../schemas/) and the contracts in
 [14-template-spec-v1](../design/14-template-spec-v1.md) and
 [15-document-spec-v2](../design/15-document-spec-v2.md). Examples are in [`examples/`](../../examples/).
 
+### Text columns
+
+Set `sections[].columns` to `{"count": 2, "gap_mm": 8}` to start a section in two
+equal columns. For a full-width heading, start with one column and insert this
+block before the first paragraph of the two-column body.
+
+```json
+{
+  "type": "columns",
+  "count": 2,
+  "gap_mm": 8,
+  "divider": {"style": "solid", "width_mm": 0.12, "color": "#247362"}
+}
+```
+
+Choose `count` from 1 to 4. The gap defaults to 0 mm and accepts up to 115 mm
+as long as the gaps leave space for text. Omit `divider` for no line. A divider
+requires `solid`, a standard HWP line width in millimeters and a `#RRGGBB` color.
+Compose rejects per-column widths (`widths_mm`). For one column, omit the divider
+and leave the gap at zero. Follow each `columns` block with body content.
+
+Use `{"type":"break","kind":"column"}` to start the next column. To return to
+full width below the longer column, insert `{"type":"columns","count":1}`.
+Compose checks tables, images and charts against the current column width.
+In the [newsletter](../../examples/document-spec-v1/newsletter.json), a 170 mm
+body with an 8 mm gap leaves 81 mm per column. The 78 mm collection table fits
+on the right. The 168 mm calendar fits after the switch back to one column.
+
+Text, hyperlinks, fields and standalone inline tables can flow through columns.
+Give an inline picture or HWPX chart its own paragraph and size it to fit the
+column. Leave off captions and outer margins. For a v2 visual, target an empty
+paragraph. HWP chart pictures still require the v2 fallback policy.
+Use a separate single-column section for floating objects and equations.
+Compose rejects unsupported objects anywhere they would disable column layout.
+When only some line records survive or the layout includes unsupported floating objects,
+the renderer keeps its existing fallback and may show the body in one column.
+If you change the column count again without an explicit column break, Hangul may
+balance the preceding columns. The renderer follows saved line positions. Without them,
+it fills one column at a time, so the page count can differ.
+
+```sh
+ahwp compose examples/document-spec-v1/newsletter.json -o /tmp/newsletter.hwpx --report
+ahwp compose examples/document-spec-v1/newsletter.json -o /tmp/newsletter.hwp --report
+```
+
 ### Native hyperlinks
 
 Use a `hyperlink` run in a body or table cell paragraph. Both HWP and HWPX store an

@@ -9,6 +9,31 @@
 `hwp_cli::document_spec_v2` is their closed Rust/serde implementation. The v2 `document` property
 contains a DocumentSpec v1 body.
 
+The renderer and HWP line cache use the same body geometry for equal, left-to-right
+newspaper columns. At a mid-page change, the new region starts 1136 HWPUNIT below the
+lowest line bottom across the preceding columns, including an inline table's line.
+The shared #954 calculation includes row growth, outer margins and a one-line caption
+above or below. A saved anchor that predates the growth cannot shorten this extent.
+Trailing spacing does not enter that measurement. Later pages start at the body top.
+The Hangul 12.30 saves and PDF exports for #881 cover text and standalone inline tables,
+explicit column breaks, overflow and a return to full width. The same rule applies with
+complete body line records or with all body lines laid out from scratch. Partial caches
+and other objects retain the existing measured layout rules and fallback. Neither the
+application stamp nor the source format establishes layout geometry.
+Retained native paragraphs replay their column definitions, breaks and saved line positions
+before an edited suffix is measured. Hyperlinks and click-here fields flow with their display
+text. Compose checks the controls again after inserting v2 visuals and section strips.
+A standalone, sized inline picture or HWPX chart without a caption or outer margins
+uses its own height for the line and 85 percent of that height for the baseline.
+Hangul 12.30 saved the 60 by 30 mm picture and 70 by 40 mm chart in #881 at
+1900 HWPUNIT with heights 8504 and 11339, baseline offsets 7228 and 9638 and
+line spacing 600. The next lines start at 11304 and 14139. Saved widths round
+down to a multiple of four (22960 in two columns, 48188 on return). An unsupported
+control that would disable column flow fails composition.
+When Hangul balances columns before another definition without an explicit column break,
+the renderer follows saved positions but fills columns sequentially without them, so
+pagination can differ (GC-6).
+
 Version 2 intentionally freezes only visual operations that the writers and post-write verifier can
 prove:
 

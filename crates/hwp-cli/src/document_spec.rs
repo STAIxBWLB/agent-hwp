@@ -264,12 +264,48 @@ pub struct SectionSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page: Option<PageSpec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub columns: Option<ColumnsSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub header: Option<HeaderFooterSpec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub footer: Option<HeaderFooterSpec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page_number: Option<PageNumberSpec>,
     pub blocks: Vec<BlockSpec>,
+}
+
+/// An equal-width newspaper region. A block replaces the whole setting.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ColumnsSpec {
+    count: u16,
+    #[serde(default)]
+    gap_mm: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    divider: Option<TableEdgeSpec>,
+}
+
+impl ColumnsSpec {
+    fn column_width_mm(&self, body_width_mm: f32) -> f32 {
+        let count = f32::from(self.count.max(1));
+        (body_width_mm - self.gap_mm * (count - 1.0)) / count
+    }
+
+    fn control(&self) -> hwp_model::Control {
+        let mut control = generic_control(*b"cold", Vec::new());
+        if let hwp_model::Control::Generic(generic) = &mut control {
+            generic.column_def = Some(hwp_model::ColumnDef {
+                count: self.count,
+                kind: 0,
+                direction: 0,
+                same_width: true,
+                gap: mm_to_hwp(self.gap_mm),
+                widths: Vec::new(),
+                divider: self.divider.as_ref().map(TableEdgeSpec::line),
+            });
+        }
+        control
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -340,6 +376,7 @@ impl TablePlacementSpec {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum BlockSpec {
+    Columns(ColumnsSpec),
     Paragraph {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         style: Option<String>,
@@ -1095,6 +1132,20 @@ fn check_scalars(
         }
         Value::Mapping(fields) => {
             let rule = object_rule(rule, fields);
+            if rule["properties"]["count"]["$ref"] == "#/$defs/columnCount" {
+                for key in ["widths_mm", "widths", "column_widths_mm"] {
+                    if fields.contains_key(key) {
+                        return Err(ComposeError::Validation {
+                            issues: vec![SpecIssue {
+                                code: "unsupported_column_widths".into(),
+                                path: format!("{path}.{key}"),
+                                message: "Only equal column widths are supported. Remove per-column widths and use count and gap_mm.".into(),
+                                measured_tenths_mm: None,
+                            }],
+                        });
+                    }
+                }
+            }
             for (key, child) in fields {
                 if let Some(name) = key.as_str() {
                     let sub = field_rule(rule, name);
@@ -1415,7 +1466,7 @@ impl Validator<'_> {
                 &section.blocks,
                 &format!("{path}.blocks"),
                 0,
-                true,
+                Some(section),
                 body_width_mm,
             );
         }
@@ -1677,30 +1728,79 @@ impl Validator<'_> {
             &header_footer.default,
             &format!("{path}.default"),
             depth + 1,
-            false,
+            None,
             body_width_mm,
         );
         self.validate_blocks(
             &header_footer.first,
             &format!("{path}.first"),
             depth + 1,
-            false,
+            None,
             body_width_mm,
         );
         self.validate_blocks(
             &header_footer.odd,
             &format!("{path}.odd"),
             depth + 1,
-            false,
+            None,
             body_width_mm,
         );
         self.validate_blocks(
             &header_footer.even,
             &format!("{path}.even"),
             depth + 1,
-            false,
+            None,
             body_width_mm,
         );
+    }
+
+    fn validate_columns(&mut self, columns: &ColumnsSpec, path: &str, full_width_mm: f32) -> f32 {
+        if !(1..=4).contains(&columns.count) {
+            self.issue(
+                "invalid_value",
+                format!("{path}.count"),
+                "choose a column count from 1 to 4",
+            );
+        }
+        let width = columns.column_width_mm(full_width_mm);
+        if !(0.0..=115.0).contains(&columns.gap_mm)
+            || (columns.count == 1 && columns.gap_mm != 0.0)
+            || mm_to_hwp(width) <= 0
+        {
+            self.issue("invalid_value", format!("{path}.gap_mm"),
+                "choose a gap of 0 to 115 mm that leaves room for every column, or zero for one column");
+        }
+        if let Some(edge) = &columns.divider {
+            if columns.count == 1 {
+                self.issue(
+                    "invalid_value",
+                    format!("{path}.divider"),
+                    "omit the divider for one column",
+                );
+            }
+            if edge.style != "solid" {
+                self.issue(
+                    "invalid_border",
+                    format!("{path}.divider.style"),
+                    "use a solid column divider",
+                );
+            }
+            if edge.width_mm.is_none() || edge.width().is_none() {
+                self.issue(
+                    "invalid_border",
+                    format!("{path}.divider.width_mm"),
+                    "choose a standard HWP line width such as 0.12 mm",
+                );
+            }
+            if edge.color.as_deref().and_then(parse_color).is_none() {
+                self.issue(
+                    "invalid_color",
+                    format!("{path}.divider.color"),
+                    "use a #RRGGBB divider color",
+                );
+            }
+        }
+        width
     }
 
     fn validate_blocks(
@@ -1708,8 +1808,8 @@ impl Validator<'_> {
         blocks: &[BlockSpec],
         path: &str,
         depth: usize,
-        allow_section_break: bool,
-        body_width_mm: f32,
+        section: Option<&SectionSpec>,
+        full_width_mm: f32,
     ) {
         if depth > MAX_NESTING {
             self.issue(
@@ -1719,6 +1819,14 @@ impl Validator<'_> {
             );
             return;
         }
+        let initial_width =
+            section
+                .and_then(|s| s.columns.as_ref())
+                .map_or(full_width_mm, |columns| {
+                    let at = path.strip_suffix(".blocks").unwrap_or(path);
+                    self.validate_columns(columns, &format!("{at}.columns"), full_width_mm)
+                });
+        let mut body_width_mm = initial_width;
         self.blocks = self.blocks.saturating_add(blocks.len());
         for (index, block) in blocks.iter().enumerate() {
             let block_path = format!("{path}[{index}]");
@@ -1815,7 +1923,9 @@ impl Validator<'_> {
                         self.overflow(
                             format!("{block_path}.width_mm"),
                             *width_mm,
-                            format!("image width exceeds body width {body_width_mm:.2} mm"),
+                            format!(
+                                "image width exceeds available column width {body_width_mm:.2} mm"
+                            ),
                         );
                     }
                     if let Some(height) = height_mm {
@@ -1859,7 +1969,9 @@ impl Validator<'_> {
                         self.overflow(
                             format!("{block_path}.width_mm"),
                             *width_mm,
-                            "chart exceeds the available width",
+                            format!(
+                                "chart exceeds the available column width {body_width_mm:.2} mm"
+                            ),
                         );
                     }
                     if let Err(message) = hwpx::validate_chart_part(data) {
@@ -1954,12 +2066,35 @@ impl Validator<'_> {
                 }
                 BlockSpec::Break {
                     kind: BreakKind::Section,
-                } if !allow_section_break => self.issue(
+                } if section.is_none() => self.issue(
                     "unsupported_context",
                     &block_path,
                     "section break is not allowed inside a header, footer, or table cell",
                 ),
+                BlockSpec::Break {
+                    kind: BreakKind::Section,
+                } => body_width_mm = initial_width,
                 BlockSpec::Break { .. } => {}
+                BlockSpec::Columns(columns) => {
+                    if section.is_none() {
+                        self.issue(
+                            "unsupported_context",
+                            &block_path,
+                            "place column changes in the section body",
+                        );
+                    }
+                    if matches!(
+                        blocks.get(index + 1),
+                        None | Some(BlockSpec::Columns(_) | BlockSpec::Break { .. })
+                    ) {
+                        self.issue(
+                            "invalid_value",
+                            &block_path,
+                            "follow a column change with a content block",
+                        );
+                    }
+                    body_width_mm = self.validate_columns(columns, &block_path, full_width_mm);
+                }
             }
         }
     }
@@ -2070,7 +2205,7 @@ impl Validator<'_> {
                     self.overflow(
                         format!("{path}.width_mm"),
                         *width_mm,
-                        format!("image width exceeds body width {body_width_mm:.2} mm"),
+                        format!("image width exceeds available column width {body_width_mm:.2} mm"),
                     );
                 }
                 if let Some(height) = height_mm {
@@ -2354,7 +2489,7 @@ impl Validator<'_> {
                 self.overflow(
                     format!("{path}.outer_margin_mm"),
                     column_sum + left + right,
-                    format!("table and outer margins exceed body width {body_width_mm:.2} mm"),
+                    format!("table and outer margins exceed available column width {body_width_mm:.2} mm"),
                 );
             }
         }
@@ -2363,7 +2498,7 @@ impl Validator<'_> {
                 format!("{path}.columns"),
                 column_sum,
                 format!(
-                    "column widths total {column_sum:.2} mm; body width is {body_width_mm:.2} mm"
+                    "column widths total {column_sum:.2} mm; available column width is {body_width_mm:.2} mm"
                 ),
             );
         }
@@ -2373,7 +2508,7 @@ impl Validator<'_> {
                 self.overflow(
                     format!("{path}.width_mm"),
                     width,
-                    format!("table width exceeds body width {body_width_mm:.2} mm"),
+                    format!("table width exceeds available column width {body_width_mm:.2} mm"),
                 );
             }
             if (width - column_sum).abs() > 0.01 {
@@ -2492,7 +2627,7 @@ impl Validator<'_> {
                     &cell.blocks,
                     &format!("{cell_path}.blocks"),
                     depth + 1,
-                    false,
+                    None,
                     content_width_mm,
                 );
                 cursor = col_end;
@@ -3309,9 +3444,10 @@ impl<'a> BlockCompiler<'a> {
             }
             BlockSpec::Break {
                 kind: BreakKind::Section,
-            } => Err(ComposeError::Compile {
+            }
+            | BlockSpec::Columns(_) => Err(ComposeError::Compile {
                 path: path.to_string(),
-                message: "section break reached nested compiler".to_string(),
+                message: "section or column change reached nested compiler".to_string(),
             }),
         }
     }
@@ -4130,7 +4266,32 @@ impl<'a> Compiler<'a> {
         let page = section.page.unwrap_or(self.spec.page);
         let mut output = Vec::new();
         let mut paragraphs = vec![self.compile_section_anchor(section, page, section_index)?];
+        let mut pending = None;
+        let initial_multi = section.columns.as_ref().is_some_and(|cols| cols.count > 1);
+        let mut multi = initial_multi;
+        let mut column_break = false;
         for (block_index, block) in section.blocks.iter().enumerate() {
+            // In the #881 save the right-hand content paragraph itself carries
+            // bit 3. Keep the old standalone break for specs without columns.
+            if multi
+                && matches!(
+                    block,
+                    BlockSpec::Break {
+                        kind: BreakKind::Column
+                    }
+                )
+                && section.blocks.get(block_index + 1).is_some_and(|next| {
+                    !matches!(next, BlockSpec::Break { .. } | BlockSpec::Columns(_))
+                })
+            {
+                column_break = true;
+                continue;
+            }
+            if let BlockSpec::Columns(columns) = block {
+                multi = columns.count > 1;
+                pending = Some(columns);
+                continue;
+            }
             if matches!(
                 block,
                 BlockSpec::Break {
@@ -4141,6 +4302,7 @@ impl<'a> Compiler<'a> {
                     paragraphs,
                     extras: Vec::new(),
                 });
+                multi = initial_multi;
                 // Repeated headers and footers share the original source paths.
                 let reported = self.blocks.chart_warnings.len();
                 paragraphs = vec![self.compile_section_anchor(section, page, section_index)?];
@@ -4148,12 +4310,42 @@ impl<'a> Compiler<'a> {
                 continue;
             }
             let path = format!("$.sections[{section_index}].blocks[{block_index}]");
-            paragraphs.extend(self.blocks.compile_block(block, &path)?);
+            let mut emitted = self.blocks.compile_block(block, &path)?;
+            if std::mem::take(&mut column_break) {
+                emitted[0].header.break_type |= 0x08;
+            }
+            if let Some(columns) = pending.take() {
+                // #881 Hangul saves both transitions as a leading cold on the first
+                // content paragraph, with bit 1 set and no extra blank paragraph.
+                let mut prefix = hwp_model::Paragraph::default();
+                append_control(
+                    &mut prefix,
+                    hwp_model::ctrl_char::SECTION_COLUMN_DEF,
+                    columns.control(),
+                )?;
+                let first = emitted.first_mut().ok_or_else(|| ComposeError::Compile {
+                    path,
+                    message: "column change requires a paragraph".into(),
+                })?;
+                hwp_convert::report_blocks::move_leading_definitions(&mut prefix, first);
+                first.header.break_type |= 0x02;
+            }
+            paragraphs.extend(emitted);
         }
         output.push(hwp_model::Section {
             paragraphs,
             extras: Vec::new(),
         });
+        for part in &output {
+            if let Some(index) = hwp_render::layout::unsupported_column_paragraph(part) {
+                return Err(ComposeError::Compile {
+                    path: format!("$.sections[{section_index}].blocks"),
+                    message: format!(
+                        "unsupported object in column layout at paragraph {index}. Use text or a standalone inline table. Use a standalone inline image or chart within the column width, without a caption or outer margins. Move other objects to a single-column section"
+                    ),
+                });
+            }
+        }
         Ok(output)
     }
 
@@ -4188,28 +4380,15 @@ impl<'a> Compiler<'a> {
         append_control(
             &mut paragraph,
             hwp_model::ctrl_char::SECTION_COLUMN_DEF,
-            hwp_model::Control::Generic(hwp_model::GenericControl {
-                ctrl_id: *b"cold",
-                data: Vec::new(),
-                paragraph_lists: Vec::new(),
-                extras: Vec::new(),
-                raw_children: Vec::new(),
-                gso_shapes: Vec::new(),
-                equation: None,
-                column_def: Some(hwp_model::ColumnDef {
+            section
+                .columns
+                .as_ref()
+                .unwrap_or(&ColumnsSpec {
                     count: 1,
-                    kind: 0,
-                    direction: 0,
-                    same_width: true,
-                    gap: 0,
-                    widths: Vec::new(),
+                    gap_mm: 0.0,
                     divider: None,
-                }),
-                caption: None,
-                hwpx_raw_xml: None,
-                chart: None,
-                container_box: None,
-            }),
+                })
+                .control(),
         )?;
         if let Some(header) = &section.header {
             self.append_header_footer(
@@ -4820,6 +4999,7 @@ mod tests {
             sections: vec![SectionSpec {
                 id: None,
                 page: None,
+                columns: None,
                 header: None,
                 footer: None,
                 page_number: None,
@@ -5761,7 +5941,7 @@ sections:
             .collect::<String>();
         assert_eq!(
             actual,
-            "a55d4090daf58414f67355283fd0fd2e4ff792a7748be7148c24e871a8797be6"
+            "d61fb1120cb93a52d1b9c1cc3673922a46e9ee45d78447cca7291d0179df7dca"
         );
     }
 }

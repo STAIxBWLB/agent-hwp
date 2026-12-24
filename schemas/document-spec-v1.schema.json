@@ -130,6 +130,7 @@
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128 },
         "page": { "$ref": "#/$defs/page" },
+        "columns": { "$ref": "#/$defs/columns" },
         "header": { "$ref": "#/$defs/headerFooter" },
         "footer": { "$ref": "#/$defs/headerFooter" },
         "page_number": { "$ref": "#/$defs/pageNumber" },
@@ -179,6 +180,7 @@
         { "$ref": "#/$defs/blockEquation" },
         { "$ref": "#/$defs/blockChart" },
         { "$ref": "#/$defs/blockField" },
+        { "$ref": "#/$defs/blockColumns" },
         { "$ref": "#/$defs/break" }
       ]
     },
@@ -522,6 +524,44 @@
         "name": { "type": "string", "minLength": 1, "maxLength": 128 },
         "value": { "type": "string", "maxLength": 4096 },
         "style": { "type": "string", "minLength": 1, "maxLength": 128 }
+      }
+    },
+    "columns": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["count"],
+      "if": { "properties": { "count": { "const": 1 } } },
+      "then": { "properties": { "gap_mm": { "const": 0 }, "divider": false } },
+      "properties": {
+        "count": { "$ref": "#/$defs/columnCount" },
+        "gap_mm": { "$ref": "#/$defs/columnGap" },
+        "divider": { "$ref": "#/$defs/columnDivider" }
+      }
+    },
+    "blockColumns": {
+      "description": "Place this change immediately before body content.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "count"],
+      "if": { "properties": { "count": { "const": 1 } } },
+      "then": { "properties": { "gap_mm": { "const": 0 }, "divider": false } },
+      "properties": {
+        "type": { "const": "columns" },
+        "count": { "$ref": "#/$defs/columnCount" },
+        "gap_mm": { "$ref": "#/$defs/columnGap" },
+        "divider": { "$ref": "#/$defs/columnDivider" }
+      }
+    },
+    "columnCount": { "type": "integer", "minimum": 1, "maximum": 4 },
+    "columnGap": { "type": "number", "minimum": 0, "maximum": 115, "default": 0 },
+    "columnDivider": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["style", "width_mm", "color"],
+      "properties": {
+        "style": { "const": "solid" },
+        "width_mm": { "enum": [0.1, 0.12, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5, 0.6, 0.7, 1, 1.5, 2, 3, 4, 5] },
+        "color": { "$ref": "#/$defs/color" }
       }
     },
     "break": {

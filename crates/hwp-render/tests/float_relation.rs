@@ -4596,3 +4596,151 @@ fn b22_mid_page_switch_note_on_a_page_start_first_line_keeps_the_fallback() {
     );
     assert!(mid_page_switch_falls_back(&doc));
 }
+
+/// #881: bit 1 describes a COLDEF, including in a foreign document. It is
+/// not evidence that the prefix or a switched object has measured geometry.
+#[test]
+fn foreign_coldef_bit_preserves_b22_fallback() {
+    let mut failures = Vec::new();
+    for cacheless in [false, true] {
+        let mut doc = mid_page_switch(&[0, 1600, 3200, 0, 1600, 3200, 4800]);
+        doc.meta.source_format = "hwp5".into();
+        doc.sections[0].paragraphs[3].header.break_type = 2;
+        if cacheless {
+            doc.sections[0].paragraphs[2].line_segs.clear();
+        } else {
+            doc.sections[0].paragraphs[4]
+                .controls
+                .push(Control::Picture(front((PAGE, START), (COLUMN, START))));
+        }
+        let list = layout(&doc);
+        if !vertical_lines_at(&list, switched_divider_x(&doc)).is_empty() || list.pages.len() <= 1 {
+            failures.push(if cacheless {
+                "cacheless prefix"
+            } else {
+                "unmeasured object"
+            });
+        }
+    }
+    assert!(failures.is_empty(), "lost B22 fallback for {failures:?}");
+}
+
+#[test]
+fn region_origin_matches_b22_before_a_return_to_full_width() {
+    // The flowing save for #881 has no explicit breaks. The later return
+    // must not change the origin of the first, plain-text switch.
+    let mut doc = mid_page_switch(&[0, 1600, 3200, 0, 1600, 3200, 4800, 0]);
+    let tail = doc.sections[0].paragraphs.last_mut().unwrap();
+    tail.controls.push(column_def(1));
+    tail.line_segs[0].seg_width = 40000;
+    let list = layout(&doc);
+    let lines = vertical_lines_at(&list, switched_divider_x(&doc));
+    let expected = one_column_bottom(&doc) + 11.36;
+    assert!(
+        lines
+            .first()
+            .is_some_and(|&(_, y, _)| (y - expected).abs() < 0.01),
+        "expected the native region origin {expected}, got {lines:?}"
+    );
+}
+
+#[test]
+fn region_admission_does_not_depend_on_source_format() {
+    let mut doc = mid_page_switch(&[0, 1600, 3200, 0, 1600, 3200, 4800]);
+    doc.sections[0].paragraphs[4]
+        .controls
+        .push(Control::Picture(front((PAGE, START), (COLUMN, START))));
+    for source in ["hwp5", "hwpx", "document-spec-v1", "document-spec-v2"] {
+        doc.meta.source_format = source.into();
+        assert!(mid_page_switch_falls_back(&doc), "{source} bypassed B22");
+    }
+}
+
+/// #881 G, H and J. A second multi-column region must start below
+/// whichever column ended lower, not below the last paragraph in the file.
+#[test]
+fn region_origin_uses_the_lowest_line_across_column_counts() {
+    for (from, to) in [(1, 3), (1, 4), (2, 3)] {
+        for right_taller in [false, true] {
+            let mut doc = mid_page_switch(&[0, 1600, 3200, 0, 1600, 3200, 4800]);
+            let set_count = |ctrl: &mut Control, count| {
+                let Control::Generic(g) = ctrl else {
+                    unreachable!()
+                };
+                g.column_def.as_mut().unwrap().count = count;
+            };
+            let paras = &mut doc.sections[0].paragraphs;
+            let mut next = paras[3].controls[0].clone();
+            set_count(&mut next, to);
+            let expected = if from == 1 {
+                paras[3].controls[0] = next;
+                53.36
+            } else {
+                paras[6].header.break_type = 8;
+                paras[7].line_segs[0].v_pos = if right_taller { 4800 } else { 1600 };
+                paras[8].controls.push(next);
+                paras[8].line_segs[0].v_pos = 0;
+                53.36 + if right_taller { 58. } else { 42. } + 11.36
+            };
+            let f = frames(&doc);
+            let x = f.left + (f.width + 22.68) / f32::from(to) - 11.34;
+            let lines = vertical_lines_at(&layout(&doc), x);
+            assert!(
+                lines
+                    .iter()
+                    .any(|&(_, y, _)| (y - f.top - expected).abs() < 0.02),
+                "{from} to {to}, right taller={right_taller}, expected {expected} below body top, got {lines:?}"
+            );
+        }
+    }
+}
+
+/// #881 H: only the first two columns have lines before the return to
+/// full width. F: a final page with content on the left still has a divider.
+#[test]
+fn region_dividers_follow_the_last_used_column_on_each_page() {
+    let mut spill = mid_page_switch(&[0, 1600, 0, 1600, 0, 1600]);
+    spill.sections[0].paragraphs[5].header.break_type = 8;
+    let pages = layout(&spill);
+    let lines = vertical_lines_at(&pages, switched_divider_x(&spill));
+    assert_eq!(
+        lines.iter().map(|line| line.0).collect::<Vec<_>>(),
+        [0, 1],
+        "F: one divider on each page, including the left-only page"
+    );
+
+    let mut four = mid_page_switch(&[0, 1600, 0, 1600, 0]);
+    let paras = &mut four.sections[0].paragraphs;
+    let Control::Generic(g) = &mut paras[3].controls[0] else {
+        unreachable!()
+    };
+    g.column_def.as_mut().unwrap().count = 4;
+    paras[5].header.break_type = 8;
+    paras[7].controls.push(column_def(1));
+    let f = frames(&four);
+    let list = layout(&four);
+    let counts = [1., 2., 3.].map(|i| {
+        let x = f.left + i * (f.width + 22.68) / 4. - 11.34;
+        vertical_lines_at(&list, x).len()
+    });
+    assert_eq!(counts, [1, 1, 0], "H: no divider after empty column three");
+}
+
+#[test]
+fn equal_zero_positions_after_a_return_open_a_new_page() {
+    let mut doc = mid_page_switch(&[0, 1600, 0, 0, 0]);
+    let paras = &mut doc.sections[0].paragraphs;
+    paras[5].controls.push(column_def(1));
+    for p in &mut paras[5..7] {
+        p.line_segs[0].seg_width = 40000;
+        p.line_segs[0].flags = 0x60000;
+    }
+    paras[6].line_segs[0].line_height = 60000;
+    let next = paras[3].controls[0].clone();
+    paras[7].controls.push(next);
+    let lines = vertical_lines_at(&layout(&doc), switched_divider_x(&doc));
+    assert!(
+        lines.iter().any(|&(page, _, _)| page == 1),
+        "next divider on the new page: {lines:?}"
+    );
+}
