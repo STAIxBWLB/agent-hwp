@@ -743,7 +743,13 @@ impl ColumnPage {
 
     // A retained line does not go through fit(). Its flags or a restart
     // of the stored vertical positions mark the same boundaries as layout.
-    fn replay(&mut self, lines: &[LineSeg], mut previous: Option<i32>, body: i32) {
+    fn replay(
+        &mut self,
+        lines: &[LineSeg],
+        mut previous: Option<i32>,
+        body: i32,
+        table_height: Option<i32>,
+    ) {
         for line in lines {
             if line.flags & 1 != 0 {
                 self.next_page();
@@ -759,17 +765,19 @@ impl ColumnPage {
             {
                 self.next_column();
             }
-            self.record_line(line);
+            self.record_line(line, table_height);
             previous = Some(line.v_pos);
         }
     }
 
-    fn record_line(&mut self, line: &LineSeg) {
-        self.bottom = self.bottom.max(
-            self.top
-                .saturating_add(line.v_pos)
-                .saturating_add(line.line_height),
-        );
+    // The B11 line keeps its stored object height after a cell grows.
+    // Both retained and rewritten anchors must clear the measured grid and
+    // caption (#954), excluding line spacing, paragraph spacing and flow padding.
+    fn record_line(&mut self, line: &LineSeg, table_height: Option<i32>) {
+        let extent = table_height.map_or(line.line_height, |h| h.max(line.line_height));
+        self.bottom = self
+            .bottom
+            .max(self.top.saturating_add(line.v_pos).saturating_add(extent));
     }
 
     fn next_page(&mut self) {
@@ -986,6 +994,11 @@ fn synthesize_linesegs_inner(
             } else {
                 None
             };
+            let mut replay = |page: &mut ColumnPage, current: &Paragraph| {
+                let height =
+                    region_table_height(&snap, current, body_width, content_h, store, warnings);
+                page.replay(&current.line_segs, replay_previous, content_h, height);
+            };
             if keep_body_suffix && unchanged {
                 let original = source
                     .and_then(|s| s.original)
@@ -995,7 +1008,7 @@ fn synthesize_linesegs_inner(
                     v_pos = saved_body_cursor(&doc.sections[si].paragraphs[pi], sp_bottom)
                         .expect("nonempty source cache");
                     if let Some(page) = &mut region {
-                        page.replay(&original.line_segs, replay_previous, content_h);
+                        replay(page, &doc.sections[si].paragraphs[pi]);
                     }
                     native.as_mut().expect("native mode").kept.push((si, pi));
                     continue;
@@ -1016,7 +1029,7 @@ fn synthesize_linesegs_inner(
                     let current = &mut doc.sections[si].paragraphs[pi];
                     current.line_segs = translated_native_lines(original, delta);
                     if let Some(page) = &mut region {
-                        page.replay(&current.line_segs, replay_previous, content_h);
+                        replay(page, current);
                     }
                     let last = current.line_segs.last().expect("nonempty source cache");
                     let line_cursor = last
@@ -1234,7 +1247,10 @@ fn synthesize_linesegs_inner(
             if let Some(page) = &mut region
                 && let Some(line) = segs.last()
             {
-                page.record_line(line);
+                let height = uncached_block.or_else(|| {
+                    uncached_inline_table_line_height(&doc.sections[si].paragraphs[pi], content_h)
+                });
+                page.record_line(line, height);
             }
             doc.sections[si].paragraphs[pi].line_segs = segs;
             if keep_body_suffix {
@@ -2405,7 +2421,7 @@ fn compute_linesegs_from_items(
                 // Record each completed line before advancing columns or
                 // pages. The caller records the last line after B11 sizing.
                 if let Some(previous) = segs.last() {
-                    page.record_line(previous);
+                    page.record_line(previous, None);
                 }
                 force_page = page.fit_for_cache(v_pos, base, height);
             } else if *v_pos > 0 && v_pos.saturating_add(base) > height {
