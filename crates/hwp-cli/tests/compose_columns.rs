@@ -174,7 +174,9 @@ fn check_newsletter(dir: &Path, file: &str, long: bool) {
             })
             .unwrap();
         let body = page.width.0 - page.margin_left.0 - page.margin_right.0;
-        let narrow = (body - two.gap) / 2;
+        // Hangul 12.30 saves 22960 and 48188 for these two boxes.
+        let narrow = ((body - two.gap) / 2).div_euclid(4) * 4;
+        let body = body.div_euclid(4) * 4;
         let mut resets = Vec::new();
         for p in &paras[1..] {
             if p.header.break_type & (2 | 8) != 0 {
@@ -832,6 +834,7 @@ fn column_objects_without_flow_geometry_are_diagnosed() {
     for file in ["unsupported.hwpx", "unsupported.hwp"] {
         for object in [
             json!({"type":"equation","script":"x"}),
+            json!({"type":"image","path":"band.png","width_mm":30,"height_mm":10,"caption":{"text":"Caption"}}),
             json!({"type":"image","path":"band.png","width_mm":30,"height_mm":10,"placement":"floating"}),
             json!({"type":"paragraph","runs":[{"type":"text","text":"Mixed"},{"type":"image","path":"band.png","width_mm":30,"height_mm":10}]}),
         ] {
@@ -894,6 +897,25 @@ fn measured_column_visual_lines() {
                     "{file} {chart} {v2}"
                 );
                 assert_eq!(ps[4].line_segs[0].v_pos, next);
+                if v2 {
+                    input["visuals"][0]["width_mm"] = json!(90);
+                    refused(&dir, &input, file, "column layout");
+                }
+                for ctrl in &mut doc.sections[0].paragraphs[3].controls {
+                    match ctrl {
+                        Control::Picture(p) => {
+                            p.placement.get_or_insert_with(Default::default).out_margins[0] = 1
+                        }
+                        Control::Generic(g) if g.chart.is_some() => {
+                            g.chart.as_mut().unwrap().placement.out_margins[0] = 1
+                        }
+                        _ => {}
+                    }
+                }
+                assert_eq!(
+                    hwp_render::layout::unsupported_column_paragraph(&doc.sections[0]),
+                    Some(3)
+                );
             }
         }
     }

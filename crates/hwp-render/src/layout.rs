@@ -1114,27 +1114,38 @@ pub(crate) fn body_column_definition(para: &Paragraph) -> Option<&hwp_model::Col
 
 /// First paragraph whose controls prevent column flow. Compose uses this
 /// same check to avoid silently rendering a multi-column section at full
-/// width. Field display text stays in its paragraph. After the final return
-/// to one column, sized inline pictures and charts use ordinary body layout
-/// and cannot affect a subsequent column origin.
+/// width. Fields retain their display text. V2 attaches visuals after v1
+/// validation, so check their dimensions against the current column too.
 pub fn unsupported_column_paragraph(section: &Section) -> Option<usize> {
     let paras = &section.paragraphs;
-    let last_multi = paras
+    if !paras
         .iter()
-        .rposition(|p| body_column_definition(p).is_some_and(|d| d.count > 1))?;
-    let mut tail = false;
+        .any(|p| body_column_definition(p).is_some_and(|d| d.count > 1))
+    {
+        return None;
+    }
+    let body = section
+        .section_def()
+        .and_then(|d| d.page.as_ref())
+        .map_or(42520, |p| {
+            p.width
+                .0
+                .saturating_sub(p.margin_left.0)
+                .saturating_sub(p.margin_right.0)
+        });
+    let mut width = body;
     paras.iter().enumerate().position(|(i, para)| {
-        tail |= i > last_multi && body_column_definition(para).is_some_and(|d| d.count == 1);
+        if let Some(def) = body_column_definition(para) {
+            let count = i32::from(def.count.max(1));
+            width = body.saturating_sub(def.gap.saturating_mul(count - 1)) / count;
+        }
+        if let Some((w, _)) = crate::lineseg::column_visual(para) {
+            return w > width;
+        }
         !para.controls.iter().all(|control| match control {
             Control::SectionDef(_) => true,
             Control::Generic(g) => {
                 g.column_def.is_some()
-                    || (tail
-                        && g.chart.as_ref().is_some_and(|c| {
-                            c.placement.treat_as_char
-                                && c.placement.width > 0
-                                && c.placement.height > 0
-                        }))
                     || (i == 0 && g.ctrl_id == *b"cold" && g.data.is_empty())
                     || matches!(
                         &g.ctrl_id,
@@ -1146,15 +1157,13 @@ pub fn unsupported_column_paragraph(section: &Section) -> Option<usize> {
                     && crate::lineseg::inline_table_line_height(para).is_some()
                     && para.line_segs.len() <= 1
             }
-            Control::Picture(pic) => {
-                tail && pic.treat_as_char && pic.width.0 > 0 && pic.height.0 > 0
-            }
+            Control::Picture(_) => false,
         })
     })
 }
 
-/// The #881 Hangul saves cover plain paragraphs and standalone inline
-/// tables with either a complete saved body or no body cache. A partly
+/// The #881 Hangul saves cover text, inline tables and standalone inline
+/// visuals with either a complete saved body or no body cache. A partly
 /// missing cache is not a new layout. B20/B22/B23 retain their own tests.
 pub(crate) fn flowing_columns(section: &Section, body_width: f32) -> bool {
     let Some(first) = section.paragraphs.first() else {
@@ -2122,6 +2131,9 @@ fn layout_document_pages(
                     band: index,
                 }
             };
+            let visual = flowing
+                .then(|| crate::lineseg::column_visual(para))
+                .flatten();
             let needed = if kept {
                 lookahead.measure(
                     doc,
@@ -2140,6 +2152,13 @@ fn layout_document_pages(
                 )
             } else {
                 0.0
+            };
+            let needed = if para.line_segs.is_empty()
+                && let Some((_, height)) = visual
+            {
+                needed.max(height as f32 / 100. + para_geometry(doc, para).spacing_top)
+            } else {
+                needed
             };
             if needed > body_box.height_hu as f32 / 100.0 + 0.001
                 && let Some(result) = check.as_deref_mut()
@@ -2316,7 +2335,7 @@ fn layout_document_pages(
             let marker = body_marker(&mut list_state, doc, para);
 
             // Measure the table once per anchor, for both saved and cacheless lines.
-            let region_table = if flowing {
+            let region_object = if flowing {
                 crate::lineseg::region_table_height(
                     doc,
                     para,
@@ -2325,6 +2344,7 @@ fn layout_document_pages(
                     store,
                     warnings,
                 )
+                .or_else(|| visual.map(|(_, height)| height))
                 .map(|height| height as f32 / 100.)
             } else {
                 None
@@ -2792,11 +2812,24 @@ fn layout_document_pages(
                 } else {
                     para_top
                 };
+                if let (Some(top), Some((_, height))) = (line_top, visual) {
+                    let metrics = crate::lineseg::paragraph_metrics(doc, para);
+                    let bottom = top + height.max(metrics.height) as f32 / 100.;
+                    last_line_bottom = Some(bottom);
+                    if switched_columns {
+                        extend_switch_extent(&mut switch_extent, pages.len(), col_band, bottom);
+                    }
+                    content_bottom = content_bottom.max(
+                        bottom
+                            + (metrics.advance - metrics.height).max(0) as f32 / 100.
+                            + geom.spacing_bottom,
+                    );
+                }
                 if let Some(top) = line_top
                     && let Some(advance) = crate::lineseg::inline_table_line_advance(doc, para)
                 {
                     if flowing
-                        && let Some(height) = region_table.or_else(|| {
+                        && let Some(height) = region_object.or_else(|| {
                             crate::lineseg::inline_table_line_height(para)
                                 .map(|h| h as f32 / 100. + grid_growth)
                         })
@@ -2892,7 +2925,7 @@ fn layout_document_pages(
                     && seg.v_pos == 0
                     && content_bottom
                         + geom.spacing_top
-                        + region_table.unwrap_or_else(|| measured.height(seg))
+                        + region_object.unwrap_or_else(|| measured.height(seg))
                         > body_bottom;
                 let (saved_boundary, saved_page_break) = if seg.flags & 0x3 != 0 {
                     (true, seg.flags & 0x1 != 0)
@@ -3035,7 +3068,7 @@ fn layout_document_pages(
                 };
                 // A retained anchor can be shorter than its grown rows. Keep
                 // its saved geometry for drawing, but clear the full table.
-                let extent = region_table.map_or(height, |h| height.max(h));
+                let extent = region_object.map_or(height, |h| height.max(h));
                 last_line_bottom = Some(baseline_y - ascent + extent);
                 // Every saved line, drawn or empty, lowers the switched divider (#780).
                 if switched_columns {

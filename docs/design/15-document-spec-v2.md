@@ -23,7 +23,12 @@ application stamp nor the source format establishes layout geometry.
 Retained native paragraphs replay their column definitions, breaks and saved line positions
 before an edited suffix is measured. Hyperlinks and click-here fields flow with their display
 text. Compose checks the controls again after inserting v2 visuals and section strips.
-Sized inline images and charts can follow the final return to one column. An unsupported
+A standalone, sized inline picture or HWPX chart without a caption or outer margins
+uses its own height for the line and 85 percent of that height for the baseline.
+Hangul 12.30 saved the 60 by 30 mm picture and 70 by 40 mm chart in #881 at
+1900 HWPUNIT with heights 8504 and 11339, baseline offsets 7228 and 9638 and
+line spacing 600. The next lines start at 11304 and 14139. Saved widths round
+down to a multiple of four (22960 in two columns, 48188 on return). An unsupported
 control that would disable column flow fails composition.
 When Hangul balances columns before another definition without an explicit column break,
 the renderer follows saved positions but fills columns sequentially without them, so

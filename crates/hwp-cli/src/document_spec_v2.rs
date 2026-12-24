@@ -307,7 +307,7 @@ pub fn compile_spec_v2_with_fonts(
             return Err(compile_error(
                 "$.visuals",
                 format!(
-                    "unsupported object in column layout at paragraph {index}. Move the visual to a single-column section or remove section strips"
+                    "unsupported object in column layout at paragraph {index}. Use a standalone inline visual within the column width without a caption or margins, or move it to a single-column section"
                 ),
             ));
         }

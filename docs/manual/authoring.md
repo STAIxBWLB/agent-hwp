@@ -57,7 +57,9 @@ body with an 8 mm gap leaves 81 mm per column. The 78 mm collection table fits
 on the right. The 168 mm calendar fits after the switch back to one column.
 
 Text, hyperlinks, fields and standalone inline tables can flow through columns.
-Put inline images and native charts after the final return to full width.
+Give an inline picture or HWPX chart its own paragraph and size it to fit the
+column. Leave off captions and outer margins. For a v2 visual, target an empty
+paragraph. HWP chart pictures still require the v2 fallback policy.
 Use a separate single-column section for floating objects and equations.
 Compose rejects unsupported objects anywhere they would disable column layout.
 When only some line records survive or the layout includes unsupported floating objects,

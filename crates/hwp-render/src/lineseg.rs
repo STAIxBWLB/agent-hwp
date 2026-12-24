@@ -964,8 +964,13 @@ fn synthesize_linesegs_inner(
             {
                 page.start_region(def.count);
                 let count = i32::from(def.count.max(1));
-                column_width =
-                    Some(body_width.saturating_sub(def.gap.saturating_mul(count - 1)) / count);
+                // The #881 picture, chart and hyperlink saves round each
+                // line box down to 4 HU (22960 in columns, 48188 on return).
+                column_width = Some(
+                    (body_width.saturating_sub(def.gap.saturating_mul(count - 1)) / count)
+                        .div_euclid(4)
+                        * 4,
+                );
             }
             let replay_previous = if region.is_some()
                 && pi > 0
@@ -1098,7 +1103,10 @@ fn synthesize_linesegs_inner(
                     .then(|| inline_table_line_height(current))
                     .flatten()
             });
-            let fit_total = uncached_block
+            let visual = region.as_ref().and_then(|_| column_visual(src));
+            let fit_total = visual
+                .map(|(_, h)| h)
+                .or(uncached_block)
                 .unwrap_or_else(|| inline_fit.map_or(table_total, |block| table_total.max(block)));
             // Other table blocks retain the existing whole-table page-fit fallback.
             let mut force_page = false;
@@ -1163,6 +1171,11 @@ fn synthesize_linesegs_inner(
             // compute_linesegs may advance less than its serialized cache can express: FIXED
             // spacing below the base (or 0) must not gain the cache's base-height floor (#509).
             // A translated floating host instead uses the stored line advance above (#590).
+            if let Some((_, height)) = visual
+                && let [line] = segs.as_mut_slice()
+            {
+                raise_visual_line(line, height, &mut v_pos);
+            }
             let mut line_cursor = v_pos;
             // Rule B11 (#644): a paragraph holding only an inline table saves one line as tall as
             // the table object block, keeping the paragraph's line spacing, and the next paragraph
@@ -1658,6 +1671,10 @@ pub(crate) fn raise_inline_picture_line(para: &Paragraph, segs: &mut [LineSeg], 
     let Some(height) = inline_picture_line_height(para) else {
         return;
     };
+    raise_visual_line(seg, height, v);
+}
+
+fn raise_visual_line(seg: &mut LineSeg, height: i32, v: &mut i32) {
     if height <= seg.line_height {
         return;
     }
@@ -1666,6 +1683,47 @@ pub(crate) fn raise_inline_picture_line(para: &Paragraph, segs: &mut [LineSeg], 
     seg.text_height = height;
     seg.baseline_gap = ((i64::from(height) * 85 + 50) / 100) as i32;
     *v = v.saturating_add(grow);
+}
+
+/// Standalone column visuals measured in the Hangul 12.30 picture,
+/// chart and right-column return probes (#881). A definition can precede
+/// the object in its paragraph. Text and captions need different geometry.
+pub(crate) fn column_visual(para: &Paragraph) -> Option<(i32, i32)> {
+    let mut objects = para
+        .controls
+        .iter()
+        .filter(|c| !matches!(&c.ctrl_id(), b"cold" | b"pgnp" | b"nwno"));
+    let object = objects.next()?;
+    if objects.next().is_some() || para.line_segs.len() > 1 {
+        return None;
+    }
+    match object {
+        Control::Picture(p) if p.width.0 > 0 => {
+            Some((p.width.0, inline_picture_line_height(para)?))
+        }
+        Control::Generic(g) if g.caption.is_none() => {
+            let chart = g.chart.as_ref()?;
+            let b = &chart.placement;
+            (chart.data.is_some()
+                && b.treat_as_char
+                && !b.affect_line_spacing
+                && b.width > 0
+                && b.height > 0
+                && b.out_margins == [0; 4]
+                && !has_visual_siblings(para))
+            .then_some((b.width, b.height))
+        }
+        _ => None,
+    }
+}
+
+fn has_visual_siblings(para: &Paragraph) -> bool {
+    para.chars.iter().any(|c| match c {
+        hwp_model::HwpChar::Text(_) => true,
+        hwp_model::HwpChar::CharCtrl(code) => *code == hwp_model::ctrl_char::LINE_BREAK,
+        hwp_model::HwpChar::InlineCtrl { code, .. } => *code == hwp_model::ctrl_char::TAB,
+        _ => false,
+    })
 }
 
 /// Height of the one inline picture a cell paragraph holds alone, for [`raise_inline_picture_line`].
@@ -1679,12 +1737,7 @@ pub(crate) fn inline_picture_line_height(para: &Paragraph) -> Option<i32> {
     if pictures.next().is_some()
         || !picture.treat_as_char
         || picture.caption.is_some()
-        || para.chars.iter().any(|c| match c {
-            hwp_model::HwpChar::Text(_) => true,
-            hwp_model::HwpChar::CharCtrl(code) => *code == hwp_model::ctrl_char::LINE_BREAK,
-            hwp_model::HwpChar::InlineCtrl { code, .. } => *code == hwp_model::ctrl_char::TAB,
-            _ => false,
-        })
+        || has_visual_siblings(para)
         || para.controls.iter().any(|c| {
             !matches!(c, Control::Picture(_))
                 && !matches!(&c.ctrl_id(), b"cold" | b"pgnp" | b"nwno")
