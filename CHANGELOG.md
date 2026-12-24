@@ -36,6 +36,13 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- Built-document lint resets the reference-list walk at each section boundary, so body paragraphs
+  in a later section no longer count as reference entries after a bibliography in an earlier one.
+  The blind-review guide now describes what the built-copy scan checks (metadata, history and
+  identifying-role paragraphs) and recommends `paper anonymize -o` when it reports findings, and
+  the refusal for an identifying role sharing a style with a non-identifying role names the
+  blind-review rule and the ordered next steps: fix the map, rebuild, lint the new output, and
+  only then anonymize the rebuilt file with the corrected map (#841).
 - A table's `textWrap` now survives conversion instead of being dropped. The HWPX reader carries
   `hp:tbl@textWrap` into the placement, the HWPX writer emits it back, and the `.hwp` writer
   encodes it in object-common attribute bits 21-23 (SQUARE 0, TOP_AND_BOTTOM 1, BEHIND_TEXT 2,
