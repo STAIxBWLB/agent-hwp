@@ -944,3 +944,115 @@ fn right_column_picture_precedes_a_full_width_return() {
         assert_eq!((line.v_pos, line.seg_width), (0, 48188));
     }
 }
+
+#[test]
+fn grown_native_anchor_reserves_space_for_both_columns() {
+    use hwp_render::lineseg::{BodyFlow, NativeBodyCache, synthesize_native_linesegs_seeded};
+    let dir = workspace("native-grown");
+    let mut blocks = vec![table(1, 140, 10), change()];
+    blocks.extend(vec![para("X"); 100]);
+    let mut original = compose(&dir, &spec(Value::Array(blocks)), "native.hwp");
+    let mut failures = Vec::new();
+    // First grow the cell, then edit the paragraph after the retained anchor.
+    for edit in [1, 2] {
+        let mut doc = original.clone();
+        let section = &mut doc.sections[0];
+        let page = section.section_def().unwrap().page.unwrap();
+        let body = page.height.0
+            - page.margin_top.0
+            - page.margin_bottom.0
+            - page.margin_header.0
+            - page.margin_footer.0;
+        if edit == 1 {
+            let t = section.paragraphs[1]
+                .controls
+                .iter_mut()
+                .find_map(|c| {
+                    if let Control::Table(t) = c {
+                        Some(t)
+                    } else {
+                        None
+                    }
+                })
+                .unwrap();
+            let mut p = t.cells[0].paragraphs[0].clone();
+            p.line_segs.clear();
+            t.cells[0].paragraphs = vec![p; 8];
+        } else {
+            section.paragraphs[edit]
+                .chars
+                .push(hwp_model::HwpChar::Text('A'));
+        }
+        let source = original.sections[0]
+            .paragraphs
+            .iter()
+            .enumerate()
+            .map(|(i, p)| NativeBodyCache {
+                original: Some(p),
+                unchanged: i != edit,
+                floating_original: None,
+                successor_v_pos: None,
+            })
+            .collect();
+        let kept = synthesize_native_linesegs_seeded(
+            &mut doc,
+            &mut hwp_render::FontStore::new_isolated(),
+            &mut Default::default(),
+            &BodyFlow {
+                seeds: &[],
+                preserve_nested: true,
+            },
+            &[source],
+        );
+        assert_eq!(kept.contains(&(0, 1)), edit == 2);
+        let paragraphs = &doc.sections[0].paragraphs;
+        let line = paragraphs[1].line_segs[0];
+        let t = paragraphs[1]
+            .controls
+            .iter()
+            .find_map(|c| {
+                if let Control::Table(t) = c {
+                    Some(t)
+                } else {
+                    None
+                }
+            })
+            .unwrap();
+        let cell = &t.cells[0];
+        let last = cell.paragraphs.last().unwrap().line_segs.last().unwrap();
+        let margins: [u16; 4] = std::array::from_fn(|i| {
+            if cell.margins[i] == u16::MAX {
+                t.inner_margins[i]
+            } else {
+                cell.margins[i]
+            }
+        });
+        let outer = t.placement.as_ref().unwrap().out_margins;
+        let grown = last.v_pos
+            + last.line_height
+            + i32::from(margins[2])
+            + i32::from(margins[3])
+            + i32::from(outer[2])
+            + i32::from(outer[3]);
+        assert!(grown > line.line_height, "{grown} vs {}", line.line_height);
+        let top = line.v_pos + grown + 1136;
+        let mut previous = -1;
+        let mut column = 0;
+        for l in paragraphs[2..].iter().flat_map(|p| &p.line_segs) {
+            if l.v_pos <= previous {
+                column += 1;
+            }
+            previous = l.v_pos;
+            let bottom = if column < 2 { top } else { 0 } + l.v_pos + l.line_height;
+            if bottom > body {
+                failures.push((edit, column, bottom, body));
+                break;
+            }
+        }
+        original = doc;
+    }
+    assert!(
+        failures.is_empty(),
+        "line past body bottom (edited paragraph, column, bottom, body): {failures:?}"
+    );
+}
