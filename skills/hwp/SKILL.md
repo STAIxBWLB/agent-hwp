@@ -144,6 +144,8 @@ syntax (used by `fill`, `slots` and the template tools).
   To set a role, copy its style from this map's `unmapped` list into the `roles` object; to confirm a
   proposal, keep that role's style. In either case use `confidence: high` and `evidence: reviewed`.
   The map does not record who reviewed it or when.
+- For a `same_line_brackets` build, retain `paper.hwp.captions.json` locally and exclude it from submission.
+  When linting an anonymized copy, pass both `--map` and `--captions paper.hwp.captions.json` to `lint --venue`.
 - `ahwp paper anonymize {file} [--map {paper-map.json}] [--names {a,b}] [--from {paper.md}] [-o {review.hwp}] [--json]`
   — blind-review check (`anonymize-report-v1`): summary, history, mapped author/affiliation/
   acknowledgement/bio paragraphs, supplied names, emails and ORCIDs, captions it cannot edit, the

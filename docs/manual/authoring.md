@@ -268,10 +268,13 @@ documents can still contain sample entries, and lint checks them alongside any a
 Captions are the native table and picture
 captions: `paper/caption-placement` compares the side `paper build` wrote from the map's
 `caption_placement` with the profile, and `paper/caption-language` judges the English caption alone
-for both `next_line` and `same_line_brackets` layouts, matching the Markdown rule. In the
-`same_line_brackets` layout a trailing `[...]` is read as the English caption, so a caption whose own
-text ends in brackets without `caption_en` is judged on the bracket text
-([#825](https://github.com/STAIxBWLB/agent-hwp/issues/825)).
+for both `next_line` and `same_line_brackets` layouts, matching the Markdown rule.
+For `same_line_brackets`, `paper build` writes `<document>.captions.json` beside the document.
+Lint matches the kind and first caption paragraph, including its number. A recorded null keeps
+authored brackets in the main text. If the record is unreadable or matching entries are absent
+or disagree, lint infers English from a final balanced `[...]` and warns once on stderr with the
+count when the profile sets `caption_language`. For a copy, use `--captions paper.hwp.captions.json`
+with `--map` to select the original record.
 `paper/page-limit` counts pages with the layout pass and reports an estimate, as a warning that
 never fails `--strict`; confirm the count in Hangul. `paper/blind-review` runs the `paper anonymize`
 scan (summary, history, identifying-role paragraphs) without consulting the stored preview image, so
