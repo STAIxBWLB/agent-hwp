@@ -7579,9 +7579,18 @@ fn visit_generics(
 /// its box, children, text and description stay compared. Groups that came from a file are left
 /// alone, so their XML is still checked.
 fn match_authored_groups(expected: &[hwp_model::Paragraph], actual: &mut [hwp_model::Paragraph]) {
-    use hwp_model::Control::{Generic, Table};
+    use hwp_model::Control::{Generic, Picture, Table};
     for (expected, actual) in expected.iter().zip(actual) {
         for (expected, actual) in expected.controls.iter().zip(&mut actual.controls) {
+            let captions = match (expected, &mut *actual) {
+                (Table(expected), Table(actual)) => (&expected.caption, &mut actual.caption),
+                (Picture(expected), Picture(actual)) => (&expected.caption, &mut actual.caption),
+                (Generic(expected), Generic(actual)) => (&expected.caption, &mut actual.caption),
+                _ => continue,
+            };
+            if let (Some(expected), Some(actual)) = captions {
+                match_authored_groups(&expected.paragraphs, &mut actual.paragraphs);
+            }
             match (expected, actual) {
                 (Table(expected), Table(actual)) => {
                     for (expected, actual) in expected.cells.iter().zip(&mut actual.cells) {
