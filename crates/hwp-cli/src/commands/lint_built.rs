@@ -12,15 +12,20 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use super::paper_captions::{self, Lookup, Record};
 use anyhow::Context as _;
 use hwp_cli::paper_map::{
     CaptionEnglishLayout, PaperCaptionRole, PaperMap, PaperRole, RoleProposal,
 };
+use hwp_cli::{
+    i18n::{Lang, ReportLabel},
+    terminal_output::OutputPolicy,
+};
+use hwp_convert::from_markdown::{CaptionKind, caption_paragraph_text};
 use hwp_convert::lint::{
     PaperCaption, PaperLintMaterial, PaperReference, VenueProfile, VenueVariant,
 };
-use hwp_model::text::{caption_number_text, char_text};
-use hwp_model::{Caption, CaptionSide, Control, Document, HwpChar, Paragraph};
+use hwp_model::{Caption, CaptionSide, Control, Document, Paragraph};
 use regex::Regex;
 
 pub(crate) fn material_from_built(
@@ -28,6 +33,8 @@ pub(crate) fn material_from_built(
     map_path: &Path,
     venue: &VenueProfile,
     variant: VenueVariant,
+    captions: Option<&Path>,
+    output: &OutputPolicy,
 ) -> anyhow::Result<PaperLintMaterial> {
     let map_bytes = std::fs::read(map_path).with_context(|| {
         format!(
@@ -41,6 +48,29 @@ pub(crate) fn material_from_built(
             map_path.display()
         )
     })?;
+    let default_path = paper_captions::beside(path);
+    let record_path = captions.unwrap_or(&default_path);
+    let mut lookup = match map.caption_en_layout {
+        CaptionEnglishLayout::NextLine => {
+            anyhow::ensure!(
+                captions.is_none(),
+                "next_line 맵에서는 --captions를 빼세요. same_line_brackets 문서에만 캡션 기록을 씁니다"
+            );
+            Lookup::default()
+        }
+        CaptionEnglishLayout::SameLineBrackets => match Record::read(record_path) {
+            Ok(record) => Lookup::from(record),
+            Err(error) if captions.is_some() => {
+                return Err(error).with_context(|| {
+                    format!(
+                        "--captions 파일을 읽을 수 없습니다: {}. paper build가 만든 paper-captions-v1 파일을 지정하거나 --captions를 빼세요",
+                        record_path.display()
+                    )
+                });
+            }
+            Err(_) => Lookup::default(),
+        },
+    };
     let doc = crate::commands::cat::load_document(path)?;
     let unresolved = unresolved_roles(&doc, &map);
     if !unresolved.is_empty() {
@@ -64,7 +94,21 @@ pub(crate) fn material_from_built(
     if blind_review_applies {
         reject_shared_identifying_roles(&doc, &map, map_path)?;
     }
-    let mut material = material_from_document(&doc, &map, venue.caption_language.as_deref());
+    let mut material =
+        material_from_document(&doc, &map, venue.caption_language.as_deref(), &mut lookup);
+    let count = lookup.inferred;
+    if count > 0 && venue.caption_language.is_some() {
+        let name = record_path.display();
+        let message = match output.language() {
+            Lang::En => format!(
+                "Inferred the English caption from trailing brackets for {count} caption(s). Check {name} or specify the build record with --captions."
+            ),
+            Lang::Ko => format!(
+                "캡션 {count}개의 끝 대괄호에서 영문 캡션을 추정했습니다. {name} 파일을 확인하거나 --captions로 빌드 기록을 지정하세요."
+            ),
+        };
+        output.warning(ReportLabel::DocumentLint, &message);
+    }
     if venue.page_limit.is_some() {
         material.page_count = Some(hwp_render::count_pages(&doc, &Default::default()));
     }
@@ -79,6 +123,7 @@ fn material_from_document(
     doc: &Document,
     map: &PaperMap,
     caption_language: Option<&str>,
+    lookup: &mut Lookup,
 ) -> PaperLintMaterial {
     let roles = resolved_roles(doc, map);
     // Field and heading styles resolve to exactly one role: the refusal in
@@ -195,6 +240,7 @@ fn material_from_document(
             &labels,
             caption_language,
             &mut material.captions,
+            lookup,
         );
     }
     material
@@ -476,13 +522,14 @@ fn collect_captions(
     labels: &CaptionLabels,
     language: Option<&str>,
     captions: &mut Vec<PaperCaption>,
+    lookup: &mut Lookup,
 ) {
     for control in &paragraph.controls {
         let (kind, caption) = match control {
             Control::Table(table) => {
                 for cell in &table.cells {
                     for nested in &cell.paragraphs {
-                        collect_captions(nested, layout, labels, language, captions);
+                        collect_captions(nested, layout, labels, language, captions, lookup);
                     }
                 }
                 ("table", table.caption.as_ref())
@@ -491,13 +538,13 @@ fn collect_captions(
             _ => continue,
         };
         if let Some(caption) = caption {
-            let label = if kind == "table" {
-                &labels.table
+            let (label, role) = if kind == "table" {
+                (&labels.table, CaptionKind::Table)
             } else {
-                &labels.figure
+                (&labels.figure, CaptionKind::Figure)
             };
             captions.push(PaperCaption {
-                text: caption_text(caption, layout, label, language),
+                text: caption_text(caption, layout, label, language, role, lookup),
                 kind: Some(kind),
                 placement: Some(side_name(caption.side)),
             });
@@ -507,17 +554,19 @@ fn collect_captions(
 
 /// The text the caption-language rule judges, matching the Markdown rule: the
 /// English caption alone when the profile asks for English and one was written
-/// (the next caption line, or the final balanced `[...]` group of a same-line layout);
+/// (the next line or the recorded translation, inferring a balanced suffix only without a match),
 /// otherwise the caption text without its label.
 fn caption_text(
     caption: &Caption,
     layout: CaptionEnglishLayout,
     label: &Regex,
     language: Option<&str>,
+    kind: CaptionKind,
+    lookup: &mut Lookup,
 ) -> String {
     let mut lines = caption.paragraphs.iter().map(caption_paragraph_text);
-    let first = lines.next().unwrap_or_default();
-    let first = label.replace(first.trim(), "").into_owned();
+    let printed = lines.next().unwrap_or_default();
+    let first = label.replace(printed.trim(), "").into_owned();
     let (main, english) = match layout {
         CaptionEnglishLayout::NextLine => {
             let rest = lines
@@ -527,38 +576,27 @@ fn caption_text(
                 .join(" ");
             (first, (!rest.is_empty()).then_some(rest))
         }
-        CaptionEnglishLayout::SameLineBrackets => match trailing_bracket_group(&first) {
-            Some((main, english)) => (main.to_owned(), Some(english.to_owned())),
-            None => (first, None),
+        CaptionEnglishLayout::SameLineBrackets => match lookup.get(kind, &printed) {
+            Some(None) => (first, None),
+            Some(Some(english)) => {
+                let main = first
+                    .strip_suffix(&format!("[{english}]"))
+                    .unwrap_or(&first);
+                (main.to_owned(), Some(english.clone()))
+            }
+            None => match trailing_bracket_group(&first) {
+                Some((main, english)) => {
+                    lookup.inferred += 1;
+                    (main.to_owned(), Some(english.to_owned()))
+                }
+                None => (first, None),
+            },
         },
     };
     match english.filter(|english| !english.trim().is_empty()) {
         Some(english) if language == Some("english") => english.trim().to_owned(),
         _ => main.trim().to_owned(),
     }
-}
-
-/// Caption text includes an atno number at the character that owns it, while
-/// other extended controls keep the same text-only projection as `own_text`.
-fn caption_paragraph_text(paragraph: &Paragraph) -> String {
-    let mut text = String::new();
-    for character in &paragraph.chars {
-        if let HwpChar::ExtCtrl {
-            ctrl_id,
-            ctrl_index: Some(index),
-            ..
-        } = character
-            && ctrl_id == b"atno"
-            && let Some(Control::Generic(generic)) = paragraph.controls.get(*index as usize)
-            && generic.ctrl_id == *b"atno"
-            && let Some(number) = caption_number_text(&generic.data)
-        {
-            text.push_str(&number);
-        } else {
-            char_text(character, &mut text);
-        }
-    }
-    text
 }
 
 /// Split the final balanced square-bracket group when it follows a space or starts the text.
@@ -868,7 +906,7 @@ mod tests {
             .filter(|paragraph| paragraph.style == style(PaperRole::Reference))
             .count();
         assert!(in_list > 0, "the sample template has a reference list");
-        let before = material_from_document(&doc, &map, None);
+        let before = material_from_document(&doc, &map, None, &mut Lookup::default());
 
         // Add an authored References section in the sample body. Both this
         // paragraph and the mapped Reference-role list must be inspected.
@@ -893,7 +931,7 @@ mod tests {
         let at = body_start + 3;
         doc.sections[0].paragraphs.insert(at, stray);
 
-        let material = material_from_document(&doc, &map, None);
+        let material = material_from_document(&doc, &map, None, &mut Lookup::default());
         assert!(
             material.references.len() > before.references.len(),
             "the authored entry and Reference-role list both count"

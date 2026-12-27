@@ -12,6 +12,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Added**
 
+- With `same_line_brackets`, `paper build` saves a separate caption record so venue lint can
+  distinguish authored brackets from English translations. Use `--captions` for an anonymized
+  copy. Lint warns when it has to infer an English caption from brackets (#825).
+
 - Compose charts with stacked or percentage series, data labels, per-point colors, axis controls
   and adjustable bar gaps (#883). DocumentSpec 2.1 chart visuals can keep native HWPX data and
   explicitly request a rendered picture for HWP. Dry runs now report the HWP refusal for chart

@@ -70,6 +70,32 @@ pub(crate) fn write_validated<T>(
     Ok(value)
 }
 
+/// Publish the paper and its optional caption record with one rollback boundary.
+pub(super) fn write_paper<T>(
+    emitted: Emitted,
+    destination: &Path,
+    record: Option<(&Path, super::paper_captions::Record)>,
+    writer: impl FnOnce(&Path) -> anyhow::Result<T>,
+    verifier: impl FnOnce(&Path, &T) -> anyhow::Result<()>,
+) -> anyhow::Result<T> {
+    let Some((path, record)) = record else {
+        return write_validated(emitted, destination, None, writer, verifier);
+    };
+    let mut staged = [
+        StagedOutput::new(emitted, destination, None)?,
+        StagedOutput::new(Emitted::Other, path, None)?,
+    ];
+    record.stage(path, staged[1].path())?;
+    let value = writer(staged[0].path())?;
+    staged[0].sync_file().map_err(PathOutputFailure)?;
+    verifier(staged[0].path(), &value)
+        .with_context(|| format!("출력 검증 실패 (대상: {})", destination.display()))?;
+    if let Some(warning) = publish_output_set(&mut staged, &[], |_| Ok(()))? {
+        eprintln!("경고: {warning}");
+    }
+    Ok(value)
+}
+
 /// Run the same private sibling staging and verification path as
 /// [`write_validated`] but discard the verified stage instead of publishing it.
 /// Used by dry-run commands that must prove the real writer/package path.

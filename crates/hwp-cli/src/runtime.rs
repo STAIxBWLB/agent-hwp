@@ -709,6 +709,7 @@ fn dispatch(cli: Cli, policy: &OutputPolicy) -> anyhow::Result<()> {
             venue,
             variant,
             map,
+            captions,
         } => {
             let profile = match profile {
                 hwp_cli::cli::LintProfileArg::Gongmun => hwp_convert::lint::LintProfile::Gongmun,
@@ -727,6 +728,7 @@ fn dispatch(cli: Cli, policy: &OutputPolicy) -> anyhow::Result<()> {
                         strict,
                         venue_path,
                         map_path: map.as_deref(),
+                        captions: captions.as_deref(),
                         variant,
                         output: policy,
                     },
