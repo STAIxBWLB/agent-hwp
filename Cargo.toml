@@ -29,7 +29,7 @@ anyhow = "1"
 clap = { version = "4.5", features = ["derive", "string", "unicode", "wrap_help"] }
 cfb = "0.17"
 flate2 = "1"
-quick-xml = "0.42"
+quick-xml = "0.43"
 libc = "0.2"
 resvg = { version = "=0.51.0", default-features = false }
 regex = "1.11"
