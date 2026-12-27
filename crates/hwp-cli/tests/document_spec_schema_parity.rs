@@ -166,3 +166,70 @@ fn forbidden_null_explains_how_to_correct_the_field() {
         );
     }
 }
+
+/// A location index is an integer as JSON Schema counts them: `0.0` and `1e0` are whole. Anything
+/// else is refused at the field, also behind a YAML tag.
+#[test]
+fn location_indices_take_whole_numbers_in_any_notation() {
+    use hwp_cli::document_spec_v2::parse_spec_v2;
+    let body = r#"{"section":SECTION,"paragraph":PARAGRAPH}"#;
+    let cell = r#"{"section":SECTION,"cell":{"table":"t","row":ROW,"column":COLUMN,"paragraph":PARAGRAPH}}"#;
+    let build = |location: &str, fields: &[(&str, &str)], at: &str, value: &str| {
+        let mut location = location.to_string();
+        for (name, _) in fields {
+            location = location.replace(name, if *name == at { value } else { "1" });
+        }
+        format!(
+            r#"{{"version":"2.1","document":{{"version":"1.0","sections":[{{"blocks":[]}}]}},"visuals":[{{"id":"v","alt":"a","width_mm":9,"height_mm":9,"location":{location},"content":{{"type":"image","path":"a.png"}}}}]}}"#
+        )
+    };
+    for (location, fields) in [
+        (
+            body,
+            &[("SECTION", "section"), ("PARAGRAPH", "paragraph")][..],
+        ),
+        (
+            cell,
+            &[
+                ("SECTION", "section"),
+                ("ROW", "cell.row"),
+                ("COLUMN", "cell.column"),
+                ("PARAGRAPH", "cell.paragraph"),
+            ],
+        ),
+    ] {
+        for (at, field) in fields {
+            for format in [SpecInputFormat::Json, SpecInputFormat::Yaml] {
+                for (value, whole) in [("0.0", 0), ("1e0", 1), ("2", 2)] {
+                    let spec = parse_spec_v2(&build(location, fields, at, value), format)
+                        .unwrap_or_else(|error| panic!("{format:?} {field} {value}: {error}"));
+                    let read = serde_json::to_value(&spec.visuals[0].location).unwrap();
+                    assert_eq!(
+                        read.pointer(&format!("/{}", field.replace('.', "/"))),
+                        Some(&json!(whole)),
+                        "{format:?} {field} {value}"
+                    );
+                }
+                for value in ["-1", "0.5", "0.00000000000000000001", "null"] {
+                    let error = parse_spec_v2(&build(location, fields, at, value), format)
+                        .expect_err(&format!("{format:?} {field} {value}"));
+                    let issue = &error.issues()[0];
+                    assert_eq!(
+                        (issue.code.as_str(), issue.path.as_str()),
+                        (
+                            "invalid_value",
+                            format!("$.visuals[0].location.{field}").as_str()
+                        ),
+                        "{format:?} {field} {value}"
+                    );
+                }
+            }
+            let tagged = build(&format!("!at {location}"), fields, at, "0.5");
+            let error = parse_spec_v2(&tagged, SpecInputFormat::Yaml).unwrap_err();
+            assert_eq!(
+                error.issues()[0].path,
+                format!("$.visuals[0].location.{field}")
+            );
+        }
+    }
+}

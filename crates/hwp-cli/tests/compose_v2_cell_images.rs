@@ -345,6 +345,41 @@ fn an_image_wider_than_the_padded_cell_is_refused() {
     refused(&dir, &fit(20.1), "layout_overflow", "$.visuals[0].width_mm");
 }
 
+/// A cell that states no padding of its own has the table's, whatever the reader makes of the
+/// table's value: the width check follows `Table::cell_margins`, not the stored cell bytes.
+#[test]
+fn the_padding_a_cell_inherits_counts_against_the_image() {
+    let dir = workspace("inherited-padding");
+    let sized = |width: f64, own: Option<Value>| {
+        let mut visual = image("v", "Photo", 0, 0, 0);
+        visual["width_mm"] = json!(width);
+        let mut spec = spec(vec![visual]);
+        let table = &mut spec["document"]["sections"][0]["blocks"][1];
+        table["cell_defaults"] = json!({"padding_mm": [0, 0, 0, 0]});
+        if let Some(padding) = own {
+            table["cell_defaults"] = json!({"padding_mm": [2, 2, 1, 1]});
+            table["rows"][0]["cells"][0]["padding_mm"] = padding;
+        }
+        spec
+    };
+    for target in FORMATS {
+        let (document, _) = composed(&dir, &sized(10.0, None), target);
+        let table = table(&document);
+        let [left, right, ..] = table.cell_margins(&table.cells[0]);
+        let usable =
+            f64::from(table.cells[0].width.0 - i32::from(left) - i32::from(right)) * 25.4 / 7200.0;
+        composed(&dir, &sized(usable - 0.05, None), target);
+        refused(
+            &dir,
+            &sized(usable + 0.1, None),
+            "layout_overflow",
+            "$.visuals[0].width_mm",
+        );
+        // The cell's own zero padding leaves the whole column.
+        composed(&dir, &sized(30.0, Some(json!([0, 0, 0, 0]))), target);
+    }
+}
+
 #[test]
 fn a_cell_location_takes_images_only_and_needs_version_2_1() {
     let dir = workspace("content");
@@ -359,6 +394,26 @@ fn a_cell_location_takes_images_only_and_needs_version_2_1() {
     let mut old = spec(vec![image("v", "Photo", 0, 0, 0)]);
     old["version"] = json!("2.0");
     refused(&dir, &old, "cell_location_requires_v2_1", CELL);
+}
+
+/// The version and the content are wrong wherever the cell is, so one run reports them together
+/// with a target that names nothing.
+#[test]
+fn an_unknown_cell_does_not_hide_a_wrong_version_or_content() {
+    let dir = workspace("masked");
+    let mut visual = image("v", "Shape", 0, 0, 0);
+    visual["location"]["cell"]["table"] = json!("other");
+    visual["content"] = json!({"type": "shape", "kind": "rect", "fill": "#DDEEFF"});
+    let mut spec = spec(vec![visual]);
+    spec["version"] = json!("2.0");
+    refused(&dir, &spec, "invalid_location", &format!("{CELL}.table"));
+    refused(&dir, &spec, "cell_location_requires_v2_1", CELL);
+    refused(
+        &dir,
+        &spec,
+        "cell_location_requires_image",
+        "$.visuals[0].content.type",
+    );
 }
 
 #[test]
@@ -383,7 +438,16 @@ fn an_asset_outside_the_spec_directory_is_refused() {
         &dir,
         &spec(vec![visual]),
         "invalid_asset_path",
-        "$.visuals[0].path",
+        "$.visuals[0].content.path",
+    );
+    // A safe path that names no file fails while the picture is read, at the same place.
+    let mut visual = image("v", "Photo", 0, 0, 0);
+    visual["content"]["path"] = json!("missing.png");
+    refused(
+        &dir,
+        &spec(vec![visual]),
+        "asset_snapshot_missing",
+        "$.visuals[0].content.path",
     );
 }
 

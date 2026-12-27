@@ -1946,7 +1946,32 @@ mod tests {
                 |issue| issue.code == "invalid_accessibility" && issue.path.ends_with(".title")
             )
         );
-        assert!(issues.iter().any(|issue| issue.code == "invalid_text"));
+        assert!(
+            issues
+                .iter()
+                .any(|issue| issue.code == "invalid_text"
+                    && issue.path == "$.visuals[0].content.text")
+        );
+    }
+
+    #[test]
+    fn a_text_box_color_is_refused_at_its_field() {
+        let input = r#"{
+          "version":"2.0",
+          "document":{"version":"1.0","sections":[{"blocks":[{"type":"paragraph","runs":[{"type":"text","text":"anchor"}]}]}]},
+          "visuals":[{"id":"box","location":{"section":0,"paragraph":0},"alt":"box","width_mm":40,"height_mm":20,"content":{"type":"text_box","text":"text","fill":"red","border":"blue"}}]
+        }"#;
+        let spec = parse_spec_v2(input, SpecInputFormat::Json).unwrap();
+        let Err(ComposeError::Validation { issues }) =
+            compile_spec_v2(&spec, Path::new("."), Path::new("out.hwpx"), true, &[])
+        else {
+            panic!("expected validation error")
+        };
+        let paths: Vec<_> = issues.iter().map(|issue| issue.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            ["$.visuals[0].content.fill", "$.visuals[0].content.border"]
+        );
     }
 
     #[test]
@@ -1970,7 +1995,7 @@ mod tests {
             panic!("expected validation error")
         };
         assert!(issues.iter().any(|issue| {
-            issue.code == "invalid_asset_path" && issue.path == "$.visuals[0].path"
+            issue.code == "invalid_asset_path" && issue.path == "$.visuals[0].content.path"
         }));
 
         // This object satisfies the schema's independent 0..1 field bounds.
@@ -1991,7 +2016,8 @@ mod tests {
         assert!(
             issues
                 .iter()
-                .any(|issue| issue.code == "invalid_crop" && issue.path == "$.visuals[0].crop")
+                .any(|issue| issue.code == "invalid_crop"
+                    && issue.path == "$.visuals[0].content.crop")
         );
     }
 
