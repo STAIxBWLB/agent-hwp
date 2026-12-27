@@ -468,7 +468,8 @@ fn table(height: i32) -> Table {
         rows: 1,
         cols: 1,
         cell_spacing: 0,
-        inner_margins: [0; 4],
+        // A table Hangul saved states its default padding, and a stated zero is a zero (#893).
+        inner_margins: hwp_model::control::DEFAULT_CELL_MARGINS,
         row_cell_counts: vec![1],
         border_fill: BorderFillId(1),
         table_tail: Vec::new(),

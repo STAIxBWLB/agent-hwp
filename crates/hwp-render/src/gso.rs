@@ -307,9 +307,8 @@ fn table_float(
     table: &hwp_model::Table,
 ) -> Option<(hwp_model::GsoPlacement, (i32, i32), [u16; 4])> {
     let d = &table.common_data;
-    // An HWP5 table keeps its object-common header, and the HWP5 reader's `placement` leaves the
-    // wrap at its default, so the header decides whenever it is present. Only a table without
-    // one (HWPX) uses `placement`.
+    // An HWP5 table keeps its object-common header, so the header decides whenever it is
+    // present. Only a table without one (HWPX) uses `placement`.
     if d.len() < 32 {
         let p = table.placement.as_ref()?;
         return Some((p.clone(), (p.vert_offset, p.horz_offset), p.out_margins));

@@ -205,8 +205,9 @@ and may contain note anchors. The fragment planner and painter share the tempora
 including the paragraph spacing measured in Hancom's cell resaves. The source document and
 serialized line caches are untouched. See the #689 evidence in [07](07-hangul-compat-rules.md#render-only-cacheless-cell-breaks-689).
 
-`cell_margins`: the cell's own, then the table's `inner_margins`, then the default
-`DEFAULT_CELL_MARGINS=[510,510,141,141]` HWPUNIT. The return value is /100 pt.
+`cell_margins`: the cell's own, then the table's `inner_margins`, and on a side the table states
+as `0xffff` the default `DEFAULT_CELL_MARGINS=[510,510,141,141]` HWPUNIT. A stated table zero is
+that zero (#893). The return value is /100 pt.
 
 ### 1.6 Block objects (`layout_para_objects`)
 

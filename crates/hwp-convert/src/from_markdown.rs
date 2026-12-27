@@ -179,7 +179,9 @@ impl TablePlacement {
             width: 0,
             height: 0,
             out_margins: [283; 4],
-            text_wrap: hwp_model::TextWrap::Square,
+            // The writer's placement-free fallback (#802): TOP_AND_BOTTOM, so an explicit
+            // Inline stays byte-identical to the default HWPX output.
+            text_wrap: hwp_model::TextWrap::TopAndBottom,
             picture_settings: None,
         }
     }

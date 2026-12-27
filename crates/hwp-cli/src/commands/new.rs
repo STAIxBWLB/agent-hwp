@@ -536,12 +536,12 @@ fn execute_with_optional_math_mode(
         }
     }
 
-    // Rule B20 (#633): refuse, before anything is written, a floating picture whose JSON
-    // placement the output cannot hold (see `raw_picture_placement`).
+    // Rule B20 (#633, #802): refuse, before anything is written, a floating picture or a table
+    // wrap in the JSON that the output cannot hold (see `raw_picture_placement`).
     if matches!(input_kind, InputKind::Json) {
         use crate::commands::raw_picture_placement::{Output, check_document};
         let output = if write_hwp { Output::Hwp } else { Output::Hwpx };
-        check_document(&doc, output).map_err(|e| anyhow::anyhow!(e))?;
+        import_warnings.extend(check_document(&doc, output).map_err(|e| anyhow::anyhow!(e))?);
     }
 
     // The direct HWP5 official-numbering record has evidence for one

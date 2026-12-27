@@ -2857,53 +2857,54 @@ fn a_cell_that_inherits_its_margins_accepts_text_and_measures_blocks_against_the
 }
 
 #[test]
-fn a_cell_with_omitted_margins_uses_the_default_margins() {
+fn a_cell_with_stated_zero_margins_is_writable_across_the_default_margin_width() {
     for extension in ["hwp", "hwpx"] {
-        let fixture = Fixture::new("omitted-margins", extension);
-        let (source, cell_width) = with_cell_margins(&fixture, "omitted", [0; 4], [0; 4]);
-        let usable = mm_of(cell_width - 510 - 510);
+        let fixture = Fixture::new("zero-margins", extension);
+        let (source, cell_width) = with_cell_margins(&fixture, "zero", [0; 4], [0; 4]);
+        // The width the old all-zero fallback left usable. A stated zero makes the whole cell
+        // writable, so a table wider than this fits (#893).
+        let default_margin_width = mm_of(cell_width - 510 - 510);
         let id = para_id(&source, CELL);
         let table = |mm: f32| {
             json!([{"type":"table","columns":[{"width_mm":mm}],
                 "rows":[{"cells":[{"blocks":[block("body","Nested.")]}]}]}])
         };
-        // Between the default-margin width and the bare cell width: only the margin-aware check
-        // refuses it.
-        let in_between = usable + 1.0;
+        let past_old_limit = default_margin_width + 1.0;
         assert!(
-            in_between < mm_of(cell_width),
+            past_old_limit < mm_of(cell_width),
             "the probe stays inside the cell itself"
         );
-        let diagnostic = fixture.refuse(
+        let (output, run) = fixture.edit(
             &source,
-            "omitted-over",
+            "zero-fits",
             json!([insert(
                 json!({"id": id}),
                 "after",
                 "create",
                 json!({}),
-                table(in_between)
+                table(past_old_limit)
+            )]),
+            false,
+        );
+        success(run, "a table wider than the old default-margin width");
+        validates(&output);
+        // The cell itself is the limit.
+        let diagnostic = fixture.refuse(
+            &source,
+            "zero-over",
+            json!([insert(
+                json!({"id": id}),
+                "after",
+                "create",
+                json!({}),
+                table(mm_of(cell_width) + 0.5)
             )]),
             false,
         );
         assert!(
             diagnostic.contains("layout_overflow"),
-            "{extension}: {diagnostic}"
+            "{extension}: a table wider than the cell must be refused: {diagnostic}"
         );
-        let (output, run) = fixture.edit(
-            &source,
-            "omitted-fits",
-            json!([insert(
-                json!({"id": id}),
-                "after",
-                "create",
-                json!({}),
-                table(usable - 0.5)
-            )]),
-            false,
-        );
-        success(run, "a table inside the default-margin width");
-        validates(&output);
     }
 }
 

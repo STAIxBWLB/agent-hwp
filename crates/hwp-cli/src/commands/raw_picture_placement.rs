@@ -1,4 +1,4 @@
-//! Output checks for picture records and floating placements in JSON IR.
+//! Output checks for picture records, floating picture placements and table wraps in JSON IR.
 //!
 //! `new --from <JSON IR>` runs [`check_document`] once, before anything is written, for the
 //! output format it writes. It first refuses placement values no reader produces
@@ -17,6 +17,11 @@
 //!   position holds no matching picture, which a placement edit or an added, removed or
 //!   reordered picture can cause; a picture without one never is (an added picture is not
 //!   written, as on main). The picture's JSON `common_data` is not consulted there.
+//!   Table wraps inside such a control follow the same rule (#802): `placement.text_wrap` is
+//!   the one table placement field the writers take from the JSON, so it alone is compared.
+//!   One case only warns: `.hwpx` output of a table that says TOP_AND_BOTTOM over another
+//!   wrap in the copied XML. JSON exported by 2.8.0 never carried an HWPX table's wrap and
+//!   reads back as TOP_AND_BOTTOM, so an unedited export looks the same as an edit.
 //! - **`.hwp`, read from `.hwp`, outside such a control** (`extras` non-empty): the writer emits
 //!   the stored header with the JSON offsets and placement applied
 //!   (`hwp_model::control::hwp5_picture_header`, which the writer calls too). A header that is
@@ -82,6 +87,18 @@ const RAW_HWPX_REFUSAL: &str = ".hwpx 출력은 그 개체의 원래 HWPX XML을
      그 안에서 바뀐 그림 배치(placement)나 그림의 추가, 삭제, 순서 변경을 저장할 수 없습니다. \
      해결: 그 개체에서 추가, 삭제, 순서 변경한 그림을 되돌리고 그림의 placement를 원래 값으로 되돌리세요";
 
+const RAW_HWP_TABLE_REFUSAL: &str = ".hwp 출력은 .hwp에서 읽은 머리말, 꼬리말, 각주, 미주, 도형, 글상자 등 개체의 원래 레코드를 그대로 쓰므로, \
+     그 안에서 바뀐 표 배치 방식(placement.text_wrap)이나 표의 추가, 삭제, 순서 변경을 저장할 수 없습니다. \
+     해결: 그 개체에서 추가, 삭제, 순서 변경한 표를 되돌리고 표의 text_wrap을 원래 값으로 되돌리세요";
+
+const RAW_HWPX_TABLE_REFUSAL: &str = ".hwpx 출력은 그 개체의 원래 HWPX XML을 그대로 쓰므로, \
+     그 안에서 바뀐 표 배치 방식(placement.text_wrap)이나 표의 추가, 삭제, 순서 변경을 저장할 수 없습니다. \
+     해결: 그 개체에서 추가, 삭제, 순서 변경한 표를 되돌리고 표의 text_wrap을 원래 값으로 되돌리세요";
+
+const RAW_HWPX_TABLE_WARNING: &str = "JSON IR의 묶음 개체 등 원래 HWPX XML을 그대로 쓰는 개체 안에 있는 표의 배치 방식(placement.text_wrap)이 \
+     원래 XML과 달라, 출력에는 원래 XML의 배치 방식을 유지했습니다. \
+     2.8.0 이하에서 내보낸 JSON이면 정상이며, 직접 바꾼 값이면 반영되지 않았습니다";
+
 const DEFAULT_HEADER_REFUSAL: &str = "JSON IR의 떠 있는 그림 배치(placement) 편집이 그림의 개체 공통 헤더를 ahwp의 기본 헤더와 똑같게 만들어, \
      이후 변환에서 그 배치 코드를 보고할 수 없게 됩니다. \
      해결: 그 그림의 placement를 원래 값으로 되돌리거나, \"text_wrap\"을 \"InFrontOfText\" 같은 이름 있는 배치 방식으로 바꾸세요";
@@ -93,18 +110,25 @@ pub enum Output {
     Hwpx,
 }
 
-/// Checks that the output preserves JSON picture placements and recognizes native HWP5 pictures.
-pub fn check_document(doc: &Document, output: Output) -> Result<(), String> {
+/// Checks that the output preserves JSON picture placements and table wraps and recognizes
+/// native HWP5 pictures. Returns the warnings for wraps it cannot tell from a 2.8.0 export.
+pub fn check_document(doc: &Document, output: Output) -> Result<Vec<String>, String> {
     hwp_convert::picture_placement_check::check_document(doc)?;
+    let mut warnings = Vec::new();
     for section in &doc.sections {
-        check_paragraphs(&section.paragraphs, output)?;
+        check_paragraphs(&section.paragraphs, output, &mut warnings)?;
     }
-    Ok(())
+    warnings.dedup();
+    Ok(warnings)
 }
 
 /// Walks the document outside copied controls; each outermost copied control is checked
 /// against what the output will hold for it, as a whole.
-fn check_paragraphs(paragraphs: &[Paragraph], output: Output) -> Result<(), String> {
+fn check_paragraphs(
+    paragraphs: &[Paragraph],
+    output: Output,
+    warnings: &mut Vec<String>,
+) -> Result<(), String> {
     for control in paragraphs.iter().flat_map(|p| &p.controls) {
         match control {
             Control::Picture(p) => {
@@ -113,27 +137,30 @@ fn check_paragraphs(paragraphs: &[Paragraph], output: Output) -> Result<(), Stri
                     check_native_picture_records(p)?;
                 }
                 if let Some(caption) = &p.caption {
-                    check_paragraphs(&caption.paragraphs, output)?;
+                    check_paragraphs(&caption.paragraphs, output, warnings)?;
                 }
             }
             Control::Table(t) => {
                 for cell in &t.cells {
-                    check_paragraphs(&cell.paragraphs, output)?;
+                    check_paragraphs(&cell.paragraphs, output, warnings)?;
                 }
                 if let Some(caption) = &t.caption {
-                    check_paragraphs(&caption.paragraphs, output)?;
+                    check_paragraphs(&caption.paragraphs, output, warnings)?;
                 }
             }
             Control::Generic(g) => {
-                if let Some(written) = written_pictures(g, output) {
-                    compare(g, &written, output)?;
+                if let Some(written) = written_objects(g, output) {
+                    let mut in_json = Listing::default();
+                    list_generic(g, &mut in_json);
+                    compare_pictures(&in_json.pictures, &written.pictures, output)?;
+                    compare_table_wraps(&in_json.tables, &written.tables, output, warnings)?;
                     continue;
                 }
                 for list in &g.paragraph_lists {
-                    check_paragraphs(&list.paragraphs, output)?;
+                    check_paragraphs(&list.paragraphs, output, warnings)?;
                 }
                 if let Some(caption) = &g.caption {
-                    check_paragraphs(&caption.paragraphs, output)?;
+                    check_paragraphs(&caption.paragraphs, output, warnings)?;
                 }
             }
             Control::SectionDef(_) => {}
@@ -142,9 +169,10 @@ fn check_paragraphs(paragraphs: &[Paragraph], output: Output) -> Result<(), Stri
     Ok(())
 }
 
-/// The pictures the output will hold for a control it copies as is, listed in document order,
-/// or `None` when the writer builds the control from the IR. Unreadable sources list none.
-fn written_pictures(g: &GenericControl, output: Output) -> Option<Vec<Listed>> {
+/// The pictures and tables the output will hold for a control it copies as is, listed in
+/// document order, or `None` when the writer builds the control from the IR. Unreadable
+/// sources list none.
+fn written_objects(g: &GenericControl, output: Output) -> Option<Listing> {
     let controls = match output {
         Output::Hwp if !g.raw_children.is_empty() => vec![hwp5::body_text::read_raw_control(
             g.ctrl_id,
@@ -158,7 +186,7 @@ fn written_pictures(g: &GenericControl, output: Output) -> Option<Vec<Listed>> {
         }
         Output::Hwp => return None,
     };
-    let mut out = Vec::new();
+    let mut out = Listing::default();
     for control in &controls {
         list_control(control, &mut out);
     }
@@ -229,11 +257,42 @@ struct Listed {
     placement: Option<GsoPlacement>,
 }
 
-/// One comparison for both formats: each placed floating JSON picture in `g` must find a
-/// floating picture with the same placement at its position in `written`.
-fn compare(g: &GenericControl, written: &[Listed], output: Output) -> Result<(), String> {
-    let mut in_json = Vec::new();
-    list_generic(g, &mut in_json);
+/// The pictures and the table wraps of one copied control, each in document order. A table
+/// without a placement is listed as `None`.
+#[derive(Default)]
+struct Listing {
+    pictures: Vec<Listed>,
+    tables: Vec<Option<TextWrap>>,
+}
+
+/// One comparison for both formats: each table wrap in the JSON must be the wrap of the table
+/// at its position in the copied source. A table without a placement asks for nothing.
+fn compare_table_wraps(
+    in_json: &[Option<TextWrap>],
+    written: &[Option<TextWrap>],
+    output: Output,
+    warnings: &mut Vec<String>,
+) -> Result<(), String> {
+    for (i, wrap) in in_json.iter().enumerate() {
+        let Some(wrap) = wrap else { continue };
+        let source = written.get(i).copied().flatten();
+        if source == Some(*wrap) {
+            continue;
+        }
+        match output {
+            Output::Hwp => return Err(RAW_HWP_TABLE_REFUSAL.to_string()),
+            Output::Hwpx if source.is_some() && *wrap == TextWrap::TopAndBottom => {
+                warnings.push(RAW_HWPX_TABLE_WARNING.to_string());
+            }
+            Output::Hwpx => return Err(RAW_HWPX_TABLE_REFUSAL.to_string()),
+        }
+    }
+    Ok(())
+}
+
+/// One comparison for both formats: each placed floating JSON picture must find a floating
+/// picture with the same placement at its position in `written`.
+fn compare_pictures(in_json: &[Listed], written: &[Listed], output: Output) -> Result<(), String> {
     for (i, picture) in in_json.iter().enumerate() {
         let Some(placement) = picture
             .placement
@@ -263,7 +322,7 @@ fn compare(g: &GenericControl, written: &[Listed], output: Output) -> Result<(),
     Ok(())
 }
 
-fn list_generic(g: &GenericControl, out: &mut Vec<Listed>) {
+fn list_generic(g: &GenericControl, out: &mut Listing) {
     for list in &g.paragraph_lists {
         list_paragraphs(&list.paragraphs, out);
     }
@@ -272,18 +331,18 @@ fn list_generic(g: &GenericControl, out: &mut Vec<Listed>) {
     }
 }
 
-fn list_paragraphs(paragraphs: &[Paragraph], out: &mut Vec<Listed>) {
+fn list_paragraphs(paragraphs: &[Paragraph], out: &mut Listing) {
     for control in paragraphs.iter().flat_map(|p| &p.controls) {
         list_control(control, out);
     }
 }
 
-/// Lists one control's pictures in document order: a picture first, then its caption; table
-/// cells, then the table caption; a Generic's lists, then its caption.
-fn list_control(control: &Control, out: &mut Vec<Listed>) {
+/// Lists one control's pictures and tables in document order: a picture or table first, then
+/// its cells, then its caption; a Generic's lists, then its caption.
+fn list_control(control: &Control, out: &mut Listing) {
     match control {
         Control::Picture(p) => {
-            out.push(Listed {
+            out.pictures.push(Listed {
                 treat_as_char: p.treat_as_char,
                 placement: p.placement.clone(),
             });
@@ -292,6 +351,7 @@ fn list_control(control: &Control, out: &mut Vec<Listed>) {
             }
         }
         Control::Table(t) => {
+            out.tables.push(t.placement.as_ref().map(|p| p.text_wrap));
             for cell in &t.cells {
                 list_paragraphs(&cell.paragraphs, out);
             }

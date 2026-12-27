@@ -697,7 +697,7 @@ fn 표_배치정보_보존() {
     assert_eq!(pl.width, 18279); // <hp:sz> — 병합 셀 합산 아님
     assert_eq!(pl.height, 3931);
     assert_eq!(pl.out_margins, [283, 283, 283, 283]);
-    // 합성 attr = 정품 인라인 표 값
+    // Synthesized attr equals the genuine inline-table value (TOP_AND_BOTTOM, bits 21-23 = 1)
     assert_eq!(pl.synth_attr(), 0x082a_2311);
 }
 
