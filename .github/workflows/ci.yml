@@ -360,10 +360,10 @@ jobs:
     name: test (${{ matrix.os }})
     needs: decision
     if: needs.decision.outputs.run_full == 'true'
-    # #645: macOS spends up to 26m29s executing tests after about 2m of setup/build,
-    # and a 30-minute cancellation still had integration binaries left to run.
-    # Leave 10 minutes of additional macOS headroom for runner variance.
-    timeout-minutes: ${{ matrix.os == 'macos-latest' && 40 || 30 }}
+    # #645, #979: green macOS jobs took 32 to 40 minutes in 2026-12, against 9 to 15 minutes of
+    # test time on the other systems, and two runs were cancelled at the old 40-minute limit
+    # with tests still to run. 60 leaves headroom for runner variance and suite growth.
+    timeout-minutes: ${{ matrix.os == 'macos-latest' && 60 || 30 }}
     strategy:
       fail-fast: false
       matrix:
