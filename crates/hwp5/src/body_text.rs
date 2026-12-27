@@ -638,7 +638,9 @@ fn parse_table(common_data: Vec<u8>, children: &[RecordNode], warnings: &mut Vec
         rows: 0,
         cols: 0,
         cell_spacing: 0,
-        inner_margins: [0; 4],
+        // The TABLE record overwrites these. If it cannot be parsed the table keeps Hangul's
+        // default margins, not a zero, so a zero the model reports is a stated zero (#893).
+        inner_margins: hwp_model::control::DEFAULT_CELL_MARGINS,
         row_cell_counts: Vec::new(),
         border_fill: hwp_model::BorderFillId(0),
         table_tail: Vec::new(),
@@ -783,6 +785,9 @@ pub fn parse_gso_common_placement(common: &[u8]) -> Option<hwp_model::GsoPlaceme
         horz_rel_to: ((attr >> 8) & 0x3) as u8,
         vert_align: ((attr >> 5) & 0x7) as u8,
         horz_align: ((attr >> 10) & 0x7) as u8,
+        // The table's text wrap, bits 21-23 (#802): the placement is derived only for
+        // tables, and the HWPX writer emits the wrap from it.
+        text_wrap: hwp_model::control::hwp5_wrap_from_attr(attr),
         vert_offset,
         horz_offset,
         z_order,
@@ -790,9 +795,6 @@ pub fn parse_gso_common_placement(common: &[u8]) -> Option<hwp_model::GsoPlaceme
         height,
         out_margins,
         picture_settings: None,
-        // Tables keep text_wrap at its default: the HWPX table reader does not carry it,
-        // so filling it here would make an HWPX -> HWP5 table differ semantically.
-        ..Default::default()
     })
 }
 

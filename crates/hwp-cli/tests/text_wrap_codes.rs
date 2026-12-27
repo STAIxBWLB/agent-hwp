@@ -1284,7 +1284,7 @@ fn merge_keeps_our_stamp_recognized_while_it_stays_in_range() {
     assert!(ok && out.exists(), "edit accepts our stamp: {all}");
 }
 
-const WRAP_ADVICE: &str = "해결: 떠 있는 그림의 본문 배치 방식";
+const WRAP_ADVICE: &str = "해결: 그림이나 표의 본문 배치 방식";
 const CONVERT_HINT: &str = "ahwp convert를 --strict 없이 다시 실행";
 const RERUN_HINT: &str = "변환된 파일로 원래 작업을 다시 실행";
 
@@ -1623,7 +1623,7 @@ fn a_clone_moving_our_stamp_out_of_range_refuses_and_the_advice_works() {
 }
 
 /// The exact advice `new` gives for a wrap neither output format keeps (rule B20, #633).
-const NEW_WRAP_ADVICE: &str = "해결: 떠 있는 그림의 본문 배치 방식(어울림, 자리 차지 등)을 출력 형식에 그대로 기록할 수 없습니다. 배치 방식을 보존하려면 \"Tight\"/\"Through\" 그림은 .hwpx로, {\"Hwp5Code\": n} 그림은 .hwp로 출력하세요. 변경을 수용하려면 ahwp new(MCP hwp_new)로 그 형식을 먼저 만든 뒤 ahwp convert를 --strict 없이 실행하거나 MCP hwp_convert에 strict: false를 지정해 원하는 형식으로 변환하세요. 두 종류가 한 JSON에 함께 있으면 \"Tight\"/\"Through\" 그림의 \"text_wrap\"을 \"Square\"로 바꾸고(배치 방식이 Square로 바뀝니다) .hwp로 만든 뒤, .hwpx가 필요하면 같은 방법으로 변환하세요. 현재 .hwp로 만들 때 기존 그림과 새로 만드는 그림이 같은 이미지를 쓰면 기존 그림의 이미지가 빠질 수 있으니(#702), 결과에서 그림마다 이미지를 확인하세요.";
+const NEW_WRAP_ADVICE: &str = "해결: 그림이나 표의 본문 배치 방식(어울림, 자리 차지 등)을 출력 형식에 그대로 기록할 수 없습니다. 배치 방식을 보존하려면 \"Tight\"/\"Through\" 그림이나 표는 .hwpx로, {\"Hwp5Code\": n}(n은 4~7) 그림이나 표는 .hwp로 출력하세요. n이 4~7이 아니면 두 형식 모두 저장할 수 없으니 \"Square\" 같은 이름 있는 배치 방식이나 4~7로 바꾸세요. 변경을 수용하려면 ahwp new(MCP hwp_new)로 그 형식을 먼저 만든 뒤 ahwp convert를 --strict 없이 실행하거나 MCP hwp_convert에 strict: false를 지정해 원하는 형식으로 변환하세요. 두 종류가 한 JSON에 함께 있으면 \"Tight\"/\"Through\" 그림이나 표의 \"text_wrap\"을 \"Square\"로 바꾸고(배치 방식이 Square로 바뀝니다) .hwp로 만든 뒤, .hwpx가 필요하면 같은 방법으로 변환하세요. 손실된 것이 그림일 때는 현재 .hwp로 만들 때 기존 그림과 새로 만드는 그림이 같은 이미지를 쓰면 기존 그림의 이미지가 빠질 수 있으니(#702), 결과에서 그림마다 이미지를 확인하세요.";
 
 /// Writes `doc` as self-contained JSON IR (images embedded).
 fn json_ir(doc: &Document, name: &str) -> PathBuf {
@@ -1733,6 +1733,80 @@ fn new_from_json_tight_to_hwp_refuses_and_the_advice_works() {
         ".hwpx keeps the wrap"
     );
     convert_publishes(&hwpx, &temp("new-tight-converted.hwp"), 1);
+}
+
+/// A one-cell table whose placement carries `wrap`, in a document with no pictures.
+fn table_document(wrap: TextWrap) -> Document {
+    let mut doc = hwp_convert::from_markdown("anchor\n");
+    let mut t = table(vec![Paragraph::default()], None);
+    t.placement = Some(GsoPlacement {
+        treat_as_char: true,
+        vert_rel_to: 2,
+        horz_rel_to: 3,
+        text_wrap: wrap,
+        ..Default::default()
+    });
+    push_control(
+        &mut doc.sections[0].paragraphs[0],
+        11,
+        *b"tbl ",
+        Control::Table(t),
+    );
+    doc
+}
+
+fn first_table_wrap(doc: &Document) -> Option<TextWrap> {
+    for paragraph in &doc.sections[0].paragraphs {
+        for control in &paragraph.controls {
+            if let Control::Table(t) = control {
+                return t.placement.as_ref().map(|p| p.text_wrap);
+            }
+        }
+    }
+    None
+}
+
+/// Rule B20 (#633), table only: a TIGHT table in JSON IR to `.hwp` refuses with the same advice
+/// as a picture, and following it (`.hwpx` first, then a non-strict convert) works for a table.
+#[test]
+fn new_from_json_tight_table_to_hwp_refuses_and_the_advice_works() {
+    let json = json_ir(&table_document(TextWrap::Tight), "new-tight-table.json");
+    assert_new_refuses(&json, &temp("new-tight-table.hwp"));
+    let hwpx = temp("new-tight-table.hwpx");
+    new_publishes(&json, &hwpx);
+    assert_eq!(
+        first_table_wrap(&hwpx::read_document(&hwpx).unwrap().document),
+        Some(TextWrap::Tight),
+        ".hwpx keeps the table wrap"
+    );
+    convert_publishes(&hwpx, &temp("new-tight-table-converted.hwp"), 1);
+}
+
+/// Rule B20 (#633), table only: an HWP5Code table in JSON IR to `.hwpx` refuses, and creating
+/// `.hwp` first keeps the code.
+#[test]
+fn new_from_json_hwp5_code_table_to_hwpx_refuses_and_the_advice_works() {
+    let json = json_ir(
+        &table_document(TextWrap::Hwp5Code(6)),
+        "new-code-table.json",
+    );
+    assert_new_refuses(&json, &temp("new-code-table.hwpx"));
+    let hwp = temp("new-code-table.hwp");
+    new_publishes(&json, &hwp);
+    let doc = hwp5::read_document(&hwp).unwrap().document;
+    let mut found = false;
+    for paragraph in &doc.sections[0].paragraphs {
+        for control in &paragraph.controls {
+            if let Control::Table(t) = control {
+                assert!(t.common_data.len() >= 4);
+                let attr = u32::from_le_bytes(t.common_data[..4].try_into().unwrap());
+                assert_eq!((attr >> 21) & 0x7, 6, ".hwp keeps the table code");
+                found = true;
+            }
+        }
+    }
+    assert!(found, "no table in .hwp");
+    convert_publishes(&hwp, &temp("new-code-table-converted.hwpx"), 1);
 }
 
 /// Rule B20 (#633): an HWP5 wrap code 4-7 in JSON IR to `.hwpx`, with a placement and with only
@@ -3091,17 +3165,192 @@ fn an_hwp5_code_refusal_offers_only_the_restore_step() {
 
 const RAW_HWPX: &str = "그 개체의 원래 HWPX XML을 그대로 쓰므로";
 
+const RAW_HWP_TABLE: &str = "머리말, 꼬리말, 각주, 미주, 도형, 글상자 등 개체의 원래 레코드를 그대로 쓰므로, 그 안에서 바뀐 표 배치 방식(placement.text_wrap)";
+const RAW_HWPX_TABLE: &str =
+    "그 개체의 원래 HWPX XML을 그대로 쓰므로, 그 안에서 바뀐 표 배치 방식(placement.text_wrap)";
+
+/// The first table in the paragraphs or in the lists of their Generic controls.
+fn nested_table(paragraphs: &mut [Paragraph]) -> Option<&mut Table> {
+    paragraphs
+        .iter_mut()
+        .flat_map(|p| &mut p.controls)
+        .find_map(|c| match c {
+            Control::Table(t) => Some(t),
+            Control::Generic(g) => g
+                .paragraph_lists
+                .iter_mut()
+                .find_map(|l| nested_table(&mut l.paragraphs)),
+            _ => None,
+        })
+}
+
+fn nested_table_wrap(doc: &mut Document) -> &mut TextWrap {
+    let table = nested_table(&mut doc.sections[0].paragraphs).expect("a nested table");
+    &mut table.placement.as_mut().expect("a placement").text_wrap
+}
+
+/// A document read back from `.hwp` holding a SQUARE table inside a container that keeps its
+/// `raw_children`: a header, footer, footnote or endnote. (The `.hwp` writer moves a table out
+/// of a text box it builds, so only a genuine file nests one there; the check is the same.)
+fn raw_table_document(id: [u8; 4], name: &str) -> Document {
+    let mut inner = Paragraph::default();
+    let cell_para = Paragraph::default();
+    push_control(
+        &mut inner,
+        11,
+        *b"tbl ",
+        Control::Table(table(vec![cell_para], None)),
+    );
+    let code = if matches!(&id, b"head" | b"foot") {
+        16
+    } else {
+        17
+    };
+    let seed = doc_with(
+        Control::Generic(generic(id, vec![0; 8], vec![inner])),
+        code,
+        id,
+    );
+    let (mut doc, _) = to_hwp(&seed, &format!("{name}-seed.hwp"));
+    assert!(
+        !raw_container_records(&doc).is_empty(),
+        "{name}: the container keeps its records"
+    );
+    assert_eq!(*nested_table_wrap(&mut doc), TextWrap::Square, "{name}");
+    doc
+}
+
+/// Removes every `text_wrap` key, as in JSON exported by 2.8.0, and returns how many.
+fn drop_text_wraps(value: &mut serde_json::Value) -> usize {
+    match value {
+        serde_json::Value::Object(map) => {
+            usize::from(map.remove("text_wrap").is_some())
+                + map.values_mut().map(drop_text_wraps).sum::<usize>()
+        }
+        serde_json::Value::Array(list) => list.iter_mut().map(drop_text_wraps).sum(),
+        _ => 0,
+    }
+}
+
+/// #802: the `.hwp` writer copies these containers as records, so an edited wrap of a table
+/// inside one is refused instead of dropped; the unedited JSON publishes with the same records.
+#[test]
+fn an_edited_table_wrap_inside_a_raw_container_is_refused_for_hwp() {
+    for id in [*b"head", *b"foot", *b"fn  ", *b"en  "] {
+        let tag = format!("rawt-{}", String::from_utf8_lossy(&id).trim());
+        let mut doc = raw_table_document(id, &tag);
+
+        let out = temp(&format!("{tag}-same.hwp"));
+        new_publishes(&json_ir(&doc, &format!("{tag}-same.json")), &out);
+        assert_eq!(
+            raw_container_records(&hwp5::read_document(&out).unwrap().document),
+            raw_container_records(&doc),
+            "{tag}: the unedited container is written as it was"
+        );
+
+        // 2.8.0 JSON has no `text_wrap` here; the stored attributes supply it.
+        let legacy = json_ir(&doc, &format!("{tag}-legacy.json"));
+        let text = std::fs::read_to_string(&legacy).unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(drop_text_wraps(&mut value), 1, "{tag}: one wrap to drop");
+        std::fs::write(&legacy, value.to_string()).unwrap();
+        new_publishes(&legacy, &temp(&format!("{tag}-legacy.hwp")));
+
+        *nested_table_wrap(&mut doc) = TextWrap::BehindText;
+        let json = json_ir(&doc, &format!("{tag}-edit.json"));
+        let (outcome, all) = new_outcome(&json, &temp(&format!("{tag}-edit.hwp")));
+        assert_eq!(outcome, NewOutcome::RefusedInRawContainer, "{tag}: {all}");
+        assert!(
+            all.contains(RAW_HWP_TABLE) && all.contains("표의 text_wrap을 원래 값으로 되돌리세요"),
+            "{tag}: names the table and the next step: {all}"
+        );
+    }
+}
+
+/// #802: the same rule for an `hp:container` copied from raw XML. TOP_AND_BOTTOM over another
+/// source wrap only warns: 2.8.0 JSON reads back so when nobody edited it.
+#[test]
+fn an_edited_table_wrap_inside_a_raw_hwpx_container_is_refused() {
+    let mut inner = Paragraph::default();
+    push_control(
+        &mut inner,
+        11,
+        *b"tbl ",
+        Control::Table(table(vec![Paragraph::default()], None)),
+    );
+    let seed = temp("hcont-table-seed.hwpx");
+    let mut body = hwp_convert::from_markdown("anchor\n");
+    body.sections[0].paragraphs.push(inner);
+    hwpx::write::write_document_with_report(&body, &seed).unwrap();
+    let xml = hwpx_element(&seed, "tbl");
+    assert!(xml.contains("textWrap=\"SQUARE\""), "{xml}");
+    let original = hwpx_container_document(&[xml]);
+
+    let mut doc = original.clone();
+    assert_eq!(*nested_table_wrap(&mut doc), TextWrap::Square);
+    hwpx_outcome(&doc, "hcont-table-same").unwrap();
+
+    *nested_table_wrap(&mut doc) = TextWrap::BehindText;
+    let err = hwpx_outcome(&doc, "hcont-table-edit").unwrap_err();
+    assert!(
+        err.contains(RAW_HWPX_TABLE) && err.contains("표의 text_wrap을 원래 값으로 되돌리세요"),
+        "{err}"
+    );
+
+    *nested_table_wrap(&mut doc) = TextWrap::TopAndBottom;
+    let json = json_ir(&doc, "hcont-table-legacy.json");
+    let mut value: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&json).unwrap()).unwrap();
+    assert_eq!(drop_text_wraps(&mut value), 1);
+    std::fs::write(&json, value.to_string()).unwrap();
+    let out = temp("hcont-table-legacy.hwpx");
+    let (outcome, all) = new_outcome(&json, &out);
+    assert_eq!(outcome, NewOutcome::Published, "{all}");
+    assert!(all.contains("원래 XML의 배치 방식을 유지했습니다"), "{all}");
+    assert!(hwpx_element(&out, "tbl").contains("textWrap=\"SQUARE\""));
+}
+
+/// #802: a table code outside 4-7 fits neither format, so the `new` refusal must not send the
+/// user from one to the other; its advice, a code 4-7 or a named wrap, publishes.
+#[test]
+fn an_out_of_range_table_code_gets_advice_that_works() {
+    let with = |wrap| {
+        let mut t = table(vec![Paragraph::default()], None);
+        t.placement.as_mut().unwrap().text_wrap = wrap;
+        doc_with(Control::Table(t), 11, *b"tbl ")
+    };
+    let json = json_ir(&with(TextWrap::Hwp5Code(8)), "code8.json");
+    for ext in ["hwp", "hwpx"] {
+        let (outcome, all) = new_outcome(&json, &temp(&format!("code8.{ext}")));
+        assert_ne!(outcome, NewOutcome::Published, "{ext}: {all}");
+        assert!(
+            all.contains("n이 4~7이 아니면 두 형식 모두 저장할 수 없으니"),
+            "{ext}: {all}"
+        );
+    }
+    for (name, wrap) in [("7", TextWrap::Hwp5Code(7)), ("square", TextWrap::Square)] {
+        let json = json_ir(&with(wrap), &format!("code8-to-{name}.json"));
+        new_publishes(&json, &temp(&format!("code8-to-{name}.hwp")));
+    }
+}
+
+/// The first `<hp:{tag}>` element in a `.hwpx` body.
+fn hwpx_element(path: &std::path::Path, tag: &str) -> String {
+    let mut zip = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
+    let mut xml = String::new();
+    std::io::Read::read_to_string(&mut zip.by_name("Contents/section0.xml").unwrap(), &mut xml)
+        .unwrap();
+    let close = format!("</hp:{tag}>");
+    let start = xml.find(&format!("<hp:{tag} ")).unwrap();
+    let end = xml[start..].find(&close).unwrap() + start + close.len();
+    xml[start..end].to_string()
+}
+
 /// The `<hp:pic>` element a `.hwpx` save holds for a floating picture with this wrap.
 fn hwpx_pic_xml(wrap: TextWrap, name: &str) -> String {
     let out = temp(&format!("{name}.hwpx"));
     hwpx::write::write_document_with_report(&document(Site::Body, Some(wrap)), &out).unwrap();
-    let mut zip = zip::ZipArchive::new(std::fs::File::open(&out).unwrap()).unwrap();
-    let mut xml = String::new();
-    std::io::Read::read_to_string(&mut zip.by_name("Contents/section0.xml").unwrap(), &mut xml)
-        .unwrap();
-    let start = xml.find("<hp:pic ").unwrap();
-    let end = xml[start..].find("</hp:pic>").unwrap() + start + "</hp:pic>".len();
-    xml[start..end].to_string()
+    hwpx_element(&out, "pic")
 }
 
 /// A JSON document holding an `hp:container` read from `.hwpx`: its raw XML holds a subList

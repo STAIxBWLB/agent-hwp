@@ -37,7 +37,8 @@ fn aligned_table(
         rows: 1,
         cols: 1,
         cell_spacing: 0,
-        inner_margins: [0; 4],
+        // An ordinary Hangul-saved table states these; its unflagged cell inherits them.
+        inner_margins: hwp_model::control::DEFAULT_CELL_MARGINS,
         row_cell_counts: vec![1],
         border_fill: BorderFillId(1),
         table_tail: Vec::new(),
