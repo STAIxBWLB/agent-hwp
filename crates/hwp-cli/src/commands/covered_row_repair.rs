@@ -182,10 +182,8 @@ pub(crate) fn covered_row_repair(facts: &RepairFacts) -> Repair {
     if json {
         text.push(match facts.caller {
             Caller::Cli => (
-                "`new --from`으로 이 JSON IR에서 새 .hwp 파일을 만드세요(`convert`는 JSON IR을 읽지 \
-                 않습니다).",
-                "Use `new --from` to create a new .hwp file from this JSON IR (`convert` does not \
-                 read JSON IR).",
+                "`new --from`으로 이 JSON IR에서 새 .hwp 파일을 만드세요.",
+                "Use `new --from` to create a new .hwp file from this JSON IR.",
             ),
             Caller::Mcp => (
                 "이 JSON IR을 `hwp_new`의 `json`으로 넘겨 새 .hwp 파일을 만드세요.",
