@@ -48,6 +48,13 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- A table that states all four inner margins as zero reads back as zero (#893). An all-zero
+  `inner_margins` array was how the IR said "no margins stated", so `cat --format json`, the
+  preview and the line layout replaced a stated zero with 510/510/141/141. Now only a `0xffff`
+  side inherits, and every producer that means Hancom's default padding writes it into the table:
+  a DocumentSpec table without `padding_mm`, a Markdown or HTML table, and an HWP 3.0 table keep
+  the defaults they had. The fix holds for a body table, a table nested in a cell, a caption and a
+  text box, in both formats, and an HWP 5.0 -> HWP 5.0 rewrite stays byte-identical.
 - `convert --out-dir` with a password converts each protected input once. It converted and reported
   them twice before (#913).
 - A table cell whose row span reaches past the last row no longer makes a `.hwp` that Hangul refuses
