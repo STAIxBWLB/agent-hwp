@@ -354,6 +354,7 @@ fn in_text_box(margins: [u16; 4]) -> Document {
             description: None,
             image_fill_dropped: false,
             text_margins: None,
+            text_vert_align: None,
         }],
         equation: None,
         column_def: None,
