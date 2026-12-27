@@ -309,7 +309,7 @@ hwpx의 `<hp:pic>`은 `extras`가 빈 IR `Picture`로 읽힌다. hwp5는 그림�
 
 hwp5 출신 GenericControl은 원본 자식 서브트리를 `raw_children`(OpaqueRecord 트리)으로 통째 보존한다(`parse_generic`). Writer(`emit_control`, write.rs:1720)는 `raw_children`가 있으면 **그대로 중첩 방출하고 즉시 return** — `paragraph_lists`/`extras`(텍스트 추출 전용)로 평탄화하지 않는다. 이것이 표/그림/도형/책갈피 포함 전체 fixture의 바이트 동일 왕복을 성립시킨다.
 
-`raw_children`가 없을 때만 `paragraph_lists`(LIST_HEADER + 문단들) + `extras`를 조합해 CTRL_HEADER를 만든다. ctrl_id는 **역순 저장**(`reversed`, `b"secd"→"dces"`). `cold`(단 정의)는 data 비면 `DEFAULT_COLD_DATA` 12B로 대체.
+`raw_children`가 없을 때만 `paragraph_lists`(LIST_HEADER + 문단들) + `extras`를 조합해 CTRL_HEADER를 만든다. ctrl_id는 **역순 저장**(`reversed`, `b"secd"→"dces"`). `cold`(단 정의)는 네이티브 data가 있으면 그대로 쓴다. data가 비면 `cold_payload`가 `column_def`에서 12B 페이로드를 만들고(#876, 07-hangul-compat-rules 참조), 정의가 없거나 1단일 때만 `DEFAULT_COLD_DATA` 12B를 쓴다.
 
 합성 각주·미주 리스트(`fn  `/`en  `)의 빈 LIST_HEADER는 그림 합성과 독립적으로
 `emit_control`에서 채운다. 기존 비어 있지 않은 헤더와 raw 서브트리는 그대로 보존한다.

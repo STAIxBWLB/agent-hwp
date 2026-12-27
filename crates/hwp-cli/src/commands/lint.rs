@@ -1,4 +1,4 @@
-//! `hwp lint` — official-document notation/structure lint (공문서 표기법·구조 검사).
+//! `hwp lint` — official-document notation and structure lint.
 //!
 //! Advisory by default: findings never affect the exit code unless `--strict` is
 //! given AND at least one error-severity finding exists (D-05). The JSON report
@@ -42,6 +42,7 @@ pub(crate) struct LintRunOptions<'a> {
     pub strict: bool,
     pub venue_path: &'a Path,
     pub map_path: Option<&'a Path>,
+    pub captions: Option<&'a Path>,
     pub variant: VenueVariant,
     pub output: &'a OutputPolicy,
 }
@@ -181,6 +182,7 @@ pub fn run_with_venue(file: &Path, options: LintRunOptions<'_>) -> anyhow::Resul
         strict,
         venue_path,
         map_path,
+        captions,
         variant,
         output,
     } = options;
@@ -189,6 +191,10 @@ pub fn run_with_venue(file: &Path, options: LintRunOptions<'_>) -> anyhow::Resul
         .and_then(|extension| extension.to_str())
         .map(str::to_ascii_lowercase);
     let source = if file.as_os_str() == "-" || extension.as_deref() == Some("md") {
+        anyhow::ensure!(
+            captions.is_none(),
+            "Markdown 원고를 검사할 때는 --captions와 --map을 빼세요"
+        );
         if map_path.is_some() {
             anyhow::bail!(
                 "--map은 paper build로 만든 .hwp/.hwpx 입력에만 씁니다. Markdown 원고를 검사할 때는 --map을 빼세요"
@@ -201,7 +207,7 @@ pub fn run_with_venue(file: &Path, options: LintRunOptions<'_>) -> anyhow::Resul
                 "빌드한 .hwp/.hwpx 문서에 --venue를 쓰려면 paper build에 쓴 논문 맵을 --map으로 지정하세요"
             );
         };
-        VenueSource::Built(map_path)
+        VenueSource::Built(map_path, captions)
     } else {
         anyhow::bail!(
             "--venue는 Markdown 원고나 paper build로 만든 .hwp/.hwpx 문서만 지원합니다. .md, `-`, .hwp 또는 .hwpx 파일을 지정하세요"
@@ -223,7 +229,7 @@ pub fn run_with_venue(file: &Path, options: LintRunOptions<'_>) -> anyhow::Resul
 #[derive(Clone, Copy)]
 enum VenueSource<'a> {
     Markdown,
-    Built(&'a Path),
+    Built(&'a Path, Option<&'a Path>),
 }
 
 fn run_internal(
@@ -254,8 +260,10 @@ fn run_internal(
                 }
                 material_from_markdown(&input.markdown, &venue, variant, file)?
             }
-            VenueSource::Built(map_path) => {
-                crate::commands::lint_built::material_from_built(file, map_path, &venue, variant)?
+            VenueSource::Built(map_path, captions) => {
+                crate::commands::lint_built::material_from_built(
+                    file, map_path, &venue, variant, captions, output,
+                )?
             }
         };
         findings.extend(lint_paper_material(&venue, &material, variant));
@@ -342,6 +350,8 @@ fn material_from_markdown(
     let body = hwp_convert::paper::split_front_matter(markdown)
         .map(|(_, body)| body)
         .unwrap_or(markdown);
+    let source_line_offset =
+        hwp_convert::bib::count_line_breaks(&markdown.as_bytes()[..markdown.len() - body.len()]);
     let base_dir = (source_path.as_os_str() != "-")
         .then(|| source_path.parent())
         .flatten();
@@ -355,7 +365,6 @@ fn material_from_markdown(
             })
             .any(|block| block == "references")
     });
-    let mut body_document = None;
     let mut material = PaperLintMaterial::default();
     if let Some(front) = front.as_ref() {
         for (key, yaml_key) in [
@@ -432,8 +441,7 @@ fn material_from_markdown(
     }
 
     if venue.reference_format.is_some() || references_required {
-        let reference_markdown = strip_non_emitted_paper_content(body);
-        let reference_document = markdown_body_document(&reference_markdown, base_dir)?;
+        let reference_document = markdown_body_document(body, base_dir, source_line_offset, true)?;
         material.references = super::lint_built::reference_entries_from_document(
             &reference_document,
             |_| None,
@@ -460,12 +468,10 @@ fn material_from_markdown(
         material.blind_review_issue =
             crate::commands::paper_anonymize::lint_blind_review_markdown(&review_text, &names);
         if !material.blind_review_issue {
-            if body_document.is_none() {
-                body_document = Some(markdown_body_document(body, base_dir)?);
-            }
+            let body_document = markdown_body_document(body, base_dir, source_line_offset, false)?;
             material.blind_review_issue =
                 crate::commands::paper_anonymize::lint_blind_review_document(
-                    body_document.as_ref().expect("document was imported"),
+                    &body_document,
                     &names,
                 );
         }
@@ -484,6 +490,8 @@ pub(super) fn split_non_empty_keywords(text: &str) -> Option<Vec<String>> {
 fn markdown_body_document(
     body: &str,
     base_dir: Option<&Path>,
+    source_line_offset: usize,
+    for_references: bool,
 ) -> anyhow::Result<hwp_model::Document> {
     let caption_labels = std::collections::HashMap::new();
     let caption_placements = std::collections::HashMap::new();
@@ -493,13 +501,35 @@ fn markdown_body_document(
         caption_en_layout: hwp_convert::from_markdown::CaptionEnglishLayout::NextLine,
         number_by_section: false,
         native_caption_numbers: false,
-        section_numbering: None,
-        source_line_offset: 0,
+        // Keep the default 1-2 numbering for levels 1 through 4. Supplying the four
+        // patterns makes deeper references use the heading text, as paper build does.
+        section_numbering: for_references.then(|| {
+            std::array::from_fn(|index| {
+                Some(hwp_convert::from_markdown::PaperHeadingNumberingPattern {
+                    separator: '-',
+                    depth: index + 1,
+                    suffix: None,
+                })
+            })
+        }),
+        source_line_offset,
     };
     let options = hwp_convert::MarkdownImportOptions {
         base_dir,
         ..Default::default()
     };
+    if for_references {
+        // A labelled display can fail math parsing but work in a literal build.
+        let import = |math| {
+            hwp_convert::from_markdown::paper_reference_document(body, &options, &markup, math)
+        };
+        if body.contains('$')
+            && let Ok(document) = import(true)
+        {
+            return Ok(document);
+        }
+        return import(false).map_err(anyhow::Error::msg);
+    }
     let (document, _, _) =
         hwp_convert::from_markdown::from_paper_manuscript_blocks_report_without_math(
             body, &options, &markup,
@@ -620,81 +650,6 @@ fn yaml_keyword_text(value: Option<&serde_yaml::Value>) -> String {
         Some(serde_yaml::Value::String(text)) => text.trim().to_owned(),
         _ => String::new(),
     }
-}
-
-fn strip_non_emitted_paper_content(markdown: &str) -> String {
-    let mut removals = Vec::new();
-    for (event, range) in Parser::new_ext(markdown, reference_markdown_options()).into_offset_iter()
-    {
-        if matches!(event, Event::Start(Tag::Image { .. })) {
-            removals.push(range.clone());
-            if let Some(label) = markdown_figure_label_attribute_range(markdown, &range) {
-                removals.push(label);
-            }
-        }
-    }
-    removals.extend(markdown_native_table_caption_ranges(markdown));
-    if removals.is_empty() {
-        return markdown.to_owned();
-    }
-
-    removals.sort_by_key(|range| range.start);
-    let mut output = String::with_capacity(markdown.len());
-    let mut cursor = 0usize;
-    for range in removals {
-        if range.start < cursor {
-            cursor = cursor.max(range.end);
-            continue;
-        }
-        output.push_str(&markdown[cursor..range.start]);
-        cursor = range.end;
-    }
-    output.push_str(&markdown[cursor..]);
-    output
-}
-
-fn markdown_figure_label_attribute_range(
-    markdown: &str,
-    image_range: &std::ops::Range<usize>,
-) -> Option<std::ops::Range<usize>> {
-    let rest = markdown.get(image_range.end..)?;
-    let line_end = rest
-        .find('\n')
-        .map_or(markdown.len(), |offset| image_range.end + offset);
-    let suffix = markdown.get(image_range.end..line_end)?;
-    let leading_whitespace = suffix.len() - suffix.trim_start().len();
-    let attribute_source = &suffix[leading_whitespace..];
-    if !attribute_source.starts_with("{#fig:") {
-        return None;
-    }
-    let mut quoted = false;
-    let mut escaped = false;
-    let attribute_end = attribute_source
-        .char_indices()
-        .find_map(|(index, character)| {
-            if character == '"' && !escaped {
-                quoted = !quoted;
-            }
-            let end = (character == '}' && !quoted).then_some(index + character.len_utf8());
-            escaped = character == '\\' && !escaped;
-            if character != '\\' {
-                escaped = false;
-            }
-            end
-        })?;
-    let content = attribute_source[..attribute_end]
-        .strip_prefix("{#fig:")?
-        .strip_suffix('}')?;
-    let id = content.split_whitespace().next()?;
-    if id.is_empty()
-        || !id.chars().all(|character| {
-            character.is_ascii_alphanumeric() || matches!(character, '_' | '-' | '.' | ':')
-        })
-    {
-        return None;
-    }
-    let start = image_range.end + leading_whitespace;
-    Some(start..start + attribute_end)
 }
 
 fn reference_markdown_options() -> Options {
@@ -992,6 +947,23 @@ mod tests {
         );
         let material = result.unwrap();
         assert!(!material.fields.contains_key("references"));
+    }
+
+    #[test]
+    fn deep_reference_text_and_formula_count_follow_paper_build() {
+        let venue = venue_profile(r#", "reference_format":{"max_count":1}"#);
+        for heading in ["#####", "######"] {
+            let markdown = format!(
+                "# Methods\n\n{heading} Cohort 2024 {{#sec:cohort}}\n\n# References\n\n{heading} Studies for @sec:cohort\n\n$R^2$\n"
+            );
+            let material =
+                material_from_markdown(&markdown, &venue, VenueVariant::Review, Path::new("-"))
+                    .unwrap();
+            assert_eq!(
+                material.references,
+                [PaperReference::new("Studies for Cohort 2024", false)]
+            );
+        }
     }
 
     #[test]

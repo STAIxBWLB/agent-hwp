@@ -1,8 +1,7 @@
-//! 폰트 해석 체인.
+//! Font resolution chain.
 //!
-//! 해석 순서: 문서의 FACE_NAME 이름 → 대체 글꼴 이름 → 한국어 폴백
-//! 목록 → 임의의 시스템 글꼴. **조용한 대체 금지** — 모든 해석 결과를
-//! 리포트에 남긴다(픽셀 정확도가 폰트에 좌우되므로).
+//! Resolve the requested family, its alternate, Korean fallbacks, then the system default.
+//! Record every result because font choice affects pixel placement.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -15,7 +14,7 @@ use crate::issues::{RenderIssueAccumulator, RenderIssueCode};
 
 pub const MAX_FONT_RESOLUTIONS: usize = 512;
 
-/// 한국어 문서용 폴백 글꼴 (분류 불가 시, 우선순위순).
+/// Korean fallback priority for unclassified requests.
 const FALLBACKS: &[&str] = &[
     "함초롬바탕",
     "함초롬돋움",
@@ -27,7 +26,7 @@ const FALLBACKS: &[&str] = &[
     "Noto Sans KR",
 ];
 
-/// 고딕(산세리프) 계열 폴백 — 요청 글꼴이 고딕/돋움/헤드라인일 때.
+/// Sans-serif fallbacks.
 const GOTHIC_FALLBACKS: &[&str] = &[
     "함초롬돋움",
     "Apple SD Gothic Neo",
@@ -40,7 +39,7 @@ const GOTHIC_FALLBACKS: &[&str] = &[
     "Noto Sans KR",
 ];
 
-/// 명조(세리프) 계열 폴백 — 요청 글꼴이 명조/바탕/신명조일 때.
+/// Serif fallbacks.
 const SERIF_FALLBACKS: &[&str] = &[
     "함초롬바탕",
     "AppleMyungjo",
@@ -58,8 +57,8 @@ enum FontClass {
     Serif,
 }
 
-/// 글꼴 이름으로 고딕/명조 계열을 추정한다(한국어 키워드 + 라틴 키워드).
-/// 대체 폴백을 같은 계열로 골라 글리프 모양 차이를 줄인다(고딕→고딕, 명조→명조).
+/// Use Korean and Latin name fragments to keep substitutions in the same class
+/// and minimize glyph changes.
 fn classify(name: &str) -> Option<FontClass> {
     let lower = name.to_ascii_lowercase();
     const GOTHIC: &[&str] = &["돋움", "돋음", "고딕", "헤드라인", "굴림"];
@@ -80,7 +79,7 @@ fn classify(name: &str) -> Option<FontClass> {
 pub struct LoadedFont {
     pub data: Arc<Vec<u8>>,
     pub index: u32,
-    /// 해석된 패밀리 이름 (리포트용)
+    /// Resolved family name for reports.
     pub family: String,
 }
 
@@ -108,10 +107,9 @@ enum FontCacheKey {
     },
 }
 
-/// 렌더 중 실제로 관측한 글꼴 해석 결과.
+/// Font resolution observed during rendering.
 ///
-/// 기존의 사람이 읽는 `report` 문자열과 별개인 안정된 기계 판독 표면이다. 인증기는
-/// 이 값만 사용하며 보고 문자열을 파싱하지 않는다.
+/// Certification uses this stable record independently of the human-readable report.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FontResolution {
     pub requested: String,
@@ -137,19 +135,19 @@ pub enum FontResolutionOutcome {
     /// directly requested family.
     Substituted,
     Missing,
-    /// 주 글꼴에 특정 글리프가 없어 문자 단위 폴백을 사용한 경우.
+    /// A character-specific fallback supplied a missing glyph.
     CoverageSubstituted,
 }
 
 pub struct FontStore {
     db: Database,
-    /// fontdb ID → 로드된 폰트
+    /// Loaded fonts by fontdb ID.
     loaded: HashMap<fontdb::ID, Arc<LoadedFont>>,
     /// Resolution cache keyed by requested family, alternate family, and weight.
     resolved: HashMap<FontCacheKey, Option<FontSelection>>,
-    /// 문서 문자열을 보관하지 않는 source-bounded 해석 진단.
+    /// Source-bounded resolution diagnostics without document text.
     pub issues: RenderIssueAccumulator,
-    /// 기계 판독 가능한 해석 결과. 같은 요청은 캐시되므로 한 번만 기록된다.
+    /// Record each machine-readable result once per cached request.
     pub resolutions: Vec<FontResolution>,
     pub resolutions_complete: bool,
     /// Table-cell content heights from the layout measure pass, for one document
@@ -182,8 +180,8 @@ impl FontStore {
         Self::from_database(db)
     }
 
-    /// 시스템 글꼴을 전혀 읽지 않는 격리 resolver. 인증 경로는 명시적으로 지정한
-    /// 디렉터리만 `load_dir`로 추가해 환경별 ambient fallback을 차단한다.
+    /// Start without system fonts. Certification loads only explicitly named directories
+    /// to exclude ambient fallback.
     pub fn new_isolated() -> Self {
         Self::from_database(Database::new())
     }
@@ -203,21 +201,35 @@ impl FontStore {
         }
     }
 
-    /// 추가 폰트 디렉터리 로드 (`--font-dir`).
+    /// Load an additional font directory for --font-dir.
     pub fn load_dir(&mut self, dir: &std::path::Path) {
         self.db.load_fonts_dir(dir);
         self.resolved.clear();
     }
 
-    /// 한 파일을 호출 순서대로 적재한다. 인증기는 검증된 manifest 정렬 순서를 그대로
-    /// 사용해 디렉터리 열거 순서가 face 선택에 영향을 주지 않게 한다.
+    /// Load one file in caller order. Certification uses the verified manifest order
+    /// so directory enumeration cannot affect face selection.
     pub fn load_file(&mut self, path: &std::path::Path) -> std::io::Result<()> {
         let result = self.db.load_font_file(path);
         self.resolved.clear();
         result
     }
 
-    /// 문서의 (언어 슬롯, 글꼴 ID)를 실제 폰트로 해석한다.
+    /// Give an isolated chart font set a generic fallback before its first lookup.
+    pub(crate) fn use_first_family_as_sans(&mut self) -> bool {
+        let family = self
+            .db
+            .faces()
+            .find_map(|face| face.families.first().map(|(name, _)| name.clone()));
+        if let Some(family) = family {
+            self.db.set_sans_serif_family(family);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Resolve a document language slot and face ID.
     pub fn resolve(
         &mut self,
         doc: &Document,
@@ -257,8 +269,8 @@ impl FontStore {
         self.resolve_by_name(requested, alt, bold)
     }
 
-    /// 문서 글꼴 표를 거치지 않는 외부 패밀리 이름(WMF LOGFONT 등)을 본문과 같은
-    /// 후보/폴 벡 규칙으로 해석한다. 대체는 기존 `font_substituted` 이슈로 표면화된다.
+    /// Resolve an external family such as WMF LOGFONT through the regular fallback chain.
+    /// The font_substituted issue records replacements.
     pub(crate) fn resolve_family_selection(
         &mut self,
         name: &str,
@@ -267,7 +279,7 @@ impl FontStore {
         self.resolve_by_name(name.to_string(), None, bold)
     }
 
-    /// 패밀리 이름(+대체 이름) 해석 공통 경로. 캐시·이슈·해석 로그는 여기서만 다룬다.
+    /// Keep family caching, diagnostics and resolution records together.
     fn resolve_by_name(
         &mut self,
         requested: String,
@@ -291,7 +303,7 @@ impl FontStore {
         if let Some(alt) = &alt {
             candidates.push(alt);
         }
-        // 요청 글꼴 계열(고딕/명조)을 같은 계열 폴백으로 — 모양 차이 최소화.
+        // Minimize glyph changes with same-class fallbacks.
         let class = classify(&requested).or_else(|| alt.as_deref().and_then(classify));
         candidates.extend(match class {
             Some(FontClass::Gothic) => GOTHIC_FALLBACKS,
@@ -334,7 +346,7 @@ impl FontStore {
                 break;
             }
         }
-        // 최후 수단: 시스템 기본 산세리프 (CI 등 한국어 폰트 부재 환경)
+        // Last resort when Korean fonts are unavailable.
         if result.is_none()
             && let Some(id) = self.db.query(&Query {
                 families: &[Family::SansSerif],
@@ -374,9 +386,8 @@ impl FontStore {
         result
     }
 
-    /// 주어진 문자에 (.notdef 아닌) 글리프가 있는 커버리지 폴백 글꼴을 찾는다
-    /// (함초롬 우선 → CJK 폴백). 주 글꼴이 특정 글자를 못 가질 때 그 글자만 이
-    /// 글꼴로 바꿔 두부(□) 글리프를 방지한다. 문자별 결과를 캐시한다.
+    /// Find a non-.notdef glyph using HCR then CJK fallbacks.
+    /// Cache coverage per character so a missing glyph changes only that character.
     pub fn font_covering(&mut self, c: char) -> Option<Arc<LoadedFont>> {
         self.font_covering_with_style(c, false)
     }
@@ -444,6 +455,13 @@ impl FontStore {
             ..Query::default()
         })?;
         self.load_selection_by_id(id, bold)
+    }
+
+    /// Drops the recorded results and the cache that would keep them from being recorded again.
+    pub(crate) fn forget_resolutions(&mut self) {
+        self.resolved.clear();
+        self.resolutions.clear();
+        self.resolutions_complete = true;
     }
 
     fn record_resolution(&mut self, resolution: FontResolution) {
@@ -527,7 +545,7 @@ impl Default for FontStore {
     }
 }
 
-/// 글꼴이 해당 문자에 (.notdef 아닌) 글리프를 갖는지.
+/// Whether a character has a glyph other than .notdef.
 fn font_has_char(font: &LoadedFont, c: char) -> bool {
     rustybuzz::ttf_parser::Face::parse(&font.data, font.index)
         .ok()
@@ -536,149 +554,18 @@ fn font_has_char(font: &LoadedFont, c: char) -> bool {
 }
 
 #[cfg(test)]
+#[path = "../tests/support/font.rs"]
+mod test_font;
+
+#[cfg(test)]
 pub(crate) mod tests {
+    use super::test_font::{weight_font, weight_font_with_families};
     use super::*;
     use hwp_model::{Document, FaceName};
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    // A 400-byte outline font from ttf-parser's public test corpus. The test
-    // builds two named faces from it, changing only the family name and OS/2
-    // weight, so no host font directory is consulted.
-    const DEMO_TTF_HEX: &str = "000100000007004000020030636d617000090076000001000000002c676c7966f1cb6698000001340000005c68656164f235ddf80000007c0000003668686561066100ca000000b400000024686d74780474006a000000f8000000086c6f6361002e00140000012c000000066d6178700005000b000000d8000000200001000000010000f59c29445f0f3cf5000203e800000000b492f40000000000dc2fa65c00060000025802bc000000030002000000000000000100000400fe70000002580006ffff0258000100000000000000000000000000000002000100000002000b00020000000000000000000000000000000000000000000002580064021c000600000001000000030000000c00040020000000040004000100000041ffff00000041ffffffc000010000000000000014002e0000000200640000025802bc00030007000033112111252111216401f4fe3401a4fe5c02bcfd4428026c000200060000021d02900002000a00001333030113331323272307adc463fef8da60dd593eef42010b0140fdb50290fd70c8c800";
     static TEMP_FONT_COUNTER: AtomicUsize = AtomicUsize::new(0);
-
-    fn hex_bytes(hex: &str) -> Vec<u8> {
-        assert_eq!(hex.len() % 2, 0);
-        (0..hex.len())
-            .step_by(2)
-            .map(|offset| u8::from_str_radix(&hex[offset..offset + 2], 16).unwrap())
-            .collect()
-    }
-
-    fn be_u16(bytes: &[u8], offset: usize) -> u16 {
-        u16::from_be_bytes([bytes[offset], bytes[offset + 1]])
-    }
-
-    fn be_u32(bytes: &[u8], offset: usize) -> u32 {
-        u32::from_be_bytes([
-            bytes[offset],
-            bytes[offset + 1],
-            bytes[offset + 2],
-            bytes[offset + 3],
-        ])
-    }
-
-    fn push_u16(bytes: &mut Vec<u8>, value: u16) {
-        bytes.extend_from_slice(&value.to_be_bytes());
-    }
-
-    fn push_u32(bytes: &mut Vec<u8>, value: u32) {
-        bytes.extend_from_slice(&value.to_be_bytes());
-    }
-
-    fn align4(bytes: &mut Vec<u8>) {
-        while !bytes.len().is_multiple_of(4) {
-            bytes.push(0);
-        }
-    }
-
-    fn table_checksum(bytes: &[u8]) -> u32 {
-        bytes
-            .chunks(4)
-            .map(|chunk| {
-                let mut word = [0; 4];
-                word[..chunk.len()].copy_from_slice(chunk);
-                u32::from_be_bytes(word)
-            })
-            .fold(0u32, u32::wrapping_add)
-    }
-
-    fn weight_font(family: &str, weight: u16) -> Vec<u8> {
-        weight_font_with_families(&[(family, 0x0409)], weight)
-    }
-
-    /// Build a single-face font carrying one family name per (name, language)
-    /// pair, so a face with a secondary family alias can be tested without a
-    /// host font directory.
-    fn weight_font_with_families(families: &[(&str, u16)], weight: u16) -> Vec<u8> {
-        let base = hex_bytes(DEMO_TTF_HEX);
-        let table_count = usize::from(be_u16(&base, 4));
-        let mut tables = Vec::<([u8; 4], Vec<u8>)>::with_capacity(table_count + 2);
-        for index in 0..table_count {
-            let record = 12 + index * 16;
-            let mut tag = [0; 4];
-            tag.copy_from_slice(&base[record..record + 4]);
-            let offset = be_u32(&base, record + 8) as usize;
-            let length = be_u32(&base, record + 12) as usize;
-            tables.push((tag, base[offset..offset + length].to_vec()));
-        }
-
-        let post_script = families[0].0.replace(' ', "");
-        let mut encoded: Vec<(u16, u16, Vec<u8>)> = families
-            .iter()
-            .map(|(name, language)| {
-                (
-                    1u16,
-                    *language,
-                    name.encode_utf16().flat_map(u16::to_be_bytes).collect(),
-                )
-            })
-            .collect();
-        encoded.push((
-            6u16,
-            0x0409,
-            post_script
-                .encode_utf16()
-                .flat_map(u16::to_be_bytes)
-                .collect(),
-        ));
-        let mut name = Vec::new();
-        push_u16(&mut name, 0); // format
-        push_u16(&mut name, encoded.len() as u16); // count
-        push_u16(&mut name, 6 + encoded.len() as u16 * 12); // string storage offset
-        let mut storage = Vec::new();
-        for (name_id, language, bytes) in &encoded {
-            push_u16(&mut name, 3); // Windows Unicode BMP
-            push_u16(&mut name, 1);
-            push_u16(&mut name, *language);
-            push_u16(&mut name, *name_id);
-            push_u16(&mut name, bytes.len() as u16);
-            push_u16(&mut name, storage.len() as u16);
-            storage.extend_from_slice(bytes);
-        }
-        name.extend_from_slice(&storage);
-        tables.push((*b"name", name));
-
-        let mut os2 = vec![0; 78];
-        os2[0..2].copy_from_slice(&0u16.to_be_bytes()); // version
-        os2[4..6].copy_from_slice(&weight.to_be_bytes()); // usWeightClass
-        os2[6..8].copy_from_slice(&5u16.to_be_bytes()); // usWidthClass: normal
-        tables.push((*b"OS/2", os2));
-        tables.sort_by_key(|(tag, _)| *tag);
-
-        let count = tables.len() as u16;
-        let mut out =
-            Vec::with_capacity(256 + tables.iter().map(|(_, data)| data.len()).sum::<usize>());
-        push_u32(&mut out, 0x0001_0000);
-        push_u16(&mut out, count);
-        push_u16(&mut out, 128); // searchRange for 16 records
-        push_u16(&mut out, 3); // entrySelector
-        push_u16(&mut out, count * 16 - 128); // rangeShift
-        out.resize(12 + usize::from(count) * 16, 0);
-
-        for (index, (tag, data)) in tables.iter().enumerate() {
-            align4(&mut out);
-            let offset = out.len() as u32;
-            out.extend_from_slice(data);
-            let record = 12 + index * 16;
-            out[record..record + 4].copy_from_slice(tag);
-            out[record + 4..record + 8].copy_from_slice(&table_checksum(data).to_be_bytes());
-            out[record + 8..record + 12].copy_from_slice(&offset.to_be_bytes());
-            out[record + 12..record + 16].copy_from_slice(&(data.len() as u32).to_be_bytes());
-        }
-        out
-    }
 
     fn temp_font_path(label: &str) -> PathBuf {
         let serial = TEMP_FONT_COUNTER.fetch_add(1, Ordering::Relaxed);

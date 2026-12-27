@@ -113,6 +113,8 @@ pub enum RenderIssueCode {
     /// section falls back to the measured base cursor rather than publishing default zero
     /// anchors as measured positions (#426).
     AnchorPrepassIncomplete,
+    /// At least one requested data label could not be placed on this chart.
+    ChartLabelFit,
 }
 
 impl RenderIssueCode {
@@ -121,7 +123,7 @@ impl RenderIssueCode {
     /// added here as well. The exhaustive match in `all_lists_every_code` fails to compile until
     /// the new variant has a match arm there, which is the prompt to add it here; the match arm
     /// does not itself force this entry.
-    pub const ALL: [RenderIssueCode; 36] = [
+    pub const ALL: [RenderIssueCode; 37] = [
         Self::ParseBudgetExceeded,
         Self::RenderExecutionFailed,
         Self::PaginationDriftDetected,
@@ -158,6 +160,7 @@ impl RenderIssueCode {
         Self::WmfUnsupportedRecordOmitted,
         Self::WmfBudgetExceeded,
         Self::AnchorPrepassIncomplete,
+        Self::ChartLabelFit,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -198,6 +201,7 @@ impl RenderIssueCode {
             Self::WmfUnsupportedRecordOmitted => "wmf_unsupported_record_omitted",
             Self::WmfBudgetExceeded => "wmf_budget_exceeded",
             Self::AnchorPrepassIncomplete => "anchor_prepass_incomplete",
+            Self::ChartLabelFit => "chart_label_fit",
         }
     }
 
@@ -208,7 +212,8 @@ impl RenderIssueCode {
             | Self::FontSubsetFallback
             | Self::PictureEffectsUnsupported
             | Self::TableCellContentOverflow
-            | Self::ParagraphLineContentOverflow => RenderIssueSeverity::Warning,
+            | Self::ParagraphLineContentOverflow
+            | Self::ChartLabelFit => RenderIssueSeverity::Warning,
             Self::ParseBudgetExceeded
             | Self::RenderExecutionFailed
             | Self::PaginationDriftDetected
@@ -332,6 +337,9 @@ struct Bucket {
 }
 
 pub struct RenderIssueAccumulator {
+    /// Optional per-pass observer for synthesized tab controls. Scratch
+    /// measurements must never record placements for the final drawing.
+    pub(crate) tab_placements: Option<Box<crate::lineseg::TabPlacements>>,
     issues: BTreeMap<RenderIssueCode, Bucket>,
     info: BTreeMap<RenderIssueCode, Bucket>,
     issue_count: u64,
@@ -355,6 +363,7 @@ impl Default for RenderIssueAccumulator {
 impl RenderIssueAccumulator {
     pub fn new() -> Self {
         Self {
+            tab_placements: None,
             issues: BTreeMap::new(),
             info: BTreeMap::new(),
             issue_count: 0,
@@ -416,9 +425,7 @@ impl RenderIssueAccumulator {
     pub(crate) fn scratch(&self) -> Self {
         Self {
             display_item_limit: self.remaining_display_items(),
-            page_limit: self
-                .page_limit
-                .map(|limit| limit.saturating_sub(self.page_count)),
+            page_limit: self.remaining_pages(),
             ..Self::new()
         }
     }
@@ -470,6 +477,11 @@ impl RenderIssueAccumulator {
 
     pub fn display_item_budget_exceeded(&self) -> bool {
         self.display_item_budget_exceeded
+    }
+
+    pub(crate) fn remaining_pages(&self) -> Option<usize> {
+        self.page_limit
+            .map(|limit| limit.saturating_sub(self.page_count))
     }
 
     pub fn set_page_limit(&mut self, limit: usize) {
@@ -662,7 +674,8 @@ mod tests {
                 | RenderIssueCode::WmfParseInvalidPlaceholder
                 | RenderIssueCode::WmfUnsupportedRecordOmitted
                 | RenderIssueCode::WmfBudgetExceeded
-                | RenderIssueCode::AnchorPrepassIncomplete => RenderIssueCode::ALL.contains(&code),
+                | RenderIssueCode::AnchorPrepassIncomplete
+                | RenderIssueCode::ChartLabelFit => RenderIssueCode::ALL.contains(&code),
             }
         }
         for (index, code) in RenderIssueCode::ALL.iter().enumerate() {

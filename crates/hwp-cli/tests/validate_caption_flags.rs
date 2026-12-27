@@ -13,6 +13,8 @@ mod temp_path;
 
 const CAPTION_OBJECT_BIT: u32 = 0x2000_0000;
 const CAPTION_FLAG_REMEDY: &str = "수정된 ahwp로 다시 빌드하거나";
+/// What the HWPX round trip can cost an equation or a drawing object (#842).
+const ROUTE_LOSS: &str = "개체나 캡션이 사라지거나 캡션이 본문으로 옮겨질 수 있습니다";
 
 fn captioned_table() -> hwp_model::Document {
     let mut doc = hwp_convert::from_markdown("| Field | Value |\n| --- | --- |\n| alpha | one |\n");
@@ -114,6 +116,18 @@ fn write_fixture(
             "bit 29" => {
                 let attr = u32::from_le_bytes(control.data[4..8].try_into().unwrap());
                 control.data[4..8].copy_from_slice(&(attr & !CAPTION_OBJECT_BIT).to_le_bytes());
+            }
+            // A caption list header that is too short to parse: the paragraphs stay a plain list.
+            "caption header" => {
+                let attr = u32::from_le_bytes(control.data[4..8].try_into().unwrap());
+                control.data[4..8].copy_from_slice(&(attr & !CAPTION_OBJECT_BIT).to_le_bytes());
+                control
+                    .children
+                    .iter_mut()
+                    .find(|node| node.tag == tag::LIST_HEADER)
+                    .expect("caption list header")
+                    .data
+                    .truncate(8);
             }
             "bit 31" => {
                 let caption_index = control
@@ -260,6 +274,8 @@ fn validate_reports_missing_equation_caption_object_bit_29() {
         report.contains("수식") && report.contains("bit 29"),
         "{report}"
     );
+    assert_lossy_route_advice(&report);
+    assert_hwpx_roundtrip_clears_caption_flag_error(&path, "equation-object-bit-29");
 }
 
 #[test]
@@ -280,4 +296,108 @@ fn validate_reports_missing_equation_caption_paragraph_bit_31() {
         report.contains("수식") && report.contains("bit 31"),
         "{report}"
     );
+    assert_lossy_route_advice(&report);
+    assert_hwpx_roundtrip_clears_caption_flag_error(&path, "equation-paragraph-bit-31");
+}
+
+/// The advice names everything the route can lose and does not predict which loss applies.
+fn assert_lossy_route_advice(report: &str) {
+    assert!(!report.contains(CAPTION_FLAG_REMEDY), "{report}");
+    assert!(
+        report.contains("다시 빌드하세요") && report.contains(ROUTE_LOSS),
+        "{report}"
+    );
+}
+
+/// The HWPX writer emits only a parsed caption, so the route drops this one even though the
+/// equation is inline. The advice has to say so.
+#[test]
+fn equation_advice_covers_a_caption_the_hwpx_route_drops() {
+    let path = write_fixture(
+        &captioned_equation(),
+        "short-equation-caption-header",
+        Some(("caption header", *b"deqe")),
+    );
+    let output = validate(&path);
+    let report = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!output.status.success(), "{report}");
+    assert!(
+        report.contains("수식") && report.contains("bit 29"),
+        "{report}"
+    );
+    assert_lossy_route_advice(&report);
+
+    let hwpx = temp_path::TempPath::new("ahwp-caption-flag-recovery", "short-header.hwpx");
+    let to_hwpx = convert(&path, &hwpx);
+    assert!(
+        to_hwpx.status.success(),
+        "{}",
+        String::from_utf8_lossy(&to_hwpx.stderr)
+    );
+    let ir = |path: &Path| {
+        let output = Command::new(env!("CARGO_BIN_EXE_ahwp"))
+            .args(["cat", "--format", "json"])
+            .arg(path)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let caption_chars = |json: &str| {
+        serde_json::from_str::<hwp_model::Document>(json)
+            .unwrap()
+            .sections
+            .iter()
+            .flat_map(|section| &section.paragraphs)
+            .flat_map(|paragraph| &paragraph.controls)
+            .filter_map(|control| match control {
+                Control::Generic(generic) if generic.equation.is_some() => Some(
+                    generic
+                        .caption
+                        .iter()
+                        .flat_map(|caption| &caption.paragraphs)
+                        .chain(
+                            generic
+                                .paragraph_lists
+                                .iter()
+                                .flat_map(|list| &list.paragraphs),
+                        )
+                        .map(Paragraph::plain_text)
+                        .collect::<String>(),
+                ),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(caption_chars(&ir(&path)), ["Equation caption"]);
+    assert_eq!(caption_chars(&ir(&hwpx)), [""]);
+}
+
+/// The writer cannot synthesize a captioned drawing object, so this checks the IR the reader
+/// builds for one: common data without bit 29 and a caption whose last paragraph lacks bit 31.
+#[test]
+fn drawing_object_advice_names_what_the_hwpx_route_loses() {
+    let mut doc = captioned_equation();
+    let generic = doc.sections[0]
+        .paragraphs
+        .iter_mut()
+        .flat_map(|paragraph| &mut paragraph.controls)
+        .find_map(|control| match control {
+            Control::Generic(generic) if generic.caption.is_some() => Some(generic),
+            _ => None,
+        })
+        .expect("captioned control");
+    generic.ctrl_id = *b"gso ";
+    generic.equation = None;
+    generic.data = vec![0; 40];
+
+    let errors = hwp5::structure_check::caption_flag_errors(&doc);
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    for error in &errors {
+        assert_lossy_route_advice(error);
+    }
 }

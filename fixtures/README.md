@@ -41,6 +41,9 @@
     fictional saver. Verify the saver in the document summary and scan the streams for
     account strings. Confirm that `ahwp validate` and the paper-map test pass, then copy
     the checked Hancom save byte for byte over the fixture.
+- `journal-manuscript.md`: a synthetic manuscript for that template (fictional names and data).
+  `crates/hwp-cli/tests/paper_end_to_end.rs` takes the pair through `paper inspect`,
+  `paper build`, `validate`, `lint --venue` and `render`.
 
 ## hwp5/
 

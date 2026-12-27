@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hwp-cli.staix.net/schemas/paper-captions-v1.schema.json",
+  "title": "ahwp paper build caption record v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["contract", "captions"],
+  "properties": {
+    "contract": { "const": "paper-captions-v1" },
+    "captions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["kind", "text", "caption_en"],
+        "properties": {
+          "kind": { "enum": ["figure", "table"] },
+          "text": { "type": "string", "description": "First caption paragraph including the printed label and number." },
+          "caption_en": { "type": ["string", "null"], "pattern": "^\\S(?:[\\s\\S]*\\S)?$" }
+        }
+      }
+    }
+  }
+}

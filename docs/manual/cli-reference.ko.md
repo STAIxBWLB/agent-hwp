@@ -348,7 +348,7 @@ ahwp compare before.hwp after.hwp
 
 | 인자/플래그 | 값 | 기본값 | 설명 |
 |---|---|---|---|
-| `<input>` |  |  | 입력 HWP/HWPX 파일 |
+| `<input>` |  |  | 입력 HWP/HWPX 파일. JSON IR(.json) 입력은 JSON과 Markdown 출력만 지원합니다. HWP/HWPX로 저장하려면 먼저 `ahwp new --from`으로 문서를 만든 뒤 편집하세요. |
 | `-o, --output` | `<output>` |  | 출력 파일 경로 |
 | `--ops` | `<file>` |  | 편집 연산 JSON 파일(edit-ops-v1 배열)로 일괄 적용 ("-"는 표준 입력; 개별 편집 플래그와 함께 쓸 수 없음) |
 | `--replace` | `<replace>` |  | 텍스트 치환 "찾기=>바꾸기" (반복 가능, 모든 일치 치환) |
@@ -547,6 +547,7 @@ ahwp redact report.hwpx -o redacted.hwpx
 | `--venue` | `<profile.json>` |  | venue-profile-v1 JSON 규칙 프로필 |
 | `--variant` | `review` \| `final` | `review` | 심사본 또는 최종본 규칙을 선택 (기본: review) [가능한 값: review, final] [기본값: review] |
 | `--map` | `<paper-map.json>` |  | 문서를 빌드할 때 쓴 논문 맵(paper-map-v1). .hwp/.hwpx에 --venue를 쓸 때 필수 |
+| `--captions` | `<file>` |  | same_line_brackets 맵으로 paper build가 만든 캡션 기록 (기본: <문서>.captions.json) |
 
 **예시**
 

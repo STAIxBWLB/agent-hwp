@@ -97,17 +97,34 @@ ahwp lint manuscript.md --venue examples/venue-profiles/profile-b.json \
 Markdown에서 필수 `references` 블록 규칙은 `References` 또는 `참고문헌` 제목 아래 텍스트만 보며
 `paper build --bib`에 지정한 참고문헌은 받지 않습니다.
 
+원고의 참고문헌 수는 수식 변환을 켠 빌드를 기준으로 셉니다. 수식만 있는 문단은 항목에서
+제외합니다. 수식 변환에 실패하면 달러 기호를 일반 텍스트로 처리해 다시 검사합니다.
+`--math` 없이 빌드하면 수식이 일반 텍스트 항목으로 집계될 수 있으므로 빌드한 사본에서
+실제 항목 수를 확인합니다.
+
 빌드한 사본도 빌드에 쓴 맵과 함께 린트합니다. 빌드한 `.hwp`/`.hwpx`에서는 쪽수 제한(조판 추정값, 경고),
 캡션 위치, `paper build`가 쓴 참고문헌 목록(`--bib` 목록 포함)도 검사합니다. `paper/reference-format`은
 두 입력 모두에서 DOI, 한국어 항목의 영문 표기, 번호식·저자-연도식, 항목 수를 검사합니다. 빌드한 사본의
-익명 심사 검사는 `paper anonymize -o` 결과만 통과합니다.
+익명 심사 검사는 문서의 메타데이터와 기록, 식별 역할 문단을 검사하며, 검사가 아무것도 찾지 못하면 통과합니다. 검사가 문제를 보고하면 `paper anonymize -o`로 익명 사본을 만들어 그 사본을 린트합니다.
 
 ```sh
 ahwp lint review.hwp --venue venue-profile.json --map paper-map.json --variant review --strict
 ```
 
+맵이 `same_line_brackets`이면 `paper build`는 문서와 함께 `paper.hwp.captions.json` 같은
+캡션 기록을 저장합니다. 원고와 함께 보관하고 투고 파일에서는 제외하세요. `paper anonymize -o`로
+만든 복사본은 위 명령에 `--captions paper.hwp.captions.json`을 추가해 원본 기록을 사용하세요.
+`next_line`에서는 기록이 필요 없으므로 이 옵션을 빼세요.
+
 `--bib` 없이 빌드하면 맵으로 안전하게 범위를 확인할 수 있는 양식의 예시 참고문헌 목록은 제거합니다.
 범위가 안전하지 않으면 목록을 남기고 경고하므로, 빌드 린트는 남은 예시 목록을 판정합니다.
+
+맵은 하나의 스타일에 여러 역할을 지정할 수 있습니다. 빌드 린트는 본문, 첫 문단, 참고문헌 역할이
+같은 스타일을 공유할 때 공유하는 모든 역할을 검사하므로, 이 스타일 공유 때문에 검사가 빠지지 않습니다.
+front matter 필드 역할이나 제목 역할이 다른 역할과 같은 스타일을 공유하면 스타일만으로 둘을 구분할 수 없으므로,
+빌드 린트는 조용히 깨끗하다고 보고하지 않고 맵을 거부하며 역할마다 별도 스타일을 지정하도록 요청합니다.
+거부되는 필드 역할은 `title`, `title_en`, `abstract`, `abstract_en`, `keywords`, `keywords_en`, `author`, `acknowledgement`, `bio`와 모든 제목 역할입니다. front matter 역할 `author_en`, `affiliation`, `affiliation_en`은 그 자체로 거부되지 않습니다. 빌드 린트는 이 역할들을 읽지만 구분하지 않습니다. 프로필의 익명 심사 규칙이 적용되는 경우, 이 역할 중 하나가 저자를 식별하지 않는 역할과 스타일을 공유하면 해당 스타일의 모든 문단이 식별 문단으로 세어지므로 맵을 거부합니다. `author_en`, `affiliation`, `affiliation_en`끼리만 스타일을 공유하는 경우는 허용되며, `author`, `acknowledgement`, `bio`, `bio_heading`은 위 front matter 규칙에서 거부됩니다.
+빌드 린트가 읽지 않는 역할(캡션, 표 내용 등)이 스타일을 공유하는 경우는 허용됩니다.
 
 ### 페이지 렌더링 및 확인
 

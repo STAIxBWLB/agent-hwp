@@ -8,7 +8,8 @@ How to produce new HWP/HWPX files: from a DocumentSpec or TemplateSpec, as a Kor
 
 `compose` compiles a v1 JSON/YAML specification into paragraphs, runs, styles, lists, tables,
 equations, fields, headers/footers, page numbers and sections. v2 wraps that document and adds images
-with accessibility descriptions, a closed SVG→PNG fallback, and HWPX native rectangular text boxes.
+with accessibility descriptions, a closed SVG→PNG fallback, HWPX native rectangular text boxes, and
+native shapes and shape groups.
 The v2 fallback policy is stated per target; omitting it fails as native-only.
 
 ```sh
@@ -19,6 +20,9 @@ ahwp compose examples/document-spec-v1/basic.json -o /tmp/basic.hwpx --dry-run -
 ahwp compose examples/document-spec-v1/comprehensive.yaml -o /tmp/report.hwpx --report
 ```
 
+With `--report` or `--dry-run` the warnings are in the JSON on stdout. Without them `compose` prints
+each warning on stderr.
+
 `template` allows only a typed `value`/`if`/`each` AST, with no string interpolation and no expression
 evaluation. `reference_hwpx` surgically fills only the named text and fields of an existing package;
 regenerating structure requires an explicit strict gate.
@@ -27,6 +31,90 @@ Normative schemas are in [`schemas/`](../../schemas/) and the contracts in
 [13-document-spec-v1](../design/13-document-spec-v1.md),
 [14-template-spec-v1](../design/14-template-spec-v1.md) and
 [15-document-spec-v2](../design/15-document-spec-v2.md). Examples are in [`examples/`](../../examples/).
+
+### Native hyperlinks
+
+Use a `hyperlink` run in a body or table cell paragraph. Both HWP and HWPX store an
+editable hyperlink field with blue underlined display text. Each run has its own
+destination, even when two labels match. A URL in a normal text run stays literal.
+
+```json
+{"type":"hyperlink","text":"Open guide","url":"https://example.org/guide"}
+```
+
+Both `text` and `url` take 1 to 4096 Unicode characters. The label must contain
+visible text on one line. The URL must be absolute HTTPS with a host and no user
+information or whitespace. Neither value accepts control characters. Compose
+checks the address without visiting it. See the [body and table example](../../examples/document-spec-v1/hyperlinks.json).
+
+### Typography and tab stops
+
+[`typography.json`](../../examples/document-spec-v1/typography.json) shows the four fields below on
+one page: a mixed-script title whose middle run widens and loosens, a wrapped paragraph with a
+hanging first line, two budget rows whose amounts end on a right tab with a dot leader and whose
+period labels end on the 150 mm right stop, and a two-column table whose decimal points line up on
+one stop.
+
+- `char_width_percent` (50 to 200) and `letter_spacing_percent` (-50 to 50) set the character
+  shape's width ratio and spacing; every other field of the style stays as written. The renderer
+  applies both while it measures text, so narrower text fits more characters per line and the line
+  breaks, page breaks and page count follow from the stored values. A style that names neither
+  keeps the shape it had, and a spec that names neither keeps its bytes.
+- A positive `indent_first_line_mm` indents only the first line. A negative value keeps the first
+  line at the paragraph's left margin and indents subsequent lines by the absolute value.
+  In the example, `Reference` starts at the text area's left edge and `-8` moves the following
+  lines 8 mm to the right.
+- `tab_stops` holds up to 65535 stops (the native tab definition counts its items in a 16-bit
+  field), each with `position_mm` (0.01 to 1000, from the paragraph's left edge or the cell's inner
+  left edge), `align` (`left`, `center`, `right` or `decimal`) and
+  `leader` (`none`, `dot`, `dash` or `solid`). Stops are stored in position order whatever order the
+  spec lists them, and a decimal stop aligns the first point of the number that follows it.
+  A style that omits `tab_stops` shares its parent's definition or keeps the document default.
+  Set `tab_stops` to `[]` to clear inherited stops.
+- Write the tab character as `\t` inside a text run: `"인건비\t"` in JSON, a literal tab in YAML.
+  It compiles to the native tab character, which advances to the next stop and draws the leader
+  across the gap.
+- A run may set `char_width_percent` and `letter_spacing_percent` itself. The run's shape replaces
+  the style's for that run only; writing the style's own values on a run puts it back.
+- A value outside a range exits 1 and names the JSON path, for example
+  `$.styles.Ledger.char_width_percent`. An unknown alignment or leader name is refused while the
+  spec is parsed.
+
+Both formats store the same stops: HWPX writes the semantic tab definitions and HWP re-serializes
+the native TAB_DEF record, so `ahwp cat --format json` reports the same `header.tab_stops` items
+from either file.
+
+```sh
+ahwp compose examples/document-spec-v1/typography.json -o typography.hwp
+ahwp compose examples/document-spec-v1/typography.json -o typography.hwpx
+ahwp cat typography.hwp --format json
+```
+
+### Keep paragraphs and tables together
+
+In the [official reply](../../examples/document-spec-v1/official-reply.json), the body can
+flow onto another page. The attachment list, end marker and issuer move together if the
+remaining space is too small.
+
+- Set `keep_with_next: true` on a heading to keep it with the start of the following
+  paragraph or table. Set `keep_lines: true` to keep one paragraph's lines together.
+  Both flags work on paragraph styles and individual paragraphs. Set either to `false`
+  to clear an inherited value. Explicit page, column and section breaks end a group.
+- A short reply table can stay with its signature. Set `keep_with_next: true` on the
+  table itself. This applies to its host paragraph and requires `placement: inline`.
+- In the [minutes](../../examples/document-spec-v1/minutes.json), the heading stays with
+  the start of a `floating` table. The table can continue across pages. The table's own
+  `placement` wins over the v2 default `tables.placement`. If neither is set, the table is
+  `inline`.
+- If a group cannot fit on a fresh page, `compose` reports `keep_group_too_tall` with
+  its section and paragraph. Shorten the group or clear one of the flags. For a font
+  substitution warning, supply the document fonts through `HWP_FONT_DIR` and check again.
+
+```sh
+ahwp compose examples/document-spec-v1/official-reply.json -o reply.hwp
+ahwp compose examples/document-spec-v1/minutes.json -o minutes.hwpx
+ahwp render minutes.hwpx -o minutes.pdf --layout-json minutes-layout.json
+```
 
 ### Native table formatting
 
@@ -53,8 +141,8 @@ Use a paragraph style with `align: right` for amounts.
   decision with all shorter edges along it.
 - Set a row's minimum `height_mm` and mark consecutive leading rows with `header: true`.
   Keep spans inside the header group and start at least one cell on each row. For a long table,
-  wrap the v1 document in v2 and set `tables.placement` to `floating` so the header can repeat
-  across pages. The table breaks between rows. Inline tables stay together.
+  set `placement: floating` on the table. It can break between rows and repeat the designated
+  header rows on each page. Inline tables stay together.
 
 Compose both formats directly. For a reusable HWPX blank, discover the literal placeholders
 and fill them with the [sample data](../../examples/document-spec-v1/table-values.json).
@@ -181,10 +269,13 @@ documents can still contain sample entries, and lint checks them alongside any a
 Captions are the native table and picture
 captions: `paper/caption-placement` compares the side `paper build` wrote from the map's
 `caption_placement` with the profile, and `paper/caption-language` judges the English caption alone
-for both `next_line` and `same_line_brackets` layouts, matching the Markdown rule. In the
-`same_line_brackets` layout a trailing `[...]` is read as the English caption, so a caption whose own
-text ends in brackets without `caption_en` is judged on the bracket text
-([#825](https://github.com/STAIxBWLB/agent-hwp/issues/825)).
+for both `next_line` and `same_line_brackets` layouts, matching the Markdown rule.
+For `same_line_brackets`, `paper build` writes `<document>.captions.json` beside the document.
+Lint matches the kind and first caption paragraph, including its number. A recorded null keeps
+authored brackets in the main text. If the record is unreadable or matching entries are absent
+or disagree, lint infers English from a final balanced `[...]` and warns once on stderr with the
+count when the profile sets `caption_language`. For a copy, use `--captions paper.hwp.captions.json`
+with `--map` to select the original record.
 `paper/page-limit` counts pages with the layout pass and reports an estimate, as a warning that
 never fails `--strict`; confirm the count in Hangul. `paper/blind-review` runs the `paper anonymize`
 scan (summary, history, identifying-role paragraphs) without consulting the stored preview image, so
@@ -369,7 +460,42 @@ A DocumentSpec body can include a `chart` block with dimensions in millimeters a
 Supported kinds include `column`, `bar`, `line`, `pie`, `doughnut`, `area`, and `scatter`.
 Pie and doughnut use one series with nonnegative values and a positive total. Scatter uses
 numeric `x_values`; omitted X coordinates are filled with consecutive positions starting at 1.
-The HWP5 writer reports `chart_control_unrepresentable` for these charts.
+A v1 chart block always uses native HWPX data, even inside a v2 document. For `.hwp`, both
+dry run and write reject the block with `chart_control_unrepresentable`.
+
+### Chart options
+
+The [v1 examples](../../examples/document-spec-v1/chart-options.json) compare two sets of bars on
+one scale, show a percentage strip, color pie slices and grouped columns, and label a line.
+
+- Set `data.stacking` to `none` (default), `stacked` or `percent` for columns, bars or areas.
+  Stacked series need equal lengths. For `percent`, all values must be nonnegative and every
+  category must have a positive total. Use `gap_width_percent` from 0 to 500 for columns and bars.
+- Set `data_labels` on the chart data or override it on a series. Supply `show` and optionally
+  `position` (`outside_end`, `inside_end` or `center`) and `number_format` (`0`, `0.0`, `0.00` or
+  any of these with a trailing `%`). Formatting leaves the underlying values intact.
+  Lines and scatter plots put outside labels above the marker and inside labels below it.
+  Stacked bars and columns map outside labels to the center. Area and doughnut charts use
+  automatic placement with a centered preview. Point overrides inherit this placement.
+  Compose reports adjusted positions with `chart_label_position`. For percent stacks,
+  the preview and HWP picture use percentage ticks unless you specify `axes.y.number_format`.
+  The render report includes `chart_label_fit` when a requested label cannot fit.
+- Use `"point_labels": {"0": false}` on a series to hide a tiny first segment's label while
+  keeping its value. Indexes start at zero and must identify existing points. A nonempty
+  `point_colors` array needs one `#RRGGBB` color per value in that series. Area charts use a single fill per series and reject point colors.
+- Set `visible` and `gridlines` independently on `axes.x` and `axes.y`. The value axis `axes.y`
+  also accepts `min`, `max` and the same `number_format` choices. Pie and doughnut have no axes.
+
+### A picture for HWP
+
+Use a [2.1 visual](../../examples/document-spec-v2/chart-options.json) with `content.type` set
+to `chart` and the same data under `content.data`. Give it an ID, paragraph location, alt text,
+width and height. Set `policy.hwp` to `prefer_native` or `force_visual_fallback` for a picture.
+The default `required_native` refuses HWP. Leave `policy.hwpx` at its default for editable data.
+Check the visual's report for `chart_picture` in the reason and font substitution warnings.
+If `chart_label_fit` appears, enlarge the chart or hide selected labels and inspect the render.
+
+### Minimal chart block
 
 ```json
 {

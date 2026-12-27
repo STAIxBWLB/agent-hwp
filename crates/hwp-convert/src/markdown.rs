@@ -98,6 +98,17 @@ pub fn to_markdown_with_segments(
     Ok((markdown, segments))
 }
 
+/// Return the paths used for extracted pictures, including reused identical files.
+/// A caller publishing another artifact can protect exactly those files.
+pub fn to_markdown_with_media(
+    doc: &Document,
+    opts: &MarkdownOptions,
+) -> std::io::Result<(String, Vec<PathBuf>)> {
+    let mut paths = Vec::new();
+    let markdown = emit_markdown_inner(doc, opts, false, Some(&mut paths))?.0;
+    Ok((markdown, paths))
+}
+
 /// Markdown emission core, producing both the string and segment map.
 ///
 /// Instrumentation is always enabled: a few raw-segment Vec pushes have negligible overhead.
@@ -108,6 +119,15 @@ pub(crate) fn emit_markdown(
     doc: &Document,
     opts: &MarkdownOptions,
     v2: bool,
+) -> std::io::Result<(String, Vec<MarkdownSegment>, Vec<Segment>)> {
+    emit_markdown_inner(doc, opts, v2, None)
+}
+
+fn emit_markdown_inner(
+    doc: &Document,
+    opts: &MarkdownOptions,
+    v2: bool,
+    media: Option<&mut Vec<PathBuf>>,
 ) -> std::io::Result<(String, Vec<MarkdownSegment>, Vec<Segment>)> {
     let mut ctx = Ctx {
         media_dir: opts.media_dir,
@@ -193,6 +213,9 @@ pub(crate) fn emit_markdown(
         }
     }
     ctx.persist_media()?;
+    if let Some(paths) = media {
+        paths.extend(ctx.pending_media.into_iter().map(|item| item.path));
+    }
 
     // Remap deleted bytes through cleanup, then convert segment offsets to character units.
     let (cleaned, deletions) = cleanup_with_map(&out.s);

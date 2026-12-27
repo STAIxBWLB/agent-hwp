@@ -19,6 +19,10 @@ table for HWP or HWPX. `table-blank.yaml` and `table-values.json` form a reusabl
 template and its fill data. See the [authoring manual](../../docs/manual/authoring.md#native-table-formatting)
 for commands and formatting precedence.
 
+`typography.json` sets character width, letter spacing, a hanging first-line indent and tab
+stops with leaders, and writes the tab character inside its runs. See the
+[authoring manual](../../docs/manual/authoring.md#typography-and-tab-stops).
+
 `table-spans.json` combines a merged approval label, four metrics with separate unit runs,
 a twelve-month strip and a two-row statistical header. The last table sets a 3 mm inset
 and a thick green rule under the merged heading.

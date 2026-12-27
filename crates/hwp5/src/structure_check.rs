@@ -15,8 +15,20 @@ use crate::record::{RecordNode, ScanMode, scan_stream, tag};
 /// unchecked, never as clean.
 pub const MAX_SCAN_STREAM_BYTES: u64 = 64 * 1024 * 1024;
 
-const CAPTION_FLAG_RECOVERY: &str =
-    "수정된 ahwp로 다시 빌드하거나, ahwp convert로 .hwpx로 변환한 뒤 다시 .hwp로 변환하세요";
+/// Recovery advice for a captioned object that lacks a required flag (#842). The HWPX round trip
+/// rewrites both flags for a table or a picture. For any other object it can lose the object, the
+/// caption or both, depending on the placement, the object and the caption record. The text names
+/// what is at risk and does not predict which case applies.
+fn caption_flag_recovery(object: &str) -> &'static str {
+    match object {
+        "표" | "그림" => {
+            "수정된 ahwp로 다시 빌드하거나, ahwp convert로 .hwpx로 변환한 뒤 다시 .hwp로 변환하세요"
+        }
+        _ => {
+            "수정된 ahwp로 다시 빌드하세요. .hwpx로 변환한 뒤 다시 .hwp로 변환하면 오류는 없어지지만, 개체나 캡션이 사라지거나 캡션이 본문으로 옮겨질 수 있습니다"
+        }
+    }
+}
 
 /// Why a body section was not checked. An unchecked section is never reported as clean.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -234,6 +246,137 @@ pub fn unterminated_paragraph_error(places: &[String]) -> Option<String> {
     ))
 }
 
+/// A cell that does not fit the rows of its table (#913).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CellOutsideRows {
+    /// Content-free location of the paragraph that holds the table.
+    pub place: String,
+    pub row: u16,
+    pub col: u16,
+    pub row_span: u16,
+    pub rows: u16,
+}
+
+impl CellOutsideRows {
+    /// The cell starts past the last row; otherwise only its span reaches past it.
+    pub fn is_stray(&self) -> bool {
+        self.row >= self.rows
+    }
+
+    /// Where the cell is and what is wrong with it, without what Hancom does with it.
+    pub fn korean(&self) -> String {
+        let Self {
+            place,
+            row,
+            col,
+            row_span,
+            rows,
+        } = self;
+        if self.is_stray() {
+            format!("{place} 표 셀(행 {row}, 열 {col}): 행이 {rows}개인 표의 밖에서 시작합니다")
+        } else {
+            format!(
+                "{place} 표 셀(행 {row}, 열 {col}): 행 병합 {row_span}이 행이 {rows}개인 표의 마지막 행을 넘습니다"
+            )
+        }
+    }
+}
+
+/// Every cell of `doc` that starts, or whose row span ends, past the last row of its table.
+pub fn cells_outside_rows(doc: &hwp_model::Document) -> Vec<CellOutsideRows> {
+    use hwp_model::{Caption, Control, Paragraph};
+
+    struct Walk {
+        section: usize,
+        path: Vec<String>,
+        out: Vec<CellOutsideRows>,
+    }
+
+    impl Walk {
+        fn below(&mut self, step: String, paragraphs: &[Paragraph]) {
+            self.path.push(step);
+            self.visit(paragraphs);
+            self.path.pop();
+        }
+
+        fn caption(&mut self, index: usize, caption: Option<&Caption>) {
+            if let Some(caption) = caption {
+                self.below(format!("문단 {index} 캡션"), &caption.paragraphs);
+            }
+        }
+
+        fn visit(&mut self, paragraphs: &[Paragraph]) {
+            for (index, paragraph) in paragraphs.iter().enumerate() {
+                for control in &paragraph.controls {
+                    match control {
+                        Control::Table(table) => {
+                            for cell in &table.cells {
+                                let end = u32::from(cell.row) + u32::from(cell.row_span);
+                                if cell.row >= table.rows || end > u32::from(table.rows) {
+                                    self.out.push(CellOutsideRows {
+                                        place: paragraph_where(self.section, &self.path, index),
+                                        row: cell.row,
+                                        col: cell.col,
+                                        row_span: cell.row_span,
+                                        rows: table.rows,
+                                    });
+                                }
+                            }
+                            self.caption(index, table.caption.as_ref());
+                            for (number, cell) in table.cells.iter().enumerate() {
+                                self.below(
+                                    format!("문단 {index} 표 셀 {number}"),
+                                    &cell.paragraphs,
+                                );
+                            }
+                        }
+                        Control::Picture(picture) => self.caption(index, picture.caption.as_ref()),
+                        Control::Generic(generic) => {
+                            self.caption(index, generic.caption.as_ref());
+                            for (number, list) in generic.paragraph_lists.iter().enumerate() {
+                                self.below(
+                                    format!("문단 {index} 개체 목록 {number}"),
+                                    &list.paragraphs,
+                                );
+                            }
+                        }
+                        Control::SectionDef(_) => {}
+                    }
+                }
+            }
+        }
+    }
+
+    let mut walk = Walk {
+        section: 0,
+        path: Vec::new(),
+        out: Vec::new(),
+    };
+    for (section, body) in doc.sections.iter().enumerate() {
+        walk.section = section;
+        walk.visit(&body.paragraphs);
+    }
+    walk.out
+}
+
+/// #913: the [`cells_outside_rows`] of a `.hwp`, as errors. Hancom refuses the file for a span past
+/// the last row. For a cell that starts past it, Hancom opens the file and drops the cell.
+pub fn cell_row_errors(doc: &hwp_model::Document) -> Vec<String> {
+    cells_outside_rows(doc)
+        .iter()
+        .map(|cell| {
+            let effect = if cell.is_stray() {
+                "(한글은 파일을 열지만 이 셀을 버립니다). 이 파일을 만든 원본에서 셀의 행 번호를 고쳐 \
+                 다시 저장하세요"
+            } else {
+                "(한글이 파일을 열지 못함). ahwp convert로 .hwpx로 바꾼 뒤 다시 .hwp로 저장하면 병합을 \
+                 마지막 행까지로 줄입니다"
+            };
+            format!("{} {effect}", cell.korean())
+        })
+        .collect()
+}
+
 /// Finds captioned HWP5 objects missing the common-object caption bit or the final caption
 /// paragraph flag. The HWP5 reader keeps both values in the semantic IR, including nested lists.
 pub fn caption_flag_errors(doc: &hwp_model::Document) -> Vec<String> {
@@ -252,8 +395,9 @@ pub fn caption_flag_errors(doc: &hwp_model::Document) -> Vec<String> {
             .map(u32::from_le_bytes)
             .unwrap_or(0);
         if attr & CAPTION_OBJECT_BIT == 0 {
+            let recovery = caption_flag_recovery(object);
             out.push(format!(
-                "{location} {object}: 캡션 개체 공통 속성 bit 29(0x20000000)가 없습니다 (한글이 손상 파일로 판정). {CAPTION_FLAG_RECOVERY}"
+                "{location} {object}: 캡션 개체 공통 속성 bit 29(0x20000000)가 없습니다 (한글이 손상 파일로 판정). {recovery}"
             ));
         }
     }
@@ -267,8 +411,9 @@ pub fn caption_flag_errors(doc: &hwp_model::Document) -> Vec<String> {
         if let Some((index, last)) = paragraphs.iter().enumerate().next_back()
             && last.header.chars_flags & 0x80 == 0
         {
+            let recovery = caption_flag_recovery(object);
             out.push(format!(
-                "{location} {object} 캡션 문단 {index}: 마지막 문단 bit 31(nchars)이 없습니다 (한글이 손상 파일로 판정). {CAPTION_FLAG_RECOVERY}"
+                "{location} {object} 캡션 문단 {index}: 마지막 문단 bit 31(nchars)이 없습니다 (한글이 손상 파일로 판정). {recovery}"
             ));
         }
     }

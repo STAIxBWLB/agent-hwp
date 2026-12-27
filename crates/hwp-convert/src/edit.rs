@@ -1719,9 +1719,9 @@ fn common_data_placement_matches(common_data: &[u8], treat: bool) -> bool {
     (attr & 1 == u32::from(treat)) && ((attr >> 13) & 1 == u32::from(treat))
 }
 
-/// Applies the change only when table_placement_matches is false. Leave already-correct fields
-/// untouched for byte-stable reapplication.
-fn apply_table_placement(
+/// Apply #296 placement to one table, preserving dimensions, alignment and other flags.
+/// Returns whether any modeled or native placement bit changed.
+pub fn apply_table_placement(
     t: &mut hwp_model::Table,
     tp: crate::from_markdown::TablePlacement,
 ) -> bool {

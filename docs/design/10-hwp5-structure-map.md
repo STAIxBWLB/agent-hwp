@@ -314,7 +314,7 @@ settled in Phase 2 audit C7 and C8, 2026-07-18).
 | 6 | Inline | 8 | reserved | discarded |
 | 7 | Inline | 8 | reserved | discarded |
 | 8 | Inline | 8 | title mark | discarded |
-| 9 | Inline | 8 | tab | `\t` |
+| 9 | Inline | 8 | Tab. Between two 0x0009 WCHARs, u32 advance (HWPUNIT), u8 leader, u8 kind (TAB_DEF kind + 1), three 0x0020 WCHARs (#902) | `\t` |
 | 10 | Char | 1 | line break | `\n` |
 | 11 | Extended | 8 | drawing object/table (gso/tbl) | Table/Picture/Generic |
 | 12 | Extended | 8 | reserved | control dispatch |
@@ -377,8 +377,8 @@ thing in the IR.
 attr2 u16, divider type u8 at offset 6, divider width index u8 at 7, divider COLORREF u32 at 8.
 Ground truth: the two-column COLDEF of `fixtures/samples/journal-template.hwp` is
 `08 10 dc 08 00 00 01 01 00 00 00 00`, and the same document saved by Hancom without 구분선 넣기
-differs only in bytes 6-7 (`00 00`). The divider color was black in both, so the COLORREF byte
-order is the spec's, not yet observed on a colored divider. When same width is off, the spec puts
+differs only in bytes 6-7 (`00 00`). A Hancom save of a `#112233` divider confirms the COLORREF
+byte order (`11 22 33 00`, #876). When same width is off, the spec puts
 per-column widths before attr2; no Hancom sample confirms it, so the reader leaves `widths` and
 `divider` unset for that layout.
 

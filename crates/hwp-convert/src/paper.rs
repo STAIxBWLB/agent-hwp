@@ -70,13 +70,18 @@ impl std::error::Error for PaperFrontMatterError {}
 pub fn split_front_matter(markdown: &str) -> Option<(&str, &str)> {
     let body = markdown.strip_prefix('\u{feff}').unwrap_or(markdown);
     let rest = body
-        .strip_prefix("---\n")
-        .or_else(|| body.strip_prefix("---\r\n"))?;
+        .strip_prefix("---\r\n")
+        .or_else(|| body.strip_prefix("---\n"))
+        .or_else(|| body.strip_prefix("---\r"))?;
     let mut offset = 0;
-    for line in rest.split_inclusive('\n') {
+    for line in rest.split_inclusive(['\r', '\n']) {
         let trimmed = line.trim_end_matches(['\r', '\n']);
         if trimmed == "---" || trimmed == "..." {
-            return Some((&rest[..offset], &rest[offset + line.len()..]));
+            let mut content = &rest[offset + line.len()..];
+            if line.ends_with('\r') {
+                content = content.strip_prefix('\n').unwrap_or(content);
+            }
+            return Some((&rest[..offset], content));
         }
         offset += line.len();
     }

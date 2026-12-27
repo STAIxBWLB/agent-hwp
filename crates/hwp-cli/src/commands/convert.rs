@@ -336,8 +336,8 @@ fn refuse_covered_row_formula(
     target: ConvertFormat,
 ) -> anyhow::Result<()> {
     if matches!(target, ConvertFormat::Hwpx) {
-        hwpx::check_covered_row_formulas(document)
-            .map_err(|refusal| anyhow::anyhow!("{}: {refusal}", input.display()))?;
+        crate::commands::output::refuse_covered_row_formulas(document, input)
+            .with_context(|| input.display().to_string())?;
     }
     Ok(())
 }
@@ -498,15 +498,16 @@ fn run_multi_inner(
             // Consume every retained protected document first. Plain/JSON
             // reloads cannot then overlap an input-order-later HWPX semantic
             // tree whose size is deliberately treated as the full batch cap.
-            for (input, document) in inputs.iter().zip(documents.iter_mut()) {
+            let mut unprotected = Vec::new();
+            for (input, document) in inputs.iter().zip(documents) {
                 if document.is_some() {
-                    convert_member(input, document.take())?;
+                    convert_member(input, document)?;
+                } else {
+                    unprotected.push(input);
                 }
             }
-            for (input, document) in inputs.iter().zip(documents) {
-                if document.is_none() {
-                    convert_member(input, None)?;
-                }
+            for input in unprotected {
+                convert_member(input, None)?;
             }
             Ok(())
         }
@@ -725,21 +726,13 @@ fn execute_with_preloaded_document(
         None => infer_format(output)?,
     };
     if let Some(report_path) = loss_report {
-        // Combine canonicalization, resolving dot segments and symlink spellings, with
-        // output.rs identity-based alias detection. Raw Path comparison misses spellings
-        // such as sub/../in.hwpx; path comparison alone misses hard-link aliases.
-        // Reports must not overwrite the input; matching the output would let document
-        // publication silently overwrite the report. Refuse both cases.
-        let report_normalized = normalize_for_alias_compare(report_path);
-        for other in [input, output] {
-            if report_normalized == normalize_for_alias_compare(other) {
-                anyhow::bail!(
-                    "--loss-report 경로가 입력/출력과 같을 수 없습니다: {}",
-                    report_path.display()
-                );
-            }
-        }
-        crate::commands::output::reject_output_aliases(report_path, &[input, output])?;
+        // A report must not overwrite the input, and one that matches the output would be
+        // replaced by the document or replace it.
+        crate::commands::output::reject_report_aliases(
+            "--loss-report",
+            report_path,
+            &[("INPUT", input), ("-o", output)],
+        )?;
     }
     let (doc, preloaded_source_sha256, legacy_losses) = match preloaded {
         Some(preloaded) => (
@@ -755,13 +748,14 @@ fn execute_with_preloaded_document(
     // #877: a table row in which no cell starts cannot be carried in HWPX. `convert` to `.hwpx`
     // brings every such table to the Hancom-native form once, before anything is written,
     // reported or verified, so the output and every report describe the same table.
-    // Only `convert` itself normalises; `fill` reaches this path with `PreservationContext::Fill`
-    // and writes as on main.
+    // Only `convert` itself normalises. `fill` reaches this path with `PreservationContext::Fill`:
+    // its input guard has refused such a table, and the staged-output check covers what it writes
+    // (#904).
     let mut doc = doc;
     let renumbered_tables = if matches!(target, ConvertFormat::Hwpx)
         && matches!(preservation_context, PreservationContext::Convert)
     {
-        hwpx::project_covered_rows(&mut doc)?
+        crate::commands::output::project_covered_rows(&mut doc, input)?
     } else {
         0
     };
@@ -770,6 +764,11 @@ fn execute_with_preloaded_document(
         // Refuse before any output exists, leaving the ledger as decision evidence.
         if let Some(report_path) = loss_report {
             write_loss_report(report_path, &legacy_losses)?;
+            crate::commands::output::withdraw_report_on_output(
+                ("--loss-report", "-o"),
+                report_path,
+                output,
+            )?;
         }
         crate::commands::reject_preservation_loss(preservation_context.as_str(), &legacy_losses)?;
     }
@@ -784,7 +783,7 @@ fn execute_with_preloaded_document(
     if matches!(target, ConvertFormat::Md) {
         let (media_destination, media_prefix) = markdown_media_paths(output, md_opts.media_dir)?;
         let write_markdown = |staged: &Path, staged_media: &Path| {
-            let md = hwp_convert::to_markdown_with(
+            let (md, media) = hwp_convert::markdown::to_markdown_with_media(
                 &doc,
                 &hwp_convert::MarkdownOptions {
                     media_dir: Some(staged_media),
@@ -796,16 +795,16 @@ fn execute_with_preloaded_document(
                 },
             )?;
             std::fs::write(staged, md)?;
-            Ok(Vec::new())
+            Ok(media)
         };
-        let warnings = if let Some(expected) = preloaded_source_sha256.as_deref() {
+        let media = if let Some(expected) = preloaded_source_sha256.as_deref() {
             let snapshot_limit = match crate::format::detect(input)? {
                 crate::format::FileFormat::Hwp5 => hwp5::SUPPORTED_CONTAINER_MAX_BYTES,
                 crate::format::FileFormat::Hwpx => {
                     hwpx::NATIVE_PACKAGE_LIMITS.max_total_uncompressed_bytes
                 }
             };
-            let (_, warnings) =
+            let (_, paths) =
                 crate::commands::output::write_with_private_input_snapshot_and_sidecar(
                     output,
                     input,
@@ -822,7 +821,7 @@ fn execute_with_preloaded_document(
                     },
                     |_, _, _| Ok(()),
                 )?;
-            warnings
+            paths
         } else {
             crate::commands::output::write_validated_with_sidecar(
                 output,
@@ -833,10 +832,35 @@ fn execute_with_preloaded_document(
             )?
         };
         let report = ConvertReport {
-            warnings,
+            warnings: Vec::new(),
             preservation: legacy_losses.clone(),
         };
         if let Some(report_path) = loss_report {
+            crate::commands::output::reject_report_over_published(
+                "--loss-report",
+                report_path,
+                &[("-o", output)],
+            )?;
+            // The staged tree also contains unrelated existing files. Check
+            // only the images the emitter actually linked, at their final names.
+            for staged in media {
+                let image = media_destination.join(
+                    staged
+                        .file_name()
+                        .context("미디어 파일 이름을 확인하세요")?,
+                );
+                crate::commands::output::reject_report_over_published(
+                    "--loss-report",
+                    report_path,
+                    &[("Markdown 미디어", &image)],
+                )
+                .with_context(|| {
+                    format!(
+                        "--loss-report 경로를 확인하세요. Markdown 미디어: {}",
+                        image.display()
+                    )
+                })?;
+            }
             write_loss_report(report_path, &report.preservation)?;
         }
         return Ok(report);
@@ -966,6 +990,11 @@ fn execute_with_preloaded_document(
         // Record before strict refusal so failed conversions leave decision evidence.
         if let Some(report_path) = loss_report {
             write_loss_report(report_path, &report.preservation)?;
+            crate::commands::output::withdraw_report_on_output(
+                ("--loss-report", "-o"),
+                report_path,
+                output,
+            )?;
         }
         if matches!(target, ConvertFormat::Hwp | ConvertFormat::Hwpx) {
             if preserve_same_native_container || strict {
@@ -990,6 +1019,7 @@ fn execute_with_preloaded_document(
             }
         };
         let (_, report) = crate::commands::output::write_with_private_input_snapshot(
+            crate::commands::output::Emitted::hwpx_if(matches!(target, ConvertFormat::Hwpx)),
             output,
             input,
             snapshot_limit,
@@ -1011,6 +1041,7 @@ fn execute_with_preloaded_document(
         report
     } else {
         crate::commands::output::write_validated(
+            crate::commands::output::Emitted::hwpx_if(matches!(target, ConvertFormat::Hwpx)),
             output,
             Some(input),
             |staged| write_staged(input, staged),
@@ -1186,6 +1217,7 @@ pub(crate) fn write_loss_report(
 ) -> anyhow::Result<()> {
     let bytes = serde_json::to_vec_pretty(report)?;
     crate::commands::output::write_validated(
+        crate::commands::output::Emitted::Other,
         path,
         None,
         |staged| {
@@ -2251,6 +2283,7 @@ mod tests {
         std::fs::write(&destination, b"ORIGINAL").unwrap();
 
         let result = crate::commands::output::write_validated(
+            crate::commands::output::Emitted::Other,
             &destination,
             None,
             |staged| {

@@ -421,7 +421,7 @@ fn parse_tree(canonical_svg: &str) -> Result<resvg::usvg::Tree, String> {
     if options.resources_dir.is_some() {
         return Err("SVG resource resolution must remain disabled".into());
     }
-    resvg::usvg::Tree::from_str(canonical_svg, &options)
+    resvg::usvg::Tree::from_str(canonical_svg, &options, &resvg::usvg::Resolvers::default())
         .map_err(|_| "sanitized SVG could not be parsed".to_string())
 }
 

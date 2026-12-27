@@ -1,4 +1,4 @@
-//! `hwp compose` - DocumentSpec v1을 검증하고 네이티브 HWP/HWPX로 합성한다.
+//! Validate DocumentSpec v1/v2 and compose a native HWP or HWPX document.
 
 use std::io::Read as _;
 use std::path::Path;
@@ -30,6 +30,13 @@ impl ComposeReportOutput {
                 report.tables,
                 report.images,
             ),
+        }
+    }
+
+    fn warnings(&self) -> &[String] {
+        match self {
+            Self::V1(report) => &report.warnings,
+            Self::V2(report) => &report.warnings,
         }
     }
 
@@ -72,8 +79,11 @@ pub fn run(
     if print_report || dry_run {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
-        let (sections, paragraphs, tables, images) = report.counts();
         use hwp_cli::i18n::{Lang, ReportLabel as Label};
+        for warning in report.warnings() {
+            policy.warning(Label::DocumentWrite, warning);
+        }
+        let (sections, paragraphs, tables, images) = report.counts();
         let counts = match policy.language() {
             Lang::En => format!(
                 "sections {sections}, paragraphs {paragraphs}, tables {tables}, images {images}"
@@ -110,8 +120,7 @@ pub fn execute_text_with_source(
     )
 }
 
-/// `execute_text_with_source`의 hermetic font variant. `font_files`가 있으면 HWP
-/// writer와 preview는 시스템 글꼴을 전혀 로드하지 않는다.
+/// With isolated font files, the writer and preview never load system fonts.
 /// When `roots` is non-empty, spec assets are restricted below those roots (MCP sandbox).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn execute_text_with_source_and_fonts(
@@ -125,7 +134,7 @@ pub(crate) fn execute_text_with_source_and_fonts(
     font_files: Option<&[std::path::PathBuf]>,
     roots: &[std::path::PathBuf],
 ) -> anyhow::Result<ComposeReportOutput> {
-    if spec_version(input, format).as_deref() == Some("2.0") {
+    if matches!(spec_version(input, format).as_deref(), Some("2.0" | "2.1")) {
         if allow_visual_fallback {
             return Err(compose_error(document_spec::ComposeError::Validation {
                 issues: vec![document_spec::SpecIssue {
@@ -171,6 +180,90 @@ fn spec_version(input: &str, format: SpecInputFormat) -> Option<String> {
     .and_then(|value| value.get("version")?.as_str().map(str::to_string))
 }
 
+fn compose_fonts(
+    font_files: Option<&[std::path::PathBuf]>,
+) -> anyhow::Result<hwp_render::FontStore> {
+    let store = if let Some(files) = font_files {
+        let mut store = hwp_render::FontStore::new_isolated();
+        for file in files {
+            store.load_file(file).with_context(|| {
+                format!("레이아웃 글꼴 파일을 읽을 수 없습니다: {}", file.display())
+            })?;
+        }
+        store
+    } else {
+        let mut store = hwp_render::FontStore::new();
+        let dirs = crate::commands::convert::resolve_font_dirs(Vec::new());
+        crate::commands::convert::load_synthesis_dirs(&mut store, &dirs);
+        store
+    };
+    Ok(store)
+}
+
+/// Check before staging and in dry runs. Use the same isolated files or
+/// synthesis directories as the writer, and disclose uncertain font metrics.
+fn check_layout(
+    document: &hwp_model::Document,
+    font_files: Option<&[std::path::PathBuf]>,
+    warnings: &mut Vec<String>,
+) -> anyhow::Result<()> {
+    let mut chart_fonts = hwp_render::ChartFonts::new(font_files);
+    for (section, body) in document.sections.iter().enumerate() {
+        let mut pending = vec![body.paragraphs.as_slice()];
+        let mut chart_index = 0;
+        while let Some(paragraphs) = pending.pop() {
+            for ctrl in paragraphs.iter().flat_map(|p| &p.controls) {
+                pending.extend(hwp_model::memo::nested_paragraph_lists(ctrl));
+                let hwp_model::Control::Generic(g) = ctrl else {
+                    continue;
+                };
+                let Some(chart) = &g.chart else { continue };
+                chart_index += 1;
+                if let Some(data) = &chart.data
+                    && !hwp_render::chart_labels_fit(
+                        document,
+                        data,
+                        chart.placement.width as f32 * 25.4 / 7200.,
+                        chart.placement.height as f32 * 25.4 / 7200.,
+                        &mut chart_fonts,
+                    )
+                {
+                    warnings.push(format!(
+                        "chart_label_fit: sections[{section}], chart {chart_index}"
+                    ));
+                }
+            }
+        }
+    }
+    if !hwp_render::layout::has_body_keeps(document) {
+        return Ok(());
+    }
+    let mut store = compose_fonts(font_files)?;
+    let overflow = hwp_render::layout::oversized_keep_group(document, &mut store);
+    let fonts = store.issues.finish().font_coverage();
+    let fallback = if !fonts.substitution_free() {
+        "지정된 글꼴이 없어 대체 글꼴로 측정했습니다. 문서의 글꼴을 제공하고 다시 확인하세요."
+    } else {
+        ""
+    };
+    if let Some((section, paragraph)) = overflow {
+        return Err(compose_error(document_spec::ComposeError::Validation {
+            issues: vec![document_spec::SpecIssue {
+                code: "keep_group_too_tall".into(),
+                path: format!("$.sections[{section}].paragraphs[{paragraph}]"),
+                message: format!(
+                    "함께 배치할 내용이 한 쪽의 본문 영역보다 큽니다. keep_with_next 또는 keep_lines를 해제하거나 묶음을 나누세요. {fallback}"
+                ),
+                measured_tenths_mm: None,
+            }],
+        }));
+    }
+    if !fallback.is_empty() {
+        warnings.push(format!("keep_layout: {fallback}"));
+    }
+    Ok(())
+}
+
 fn execute_spec_v2_with_source(
     spec: &document_spec_v2::DocumentSpecV2,
     base_dir: &Path,
@@ -181,9 +274,12 @@ fn execute_spec_v2_with_source(
     roots: &[std::path::PathBuf],
 ) -> anyhow::Result<ComposeReportV2> {
     let write_hwp = output_kind(output)?;
-    let compiled = document_spec_v2::compile_spec_v2(spec, base_dir, output, dry_run, roots)
-        .map_err(compose_error)?;
+    let compiled = document_spec_v2::compile_spec_v2_with_fonts(
+        spec, base_dir, output, dry_run, roots, font_files,
+    )
+    .map_err(compose_error)?;
     let mut report = compiled.report;
+    check_layout(&compiled.document, font_files, &mut report.warnings)?;
     if dry_run {
         return Ok(report);
     }
@@ -238,6 +334,7 @@ fn execute_spec_v2_with_source(
     }
     let document = document;
     let writer_report = crate::commands::output::write_validated(
+        crate::commands::output::Emitted::hwpx_if(!write_hwp),
         output,
         source_path,
         |staged| compose_writer(&document, staged, write_hwp, font_files),
@@ -251,12 +348,70 @@ fn execute_spec_v2_with_source(
             .context("합성 문서 의미 검증 실패")
         },
     )?;
-    report.warnings = writer_report.warnings;
+    report.warnings.extend(writer_report.warnings);
     report.warnings.extend(toc_warnings);
     Ok(report)
 }
 
-/// The writer DocumentSpec v2 compose publishes with; the `report_blocks.toc` layout pass
+fn has_tabs(paragraphs: &[hwp_model::Paragraph]) -> bool {
+    paragraphs.iter().any(|p| {
+        p.chars.iter().any(|ch| {
+            matches!(
+                ch,
+                hwp_model::HwpChar::InlineCtrl {
+                    code: hwp_model::ctrl_char::TAB,
+                    ..
+                }
+            )
+        }) || p
+            .controls
+            .iter()
+            .flat_map(hwp_model::memo::nested_paragraph_lists)
+            .any(has_tabs)
+    })
+}
+
+/// Use the same resolved inline controls as HWP5 (#902), including aligned
+/// fields and nested lists. Restore the original caches because HWPX always
+/// emits any line segments present in cells and text boxes. Report font
+/// substitutions and layout limits that can affect the chosen stop.
+fn write_measured_hwpx_tabs(
+    document: &hwp_model::Document,
+    staged: &Path,
+    mut fonts: hwp_render::FontStore,
+    mut issues: hwp_render::RenderIssueAccumulator,
+) -> anyhow::Result<hwp_model::WriteReport> {
+    fn restore(original: &[hwp_model::Paragraph], measured: &mut [hwp_model::Paragraph]) {
+        for (source, target) in original.iter().zip(measured) {
+            target.line_segs.clone_from(&source.line_segs);
+            let before = source
+                .controls
+                .iter()
+                .flat_map(hwp_model::memo::nested_paragraph_lists);
+            let after = target
+                .controls
+                .iter_mut()
+                .flat_map(hwp_model::memo::nested_paragraph_lists_mut);
+            for (old, new) in before.zip(after) {
+                restore(old, new);
+            }
+        }
+    }
+
+    let mut measured = document.clone();
+    hwp_render::lineseg::synthesize_linesegs(&mut measured, &mut fonts, &mut issues);
+    issues.absorb(fonts.issues.finish());
+    for (old, new) in document.sections.iter().zip(&mut measured.sections) {
+        restore(&old.paragraphs, &mut new.paragraphs);
+    }
+    let mut report = hwpx::write_document_with_report(&measured, staged)?;
+    report
+        .warnings
+        .extend(super::convert::render_issue_messages(&issues.finish()));
+    Ok(report)
+}
+
+/// The writer used by both compose versions; the `report_blocks.toc` layout pass
 /// measures candidates through this same function.
 fn compose_writer(
     document: &hwp_model::Document,
@@ -271,6 +426,22 @@ fn compose_writer(
             }
             None => crate::commands::convert::write_hwp_structural(document, staged),
         }
+    } else if document
+        .header
+        .tab_stops
+        .iter()
+        .any(|def| !def.items.is_empty())
+        && document
+            .sections
+            .iter()
+            .any(|section| has_tabs(&section.paragraphs))
+    {
+        write_measured_hwpx_tabs(
+            document,
+            staged,
+            compose_fonts(font_files)?,
+            hwp_render::RenderIssueAccumulator::new(),
+        )
     } else {
         Ok(hwpx::write_document_with_report(document, staged)?)
     }
@@ -298,27 +469,17 @@ pub(crate) fn execute_spec_with_source_and_fonts(
     )
     .map_err(compose_error)?;
     let mut report = compiled.report;
+    check_layout(&compiled.document, font_files, &mut report.warnings)?;
     if dry_run {
         return Ok(report);
     }
 
     let document = compiled.document;
     let writer_report = crate::commands::output::write_validated(
+        crate::commands::output::Emitted::hwpx_if(!write_hwp),
         output,
         source_path,
-        |staged| {
-            if write_hwp {
-                if let Some(font_files) = font_files {
-                    crate::commands::convert::write_hwp_structural_isolated(
-                        &document, staged, font_files,
-                    )
-                } else {
-                    crate::commands::convert::write_hwp_structural(&document, staged)
-                }
-            } else {
-                Ok(hwpx::write_document_with_report(&document, staged)?)
-            }
-        },
+        |staged| compose_writer(&document, staged, write_hwp, font_files),
         |staged, writer_report| {
             crate::commands::reject_preservation_loss("compose", &writer_report.preservation)?;
             if font_files.is_some() {
@@ -329,7 +490,7 @@ pub(crate) fn execute_spec_with_source_and_fonts(
             .context("합성 문서 의미 검증 실패")
         },
     )?;
-    report.warnings = writer_report.warnings;
+    report.warnings.extend(writer_report.warnings);
     Ok(report)
 }
 
@@ -391,6 +552,42 @@ fn compose_error(error: document_spec::ComposeError) -> anyhow::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tab_placement_budget_stop_reaches_hwpx_report() {
+        // An equation changes the pen before the tab, forcing a placement pass.
+        let input = serde_json::json!({
+            "version":"1.0",
+            "styles":{"Row":{"tab_stops":[{"position_mm":60,"align":"right"}]}},
+            "sections":[{"blocks":[{"type":"paragraph","style":"Row","runs":[
+                {"type":"equation","script":"x"},
+                {"type":"text","text":"\t7"}
+            ]}]}]
+        });
+        let spec = document_spec::parse_spec(&input.to_string(), SpecInputFormat::Json).unwrap();
+        let output =
+            std::env::temp_dir().join(format!("ahwp-tab-budget-{}.hwpx", std::process::id()));
+        let compiled =
+            document_spec::compile_spec(&spec, Path::new("."), &output, false, false, &[]).unwrap();
+        let mut issues = hwp_render::RenderIssueAccumulator::new();
+        issues.set_page_limit(0);
+        let report = write_measured_hwpx_tabs(
+            &compiled.document,
+            &output,
+            hwp_render::FontStore::new_isolated(),
+            issues,
+        )
+        .unwrap();
+        std::fs::remove_file(output).unwrap();
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.contains("layout_budget_exceeded")),
+            "{:?}",
+            report.warnings
+        );
+    }
 
     fn composed_equations_with_native_line_cache(
         name: &str,

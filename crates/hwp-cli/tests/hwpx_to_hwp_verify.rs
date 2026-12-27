@@ -170,7 +170,7 @@ fn synthetic_hwpx_metadata_edit_verifies_in_hwp() {
 }
 
 #[test]
-fn mixed_table_geometry_refuses_while_wholly_unset_sizes_materialize() {
+fn half_set_and_unset_table_geometry_materialize_grid_totals() {
     for (width, height) in [(0, 100), (100, -1), (0, 0), (-1, -1), (1200, 600)] {
         let dir = workspace(&format!("geometry-{width}-{height}"));
         let source =
@@ -212,31 +212,31 @@ fn mixed_table_geometry_refuses_while_wholly_unset_sizes_materialize() {
         let original = std::fs::read(&input).unwrap();
         let output = dir.join("edited.hwp");
         let result = metadata_edit(&input, &output);
-        let mixed = (width > 0) != (height > 0);
-        assert_eq!(
+        assert!(
             result.status.success(),
-            !mixed,
-            "mixed geometry must refuse without discarding its positive dimension ({width}, {height}): {}",
+            "verify table size ({width}, {height}): {}",
             String::from_utf8_lossy(&result.stderr)
         );
-        assert_eq!(output.exists(), !mixed);
-        if !mixed {
-            let actual = hwp5::read_document(&output).unwrap().document;
-            let placement = actual
-                .sections
-                .iter()
-                .flat_map(|section| &section.paragraphs)
-                .flat_map(|paragraph| &paragraph.controls)
-                .find_map(|control| match control {
-                    hwp_model::Control::Table(table) => table.placement.as_ref(),
-                    _ => None,
-                })
-                .unwrap();
-            assert_eq!(
-                (placement.width, placement.height),
-                if width > 0 { (width, height) } else { grid }
-            );
-        }
+        assert!(output.exists());
+        let actual = hwp5::read_document(&output).unwrap().document;
+        let placement = actual
+            .sections
+            .iter()
+            .flat_map(|section| &section.paragraphs)
+            .flat_map(|paragraph| &paragraph.controls)
+            .find_map(|control| match control {
+                hwp_model::Control::Table(table) => table.placement.as_ref(),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(
+            (placement.width, placement.height),
+            if width > 0 && height > 0 {
+                (width, height)
+            } else {
+                grid
+            }
+        );
         assert_eq!(std::fs::read(&input).unwrap(), original);
     }
 }

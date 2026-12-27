@@ -50,30 +50,6 @@ fn infer_merge_format(output: &Path) -> anyhow::Result<MergeFormat> {
     }
 }
 
-/// Rejects a report path (`flag` is the option the user gave it with, such as `--loss-report`)
-/// that aliases any input or the output, using the same path normalization `convert.rs`
-/// applies to its own report path (D-15's alias guard, extended from one input to N). Shared
-/// with `commands::split`, which passes its single input and `--out-dir`.
-pub(crate) fn reject_report_aliases(
-    flag: &str,
-    report_path: &Path,
-    inputs: &[PathBuf],
-    output: &Path,
-) -> anyhow::Result<()> {
-    let report_normalized = crate::commands::convert::normalize_for_alias_compare(report_path);
-    for other in inputs.iter().map(PathBuf::as_path).chain([output]) {
-        if report_normalized == crate::commands::convert::normalize_for_alias_compare(other) {
-            anyhow::bail!(
-                "{flag} 경로가 입력/출력과 같을 수 없습니다: {}",
-                report_path.display()
-            );
-        }
-    }
-    let mut alias_targets: Vec<&Path> = inputs.iter().map(PathBuf::as_path).collect();
-    alias_targets.push(output);
-    crate::commands::output::reject_output_aliases(report_path, &alias_targets)
-}
-
 /// D-17: the one-line Korean stderr summary for a lossy merge, naming the
 /// total preservation event count and the distinct event codes. `None` when
 /// the report is lossless — nothing to warn about. Split out as a pure
@@ -195,20 +171,22 @@ pub(crate) fn execute(
     options: &LoadOptions<'_>,
 ) -> anyhow::Result<hwp_model::WriteReport> {
     reject_unsupported_inputs(inputs)?;
-
     let format = infer_merge_format(output)?;
     let target_format = format.target_format();
 
     let input_refs: Vec<&Path> = inputs.iter().map(PathBuf::as_path).collect();
     crate::commands::output::reject_output_aliases(output, &input_refs)?;
     if let Some(report_path) = loss_report {
-        reject_report_aliases("--loss-report", report_path, inputs, output)?;
+        let mut others: Vec<(&str, &Path)> =
+            input_refs.iter().map(|input| ("INPUT", *input)).collect();
+        others.push(("-o", output));
+        crate::commands::output::reject_report_aliases("--loss-report", report_path, &others)?;
     }
 
     let mut documents = Vec::with_capacity(inputs.len());
     let mut source_formats = Vec::with_capacity(inputs.len());
     let mut reserved_bytes: u64 = 0;
-    for input in inputs {
+    for (ordinal, input) in inputs.iter().enumerate() {
         let size = std::fs::metadata(input)
             .with_context(|| format!("입력 파일 크기를 확인할 수 없습니다: {}", input.display()))?
             .len();
@@ -216,6 +194,15 @@ pub(crate) fn execute(
         let source_format = crate::format::detect(input)?;
         let mut document =
             load_document_with_options(input, options).map_err(anyhow::Error::new)?;
+        // #877: each unlocked, size-checked input, before anything is merged or written. The
+        // ordinal names the input without its path.
+        crate::commands::output::refuse_covered_row_document(
+            &document,
+            format == MergeFormat::Hwpx,
+            input,
+            crate::commands::covered_row_repair::RepairOperation::Rerun,
+            Some(&format!("입력 {}", ordinal + 1)),
+        )?;
         if format == MergeFormat::Hwp && source_format != FileFormat::Hwp5 {
             // Defaults belong to this converted input's palette. Apply them before the
             // graft shifts nonzero references, and never normalize genuine HWP5 shapes.
@@ -287,6 +274,11 @@ pub(crate) fn execute(
         // strict 거부보다 먼저 기록해야 실패한 병합의 판정 근거가 파일로 남는다 (D-15).
         if let Some(report_path) = loss_report {
             crate::commands::convert::write_loss_report(report_path, &report.preservation)?;
+            crate::commands::output::withdraw_report_on_output(
+                ("--loss-report", "-o"),
+                report_path,
+                output,
+            )?;
         }
         // --strict/--loss-report와 무관하게, 보존 손실이 기록됐으면 항상 stderr에
         // 한 줄 요약을 남긴다 — 아무 플래그도 주지 않은 사용자가 손실 있는 문서를
@@ -302,8 +294,13 @@ pub(crate) fn execute(
         Ok(())
     };
 
-    let report =
-        crate::commands::output::write_validated(output, None, write_staged, verify_staged)?;
+    let report = crate::commands::output::write_validated(
+        crate::commands::output::Emitted::hwpx_if(format == MergeFormat::Hwpx),
+        output,
+        None,
+        write_staged,
+        verify_staged,
+    )?;
 
     Ok(report)
 }
@@ -415,6 +412,7 @@ mod tests {
         std::fs::write(&destination, b"ORIGINAL").unwrap();
 
         let result = crate::commands::output::write_validated(
+            crate::commands::output::Emitted::Other,
             &destination,
             None,
             |staged| {

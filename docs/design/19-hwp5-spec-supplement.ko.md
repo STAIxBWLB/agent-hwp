@@ -91,7 +91,7 @@
 | DOCUMENT_PROPERTIES 시작번호 6종(쪽·각주·미주·그림·표·수식)은 1 이상 | 비정상 판정 | A8 |
 | ID_MAPPINGS 카운트 배열과 실제 자식 레코드 수가 일치해야 한다 | 손상 판정 | A10, [03 §4](03-hwp5-write.ko.md) |
 | 글자 음영을 의도하지 않을 때 CHAR_SHAPE shade_color는 0xFFFFFFFF여야 한다. 0은 유효한 불투명 검정이며 '없음'이 아니다(COLORREF의 '없음' 표식은 문맥마다 다르다) | 의도하지 않은 검정 음영이 글자 칸마다 생김("검은 바") | B1, [05 §7](05-rendering.ko.md) |
-| PARA_SHAPE의 tab_def_id·numbering_id는 실존 항목을 가리켜야 한다(dangling 금지) | 손상 판정 | A10 |
+| PARA_SHAPE의 tab_def_id·numbering_id는 실존 항목을 가리켜야 한다(dangling 금지) | 손상 판정 | A10·A15 |
 | SECTION_DEF는 필수 자식(FOOTNOTE_SHAPE×2, PAGE_BORDER_FILL×3)을 갖는다 | 손상 판정 | A10, [03 §10](03-hwp5-write.ko.md) |
 
 ### 3.3 BodyText 문단 (계층 ①·②)
@@ -102,6 +102,7 @@
 | 모든 문단은 문단끝(0x0d)으로 끝난다 | 불변식 연쇄 위반 | [03 §6](03-hwp5-write.ko.md)(a) |
 | 빈 문단은 nchars=1로 두고 PARA_TEXT 레코드를 생략한다 — 내용이 문단끝뿐인 PARA_TEXT 금지 | "손상 + 본문 비어 있음" | A5, [03 §6](03-hwp5-write.ko.md)(b) |
 | nchars bit31은 각 리스트(구역·표 셀·글상자)의 마지막 문단에만 켠다 | 첫 문단을 마지막으로 오인해 이후 문단 미표시 | B4, E-7 |
+| 캡션이 있는 개체는 공통 속성 bit 29와 캡션 마지막 문단의 nchars bit31을 켠다 | 둘 중 하나만 있어도 손상 파일로 거부 | A14 |
 | ctrl_mask에는 확장·인라인 컨트롤 비트만 넣는다(문단끝 13, 줄나눔 10 등 문자형 제외) | "선언된 컨트롤이 실제로 없음" 손상 판정 | A10, [03 §6](03-hwp5-write.ko.md)(f) |
 | PARA_CHAR_SHAPE에서 연속 동일 id run을 병합한다 | 손상 판정 | [03 §6](03-hwp5-write.ko.md)(d) |
 | PARA_HEADER instance_id는 0 금지(문서 내 고유 비영 값) | 비정상 판정 | A8 |

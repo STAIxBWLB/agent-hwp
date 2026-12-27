@@ -145,8 +145,8 @@ pub(crate) fn validate_authored_list_item(start: u32, item: u32) -> Result<(), S
     Ok(())
 }
 
-/// Table object placement (배치) — whether a table is laid out inline with the text flow
-/// ("글자처럼 취급", treatAsChar=1) or floats anchored to its paragraph (treatAsChar=0).
+/// Table object placement, whether a table is laid out inline with the text flow
+/// (treatAsChar=1) or floats anchored to its paragraph (treatAsChar=0).
 /// Only floating tables can split across pages; an inline table is placed as one character
 /// and cannot divide (write/section.rs GE-8 note).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -243,10 +243,76 @@ pub struct PaperMarkupOptions<'a> {
     pub source_line_offset: usize,
 }
 
+/// Caption text includes an atno number at the character that owns it, while
+/// other extended controls keep the same text-only projection as `own_text`.
+pub fn caption_paragraph_text(paragraph: &Paragraph) -> String {
+    use hwp_model::text::{caption_number_text, char_text};
+    let mut text = String::new();
+    for character in &paragraph.chars {
+        if let HwpChar::ExtCtrl {
+            ctrl_id,
+            ctrl_index: Some(index),
+            ..
+        } = character
+            && ctrl_id == b"atno"
+            && let Some(Control::Generic(generic)) = paragraph.controls.get(*index as usize)
+            && generic.ctrl_id == *b"atno"
+            && let Some(number) = caption_number_text(&generic.data)
+        {
+            text.push_str(&number);
+        } else {
+            char_text(character, &mut text);
+        }
+    }
+    text
+}
+
+#[derive(Clone, Debug)]
+struct PlannedCaption {
+    caption: Caption,
+    english: Option<String>,
+}
+
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum CaptionKind {
+    Figure,
+    Table,
+}
+
+/// A labelled caption consumed by an imported object, including an explicit
+/// null when the author supplied no English translation.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WrittenCaption {
+    pub kind: CaptionKind,
+    pub text: String,
+    #[serde(deserialize_with = "serde::Deserialize::deserialize")]
+    pub caption_en: Option<String>,
+}
+
+impl PlannedCaption {
+    fn emit(self, kind: CaptionKind, written: &mut Vec<WrittenCaption>) -> Caption {
+        if let Some(first) = self.caption.paragraphs.first() {
+            written.push(WrittenCaption {
+                kind,
+                text: caption_paragraph_text(first),
+                caption_en: self
+                    .english
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty()),
+            });
+        }
+        self.caption
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 struct PaperMarkupPlan {
-    image_captions: VecDeque<Option<Caption>>,
-    table_captions: VecDeque<Option<Caption>>,
+    image_captions: VecDeque<Option<PlannedCaption>>,
+    table_captions: VecDeque<Option<PlannedCaption>>,
     source_line_offset: usize,
 }
 
@@ -635,12 +701,14 @@ fn prepare_paper_markup(
             candidate
         };
         let mut caption = None;
+        let mut english = None;
         let mut caption_source_line = None;
         if let Some(line) = lines.get(caption_line)
             && let Some(rest) = line.trim().strip_prefix("Table:")
             && let Some(attribute) = trailing_label_attribute(rest, "tbl")
         {
             let source_line = caption_line + 1 + options.source_line_offset;
+            english = attribute.english.map(str::to_owned);
             caption_source_line = Some(source_line);
             let text = rest[..attribute.start].trim();
             let section = sections_at_line[table_line].clone();
@@ -678,7 +746,7 @@ fn prepare_paper_markup(
             insert_paper_label(&mut labels, "tbl", attribute.id, number, source_line)?;
             removed_table_captions.insert(caption_line);
         }
-        table_captions.push_back(caption);
+        table_captions.push_back(caption.map(|caption| PlannedCaption { caption, english }));
         table_caption_sources.push_back(caption_source_line);
     }
 
@@ -724,7 +792,10 @@ fn prepare_paper_markup(
                 options.caption_en_layout,
             )
         };
-        image_captions.push_back(Some(caption));
+        image_captions.push_back(Some(PlannedCaption {
+            caption,
+            english: attribute.english,
+        }));
         insert_paper_label(
             &mut labels,
             "fig",
@@ -852,12 +923,12 @@ fn prepare_paper_markup(
     resolved = replace_paper_references(&resolved, &prepared_source_lines, &labels, enable_math)?;
     for (caption, source_line) in image_captions.iter_mut().zip(image_caption_sources) {
         if let (Some(caption), Some(source_line)) = (caption.as_mut(), source_line) {
-            resolve_caption_references(caption, source_line, &labels)?;
+            resolve_caption_references(&mut caption.caption, source_line, &labels)?;
         }
     }
     for (caption, source_line) in table_captions.iter_mut().zip(table_caption_sources) {
         if let (Some(caption), Some(source_line)) = (caption.as_mut(), source_line) {
-            resolve_caption_references(caption, source_line, &labels)?;
+            resolve_caption_references(&mut caption.caption, source_line, &labels)?;
         }
     }
 
@@ -2002,7 +2073,7 @@ pub fn from_markdown(md: &str) -> Document {
 /// Variant that takes options. If `base_dir` is set, embeds relative-path images (`![](fig.png)`).
 /// Remote URLs, missing files, and unsupported formats keep only the alt text in the body after a warning (stderr).
 pub fn from_markdown_with(md: &str, opts: &MarkdownImportOptions) -> Document {
-    let (doc, warnings, hard_error, _) = from_markdown_inner(md, opts, true, None, None, false);
+    let (doc, warnings, hard_error, ..) = from_markdown_inner(md, opts, true, None, None, false);
     print_warnings(&warnings);
     if let Some(e) = hard_error {
         // Infallible entry point — the sandbox violation still surfaces on stderr, but the
@@ -2016,7 +2087,7 @@ pub fn from_markdown_with(md: &str, opts: &MarkdownImportOptions) -> Document {
 /// The block is grafted into the middle of a composed document, so injecting a section definition
 /// would split the document in two. Used by `hwp fill --set name=@part.md` (template + part filling).
 pub fn from_markdown_blocks(md: &str, opts: &MarkdownImportOptions) -> Document {
-    let (doc, warnings, hard_error, _) = from_markdown_inner(md, opts, false, None, None, false);
+    let (doc, warnings, hard_error, ..) = from_markdown_inner(md, opts, false, None, None, false);
     print_warnings(&warnings);
     if let Some(e) = hard_error {
         // Same policy as from_markdown_with — see there.
@@ -2040,7 +2111,7 @@ pub fn from_markdown_report(
     md: &str,
     opts: &MarkdownImportOptions,
 ) -> Result<(Document, Vec<String>), String> {
-    let (doc, warnings, hard_error, _) = from_markdown_inner(md, opts, true, None, None, false);
+    let (doc, warnings, hard_error, ..) = from_markdown_inner(md, opts, true, None, None, false);
     match hard_error {
         Some(error) => Err(error),
         None => Ok((doc, warnings)),
@@ -2052,7 +2123,7 @@ pub fn from_markdown_report_with_math(
     md: &str,
     opts: &MarkdownImportOptions,
 ) -> Result<(Document, Vec<String>, Vec<MathConversion>), String> {
-    let (doc, warnings, hard_error, conversions) =
+    let (doc, warnings, hard_error, conversions, _) =
         from_markdown_inner(md, opts, true, None, None, true);
     match hard_error {
         Some(e) => Err(e),
@@ -2066,7 +2137,7 @@ pub fn from_markdown_blocks_report(
     md: &str,
     opts: &MarkdownImportOptions,
 ) -> Result<(Document, Vec<String>), String> {
-    let (doc, warnings, hard_error, _) = from_markdown_inner(md, opts, false, None, None, false);
+    let (doc, warnings, hard_error, ..) = from_markdown_inner(md, opts, false, None, None, false);
     match hard_error {
         Some(e) => Err(e),
         None => Ok((doc, warnings)),
@@ -2078,7 +2149,7 @@ pub fn from_manuscript_blocks_report(
     md: &str,
     opts: &MarkdownImportOptions,
 ) -> Result<(Document, Vec<String>), String> {
-    let (doc, warnings, hard_error, _) = from_markdown_inner(
+    let (doc, warnings, hard_error, ..) = from_markdown_inner(
         md,
         opts,
         false,
@@ -2154,8 +2225,8 @@ pub fn from_paper_manuscript_blocks_report_without_math(
     opts: &MarkdownImportOptions,
     markup: &PaperMarkupOptions<'_>,
 ) -> Result<(Document, Vec<String>, Vec<usize>), String> {
-    let (document, warnings, equation_number_paragraphs, _) =
-        from_paper_manuscript_blocks_report_inner(md, opts, markup, false)?;
+    let ((document, warnings, equation_number_paragraphs, _), _) =
+        from_paper_manuscript_blocks_report_inner(md, opts, markup, false, false)?;
     Ok((document, warnings, equation_number_paragraphs))
 }
 
@@ -2167,7 +2238,46 @@ pub fn from_paper_manuscript_blocks_report_with_math(
     opts: &MarkdownImportOptions,
     markup: &PaperMarkupOptions<'_>,
 ) -> Result<PaperManuscriptMathReport, String> {
-    from_paper_manuscript_blocks_report_inner(md, opts, markup, true)
+    from_paper_manuscript_blocks_report_inner(md, opts, markup, true, false)
+        .map(|(report, _)| report)
+}
+
+/// Import a manuscript for venue reference checks. Resolve labels in the original
+/// captions before suppressing Markdown image loads and fallback alt text in the entry list.
+pub fn paper_reference_document(
+    md: &str,
+    opts: &MarkdownImportOptions<'_>,
+    markup: &PaperMarkupOptions<'_>,
+    enable_math: bool,
+) -> Result<Document, String> {
+    from_paper_manuscript_blocks_report_inner(md, opts, markup, enable_math, true)
+        .map(|(report, _)| report)
+        .map(|(document, _, _, _)| document)
+}
+
+fn reference_body(markdown: &str, math: bool) -> String {
+    let mut output = String::with_capacity(markdown.len());
+    let mut cursor = 0;
+    let options = markdown_options(math);
+    for (event, range) in Parser::new_ext(markdown, options).into_offset_iter() {
+        if range.start >= cursor && matches!(event, Event::Start(Tag::Image { .. })) {
+            output.push_str(&markdown[cursor..range.start]);
+            output.push_str("![]()");
+            cursor = range.end;
+        }
+    }
+    output.push_str(&markdown[cursor..]);
+    output
+}
+
+/// Import a manuscript and retain the captions of emitted objects for venue lint.
+pub fn import_paper_with_captions(
+    md: &str,
+    opts: &MarkdownImportOptions,
+    markup: &PaperMarkupOptions<'_>,
+    enable_math: bool,
+) -> Result<(PaperManuscriptMathReport, Vec<WrittenCaption>), String> {
+    from_paper_manuscript_blocks_report_inner(md, opts, markup, enable_math, false)
 }
 
 fn from_paper_manuscript_blocks_report_inner(
@@ -2175,14 +2285,20 @@ fn from_paper_manuscript_blocks_report_inner(
     opts: &MarkdownImportOptions,
     markup: &PaperMarkupOptions<'_>,
     enable_math: bool,
-) -> Result<PaperManuscriptMathReport, String> {
+    for_references: bool,
+) -> Result<(PaperManuscriptMathReport, Vec<WrittenCaption>), String> {
     let PreparedPaperMarkup {
         markdown,
         plan,
         equation_numbers,
         warnings: mut markup_warnings,
     } = prepare_paper_markup(md, markup, enable_math)?;
-    let (mut document, mut warnings, hard_error, conversions) = from_markdown_inner(
+    let markdown = if for_references {
+        reference_body(&markdown, enable_math)
+    } else {
+        markdown
+    };
+    let (mut document, mut warnings, hard_error, conversions, captions) = from_markdown_inner(
         &markdown,
         opts,
         false,
@@ -2203,7 +2319,10 @@ fn from_paper_manuscript_blocks_report_inner(
             enable_math,
         )?);
     }
-    Ok((document, warnings, equation_number_paragraphs, conversions))
+    Ok((
+        (document, warnings, equation_number_paragraphs, conversions),
+        captions,
+    ))
 }
 
 fn convert_math_source(
@@ -2257,6 +2376,14 @@ mod math_error_tests {
 /// The build never aborts mid-way: a rejected image is dropped like a soft failure and the
 /// violation is reported through the third tuple element, so the infallible entry points can
 /// still return a document (only reachable with a non-empty `roots` option).
+type ImportResult = (
+    Document,
+    Vec<String>,
+    Option<String>,
+    Vec<MathConversion>,
+    Vec<WrittenCaption>,
+);
+
 fn from_markdown_inner(
     md: &str,
     opts: &MarkdownImportOptions,
@@ -2264,7 +2391,7 @@ fn from_markdown_inner(
     heading_override: Option<HeadingNumbering>,
     paper_markup: Option<PaperMarkupPlan>,
     enable_math: bool,
-) -> (Document, Vec<String>, Option<String>, Vec<MathConversion>) {
+) -> ImportResult {
     let options = markdown_options(enable_math);
     // Math conversion happens before note extraction and body traversal so equations in footnotes
     // follow the same dialect and the report preserves their original source.
@@ -2362,8 +2489,8 @@ fn from_markdown_inner(
         // Close even an empty document with one paragraph. The writer guarantees the paragraph-end char.
         b.paragraphs.push(Paragraph::default());
     }
-    // Splice leading frames (두문) in front of the body BEFORE section-control injection, so the
-    // 두문 table becomes paragraph 0 and receives secd/cold/pgnp (D-02/D-03; Pattern 5 —
+    // Splice leading frames in front of the body BEFORE section-control injection, so the
+    // leading table becomes paragraph 0 and receives secd/cold/pgnp (D-02/D-03; Pattern 5 —
     // inject_section_controls does not inspect the paragraph it decorates).
     if let Some(fields) = opts.frames {
         let leading = crate::frames::leading_frames(fields);
@@ -2389,7 +2516,7 @@ fn from_markdown_inner(
     if let Some(preset) = opts.preset {
         official::apply_profile(&mut header, preset);
     }
-    // Splice trailing frames (결문) after the body AND after `apply_profile` — `apply_profile`
+    // Splice trailing frames after the body AND after `apply_profile` — `apply_profile`
     // overwrites every existing char shape's `base_size` by table position (official.rs), so a
     // 22pt bold shape allocated before it would be immediately clobbered back to the profile's
     // body size. Allocating (value-deduped) after profile sizing keeps the frame's own typography
@@ -2430,6 +2557,7 @@ fn from_markdown_inner(
         b.warnings,
         b.hard_error,
         math_conversions,
+        b.written_captions,
     )
 }
 
@@ -2709,8 +2837,9 @@ struct Builder {
     symbol_para_shapes: HashMap<char, u16>,
     // table collection state
     table: Option<TableBuilder>,
-    image_captions: VecDeque<Option<Caption>>,
-    table_captions: VecDeque<Option<Caption>>,
+    written_captions: Vec<WrittenCaption>,
+    image_captions: VecDeque<Option<PlannedCaption>>,
+    table_captions: VecDeque<Option<PlannedCaption>>,
     // list state — per-level frame stack (nested); item paragraphs get the head para shape.
     list_stack: Vec<ListFrame>,
     rejected_list_depths: usize,
@@ -3292,7 +3421,8 @@ impl Builder {
                     effect_flags: 0,
                     effects_raw: Vec::new(),
                     placement: None,
-                    caption,
+                    caption: caption
+                        .map(|c| c.emit(CaptionKind::Figure, &mut self.written_captions)),
                     bin_ref: BinRef::ItemRef(name.clone()),
                     extras: Vec::new(),
                 }));
@@ -3612,7 +3742,11 @@ impl Builder {
             Event::Start(Tag::Table(_)) => {
                 self.flush_paragraph();
                 self.table = Some(TableBuilder {
-                    caption: self.table_captions.pop_front().flatten(),
+                    caption: self
+                        .table_captions
+                        .pop_front()
+                        .flatten()
+                        .map(|c| c.emit(CaptionKind::Table, &mut self.written_captions)),
                     ..TableBuilder::default()
                 });
             }

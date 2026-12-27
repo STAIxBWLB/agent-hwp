@@ -83,6 +83,7 @@ fn scan_blocks(blocks: &[BlockSpec], found: &mut Referenced) -> Result<(), Strin
                         RunSpec::Text { style, .. } | RunSpec::Field { style, .. } => {
                             found.styles.extend(style.iter().cloned());
                         }
+                        RunSpec::Hyperlink { .. } => return Err("하이퍼링크 런은 compose에서 지원됩니다. 문서를 합성하거나 링크를 일반 텍스트로 바꾸세요".into()),
                         RunSpec::Equation { .. } => found.equations = true,
                         RunSpec::Image { .. } => found.images = true,
                         RunSpec::LineBreak => {}

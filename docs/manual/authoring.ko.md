@@ -8,7 +8,7 @@
 
 `compose`는 v1 JSON/YAML 명세를 문단·런·스타일·목록·표·수식·필드·머리말/꼬리말·쪽 번호·구역으로
 컴파일한다. v2는 그 문서를 감싸고 접근성 설명이 포함된 이미지, 닫힌 SVG→PNG fallback, HWPX 네이티브
-사각형 글상자를 더한다. v2 fallback policy는 타겟별로 명시하며 생략하면 native-only로 실패한다.
+사각형 글상자, 네이티브 도형과 도형 묶음을 더한다. v2 fallback policy는 타겟별로 명시하며 생략하면 native-only로 실패한다.
 
 ```sh
 # 쓰지 않고 스키마·참조·표 span·자산·네이티브 지원 여부 확인
@@ -18,12 +18,91 @@ ahwp compose examples/document-spec-v1/basic.json -o /tmp/basic.hwpx --dry-run -
 ahwp compose examples/document-spec-v1/comprehensive.yaml -o /tmp/report.hwpx --report
 ```
 
+`--report`나 `--dry-run`을 주면 경고는 stdout의 JSON에 들어갑니다. 둘 다 없으면 `compose`가 경고를 stderr에
+한 줄씩 출력합니다.
+
 `template`은 문자열 보간이나 표현식 실행 없이 typed `value`/`if`/`each` AST만 허용한다. `reference_hwpx`는
 기존 패키지의 지정 텍스트/필드만 외과적으로 채우며, 구조 재생성은 명시적 strict gate가 필요하다.
 
 정본 스키마는 [`schemas/`](../../schemas/)에, 계약 문서는 [13-document-spec-v1](../design/13-document-spec-v1.ko.md),
 [14-template-spec-v1](../design/14-template-spec-v1.ko.md), [15-document-spec-v2](../design/15-document-spec-v2.ko.md)에 있다.
 예제는 [`examples/`](../../examples/).
+
+### 네이티브 하이퍼링크
+
+본문이나 표 셀 문단에 `hyperlink` 런을 넣으면 HWP와 HWPX 모두 편집 가능한
+하이퍼링크 필드를 저장한다. 표시 문구에는 파란색 밑줄이 생긴다. 같은 문구라도
+런마다 다른 주소를 지정할 수 있다. 일반 텍스트 런의 URL은 그대로 표시된다.
+
+```json
+{"type":"hyperlink","text":"안내서 열기","url":"https://example.org/guide"}
+```
+
+`text`와 `url`은 각각 유니코드 문자 1~4096자로 입력한다. 표시 문구는 한 줄로
+쓰고 공백 이외의 문자를 포함해야 한다. 주소는 호스트가 있는 HTTPS 절대 주소여야
+하며 사용자 정보와 공백을 넣을 수 없다. 두 값 모두 제어 문자를 허용하지 않는다.
+합성 시 주소에 접속하지 않는다. [본문과 표 예제](../../examples/document-spec-v1/hyperlinks.json)를 참고한다.
+
+### 글자 모양과 탭 정지점
+
+[`typography.json`](../../examples/document-spec-v1/typography.json)은 아래 네 필드를 한 쪽에 모아
+보여준다. 중간 런만 넓고 느슨해진 혼합 문자 제목, 첫 줄이 내어 쓴 채 줄바꿈되는 문단, 금액이 점선
+지시선을 두른 오른쪽 탭에서 끝나고 시기 라벨이 150 mm 오른쪽 정지점에서 끝나는 예산 행 두 개,
+소수점이 같은 정지점에 맞는 두 열 표다.
+
+- `char_width_percent`(50~200)와 `letter_spacing_percent`(-50~50)는 글자 모양의 너비 비율과 자간을
+  지정하고 스타일의 다른 필드는 그대로 둔다. 렌더러는 텍스트를 측정할 때 두 값을 반영하므로 좁힌
+  글자는 한 줄에 더 많이 들어가고 줄바꿈과 쪽 나눔, 쪽 수가 저장된 값을 따라간다. 둘 다 지정하지
+  않은 스타일은 기존 모양을 유지하고, 둘 다 없는 명세는 기존 바이트를 유지한다.
+- `indent_first_line_mm`가 양수면 첫 줄만 들여 쓴다. 음수면 첫 줄은 문단 왼쪽 여백에서 시작하고
+  둘째 줄부터 절댓값만큼 들여 쓴다. 예제의 `Reference`는 `-8`을 지정해 첫 줄은 본문 왼쪽 끝에서,
+  다음 줄부터는 그보다 오른쪽으로 8 mm 떨어진 곳에서 시작한다.
+- `tab_stops`는 최대 65535개 정지점을 받는다(네이티브 탭 정의가 항목 수를 16비트 필드에 담는다).
+  각 정지점은 `position_mm`(0.01~1000, 문단 왼쪽 가장자리 또는 셀 안쪽 왼쪽 가장자리부터),
+  `align`(`left`, `center`, `right`, `decimal`), `leader`(`none`,
+  `dot`, `dash`, `solid`)로 이루어진다. 명세에 적은 순서와 관계없이 위치 순으로 저장하며, 소수점
+  정지점은 뒤따르는 수의 첫 소수점을 맞춘다. `tab_stops`를 생략하면 상위 스타일의 탭 정의를
+  공유하며, 상위 정의가 없으면 문서 기본값을 유지한다. 상속한 정지점을 지우려면 `[]`를 지정한다.
+- 탭 문자는 텍스트 런 안에 `\t`로 쓴다. JSON에서는 `"인건비\t"`, YAML에서는 실제 탭 문자다. 네이티브
+  탭 문자로 컴파일되어 다음 정지점으로 이동하고 그 사이에 leader를 그린다.
+- 런이 `char_width_percent`와 `letter_spacing_percent`를 직접 지정할 수 있다. 런의 모양은 그 런에만
+  스타일 값을 대신하고, 스타일과 같은 값을 런에 적으면 원래 모양으로 돌아간다.
+- 범위를 벗어난 값은 종료 코드 1로 거부하며 JSON 경로를 밝힌다. 예를 들어
+  `$.styles.Ledger.char_width_percent`다. 알 수 없는 정렬·leader 이름은 명세를 파싱할 때 거부한다.
+
+두 형식은 같은 정지점을 저장한다. HWPX는 의미론적 탭 정의를 쓰고 HWP는 네이티브 TAB_DEF 레코드를
+다시 직렬화하므로, `ahwp cat --format json`은 어느 파일에서든 같은 `header.tab_stops` 항목을
+보고한다.
+
+```sh
+ahwp compose examples/document-spec-v1/typography.json -o typography.hwp
+ahwp compose examples/document-spec-v1/typography.json -o typography.hwpx
+ahwp cat typography.hwp --format json
+```
+
+### 문단과 표를 같은 쪽에 배치하기
+
+[회신 공문](../../examples/document-spec-v1/official-reply.json)에서 본문은 다음 쪽까지 이어질 수 있다.
+남은 공간이 좁으면 붙임 목록과 끝 표시, 발신 명의가 함께 다음 쪽으로 넘어간다.
+
+- 제목에 `keep_with_next: true`를 지정하면 다음 문단이나 표의 시작 부분이 제목과 같은 쪽에 놓인다.
+  한 문단의 모든 줄을 같은 쪽에 놓으려면 `keep_lines: true`를 쓴다. 두 속성 모두 문단 스타일과
+  개별 문단에 지정할 수 있다. 상속한 값을 해제하려면 `false`를 명시한다. 쪽, 단, 구역 나누기를
+  직접 넣으면 그 앞에서 묶음이 끝난다.
+- 짧은 회신 표와 서명란을 묶으려면 표 자체에 `keep_with_next: true`를 지정한다.
+  글자처럼 취급하는 표(`placement: inline`)가 속한 문단에 적용된다.
+- [회의록](../../examples/document-spec-v1/minutes.json)의 제목은 표의 시작 부분과 같은 쪽에 놓인다.
+  표는 `floating`이므로 다음 쪽까지 이어질 수 있다. 표의 `placement`가 v2의 문서 기본값
+  `tables.placement`보다 우선한다. 둘 다 생략하면 `inline`을 쓴다.
+- 새 쪽에도 묶음이 들어가지 않으면 `compose`가 `keep_group_too_tall`과 구역, 문단 위치를
+  알려 준다. 묶음을 줄이거나 속성 하나를 해제한다. 글꼴 대체 경고가 나오면 `HWP_FONT_DIR`로
+  문서 글꼴을 지정하고 다시 확인한다.
+
+```sh
+ahwp compose examples/document-spec-v1/official-reply.json -o reply.hwp
+ahwp compose examples/document-spec-v1/minutes.json -o minutes.hwpx
+ahwp render minutes.hwpx -o minutes.pdf --layout-json minutes-layout.json
+```
 
 ### 표 서식 지정하기
 
@@ -49,7 +128,7 @@ ahwp compose examples/document-spec-v1/comprehensive.yaml -o /tmp/report.hwpx --
   병합 셀의 긴 변과 맞닿은 짧은 변에는 모두 같은 선을 적용한다.
 - 행의 최소 높이는 `height_mm`로 지정한다. 처음부터 연속된 머리행에는 `header: true`를 쓴다.
   머리행과 본문을 가로질러 셀을 합치지 않는다. 각 행에서 시작하는 셀이 하나 이상 있어야 한다.
-  긴 표는 v1 문서를 v2로 감싸고 `tables.placement`를 `floating`으로 설정하면 다음 쪽에도
+  긴 표에는 `placement: floating`을 지정한다. 다음 쪽에도 지정한
   머리행이 나타나고 행과 행 사이에서 쪽이 나뉜다. 글자처럼 취급하는 표는 한 덩어리로 유지된다.
 
 두 형식으로 직접 합성할 수 있다. 재사용할 HWPX 빈 양식은 먼저 자리표시자를 조회한 뒤
@@ -161,8 +240,12 @@ ReferenceHeading 역할 뒤의 연속된 맵 범위에 있는 Reference 역할 �
 남아 있을 수 있으며, 작성한 참고문헌과 함께 검사한다. 캡션은 표와 그림의 네이티브 캡션이다. `paper/caption-placement`는 맵의
 `caption_placement`에 따라 `paper build`가 쓴 위치를 프로필과 비교하고, `paper/caption-language`는
 `next_line`과 `same_line_brackets` 배치 모두에서 Markdown 규칙과 같이 영문 캡션만 판정한다.
-`same_line_brackets` 배치에서는 끝의 `[...]`를 영문 캡션으로 읽으므로 `caption_en` 없이 캡션 텍스트 자체가
-괄호로 끝나면 괄호 안 텍스트로 판정한다([#825](https://github.com/STAIxBWLB/agent-hwp/issues/825)).
+`same_line_brackets` 배치에서는 `paper build`가 문서 옆에 `<문서>.captions.json`을 쓴다.
+린트는 그림과 표의 종류와 번호를 포함한 첫 캡션 문단이 일치하는 기록을 찾는다. 영문 캡션이
+없다고 기록된 경우 원문 끝의 대괄호도 본문으로 판정한다. 기록을 읽을 수 없거나 일치하는
+항목이 없거나 서로 모순되면 끝의 짝이 맞는 `[...]`를 영문으로 추정한다. 이때
+`caption_language` 규칙이 있으면 stderr에 추정한 개수를 한 번 알린다. 복사본은
+`--map`과 함께 `--captions paper.hwp.captions.json`으로 원래 기록을 지정한다.
 `paper/page-limit`는 조판 단계의 쪽수를 추정값으로 보고하며 `--strict`를 실패시키지 않는 경고다. 쪽수는
 한글에서 확인한다. `paper/blind-review`는 저장된 미리보기 이미지를 보지 않고 `paper anonymize` 검사(문서 정보,
 이력, 식별 역할 문단)를 실행하므로 바뀌지 않은 한글 미리보기만으로는 지적하지 않고 `paper anonymize -o` 결과는
@@ -327,7 +410,43 @@ DocumentSpec 본문의 `chart` 블록에는 mm 단위 크기와 DrawingML 데이
 `column`, `bar`, `line`, `pie`, `doughnut`, `area`, `scatter`를 지원한다.
 원형과 도넛 차트는 음수가 없고 합계가 양수인 계열 하나를 사용한다. 산점도의
 `x_values`를 생략하면 1부터 연속된 값이 들어간다.
-HWP5 변환에서 이 차트는 `chart_control_unrepresentable`로 기록된다.
+v1 차트 블록은 v2 문서 안에서도 HWPX에 네이티브 데이터로 저장된다. `.hwp` 출력은
+dry run과 실제 쓰기 모두 `chart_control_unrepresentable` 오류로 거부한다.
+
+### 차트 옵션
+
+[v1 예제](../../examples/document-spec-v1/chart-options.json)는 같은 눈금에서 전후 막대를 비교하고
+100% 누적 막대, 조각별로 색을 지정한 원형 차트, 묶은 세로 막대, 레이블이 있는 꺾은선을 보여 준다.
+
+- 세로 막대, 가로 막대, 영역 차트의 `data.stacking`은 `none`(기본값), `stacked`, `percent` 중
+  하나다. 누적 계열은 길이가 같아야 한다. `percent`는 음수를 허용하지 않으며 범주별 합계가
+  양수여야 한다. 막대 간격은 `gap_width_percent`로 0부터 500까지 지정한다.
+- 차트 데이터의 `data_labels`를 계열별로 재정의할 수 있다. `show`는 필수다. `position`은
+  `outside_end`, `inside_end`, `center` 중 하나다. `number_format`은 `0`, `0.0`, `0.00` 또는
+  그 뒤에 `%`를 붙인 형식이다. 표시 형식을 바꿔도 원본 수치는 유지된다.
+  꺾은선과 분산형 차트의 바깥쪽 레이블은 점 위에, 안쪽 레이블은 점 아래에 놓인다.
+  누적 막대와 누적 세로 막대의 바깥쪽 레이블은 중앙에 놓인다. 영역과 도넛은 자동 배치하며
+  미리보기에서는 중앙에 표시한다. 개별 값도 이 위치를 따른다. 표시할 공간이 부족하면
+  렌더링 보고서에 `chart_label_fit` 경고가 기록된다.
+  레이블 위치가 바뀌면 작성 보고서에 `chart_label_position`이 기록된다. 백분율 누적 차트의
+  미리보기와 HWP 그림에서는 `axes.y.number_format`을 지정하지 않으면 눈금에 백분율을 표시한다.
+- 계열에 `"point_labels": {"0": false}`를 지정하면 작은 첫 구간의 값은 유지하고 레이블만 숨긴다.
+  인덱스는 0부터 시작하며 실제 데이터 범위 안에 있어야 한다. `point_colors` 배열이 비어 있지
+  않으면 계열 값마다 `#RRGGBB` 색상을 하나씩 지정한다. 영역 차트는 계열별 단색을 사용하며 값별 색상을 거부한다.
+- `axes.x`와 `axes.y`에 각각 `visible`과 `gridlines`를 지정할 수 있다. 값 축인 `axes.y`에는
+  `min`, `max`와 레이블과 같은 `number_format`도 지정할 수 있다. 원형과 도넛에는 축이 없다.
+
+### HWP에 그림으로 넣기
+
+[2.1 시각 객체 예제](../../examples/document-spec-v2/chart-options.json)처럼 `content.type`을
+`chart`로 지정하고 같은 데이터를 `content.data`에 넣는다. ID, 문단 위치, 대체 텍스트, 너비와
+높이를 지정한다. HWP에 그림으로 넣으려면 `policy.hwp`를 `prefer_native` 또는
+`force_visual_fallback`으로 설정한다. 기본값 `required_native`는 HWP 출력을 거부한다.
+HWPX에 편집 가능한 데이터를 유지하려면 `policy.hwpx`는 기본값으로 둔다. 객체별 보고서에서
+`chart_picture`가 포함된 사유와 글꼴 대체 경고를 확인한다. `chart_label_fit`이 나오면 차트를
+키우거나 일부 레이블을 숨긴 뒤 렌더링 결과를 확인한다.
+
+### 기본 차트 블록
 
 ```json
 {

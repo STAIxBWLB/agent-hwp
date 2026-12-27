@@ -129,7 +129,7 @@ lesson 1).
 | The six DOCUMENT_PROPERTIES start numbers (page, footnote, endnote, picture, table, equation) are ≥ 1 | Abnormal-document verdict | A8 |
 | The ID_MAPPINGS count array must match the actual child record counts | Corruption verdict | A10, [03 §4](03-hwp5-write.md) |
 | When no character shading is intended, CHAR_SHAPE shade_color must be 0xFFFFFFFF; 0 is valid opaque black, not "none" (the "none" marker for a COLORREF differs by context) | An unintended black highlight behind every glyph ("black bars") | B1, [05 §7](05-rendering.md) |
-| PARA_SHAPE tab_def_id and numbering_id must reference existing items (no dangling refs) | Corruption verdict | A10 |
+| PARA_SHAPE tab_def_id and numbering_id must reference existing items (no dangling refs) | Corruption verdict | A10·A15 |
 | SECTION_DEF carries its mandatory children (FOOTNOTE_SHAPE ×2, PAGE_BORDER_FILL ×3) | Corruption verdict | A10, [03 §10](03-hwp5-write.md) |
 
 ### 3.3 BodyText paragraphs (layers ① and ②)
@@ -140,6 +140,7 @@ lesson 1).
 | Every paragraph ends with the paragraph terminator (0x0d) | Cascading invariant violations | [03 §6](03-hwp5-write.md)(a) |
 | An empty paragraph keeps nchars=1 and omits the PARA_TEXT record — a PARA_TEXT holding only the terminator is forbidden | "Corrupt + body empty" | A5, [03 §6](03-hwp5-write.md)(b) |
 | nchars bit31 is set only on the last paragraph of each list (section, table cell, text box) | The first paragraph is taken as the last and everything after it disappears | B4, E-7 |
+| A captioned object sets bit 29 of its common attribute and nchars bit31 on the caption's last paragraph | The file is refused as corrupted, also when only one of the two is set | A14 |
 | ctrl_mask covers only extended and inline control bits (never character-like codes such as 13 and 10) | "A declared control is missing" corruption verdict | A10, [03 §6](03-hwp5-write.md)(f) |
 | Consecutive PARA_CHAR_SHAPE runs with the same id are merged | Corruption verdict | [03 §6](03-hwp5-write.md)(d) |
 | PARA_HEADER instance_id must not be 0 (unique non-zero per document) | Abnormal-document verdict | A8 |

@@ -164,6 +164,58 @@ pub struct StyleSpec {
     pub line_height_percent: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_with_next: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_lines: Option<bool>,
+    #[serde(
+        default,
+        deserialize_with = "percentage",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub char_width_percent: Option<i64>,
+    #[serde(
+        default,
+        deserialize_with = "percentage",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub letter_spacing_percent: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub indent_first_line_mm: Option<f32>,
+    /// An empty array clears the stops inherited through `based_on`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_stops: Option<Vec<TabStopSpec>>,
+}
+
+/// One tab stop of a style, measured from the paragraph's text box.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TabStopSpec {
+    pub position_mm: f32,
+    #[serde(default)]
+    pub align: TabAlign,
+    #[serde(default)]
+    pub leader: TabLeader,
+}
+
+/// TAB_DEF tab kind: 0 left, 1 right, 2 center, 3 decimal (§4.2.7).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TabAlign {
+    #[default]
+    Left,
+    Center,
+    Right,
+    Decimal,
+}
+
+/// TAB_DEF fill, shared with the border-line family: 0 none, 1 solid, 2 dash, 3 dot.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TabLeader {
+    #[default]
+    None,
+    Dot,
+    Dash,
+    Solid,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -269,6 +321,22 @@ pub enum PageNumberFormat {
     RomanLower,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TablePlacementSpec {
+    Inline,
+    Floating,
+}
+
+impl TablePlacementSpec {
+    fn canonical(self) -> hwp_convert::TablePlacement {
+        match self {
+            Self::Inline => hwp_convert::TablePlacement::Inline,
+            Self::Floating => hwp_convert::TablePlacement::Floating,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum BlockSpec {
@@ -277,8 +345,10 @@ pub enum BlockSpec {
         style: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         list: Option<ListRefSpec>,
-        #[serde(default)]
-        keep_with_next: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        keep_with_next: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        keep_lines: Option<bool>,
         runs: Vec<RunSpec>,
     },
     Table {
@@ -294,6 +364,10 @@ pub enum BlockSpec {
         align: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         outer_margin_mm: Option<TableMargins>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        placement: Option<TablePlacementSpec>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        keep_with_next: Option<bool>,
         columns: Vec<TableColumnSpec>,
         rows: Vec<TableRowSpec>,
     },
@@ -354,6 +428,10 @@ pub struct ListRefSpec {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RunSpec {
+    Hyperlink {
+        text: String,
+        url: String,
+    },
     Text {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -405,6 +483,18 @@ pub struct RunFormatSpec {
     pub color: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "percentage",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub char_width_percent: Option<i64>,
+    #[serde(
+        default,
+        deserialize_with = "percentage",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub letter_spacing_percent: Option<i64>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -445,7 +535,19 @@ impl TableMargins {
         }
     }
 
+    // Reserve 0xffff for the native inherited-margin sentinel.
+    fn invalid_side(self) -> Option<usize> {
+        self.sides()
+            .into_iter()
+            .position(|mm| !(0.0..=231.19).contains(&mm))
+    }
+
     fn units(self) -> [u16; 4] {
+        // Validation reports the original value at its definition. While
+        // collecting other issues, never wrap it into a spurious width error.
+        if self.invalid_side().is_some() {
+            return [0; 4];
+        }
         self.sides().map(|value| mm_to_hwp(value) as u16)
     }
 }
@@ -461,7 +563,8 @@ pub struct TableEdgeSpec {
 }
 
 impl TableEdgeSpec {
-    // Native line codes shared with hwpx::write::header and hwp5's BORDER_FILL.
+    // Model and HWP5 BORDER_FILL codes. The HWPX writer spells edge
+    // names with edge_and_leader_name (2 is DOT and 3 is DASH).
     fn line_type(&self) -> Option<u8> {
         match self.style.as_str() {
             "none" => Some(0),
@@ -698,6 +801,17 @@ pub struct CompiledSpec {
 }
 
 pub fn parse_spec(input: &str, format: SpecInputFormat) -> Result<DocumentSpec, ComposeError> {
+    parse_wire(input, format, false)
+}
+
+/// Buffer both wire formats before serde loses the distinction between absent
+/// fields and explicit nulls. YAML's value type also rejects duplicate map keys
+/// when driven by the JSON deserializer.
+pub(crate) fn parse_wire<T: serde::de::DeserializeOwned>(
+    input: &str,
+    format: SpecInputFormat,
+    wrapped: bool,
+) -> Result<T, ComposeError> {
     if input.len() > MAX_SPEC_BYTES {
         return Err(ComposeError::Validation {
             issues: vec![SpecIssue {
@@ -708,15 +822,370 @@ pub fn parse_spec(input: &str, format: SpecInputFormat) -> Result<DocumentSpec, 
             }],
         });
     }
-    match format {
-        SpecInputFormat::Json => serde_json::from_str(input).map_err(|error| ComposeError::Parse {
+    let mut wire: serde_yaml::Value = match format {
+        SpecInputFormat::Json => {
+            let mut reader = serde_json::Deserializer::from_str(input);
+            let spec = serde_path_to_error::deserialize(&mut reader)
+                .map_err(|error| parse_issue(format, error))?;
+            reader.end().map_err(|error| ComposeError::Parse {
+                format,
+                message: error.to_string(),
+            })?;
+            spec
+        }
+        SpecInputFormat::Yaml => {
+            serde_path_to_error::deserialize(serde_yaml::Deserializer::from_str(input))
+                .map_err(|error| parse_issue(format, error))?
+        }
+    };
+    // Outside the v2 `document` a tag may name an enum variant, so only the root loses its own.
+    untag(&mut wire);
+    if !wrapped {
+        strip_local_tags(&mut wire);
+    } else {
+        if let Some(body) = wire.get_mut("document") {
+            strip_local_tags(body);
+        }
+        strip_shape_tags(&mut wire);
+    }
+    let root: &serde_json::Value = if wrapped { &V2_RULES } else { &V1_SCHEMA };
+    let check =
+        |tree: &serde_yaml::Value, allow_replay| check_scalars(tree, root, "$", allow_replay);
+    if check(&wire, true)? {
+        use serde::de::DeserializeSeed;
+        let pass = DecimalPass {
+            value: &mut wire,
+            rule: root,
             format,
-            message: error.to_string(),
-        }),
-        SpecInputFormat::Yaml => serde_yaml::from_str(input).map_err(|error| ComposeError::Parse {
-            format,
-            message: error.to_string(),
-        }),
+        };
+        match format {
+            SpecInputFormat::Json => pass
+                .deserialize(&mut serde_json::Deserializer::from_str(input))
+                .map_err(|e| ComposeError::Parse {
+                    format,
+                    message: e.to_string(),
+                })?,
+            SpecInputFormat::Yaml => pass
+                .deserialize(serde_yaml::Deserializer::from_str(input))
+                .map_err(|e| ComposeError::Parse {
+                    format,
+                    message: e.to_string(),
+                })?,
+        }
+        check(&wire, false)?;
+    }
+    serde_path_to_error::deserialize(wire).map_err(|error| parse_issue(format, error))
+}
+
+static V1_SCHEMA: std::sync::LazyLock<serde_json::Value> = std::sync::LazyLock::new(|| {
+    serde_json::from_str(include_str!(
+        "../../../schemas/document-spec-v1.schema.json"
+    ))
+    .expect("embedded DocumentSpec v1 schema")
+});
+
+/// The part of a v2 spec that takes the v1 scalar rules: the `document`, and the shapes with their
+/// labels. `true` leaves a value to the typed pass, as in JSON Schema.
+static V2_RULES: std::sync::LazyLock<serde_json::Value> = std::sync::LazyLock::new(|| {
+    use serde_json::json;
+    let shape = json!({"properties": {
+        "corner_radius_percent": {"type": "integer", "minimum": 0, "maximum": 50},
+        "gradient": {"properties": {
+            "angle_deg": {"type": "integer", "minimum": 0, "maximum": 360}
+        }},
+        "text": {"properties": {"blocks": {"items": {"$ref": "#/$defs/paragraph"}}}}
+    }});
+    let mut alone = shape.clone();
+    alone["properties"]["type"] = json!({"const": "shape"});
+    let group = json!({"properties": {
+        "type": {"const": "group"},
+        "children": {"items": {"properties": {"shape": shape}}}
+    }});
+    let content = json!({"type": ["object", "null"], "oneOf": [alone, group],
+        "additionalProperties": true});
+    let visual = json!({"type": ["object", "null"], "properties": {"content": content},
+        "additionalProperties": true});
+    json!({
+        "properties": {
+            "document": *V1_SCHEMA,
+            "visuals": {"type": ["array", "null"], "items": visual}
+        },
+        "additionalProperties": true
+    })
+});
+
+/// Local tags carry no meaning in a shape or a group either, nor around the list and the visual
+/// that hold it: a wrapper left in place would hide the numbers inside it from the checks.
+fn strip_shape_tags(wire: &mut serde_yaml::Value) {
+    let Some(visuals) = wire.get_mut("visuals") else {
+        return;
+    };
+    untag(visuals);
+    for visual in visuals.as_sequence_mut().into_iter().flatten() {
+        untag(visual);
+        if let Some(content) = visual.get_mut("content")
+            && matches!(
+                content.get("type").and_then(|t| t.as_str()),
+                Some("shape" | "group")
+            )
+        {
+            strip_local_tags(content);
+        }
+    }
+}
+
+fn untag(value: &mut serde_yaml::Value) {
+    while let serde_yaml::Value::Tagged(tag) = value {
+        *value = std::mem::take(&mut tag.value);
+    }
+}
+
+/// A local YAML tag (`!pct`) carries no meaning in a v1 body. Drop it before the checks and the
+/// typed pass: serde refuses an internally tagged enum (a block or a run) in `Value::Tagged`.
+fn strip_local_tags(value: &mut serde_yaml::Value) {
+    use serde_yaml::Value;
+    untag(value);
+    match value {
+        Value::Mapping(fields) => fields.values_mut().for_each(strip_local_tags),
+        Value::Sequence(items) => items.iter_mut().for_each(strip_local_tags),
+        _ => {}
+    }
+}
+
+fn resolve_rule(rule: &serde_json::Value) -> &serde_json::Value {
+    match rule["$ref"].as_str() {
+        Some(reference) => {
+            &V1_SCHEMA["$defs"][reference
+                .strip_prefix("#/$defs/")
+                .expect("local v1 definition")]
+        }
+        None => rule,
+    }
+}
+
+/// A decimal is integral iff shifting its point by the exponent leaves
+/// only zero digits to the right. No floating conversion or exponent-sized
+/// allocation. v1 values that fit any integer field also fit i64.
+fn decimal_integer(token: &str) -> Option<i64> {
+    let (mantissa, exponent) = token.split_once(['e', 'E']).unwrap_or((token, "0"));
+    let unsigned = mantissa.trim_start_matches(['+', '-']);
+    let (whole, frac) = unsigned.split_once('.').unwrap_or((unsigned, ""));
+    let digits = format!("{whole}{frac}");
+    if !digits.bytes().all(|d| d.is_ascii_digit()) || digits.is_empty() {
+        return None;
+    }
+    let significant = digits.trim_start_matches('0');
+    if significant.is_empty() {
+        return Some(0);
+    }
+    let trimmed = significant.trim_end_matches('0');
+    let shift = exponent
+        .parse::<i64>()
+        .ok()?
+        .checked_sub(frac.len() as i64)?
+        .checked_add((significant.len() - trimmed.len()) as i64)?;
+    let scale = 10i64.checked_pow(u32::try_from(shift).ok()?)?;
+    let n = trimmed.parse::<i64>().ok()?.checked_mul(scale)?;
+    Some(if token.starts_with('-') { -n } else { n })
+}
+
+/// The first parse establishes scalar types, duplicate-key checks, and union
+/// discriminators, which may follow the numbers. Replay the same input to read
+/// floating tokens at integer fields verbatim.
+struct DecimalPass<'a> {
+    value: &'a mut serde_yaml::Value,
+    rule: &'a serde_json::Value,
+    format: SpecInputFormat,
+}
+
+impl<'de> serde::de::DeserializeSeed<'de> for DecimalPass<'_> {
+    type Value = ();
+    fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
+        use serde_yaml::Value;
+        match self.value {
+            _ if *self.rule == true => serde::de::IgnoredAny::deserialize(d).map(|_| ()),
+            Value::Mapping(_) => d.deserialize_map(self),
+            Value::Sequence(_) => d.deserialize_seq(self),
+            Value::Number(n) if n.is_f64() && self.rule["type"] == "integer" => {
+                let integer = match self.format {
+                    SpecInputFormat::Json => {
+                        decimal_integer(<&serde_json::value::RawValue>::deserialize(d)?.get())
+                    }
+                    SpecInputFormat::Yaml => decimal_integer(&String::deserialize(d)?),
+                };
+                if let Some(i) = integer {
+                    *self.value = Value::from(i);
+                }
+                Ok(())
+            }
+            _ => serde::de::IgnoredAny::deserialize(d).map(|_| ()),
+        }
+    }
+}
+
+impl<'de> serde::de::Visitor<'de> for DecimalPass<'_> {
+    type Value = ();
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the original document structure")
+    }
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+        let rule = object_rule(self.rule, self.value.as_mapping().expect("map visitor"));
+        while let Some(key) = map.next_key::<String>()? {
+            let child = self
+                .value
+                .get_mut(key.as_str())
+                .ok_or_else(|| serde::de::Error::custom("unexpected document key"))?;
+            let sub = field_rule(rule, &key);
+            map.next_value_seed(DecimalPass {
+                value: child,
+                rule: sub,
+                format: self.format,
+            })?;
+        }
+        Ok(())
+    }
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+        let rule = resolve_rule(&self.rule["items"]);
+        for child in self.value.as_sequence_mut().expect("sequence visitor") {
+            seq.next_element_seed(DecimalPass {
+                value: child,
+                rule,
+                format: self.format,
+            })?;
+        }
+        Ok(())
+    }
+}
+
+fn field_rule<'a>(rule: &'a serde_json::Value, name: &str) -> &'a serde_json::Value {
+    resolve_rule(
+        rule["properties"]
+            .get(name)
+            .unwrap_or(&rule["additionalProperties"]),
+    )
+}
+
+fn object_rule<'a>(
+    rule: &'a serde_json::Value,
+    value: &serde_yaml::Mapping,
+) -> &'a serde_json::Value {
+    let Some(branches) = rule["oneOf"].as_array() else {
+        return rule;
+    };
+    let tag = value.get("type").and_then(serde_yaml::Value::as_str);
+    branches
+        .iter()
+        .map(resolve_rule)
+        .find(|branch| branch["properties"]["type"]["const"].as_str() == tag)
+        .unwrap_or(rule)
+}
+
+/// Walk only the type rules that serde cannot enforce. Blocks and runs use
+/// tagged oneOf branches. Other constraints still belong to the typed compiler.
+/// Return true at the first floating integer field to request exact token replay.
+fn check_scalars(
+    value: &serde_yaml::Value,
+    rule: &serde_json::Value,
+    path: &str,
+    allow_replay: bool,
+) -> Result<bool, ComposeError> {
+    use serde_yaml::Value;
+    let invalid = |message: &str| ComposeError::Validation {
+        issues: vec![SpecIssue {
+            code: "invalid_value".into(),
+            path: path.into(),
+            message: message.into(),
+            measured_tenths_mm: None,
+        }],
+    };
+    let rule = resolve_rule(rule);
+    if *rule == true {
+        return Ok(false);
+    }
+    match value {
+        Value::Null
+            if !rule["type"]
+                .as_array()
+                .is_some_and(|types| types.iter().any(|ty| ty == "null")) =>
+        {
+            return Err(invalid(
+                "null is not allowed here. Please omit the field if optional or provide a value of its declared type.",
+            ));
+        }
+        Value::Number(n) if rule["type"] == "integer" => {
+            if allow_replay && n.is_f64() {
+                return Ok(true);
+            }
+            if !n.as_i64().is_some_and(|i| {
+                i >= rule["minimum"].as_i64().expect("v1 minimum")
+                    && i <= rule["maximum"].as_i64().expect("v1 maximum")
+            }) {
+                return Err(invalid(
+                    "Expected an integer. Use a whole number within the declared range.",
+                ));
+            }
+        }
+        Value::Sequence(items) => {
+            for (i, item) in items.iter().enumerate() {
+                if check_scalars(item, &rule["items"], &format!("{path}[{i}]"), allow_replay)? {
+                    return Ok(true);
+                }
+            }
+        }
+        Value::Mapping(fields) => {
+            let rule = object_rule(rule, fields);
+            for (key, child) in fields {
+                if let Some(name) = key.as_str() {
+                    let sub = field_rule(rule, name);
+                    if check_scalars(child, sub, &format!("{path}.{name}"), allow_replay)? {
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(false)
+}
+
+/// Tagged blocks buffer their fields before the run visitor sees them. Keep
+/// unsigned and floating overflow on the validation path, using a value outside
+/// both permitted ranges. Never round a fractional percentage into a valid one.
+fn percentage<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<i64>, D::Error> {
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(value.map(|v| v.as_i64().unwrap_or(i64::MAX)))
+}
+
+/// A number can overflow while buffering a block or reading a style, before
+/// validation sees it. Keep the tracked path for typography fields.
+fn parse_issue<E: fmt::Display>(
+    format: SpecInputFormat,
+    error: serde_path_to_error::Error<E>,
+) -> ComposeError {
+    let parse_error = || ComposeError::Parse {
+        format,
+        message: error.inner().to_string(),
+    };
+    let Some(serde_path_to_error::Segment::Map { key }) = error.path().iter().next_back() else {
+        return parse_error();
+    };
+    let (code, message) = match key.as_str() {
+        "char_width_percent" | "letter_spacing_percent" => (
+            "invalid_value",
+            format!("{key} must be an integer in the supported range"),
+        ),
+        "indent_first_line_mm" | "position_mm" => {
+            ("parse_error", format!("{format:?}: {}", error.inner()))
+        }
+        _ => return parse_error(),
+    };
+    ComposeError::Validation {
+        issues: vec![SpecIssue {
+            code: code.into(),
+            path: format!("$.{}", error.path()),
+            message,
+            measured_tenths_mm: None,
+        }],
     }
 }
 
@@ -753,6 +1222,23 @@ pub(crate) fn validate_spec_in_width(
     _base_dir: &Path,
     body_width_mm: Option<f32>,
 ) -> Result<(), ComposeError> {
+    validate_with(spec, body_width_mm, false)
+}
+
+/// [`validate_spec_in_width`] for a document whose style table was checked elsewhere: the text of
+/// one of many shapes that share the table.
+pub(crate) fn validate_blocks_in_width(
+    spec: &DocumentSpec,
+    body_width_mm: f32,
+) -> Result<(), ComposeError> {
+    validate_with(spec, Some(body_width_mm), true)
+}
+
+fn validate_with(
+    spec: &DocumentSpec,
+    body_width_mm: Option<f32>,
+    styles_checked: bool,
+) -> Result<(), ComposeError> {
     let mut validator = Validator {
         spec,
         issues: Vec::new(),
@@ -761,6 +1247,7 @@ pub(crate) fn validate_spec_in_width(
         cells: 0,
         text_chars: 0,
         body_width_override: body_width_mm,
+        styles_checked,
     };
     validator.validate();
     if validator.issues.is_empty() {
@@ -780,6 +1267,7 @@ struct Validator<'a> {
     cells: usize,
     text_chars: usize,
     body_width_override: Option<f32>,
+    styles_checked: bool,
 }
 
 impl Validator<'_> {
@@ -851,43 +1339,12 @@ impl Validator<'_> {
                 );
             }
         }
-        if self.spec.styles.len() > 256 {
-            self.issue(
-                "limit_exceeded",
-                "$.styles",
-                "at most 256 styles are allowed",
-            );
+        if !self.styles_checked {
+            self.validate_styles();
         }
         if self.spec.lists.len() > 256 {
             self.issue("limit_exceeded", "$.lists", "at most 256 lists are allowed");
         }
-        for (name, style) in &self.spec.styles {
-            let path = format!("$.styles.{name}");
-            if name.is_empty() || name.chars().count() > MAX_NAME_CHARS {
-                self.issue(
-                    "invalid_name",
-                    &path,
-                    format!("style name must be 1..={MAX_NAME_CHARS} Unicode scalars"),
-                );
-            }
-            if let Some(parent) = &style.based_on {
-                if parent.is_empty() || parent.chars().count() > MAX_NAME_CHARS {
-                    self.issue(
-                        "invalid_name",
-                        format!("{path}.based_on"),
-                        format!("base style name must be 1..={MAX_NAME_CHARS} Unicode scalars"),
-                    );
-                } else if !self.spec.styles.contains_key(parent) {
-                    self.issue(
-                        "unknown_reference",
-                        format!("{path}.based_on"),
-                        format!("style {parent:?} does not exist"),
-                    );
-                }
-            }
-            self.validate_style(style, &path);
-        }
-        self.validate_style_cycles();
         for (name, list) in &self.spec.lists {
             let path = format!("$.lists.{name}");
             if name.is_empty() || name.chars().count() > MAX_NAME_CHARS {
@@ -1031,6 +1488,43 @@ impl Validator<'_> {
         }
     }
 
+    fn validate_styles(&mut self) {
+        if self.spec.styles.len() > 256 {
+            self.issue(
+                "limit_exceeded",
+                "$.styles",
+                "at most 256 styles are allowed",
+            );
+        }
+        for (name, style) in &self.spec.styles {
+            let path = format!("$.styles.{name}");
+            if name.is_empty() || name.chars().count() > MAX_NAME_CHARS {
+                self.issue(
+                    "invalid_name",
+                    &path,
+                    format!("style name must be 1..={MAX_NAME_CHARS} Unicode scalars"),
+                );
+            }
+            if let Some(parent) = &style.based_on {
+                if parent.is_empty() || parent.chars().count() > MAX_NAME_CHARS {
+                    self.issue(
+                        "invalid_name",
+                        format!("{path}.based_on"),
+                        format!("base style name must be 1..={MAX_NAME_CHARS} Unicode scalars"),
+                    );
+                } else if !self.spec.styles.contains_key(parent) {
+                    self.issue(
+                        "unknown_reference",
+                        format!("{path}.based_on"),
+                        format!("style {parent:?} does not exist"),
+                    );
+                }
+            }
+            self.validate_style(style, &path);
+        }
+        self.validate_style_cycles();
+    }
+
     fn validate_page(&mut self, page: &PageSpec, path: &str) {
         for (name, value) in [("width_mm", page.width_mm), ("height_mm", page.height_mm)] {
             if !value.is_finite() || !(25.0..=2000.0).contains(&value) {
@@ -1076,13 +1570,6 @@ impl Validator<'_> {
     }
 
     fn validate_style(&mut self, style: &StyleSpec, path: &str) {
-        if style.keep_with_next == Some(true) {
-            self.issue(
-                "unsupported_native",
-                format!("{path}.keep_with_next"),
-                "keep_with_next is not representable by both native writers in v1",
-            );
-        }
         if let Some(size) = style.font_size_pt
             && (!size.is_finite() || !(1.0..=1000.0).contains(&size))
         {
@@ -1125,6 +1612,52 @@ impl Validator<'_> {
                 format!("{path}.line_height_percent"),
                 "line height must be within 50..=1000 percent",
             );
+        }
+        if let Some(value) = style.char_width_percent
+            && !(50..=200).contains(&value)
+        {
+            self.issue(
+                "invalid_value",
+                format!("{path}.char_width_percent"),
+                "char width must be an integer within 50..=200 percent",
+            );
+        }
+        if let Some(value) = style.letter_spacing_percent
+            && !(-50..=50).contains(&value)
+        {
+            self.issue(
+                "invalid_value",
+                format!("{path}.letter_spacing_percent"),
+                "letter spacing must be an integer within -50..=50 percent",
+            );
+        }
+        if let Some(value) = style.indent_first_line_mm
+            && (!value.is_finite() || !(-1000.0..=1000.0).contains(&value))
+        {
+            self.issue(
+                "invalid_value",
+                format!("{path}.indent_first_line_mm"),
+                "indent must be finite and within -1000..=1000 mm",
+            );
+        }
+        if let Some(stops) = &style.tab_stops {
+            // The TAB_DEF count is a u16, so a longer list has no representation in either writer.
+            if stops.len() > usize::from(u16::MAX) {
+                self.issue(
+                    "invalid_value",
+                    format!("{path}.tab_stops"),
+                    "a style holds at most 65535 tab stops",
+                );
+            }
+            for (index, stop) in stops.iter().enumerate() {
+                if !stop.position_mm.is_finite() || !(0.01..=1000.0).contains(&stop.position_mm) {
+                    self.issue(
+                        "invalid_value",
+                        format!("{path}.tab_stops[{index}].position_mm"),
+                        "tab stop position must be finite and within 0.01..=1000 mm",
+                    );
+                }
+            }
         }
         for (name, color) in [
             ("color", style.color.as_deref()),
@@ -1255,20 +1788,10 @@ impl Validator<'_> {
             let block_path = format!("{path}[{index}]");
             match block {
                 BlockSpec::Paragraph {
-                    style,
-                    list,
-                    keep_with_next,
-                    runs,
+                    style, list, runs, ..
                 } => {
                     if let Some(style) = style {
                         self.validate_style_ref(style, format!("{block_path}.style"));
-                    }
-                    if *keep_with_next {
-                        self.issue(
-                            "unsupported_native",
-                            format!("{block_path}.keep_with_next"),
-                            "keep_with_next is not representable by both native writers in v1",
-                        );
                     }
                     if let Some(list_ref) = list {
                         if list_ref.name.is_empty()
@@ -1532,6 +2055,21 @@ impl Validator<'_> {
                 }
                 self.validate_run_format(format, path);
             }
+            RunSpec::Hyperlink { text, url } => {
+                let len = text.chars().count();
+                self.text_chars = self.text_chars.saturating_add(len);
+                if len > MAX_SHORT_TEXT_CHARS
+                    || text.trim().is_empty()
+                    || invalid_hyperlink_chars(text)
+                {
+                    self.issue("invalid_text", format!("{path}.text"),
+                        "공백만 있는 링크, 줄바꿈, 제어 문자, U+FFFE, U+FFFF는 허용되지 않습니다. 한 줄로 표시할 문구를 1~4096자로 입력하세요.");
+                }
+                if !validate_hyperlink_url(url) {
+                    self.issue("invalid_value", format!("{path}.url"),
+                        "호스트가 있는 HTTPS 주소를 1~4096자로 입력하세요. 사용자 정보, 공백, 제어 문자, U+FFFE, U+FFFF는 제외하세요.");
+                }
+            }
             RunSpec::Field { name, value, style } => {
                 if name.is_empty() || name.chars().count() > MAX_NAME_CHARS {
                     self.issue(
@@ -1644,6 +2182,24 @@ impl Validator<'_> {
                 "font_family must be 1..=256 Unicode scalars",
             );
         }
+        if let Some(value) = format.char_width_percent
+            && !(50..=200).contains(&value)
+        {
+            self.issue(
+                "invalid_value",
+                format!("{path}.char_width_percent"),
+                "char width must be an integer within 50..=200 percent",
+            );
+        }
+        if let Some(value) = format.letter_spacing_percent
+            && !(-50..=50).contains(&value)
+        {
+            self.issue(
+                "invalid_value",
+                format!("{path}.letter_spacing_percent"),
+                "letter spacing must be an integer within -50..=50 percent",
+            );
+        }
         for (name, color) in [
             ("color", format.color.as_deref()),
             ("background", format.background.as_deref()),
@@ -1661,20 +2217,16 @@ impl Validator<'_> {
     }
 
     fn validate_margins(&mut self, margins: TableMargins, path: &str) {
-        // Leave 0xffff available for the native inherited-margin sentinel.
-        for (i, mm) in margins.sides().into_iter().enumerate() {
-            if !(0.0..=231.19).contains(&mm) {
-                let at = match margins {
-                    TableMargins::All(_) => path.to_owned(),
-                    TableMargins::Sides(_) => format!("{path}[{i}]"),
-                };
-                self.issue(
-                    "invalid_dimension",
-                    at,
-                    "margin must be within 0..=231.19 mm",
-                );
-                break;
-            }
+        if let Some(i) = margins.invalid_side() {
+            let at = match margins {
+                TableMargins::All(_) => path.to_owned(),
+                TableMargins::Sides(_) => format!("{path}[{i}]"),
+            };
+            self.issue(
+                "invalid_dimension",
+                at,
+                "margin must be within 0..=231.19 mm",
+            );
         }
     }
 
@@ -1720,7 +2272,7 @@ impl Validator<'_> {
                     self.issue(
                         "invalid_border",
                         format!("{at}.width_mm"),
-                        "width must match a native border width",
+                        "choose a border width of 0.1, 0.12, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5, 0.6, 0.7, 1, 1.5, 2, 3, 4, 5 mm",
                     );
                 }
                 if let Some(color) = &edge.color
@@ -2122,6 +2674,30 @@ fn physical_page_size(page: PageSpec) -> (f32, f32) {
     }
 }
 
+// XML 1.0 excludes U+FFFE and U+FFFF. Reject them before HWPX escaping
+// can drop part of the label or destination, with the same rule for HWP.
+fn invalid_hyperlink_chars(value: &str) -> bool {
+    static INVALID: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"[\p{Cc}\p{Zl}\p{Zp}￾￿]").unwrap());
+    INVALID.is_match(value)
+}
+
+// Check the authored authority before URL parsing can repair missing slashes,
+// strip whitespace or discard empty credentials. Keep the original spelling.
+fn validate_hyperlink_url(url: &str) -> bool {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    scheme.eq_ignore_ascii_case("https")
+        && !authority.is_empty()
+        && !authority.contains(['@', '\\'])
+        && url.chars().count() <= MAX_SHORT_TEXT_CHARS
+        && !url.chars().any(char::is_whitespace)
+        && !invalid_hyperlink_chars(url)
+        && url::Url::parse(url).is_ok_and(|parsed| parsed.has_host())
+}
+
 fn contains_disallowed_text_control(value: &str) -> bool {
     value
         .chars()
@@ -2192,12 +2768,32 @@ pub fn compile_spec(
     allow_visual_fallback: bool,
     roots: &[PathBuf],
 ) -> Result<CompiledSpec, ComposeError> {
+    compile_spec_with_placement(
+        spec,
+        base_dir,
+        output,
+        dry_run,
+        allow_visual_fallback,
+        roots,
+        None,
+    )
+}
+
+pub(crate) fn compile_spec_with_placement(
+    spec: &DocumentSpec,
+    base_dir: &Path,
+    output: &Path,
+    dry_run: bool,
+    allow_visual_fallback: bool,
+    roots: &[PathBuf],
+    placement: Option<TablePlacementSpec>,
+) -> Result<CompiledSpec, ComposeError> {
     validate_spec(spec, base_dir)?;
-    if output
+    let hwp_target = output
         .extension()
         .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("hwp"))
-    {
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("hwp"));
+    if hwp_target {
         check_hwp_list_preservation(&spec.lists, |name, level| {
             spec.sections.iter().any(|section| {
                 uses_list_level(&section.blocks, name, level)
@@ -2217,7 +2813,7 @@ pub fn compile_spec(
             message,
         })?;
     }
-    let compiler = Compiler::new(
+    let mut compiler = Compiler::new(
         spec,
         base_dir,
         output,
@@ -2225,6 +2821,8 @@ pub fn compile_spec(
         allow_visual_fallback,
         roots,
     )?;
+    compiler.blocks.hwp_target = hwp_target;
+    compiler.blocks.table_default = placement;
     compiler.compile()
 }
 
@@ -2388,6 +2986,8 @@ pub(crate) struct BlockCompiler<'a> {
     roots: &'a [PathBuf],
     document: hwp_model::Document,
     defaults: BlockDefaults,
+    hwp_target: bool,
+    table_default: Option<TablePlacementSpec>,
     styles: BTreeMap<String, CompiledStyle>,
     lists: BTreeMap<String, CompiledList>,
     list_para_shapes: BTreeMap<(u16, String, u8), hwp_model::ParaShapeId>,
@@ -2395,6 +2995,7 @@ pub(crate) struct BlockCompiler<'a> {
     asset_paths: BTreeMap<PathBuf, EmbeddedAsset>,
     asset_bytes: u64,
     counts: BlockCounts,
+    chart_warnings: Vec<String>,
     cell_fills: Option<BTreeMap<CellFillKey, hwp_model::BorderFillId>>,
 }
 
@@ -2412,6 +3013,8 @@ impl<'a> BlockCompiler<'a> {
             roots,
             document,
             defaults,
+            hwp_target: false,
+            table_default: None,
             styles: BTreeMap::new(),
             lists: BTreeMap::new(),
             list_para_shapes: BTreeMap::new(),
@@ -2419,6 +3022,7 @@ impl<'a> BlockCompiler<'a> {
             asset_paths: BTreeMap::new(),
             asset_bytes: 0,
             counts: BlockCounts::default(),
+            chart_warnings: Vec::new(),
             cell_fills: None,
         }
     }
@@ -2507,12 +3111,20 @@ impl<'a> BlockCompiler<'a> {
         &mut self,
         styles: &BTreeMap<String, StyleSpec>,
     ) -> Result<(), ComposeError> {
-        let mut resolved_styles = BTreeMap::new();
-        for name in styles.keys() {
-            let resolved = Self::resolve_style(styles, name, &mut BTreeSet::new())?;
-            resolved_styles.insert(name.clone(), resolved);
+        // Allocate each authored list once. Descendants inherit its id, even
+        // when they sort before the parent. An explicit [] has its own id.
+        let mut tab_ids = BTreeMap::new();
+        for (name, style) in styles {
+            if let Some(stops) = &style.tab_stops {
+                tab_ids.insert(
+                    name.as_str(),
+                    push_tab_def(&mut self.document.header, stops, name)?,
+                );
+            }
         }
-        for (name, style) in &resolved_styles {
+        for name in styles.keys() {
+            let (style, tab_id) =
+                Self::resolve_style(styles, name, &tab_ids, &mut BTreeSet::new())?;
             let mut char_shape = self
                 .document
                 .header
@@ -2520,7 +3132,7 @@ impl<'a> BlockCompiler<'a> {
                 .get(usize::from(self.defaults.char_shape.0))
                 .cloned()
                 .unwrap_or_default();
-            apply_char_style(&mut self.document.header, &mut char_shape, style);
+            apply_char_style(&mut self.document.header, &mut char_shape, &style);
             let char_shape_id = find_or_push_char_shape(&mut self.document.header, char_shape)?;
 
             let mut para_shape = self
@@ -2531,7 +3143,10 @@ impl<'a> BlockCompiler<'a> {
                 .cloned()
                 .or_else(|| self.document.header.para_shapes.first().cloned())
                 .unwrap_or_default();
-            apply_para_style(&mut para_shape, style);
+            apply_para_style(&mut para_shape, &style);
+            if let Some(id) = tab_id {
+                para_shape.tab_def_id = id;
+            }
             let para_shape_id = find_or_push_para_shape(&mut self.document.header, para_shape)?;
 
             let style_id = u16::try_from(self.document.header.styles.len()).map_err(|_| {
@@ -2566,8 +3181,9 @@ impl<'a> BlockCompiler<'a> {
     fn resolve_style(
         styles: &BTreeMap<String, StyleSpec>,
         name: &str,
+        tab_ids: &BTreeMap<&str, u16>,
         stack: &mut BTreeSet<String>,
-    ) -> Result<StyleSpec, ComposeError> {
+    ) -> Result<(StyleSpec, Option<u16>), ComposeError> {
         if !stack.insert(name.to_string()) {
             return Err(ComposeError::Compile {
                 path: format!("$.styles.{name}.based_on"),
@@ -2578,14 +3194,14 @@ impl<'a> BlockCompiler<'a> {
             path: format!("$.styles.{name}"),
             message: "style not found after validation".to_string(),
         })?;
-        let mut resolved = match &own.based_on {
-            Some(parent) => Self::resolve_style(styles, parent, stack)?,
-            None => StyleSpec::default(),
+        let (mut resolved, inherited_tab) = match &own.based_on {
+            Some(parent) => Self::resolve_style(styles, parent, tab_ids, stack)?,
+            None => (StyleSpec::default(), None),
         };
         merge_style(&mut resolved, own);
         resolved.based_on = None;
         stack.remove(name);
-        Ok(resolved)
+        Ok((resolved, tab_ids.get(name).copied().or(inherited_tab)))
     }
 
     /// Registers `lists` in the document's header: one numbering definition (ordered) or one
@@ -2656,13 +3272,17 @@ impl<'a> BlockCompiler<'a> {
     ) -> Result<Vec<hwp_model::Paragraph>, ComposeError> {
         match block {
             BlockSpec::Paragraph {
-                style, list, runs, ..
-            } => Ok(vec![self.compile_paragraph(
-                style.as_deref(),
-                list.as_ref(),
+                style,
+                list,
                 runs,
-                path,
-            )?]),
+                keep_with_next,
+                keep_lines,
+            } => {
+                let mut paragraph =
+                    self.compile_paragraph(style.as_deref(), list.as_ref(), runs, path)?;
+                self.override_keep(&mut paragraph, *keep_with_next, *keep_lines)?;
+                Ok(vec![paragraph])
+            }
             BlockSpec::Table { caption, .. } => {
                 let mut paragraph = self.compile_table(block, path)?;
                 if let Some(caption) = caption
@@ -2707,45 +3327,17 @@ impl<'a> BlockCompiler<'a> {
                 data,
             } => {
                 let mut paragraph = self.empty_paragraph();
-                let mut data = data.clone();
-                if data.kind == hwp_model::ChartKind::Scatter {
-                    for series in &mut data.series {
-                        if series.x_values.is_empty() {
-                            series.x_values =
-                                (0..series.values.len()).map(|i| i as f64 + 1.0).collect();
-                        }
-                    }
+                if self.hwp_target {
+                    return Err(ComposeError::Compile {
+                        path: path.into(),
+                        message: "chart_control_unrepresentable: HWP 출력에는 v2.1 차트의 그림 대체 정책이 필요합니다".into(),
+                    });
                 }
-                let chart = hwp_model::Chart {
-                    placement: hwp_model::GsoPlacement {
-                        width: mm_to_hwp(*width_mm),
-                        height: mm_to_hwp(*height_mm),
-                        treat_as_char: true,
-                        flow_with_text: true,
-                        vert_rel_to: 2,
-                        horz_rel_to: 3,
-                        ..Default::default()
-                    },
-                    part_id: None,
-                    data: Some(std::sync::Arc::new(data)),
-                };
+                report_chart_positions(data, &format!("{path}.data"), &mut self.chart_warnings);
                 append_control(
                     &mut paragraph,
                     hwp_model::ctrl_char::OBJECT,
-                    hwp_model::Control::Generic(hwp_model::GenericControl {
-                        ctrl_id: *b"chrt",
-                        data: Vec::new(),
-                        paragraph_lists: Vec::new(),
-                        extras: Vec::new(),
-                        raw_children: Vec::new(),
-                        gso_shapes: Vec::new(),
-                        equation: None,
-                        column_def: None,
-                        caption: None,
-                        chart: Some(Box::new(chart)),
-                        hwpx_raw_xml: None,
-                        container_box: None,
-                    }),
+                    chart_control(data, *width_mm, *height_mm, None),
                 )?;
                 Ok(vec![paragraph])
             }
@@ -2834,6 +3426,16 @@ impl<'a> BlockCompiler<'a> {
                     current_shape = shape;
                     append_text(&mut paragraph, text);
                 }
+                RunSpec::Hyperlink { text, url } => {
+                    let (start, end, control) = hwp_convert::field::hyperlink_field_parts(url);
+                    let shape = hwp_convert::field::hyperlink_char_shape(&mut self.document);
+                    paragraph.chars.push(start);
+                    paragraph.controls.push(control);
+                    set_run_shape(&mut paragraph, shape);
+                    append_text(&mut paragraph, text);
+                    paragraph.chars.push(end);
+                    self.counts.fields += 1;
+                }
                 RunSpec::Field { name, value, style } => {
                     let shape = self.char_shape_for_style(style.as_deref().or(style_name))?;
                     append_field(&mut paragraph, name, value, shape)?;
@@ -2868,6 +3470,12 @@ impl<'a> BlockCompiler<'a> {
                     hwp_model::ctrl_char::LINE_BREAK,
                 )),
             }
+        }
+        if runs
+            .iter()
+            .any(|run| matches!(run, RunSpec::Hyperlink { .. }))
+        {
+            hwp_convert::field::relink_ctrl_index(&mut paragraph);
         }
         Ok(paragraph)
     }
@@ -3224,6 +3832,27 @@ impl<'a> BlockCompiler<'a> {
         Ok(paragraphs)
     }
 
+    // Apply overrides after style and list resolution. A shared shape must never be
+    // changed in place, including when the block explicitly clears an inherited flag.
+    fn override_keep(
+        &mut self,
+        paragraph: &mut hwp_model::Paragraph,
+        next: Option<bool>,
+        lines: Option<bool>,
+    ) -> Result<(), ComposeError> {
+        if next.is_none() && lines.is_none() {
+            return Ok(());
+        }
+        let header = &mut self.document.header;
+        let mut shape = header.para_shapes[usize::from(paragraph.para_shape.0)].clone();
+        let before = shape.attr1;
+        hwp_convert::format::apply_keep_flags(&mut shape, next, lines, None);
+        if shape.attr1 != before {
+            paragraph.para_shape = find_or_push_para_shape(header, shape)?;
+        }
+        Ok(())
+    }
+
     fn table_anchor(&mut self, align: Option<&str>) -> Result<hwp_model::Paragraph, ComposeError> {
         let mut paragraph = self.empty_paragraph();
         // Inline tables follow the anchor paragraph. Floating ones use horz_align.
@@ -3258,11 +3887,26 @@ impl<'a> BlockCompiler<'a> {
             cell_defaults,
             align,
             outer_margin_mm,
+            placement,
+            keep_with_next,
             ..
         } = block
         else {
             unreachable!()
         };
+        let placement = placement
+            .or(self.table_default)
+            .unwrap_or(TablePlacementSpec::Inline);
+        if *keep_with_next == Some(true) && placement == TablePlacementSpec::Floating {
+            return Err(ComposeError::Validation {
+                issues: vec![SpecIssue {
+                    code: "unsupported_native".into(),
+                    path: format!("{path}.keep_with_next"),
+                    message: "떠 있는 표는 다음 쪽으로 이어질 수 있습니다. 다음 문단과 묶으려면 placement를 inline으로 지정하세요.".into(),
+                    measured_tenths_mm: None,
+                }],
+            });
+        }
         let defaults = cell_defaults.as_deref();
         let inner_margins = defaults.and_then(|f| f.padding_mm).map_or(
             hwp_model::control::DEFAULT_CELL_MARGINS,
@@ -3341,7 +3985,7 @@ impl<'a> BlockCompiler<'a> {
             Some("right") => 2,
             _ => 0,
         };
-        let table = hwp_model::Table {
+        let mut table = hwp_model::Table {
             instance_id: None,
             common_data: Vec::new(),
             placement: Some(hwp_model::GsoPlacement {
@@ -3376,7 +4020,10 @@ impl<'a> BlockCompiler<'a> {
             caption: None,
             extras: Vec::new(),
         };
+        hwp_convert::edit::apply_table_placement(&mut table, placement.canonical());
         let mut paragraph = self.table_anchor(align.as_deref())?;
+        // #884: the Hangul-saved pair puts bit 17 on the host, never on its cells.
+        self.override_keep(&mut paragraph, *keep_with_next, None)?;
         append_control(
             &mut paragraph,
             hwp_model::ctrl_char::OBJECT,
@@ -3385,6 +4032,84 @@ impl<'a> BlockCompiler<'a> {
         self.counts.tables += 1;
         Ok(paragraph)
     }
+}
+
+/// Report the actual placement before normalization loses the authored position.
+pub(crate) fn report_chart_positions(
+    data: &hwp_model::ChartData,
+    path: &str,
+    warnings: &mut Vec<String>,
+) {
+    let mut check = |labels: &hwp_model::ChartLabels, series: Option<usize>| {
+        let position = data.label_position(Some(labels));
+        if position != labels.position {
+            let field = series.map(|i| format!(".series[{i}]")).unwrap_or_default();
+            warnings.push(format!(
+                "chart_label_position: {path}{field}.data_labels.position {} -> {}",
+                serde_json::json!(labels.position),
+                serde_json::json!(position)
+            ));
+        }
+    };
+    if let Some(labels) = &data.data_labels {
+        check(labels, None);
+    }
+    for (i, series) in data.series.iter().enumerate() {
+        if let Some(labels) = &series.data_labels {
+            check(labels, Some(i));
+        }
+    }
+}
+
+/// Resolve implicit scatter coordinates and chart defaults for both target representations.
+pub(crate) fn chart_data(data: &hwp_model::ChartData) -> hwp_model::ChartData {
+    let mut data = data.clone();
+    if data.kind == hwp_model::ChartKind::Scatter {
+        for series in &mut data.series {
+            if series.x_values.is_empty() {
+                series.x_values = (0..series.values.len()).map(|i| i as f64 + 1.0).collect();
+            }
+        }
+    }
+    data.canonicalize_options();
+    data
+}
+
+pub(crate) fn chart_control(
+    data: &hwp_model::ChartData,
+    width_mm: f32,
+    height_mm: f32,
+    description: Option<String>,
+) -> hwp_model::Control {
+    let chart = hwp_model::Chart {
+        description,
+        placement: hwp_model::GsoPlacement {
+            width: mm_to_hwp(width_mm),
+            height: mm_to_hwp(height_mm),
+            treat_as_char: true,
+            flow_with_text: true,
+            vert_rel_to: 2,
+            horz_rel_to: 3,
+            ..Default::default()
+        },
+        part_id: None,
+        data: Some(std::sync::Arc::new(chart_data(data))),
+        reversed_categories: false,
+    };
+    hwp_model::Control::Generic(hwp_model::GenericControl {
+        ctrl_id: *b"chrt",
+        data: Vec::new(),
+        paragraph_lists: Vec::new(),
+        extras: Vec::new(),
+        raw_children: Vec::new(),
+        gso_shapes: Vec::new(),
+        equation: None,
+        column_def: None,
+        caption: None,
+        chart: Some(Box::new(chart)),
+        hwpx_raw_xml: None,
+        container_box: None,
+    })
 }
 
 /// Section-level compilation of a whole `DocumentSpec`: the document it builds, page setup,
@@ -3454,6 +4179,7 @@ impl<'a> Compiler<'a> {
         self.report.images = counts.images;
         self.report.equations = counts.equations;
         self.report.fields = counts.fields;
+        self.report.warnings.append(&mut self.blocks.chart_warnings);
         Ok(CompiledSpec {
             document: self.blocks.into_document(),
             report: self.report,
@@ -3479,13 +4205,14 @@ impl<'a> Compiler<'a> {
                     paragraphs,
                     extras: Vec::new(),
                 });
+                // Repeated headers and footers share the original source paths.
+                let reported = self.blocks.chart_warnings.len();
                 paragraphs = vec![self.compile_section_anchor(section, page, section_index)?];
+                self.blocks.chart_warnings.truncate(reported);
                 continue;
             }
-            paragraphs.extend(self.blocks.compile_block(
-                block,
-                &format!("$.sections[{section_index}].blocks[{block_index}]"),
-            )?);
+            let path = format!("$.sections[{section_index}].blocks[{block_index}]");
+            paragraphs.extend(self.blocks.compile_block(block, &path)?);
         }
         output.push(hwp_model::Section {
             paragraphs,
@@ -3676,6 +4403,11 @@ fn merge_style(target: &mut StyleSpec, own: &StyleSpec) {
     merge!(spacing_after_pt);
     merge!(line_height_percent);
     merge!(keep_with_next);
+    merge!(keep_lines);
+    merge!(char_width_percent);
+    merge!(letter_spacing_percent);
+    merge!(indent_first_line_mm);
+    // resolve_style inherits tab ids separately to avoid copying potentially large lists.
 }
 
 fn apply_char_style(
@@ -3713,6 +4445,13 @@ fn apply_char_style(
     if let Some(value) = style.background.as_deref().and_then(parse_color) {
         shape.shade_color = value;
     }
+    // The validator bounds both to a signed byte; clamp so a direct compile caller cannot wrap.
+    if let Some(value) = style.char_width_percent {
+        shape.ratios = [value.clamp(50, 200) as u8; hwp_model::LANG_COUNT];
+    }
+    if let Some(value) = style.letter_spacing_percent {
+        shape.spacings = [value.clamp(-50, 50) as i8; hwp_model::LANG_COUNT];
+    }
 }
 
 fn apply_run_format(
@@ -3729,12 +4468,15 @@ fn apply_run_format(
         strike: format.strike,
         color: format.color.clone(),
         background: format.background.clone(),
+        char_width_percent: format.char_width_percent,
+        letter_spacing_percent: format.letter_spacing_percent,
         ..StyleSpec::default()
     };
     apply_char_style(header, shape, &style);
 }
 
 fn apply_para_style(shape: &mut hwp_model::ParaShape, style: &StyleSpec) {
+    hwp_convert::format::apply_keep_flags(shape, style.keep_with_next, style.keep_lines, None);
     if let Some(align) = style.align {
         let value = match align {
             Alignment::Justify => 0,
@@ -3763,6 +4505,11 @@ fn apply_para_style(shape: &mut hwp_model::ParaShape, style: &StyleSpec) {
         shape.line_spacing_type = 0;
         shape.line_spacing = i32::from(value);
         shape.line_spacing_old = i32::from(value);
+    }
+    if let Some(value) = style.indent_first_line_mm {
+        // Paragraph geometry is twice HWPUNIT (`layout::para_geometry` divides by 200), so a
+        // negative value is a hanging indent at the same magnitude.
+        shape.indent = mm_to_hwp(value) * 2;
     }
 }
 
@@ -3833,6 +4580,71 @@ fn find_or_push_para_shape(
     })?;
     header.para_shapes.push(shape);
     Ok(hwp_model::ParaShapeId(id))
+}
+
+/// Catalogues `stops` as one TAB_DEF and returns its id. Only the semantic table is appended:
+/// the hwpx writer reads `tab_stops`, and the hwp5 writer generates the record for an id that
+/// has no raw payload (`hwp5::write::tab_defs_for_write`), so no native bytes are minted here.
+fn push_tab_def(
+    header: &mut hwp_model::DocHeader,
+    stops: &[TabStopSpec],
+    style: &str,
+) -> Result<u16, ComposeError> {
+    // Even an omitted tabProperties table can have live paragraph references.
+    // Reserve their slots just as document_merge::tab_slot_count does.
+    let referenced = header
+        .para_shapes
+        .iter()
+        .map(|shape| usize::from(shape.tab_def_id) + 1)
+        .max()
+        .unwrap_or(0);
+    let id = u16::try_from(
+        referenced
+            .max(header.tab_stops.len())
+            .max(header.tab_defs.len()),
+    )
+    .map_err(|_| ComposeError::Compile {
+        path: format!("$.styles.{style}.tab_stops"),
+        message: "tab definition table exceeds u16".to_string(),
+    })?;
+    while header.tab_stops.len() < usize::from(id) {
+        header.tab_stops.push(hwp_model::TabDef::default());
+    }
+    let mut items: Vec<hwp_model::TabItem> = stops
+        .iter()
+        .map(|stop| hwp_model::TabItem {
+            pos: mm_to_hwp(stop.position_mm),
+            kind: tab_align_code(stop.align),
+            fill: tab_leader_code(stop.leader),
+        })
+        .collect();
+    items.sort_by_key(|item| item.pos);
+    if items.len() > usize::from(u16::MAX) {
+        return Err(ComposeError::Compile {
+            path: format!("$.styles.{style}.tab_stops"),
+            message: "a tab definition holds at most 65535 stops".to_string(),
+        });
+    }
+    header.tab_stops.push(hwp_model::TabDef { attr: 0, items });
+    Ok(id)
+}
+
+fn tab_align_code(align: TabAlign) -> u8 {
+    match align {
+        TabAlign::Left => 0,
+        TabAlign::Right => 1,
+        TabAlign::Center => 2,
+        TabAlign::Decimal => 3,
+    }
+}
+
+fn tab_leader_code(leader: TabLeader) -> u8 {
+    match leader {
+        TabLeader::None => 0,
+        TabLeader::Solid => 1,
+        TabLeader::Dash => 2,
+        TabLeader::Dot => 3,
+    }
 }
 
 fn page_def(page: PageSpec) -> hwp_model::PageDef {
@@ -4078,7 +4890,8 @@ mod tests {
                 blocks: vec![BlockSpec::Paragraph {
                     style: None,
                     list: None,
-                    keep_with_next: false,
+                    keep_with_next: None,
+                    keep_lines: None,
                     runs: vec![RunSpec::Text {
                         text: "본문".to_string(),
                         style: None,
@@ -4104,7 +4917,8 @@ mod tests {
         BlockSpec::Paragraph {
             style: style.map(str::to_string),
             list: None,
-            keep_with_next: false,
+            keep_with_next: None,
+            keep_lines: None,
             runs: vec![RunSpec::Text {
                 text: text.to_string(),
                 style: None,
@@ -4118,6 +4932,8 @@ mod tests {
             cell_defaults: None,
             align: None,
             outer_margin_mm: None,
+            keep_with_next: None,
+            placement: None,
             width_mm: None,
             caption: None,
             id: None,
@@ -4192,6 +5008,8 @@ mod tests {
             cell_defaults: None,
             align: None,
             outer_margin_mm: None,
+            keep_with_next: None,
+            placement: None,
             width_mm: None,
             caption: Some(CaptionSpec {
                 text: "Table caption".into(),
@@ -4413,6 +5231,8 @@ mod tests {
             cell_defaults: None,
             align: None,
             outer_margin_mm: None,
+            keep_with_next: None,
+            placement: None,
             width_mm: None,
             caption: None,
             id: None,
@@ -4729,6 +5549,8 @@ sections:
             cell_defaults: None,
             align: None,
             outer_margin_mm: None,
+            keep_with_next: None,
+            placement: None,
             width_mm: None,
             caption: None,
             id: None,
@@ -4759,6 +5581,8 @@ sections:
             cell_defaults: None,
             align: None,
             outer_margin_mm: None,
+            keep_with_next: None,
+            placement: None,
             width_mm: Some(50.0),
             caption: None,
             id: None,
@@ -5001,7 +5825,7 @@ sections:
             .collect::<String>();
         assert_eq!(
             actual,
-            "0e108009c897c788be663fc52309dd8af136d6ea03ee0505f15e2cdf38acf8e0"
+            "a55d4090daf58414f67355283fd0fd2e4ff792a7748be7148c24e871a8797be6"
         );
     }
 }

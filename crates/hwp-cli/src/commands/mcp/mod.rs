@@ -294,7 +294,7 @@ fn call_tool_with_read_limits(
     limits: hwp5::read::DocumentReadLimits,
 ) -> Value {
     let result = hwp5::read::with_document_read_limits(limits, service_read_limit, || {
-        dispatch_tool(name, args, ctx)
+        crate::commands::covered_row_repair::as_mcp(|| dispatch_tool(name, args, ctx))
     });
     match result {
         Ok(content) => json!({"content": content, "isError": false}),
@@ -1154,7 +1154,9 @@ fn tool_put_file(args: &Value, ctx: &dyn FileAuthority) -> Result<Vec<Value>, St
         ));
     }
     // The shared output helper handles staging, fsync and readback verification as on other paths.
+    // An upload is a byte copy, not a document writer: the covered-row guard stays off (#904).
     crate::commands::output::write_validated(
+        crate::commands::output::Emitted::Other,
         &path,
         None,
         |staged| {
@@ -1662,6 +1664,15 @@ fn tool_edit_structured(args: &Value, ctx: &dyn FileAuthority) -> McpToolResult 
     let report_path = arg_str_opt(args, "report")?
         .map(|raw| checked_write_path(ctx, raw))
         .transpose()?;
+    // #900: refused here, before the run, because a refused run writes its report as well.
+    if let Some(report) = &report_path {
+        crate::commands::output::reject_report_aliases(
+            "report",
+            report,
+            &[("input", &input), ("output", &output)],
+        )
+        .map_err(|error| format!("{error:#}"))?;
+    }
     use crate::commands::edit::TypedEditOperation as Op;
 
     // Named-style arrays share the ops-file schema and fixed create/update/apply order.
@@ -2065,7 +2076,7 @@ fn tool_edit_structured(args: &Value, ctx: &dyn FileAuthority) -> McpToolResult 
         });
     }
 
-    let wants_report = report_path.is_some();
+    let requested_report = report_path.clone();
     let plan = crate::commands::edit::EditPlan::from_typed(
         operations,
         true,
@@ -2081,10 +2092,17 @@ fn tool_edit_structured(args: &Value, ctx: &dyn FileAuthority) -> McpToolResult 
         // primary signal is the abort reason, so a report-write failure never masks it.
         // #531: every other refused run writes the refused-run report too, as the CLI's
         // run() does; apply_form_bindings keeps its receipt as its only artifact.
-        if wants_report {
-            let _ = crate::commands::edit::emit_refused_report(&plan, &output, &error);
+        let mut message = format!("{error:#}");
+        if requested_report.is_some()
+            && let Err(write_error) = crate::commands::edit::emit_refused_report(
+                &plan,
+                &output,
+                &error,
+                ("report", "output"),
+            )
+        {
+            message.push_str(&format!("\n편집 보고서: {write_error:#}"));
         }
-        let message = format!("{error:#}");
         match crate::commands::edit::refusal_of(&error) {
             Some(refusal) => refused_edit(message, &refusal),
             None => McpToolError::from(message),
@@ -2093,8 +2111,14 @@ fn tool_edit_structured(args: &Value, ctx: &dyn FileAuthority) -> McpToolResult 
     // The response below is built from the EditReport the engine returned, never from the
     // request the client sent (T-09-09); the report file is the same edit-report-v1 artifact
     // the CLI --report flag writes, written through the same emit_edit_report run() uses.
-    if wants_report {
-        crate::commands::edit::emit_edit_report(&plan, &report)
+    if let Some(path) = &requested_report {
+        crate::commands::output::reject_report_over_published(
+            "report",
+            path,
+            &[("output", &output)],
+        )
+        .map_err(|error| format!("{error:#}"))?;
+        crate::commands::edit::emit_edit_report(&plan, &report, &output, ("report", "output"))
             .map_err(|error| format!("{error:#}"))?;
     }
     Ok(vec![text_content(
@@ -5840,7 +5864,8 @@ mod tests {
         let report =
             crate::commands::edit::execute(source, cli_out, &plan).expect("CLI --ops 편집");
         if report_path.is_some() {
-            crate::commands::edit::emit_edit_report(&plan, &report).expect("CLI --ops 보고서");
+            crate::commands::edit::emit_edit_report(&plan, &report, cli_out, ("--report", "-o"))
+                .expect("CLI --ops 보고서");
         }
         let _ = std::fs::remove_file(&ops_path);
     }

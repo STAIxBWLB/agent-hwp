@@ -432,6 +432,17 @@ MCP에서는 `hwp_slots`에 `path`, `forms: true`, `occurrences: true`를 주면
 
 `verify_mismatch`(1.3)는 `--verify`가 다시 읽은 출력이 편집 결과와 다를 때 보고하는 코드다. 아무것도 게시하지 않는다. `counts`는 개수 불변식 이름(`sections`, `paragraphs`, `tables`, `pictures`, `generic_controls`, `fields`, `bookmarks`, `hyperlinks`, `bin_streams`, `char_shapes`, `para_shapes`, `styles`, `text_chars`)만 담고 문서 내용은 담지 않는다. 1.3 이전에는 이 거부가 `unclassified`였다.
 
+보고서 경로가 입력이나 출력과 같은 파일이면 아무것도 쓰기 전에 거부한다. `--ops` 파일과 같을 때도
+마찬가지다. 상대 경로와 심볼릭 링크를 먼저 풀어 비교하며, `edit --report`와 MCP `report` 인자,
+`redact --report`, `render --report`와 `--layout-json`, `--loss-report`, `split --range-report`에
+적용된다. 이때는 보고서 파일도 남지 않고, 메시지가 두 인자의 이름을 알려 준다. 보고서에 다른
+경로를 지정해 다시 실행한다.
+macOS에서 NFC와 NFD로 쓴 `한글`처럼 볼륨이 두 이름을 같은 파일로 취급하면 한쪽 파일이 생긴
+뒤에야 충돌을 확인할 수 있다. 모의 실행이나 작업 거부로 보고서만 쓴 경우 해당 보고서를 지우고
+오류를 반환한다. 이미 게시한 문서는 그대로 둔다. Markdown 변환 중 이번에 추출한 그림과
+`--loss-report` 경로가 같은 파일을 가리키면 보고서 저장을 거부하고 그림을 보존한다.
+`--media-dir`로 추출 위치를 지정한 경우도 같다.
+
 ### 저장된 HWP5 컨트롤 안의 편집
 
 입력과 출력이 모두 `.hwp`이면 저장된 글상자, 머리말, 꼬리말, 각주, 미주 안의 텍스트나 표 셀을

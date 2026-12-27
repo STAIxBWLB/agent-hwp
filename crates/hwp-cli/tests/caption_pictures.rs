@@ -92,6 +92,7 @@ fn shape_with_caption(caption: Caption) -> GenericControl {
             description: None,
             image_fill_dropped: false,
             text_margins: None,
+            text_vert_align: None,
         }],
         equation: None,
         column_def: None,

@@ -1,0 +1,72 @@
+{
+  "version": "1.0",
+  "page": {
+    "width_mm": 210,
+    "height_mm": 297,
+    "margin_left_mm": 20,
+    "margin_right_mm": 20,
+    "margin_top_mm": 20,
+    "margin_bottom_mm": 20,
+    "margin_header_mm": 10,
+    "margin_footer_mm": 10
+  },
+  "styles": {
+    "body": {"font_family":"함초롬바탕","font_size_pt":10,"line_height_percent":160},
+    "heading": {"based_on":"body","bold":true,"keep_with_next":true}
+  },
+  "sections": [
+    {
+      "blocks": [
+        {"type":"paragraph","style":"heading","runs":[{"type":"text","text":"기록 전시 준비 회의 후속 조치"}]},
+        {
+          "type": "table",
+          "columns": [{"width_mm":24},{"width_mm":106},{"width_mm":34}],
+          "rows": [
+            {
+              "header": true,
+              "height_mm": 10,
+              "cells": [
+                {"blocks":[{"type":"paragraph","style":"body","runs":[{"type":"text","text":"기한"}]}]},
+                {"blocks":[{"type":"paragraph","style":"body","runs":[{"type":"text","text":"조치 사항"}]}]},
+                {"blocks":[{"type":"paragraph","style":"body","runs":[{"type":"text","text":"담당"}]}]}
+              ]
+            },
+            {
+              "height_mm": 10,
+              "cells": [
+                {"blocks":[{"type":"paragraph","style":"body","runs":[{"type":"text","text":"03.08"}]}]},
+                {
+                  "blocks": [
+                    {
+                      "type": "paragraph",
+                      "style": "body",
+                      "runs": [{"type":"text","text":"사진 원본을 대조하고 기록물별 사용 동의를 확인한 뒤 누락된 자료 목록과 보완 계획을 정리해 다음 회의에서 공유합니다."}]
+                    }
+                  ]
+                },
+                {"blocks":[{"type":"paragraph","style":"body","runs":[{"type":"text","text":"기획팀"}]}]}
+              ]
+            },
+            {
+              "height_mm": 10,
+              "cells": [
+                {"blocks":[{"type":"paragraph","style":"body","runs":[{"type":"text","text":"03.15"}]}]},
+                {"blocks":[{"type":"paragraph","style":"body","runs":[{"type":"text","text":"전시장 배치도를 검토합니다."}]}]},
+                {"blocks":[{"type":"paragraph","style":"body","runs":[{"type":"text","text":"전시팀"}]}]}
+              ]
+            },
+            {
+              "height_mm": 10,
+              "cells": [
+                {"blocks":[{"type":"paragraph","style":"body","runs":[{"type":"text","text":"03.22"}]}]},
+                {"blocks":[{"type":"paragraph","style":"body","runs":[{"type":"text","text":"인쇄 결과를 확인합니다."}]}]},
+                {"blocks":[{"type":"paragraph","style":"body","runs":[{"type":"text","text":"홍보팀"}]}]}
+              ]
+            }
+          ],
+          "placement": "floating"
+        }
+      ]
+    }
+  ]
+}

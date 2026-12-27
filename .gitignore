@@ -63,4 +63,11 @@ docs/spec/
 
 # ripwire quality-delta sidecar: pinned to one HEAD sha, self-heals when stale; never a repo artifact.
 /.ripwire_quality_baseline
+# Agent Hub: config.json (tracked) and sdlc.toml are the shared files; local overrides, state and
+# backups stay out. routing.toml may hold a machine endpoint, so it stays ignored: share it with
+# `ahub init --track-config`. A global exclude of the whole .agenthub/ directory wins over these
+# exceptions; use `ahub init --track-config` there too.
+/.agenthub/*
+!/.agenthub/config.json
+!/.agenthub/sdlc.toml
 .agenthub/state/

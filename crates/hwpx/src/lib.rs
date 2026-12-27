@@ -45,7 +45,7 @@ pub use write::{
 /// Validate a chart's data and emitted DrawingML size before document compilation.
 pub fn validate_chart_part(data: &hwp_model::ChartData) -> std::result::Result<(), String> {
     data.validate()?;
-    if chart::write(data).len() > chart::MAX_PART {
+    if chart::write(data, false).len() > chart::MAX_PART {
         return Err(format!(
             "chart DrawingML exceeds the {}-byte part limit",
             chart::MAX_PART

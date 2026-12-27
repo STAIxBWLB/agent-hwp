@@ -12,3 +12,29 @@ ahwp compose examples/document-spec-v2/native-text-box.json -o /tmp/native-text-
 ```
 
 `visual.svg` is validated, canonicalized, and rasterized. Only the generated PNG is embedded.
+
+## Charts in 2.1
+
+`chart-options.json` uses editable charts in HWPX and explicitly allows pictures in HWP.
+The compiled section starts with an empty paragraph at index 0. The five visuals occupy
+paragraphs 0, 2, 4, 6 and 8. Each caption follows its chart in a separate paragraph.
+
+```bash
+ahwp compose examples/document-spec-v2/chart-options.json --report -o charts.hwpx
+ahwp compose examples/document-spec-v2/chart-options.json --report -o charts.hwp
+```
+
+## Shapes in 2.1
+
+`shapes.json` places a labelled box, an ellipse, an arrow, a chevron and a group of three
+overlapping circles. They are drawing objects in HWPX and pictures in HWP. Hangul 12.30 opens the
+HWPX file and saves the shapes and their text as its own objects; editing them by hand there has
+not been checked.
+
+`shape-diagrams.json` builds five diagrams from groups with explicit boxes: a pyramid with dashed
+leaders, a cycle with arrows, a two by two matrix, a hub with six nodes and an icon with a label.
+
+```bash
+ahwp compose examples/document-spec-v2/shapes.json --report -o shapes.hwpx
+ahwp compose examples/document-spec-v2/shapes.json --report -o shapes.hwp
+```

@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
+use crate::commands::covered_row_repair::RepairOperation;
 use anyhow::Context;
 use hwp_cli::cli::EditArgs;
 use hwp_cli::i18n::{Lang, ReportLabel as Label};
@@ -1057,7 +1058,12 @@ pub fn emit_refused_before_plan(
         report,
         assets: AssetPlan::default(),
     };
-    emit_edit_report(&plan, &refused_run_report(output, dry_run, error))
+    emit_edit_report(
+        &plan,
+        &refused_run_report(output, dry_run, error),
+        output,
+        ("--report", "-o"),
+    )
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1413,6 +1419,20 @@ fn parse_clone_table_spec(spec: &str) -> anyhow::Result<CloneTableSpec> {
     })
 }
 
+/// Refuses an `edit --report` path that names the input, the `-o` destination or the ops file
+/// (#900). The caller checks before it builds a plan: a refused run writes its report too, so a
+/// check inside the run would let the refusal replace the document.
+pub fn reject_report_alias(args: &EditArgs) -> anyhow::Result<()> {
+    let Some(report) = &args.report else {
+        return Ok(());
+    };
+    let mut others: Vec<(&str, &Path)> = vec![("INPUT", &args.input), ("-o", &args.output)];
+    if let Some(ops) = args.ops.as_deref().filter(|ops| ops.as_os_str() != "-") {
+        others.push(("--ops", ops));
+    }
+    crate::commands::output::reject_report_aliases("--report", report, &others)
+}
+
 pub fn run(
     input: &Path,
     output: &Path,
@@ -1421,7 +1441,14 @@ pub fn run(
 ) -> anyhow::Result<()> {
     match execute_with_policy(input, output, plan, Some(policy)) {
         Ok(report) => {
-            emit_edit_report(plan, &report)?;
+            if let Some(path) = &plan.report {
+                crate::commands::output::reject_report_over_published(
+                    "--report",
+                    path,
+                    &[("-o", output)],
+                )?;
+            }
+            emit_edit_report(plan, &report, output, ("--report", "-o"))?;
             for warning in &report.warnings {
                 policy.warning(Label::Edit, warning);
             }
@@ -1455,7 +1482,7 @@ pub fn run(
         }
         Err(err) => {
             // A refused run still emits its machine-readable refusal artifact.
-            if let Err(write_error) = emit_refused_report(plan, output, &err) {
+            if let Err(write_error) = emit_refused_report(plan, output, &err, ("--report", "-o")) {
                 policy.warning(Label::EditReport, &format!("{write_error:#}"));
             }
             Err(err)
@@ -1471,9 +1498,10 @@ pub(crate) fn emit_refused_report(
     plan: &EditPlan,
     output: &Path,
     err: &anyhow::Error,
+    names: (&str, &str),
 ) -> anyhow::Result<()> {
     if let Some(abort) = err.downcast_ref::<EditAbort>() {
-        emit_edit_report(plan, &abort.report)
+        emit_edit_report(plan, &abort.report, output, names)
     } else if plan
         .typed_operations
         .iter()
@@ -1481,20 +1509,30 @@ pub(crate) fn emit_refused_report(
     {
         Ok(())
     } else {
-        emit_edit_report(plan, &refused_run_report(output, plan.dry_run, err))
+        emit_edit_report(
+            plan,
+            &refused_run_report(output, plan.dry_run, err),
+            output,
+            names,
+        )
     }
 }
 
-/// Writes `--report <path>`'s file (staged, per `write_loss_report`'s precedent — T-07-24), or
-/// prints the report to stdout when `--dry-run` was given without `--report`, mirroring
-/// `template.rs`'s `print_report || dry_run` idiom. A no-op when neither was requested. The MCP
-/// `tool_edit` boundary (D-12) calls this only when its `report` argument was given, so the
-/// stdout branch never fires there — stdout is the MCP protocol channel.
-pub(crate) fn emit_edit_report(plan: &EditPlan, report: &EditReport) -> anyhow::Result<()> {
+/// Stage and verify a requested edit report. On a dry run or refusal, if the output
+/// name reaches the new report, remove it and return an error naming the caller's
+/// report and output arguments. Without a path only CLI dry runs print to stdout.
+/// MCP calls this only with a report path because stdout carries the protocol.
+pub(crate) fn emit_edit_report(
+    plan: &EditPlan,
+    report: &EditReport,
+    output: &Path,
+    names: (&str, &str),
+) -> anyhow::Result<()> {
     let report_v1 = EditReportV1::from_report(report);
     if let Some(path) = &plan.report {
         let bytes = serde_json::to_vec_pretty(&report_v1)?;
         crate::commands::output::write_validated(
+            crate::commands::output::Emitted::Other,
             path,
             None,
             |staged| {
@@ -1509,10 +1547,33 @@ pub(crate) fn emit_edit_report(plan: &EditPlan, report: &EditReport) -> anyhow::
                 Ok(())
             },
         )?;
+        // A report-only write is the first point at which both spellings
+        // can be compared by identity. Use the original OS path, not display text.
+        if report.dry_run || report.refusal.is_some() {
+            crate::commands::output::withdraw_report_on_output(names, path, output)?;
+        }
     } else if plan.dry_run {
         println!("{}", serde_json::to_string_pretty(&report_v1)?);
     }
     Ok(())
+}
+
+/// The covered-row repair this batch needs: dropping the row also shortens the merges that crossed
+/// it, so a batch that splits cells gets the manual route, in which the merge is fixed by hand.
+fn covered_row_operation(plan: &EditPlan) -> RepairOperation {
+    let splits = plan
+        .operations
+        .iter()
+        .any(|op| matches!(op, EditOperation::SplitCell(_)))
+        || plan
+            .typed_operations
+            .iter()
+            .any(|op| matches!(op, TypedEditOperation::SplitCell { .. }));
+    if splits {
+        RepairOperation::SplitCell
+    } else {
+        RepairOperation::Rerun
+    }
 }
 
 const NO_APPLICABLE_EDITS_REASON: &str = "적용 가능한 편집이 없어 출력을 게시하지 않습니다 \
@@ -1540,6 +1601,45 @@ fn execute_with_policy(
             legacy.edit_hint()
         );
     }
+    // Native edit writers need the original package or streams. Check the
+    // signature before using the loader's .json route, so a renamed native
+    // document keeps its normal handling. Malformed IR keeps its parse error.
+    let output_format = OutputFormat::from_path(output);
+    if matches!(output_format, Ok(OutputFormat::Hwp | OutputFormat::Hwpx))
+        && input
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+        && crate::format::detect(input).is_err()
+    {
+        load_document(input)?;
+        // CLI flags and --ops supply a policy. MCP calls execute without one.
+        let route = if policy.is_some() {
+            "ahwp new --from 명령으로"
+        } else {
+            "hwp_new 도구로"
+        };
+        anyhow::bail!(
+            "JSON IR 입력을 편집해 HWP/HWPX로 바로 저장할 수 없습니다. 먼저 {route} 문서를 만든 뒤 그 문서를 편집하세요."
+        );
+    }
+    // #877/#904: before any address is resolved, any report or receipt is prepared or the document
+    // changes (IR flags, --ops, package-preserving replace, MCP). Form bindings check the
+    // snapshot inside their own transaction, after its 64 MiB input limit. An in-place edit of a
+    // protected document gets its protection verdict first, as it did before this guard.
+    let binds = plan
+        .typed_operations
+        .iter()
+        .any(|op| matches!(op, TypedEditOperation::ApplyFormBindings { .. }));
+    let writes_hwpx =
+        OutputFormat::from_path(output).is_ok_and(|format| format == OutputFormat::Hwpx);
+    if writes_hwpx && !binds {
+        crate::commands::output::refuse_in_place_protection(input, output)?;
+    }
+    crate::commands::output::refuse_covered_row_path(
+        input,
+        writes_hwpx && !binds,
+        covered_row_operation(plan),
+    )?;
     if plan
         .typed_operations
         .iter()
@@ -1558,7 +1658,7 @@ fn execute_with_policy(
         }
         return form_bindings::execute(input, output, plan, request);
     }
-    let output_format = OutputFormat::from_path(output)?;
+    let output_format = output_format?;
     if plan.verify && !output_format.supports_verify() {
         anyhow::bail!(
             "--verify는 HWP/HWPX 출력에서만 지원합니다. JSON/Markdown 출력은 --verify 없이 사용하세요"
@@ -1587,13 +1687,20 @@ fn execute_with_policy(
         // section below), so it needs its own dry-run gate.
         let report = if plan.dry_run {
             crate::commands::output::validate_without_publish(
+                crate::commands::output::Emitted::Hwpx,
                 output,
                 Some(input),
                 writer,
                 verifier,
             )?
         } else {
-            crate::commands::output::write_validated(output, Some(input), writer, verifier)?
+            crate::commands::output::write_validated(
+                crate::commands::output::Emitted::Hwpx,
+                output,
+                Some(input),
+                writer,
+                verifier,
+            )?
         };
         for (entry, n) in &report.counts {
             legacy_notice!(legacy_notices, "치환(패키지 보존): {entry} ({n}건)");
@@ -1625,6 +1732,15 @@ fn execute_with_policy(
     }
 
     let mut doc = load_document(input)?;
+    // #904: again on the document that is edited, since the file may have changed after the check
+    // on the path above.
+    crate::commands::output::refuse_covered_row_document(
+        &doc,
+        writes_hwpx,
+        input,
+        covered_row_operation(plan),
+        None,
+    )?;
     let original_doc = doc.clone();
     // Label lookup is a preflight, not another mutation primitive: every request
     // observes the original document and errors before a staged output exists.
@@ -2769,6 +2885,7 @@ fn execute_with_policy(
     let writer_report =
         if output_format == OutputFormat::Hwp && original_doc.meta.source_format == "hwp5" {
             let (_, report) = crate::commands::output::write_with_private_input_snapshot(
+                crate::commands::output::Emitted::Other,
                 output,
                 input,
                 hwp_cli::certification::MAX_INPUT_BYTES,
@@ -2779,6 +2896,7 @@ fn execute_with_policy(
             report
         } else if plan.dry_run {
             crate::commands::output::validate_without_publish(
+                crate::commands::output::Emitted::hwpx_if(output_format == OutputFormat::Hwpx),
                 output,
                 Some(input),
                 |staged| write_staged(input, staged),
@@ -2786,6 +2904,7 @@ fn execute_with_policy(
             )?
         } else {
             crate::commands::output::write_validated(
+                crate::commands::output::Emitted::hwpx_if(output_format == OutputFormat::Hwpx),
                 output,
                 Some(input),
                 |staged| write_staged(input, staged),
@@ -5792,6 +5911,22 @@ fn canonical_document(
     ) {
         // Line layout and PARA_HEADER caches are nonsemantic state recalculated after edits.
         paragraph.line_segs.clear();
+        // Only the output projection ignores a tab's twelve layout bytes (#902).
+        // HWP5 reflow recomputes the gap and resolved stop. HWPX writes its
+        // placeholder and ordinal stop. The tab itself, its position and the
+        // paragraph's tab definitions still participate in verification.
+        if target.is_some() {
+            for ch in &mut paragraph.chars {
+                if let hwp_model::HwpChar::InlineCtrl {
+                    code: hwp_model::ctrl_char::TAB,
+                    payload,
+                } = ch
+                    && payload.len() == 12
+                {
+                    payload.fill(0);
+                }
+            }
+        }
         paragraph.header.chars_flags = 0;
         paragraph.header.ctrl_mask = 0;
         paragraph.header.instance_id = 0;
@@ -5926,11 +6061,10 @@ fn canonical_document(
                         let placement_was_missing = table.placement.is_none();
                         let (width, height) = hwp5::write::table_grid_totals(table);
                         if let Some(placement) = table.placement.as_mut()
-                            && placement.width <= 0
-                            && placement.height <= 0
+                            && (placement.width <= 0 || placement.height <= 0)
                         {
-                            // emit_table replaces the pair with grid totals. Only a wholly unset pair
-                            // is representation scaffolding; mixed pairs lose a positive value and refuse.
+                            // The HWP5 writer and Hangul replace both dimensions with
+                            // the grid totals when either is unset (#916).
                             placement.width = width;
                             placement.height = height;
                         }
@@ -5938,6 +6072,13 @@ fn canonical_document(
                         if placement_was_missing {
                             table.placement =
                                 hwp5::body_text::parse_gso_common_placement(&table.common_data);
+                        }
+                    }
+                    if matches!(target, Some(SemanticTarget::Hwp)) {
+                        // The HWP5 writer ends a row span at the table's last row (#913).
+                        for cell in &mut table.cells {
+                            cell.row_span =
+                                hwp5::write::row_span_within(table.rows, cell.row, cell.row_span);
                         }
                     }
                     table.instance_id = None;
@@ -5951,29 +6092,28 @@ fn canonical_document(
                         // as write_table's fallback, with width/height from the writer's grid
                         // estimation (sum of max single-span cells).
                         table.attr = 6;
-                        let cols = table.cols.max(1) as usize;
-                        let rows = table.rows.max(1) as usize;
-                        let mut col_w = vec![0_i64; cols];
-                        let mut row_h = vec![0_i64; rows];
-                        for cell in &table.cells {
-                            let (col, row) = (cell.col as usize, cell.row as usize);
-                            if cell.col_span == 1 && col < cols {
-                                col_w[col] = col_w[col].max(i64::from(cell.width.0));
-                            }
-                            if cell.row_span == 1 && row < rows {
-                                row_h[row] = row_h[row].max(i64::from(cell.height.0));
-                            }
-                        }
                         table.placement = Some(hwp_model::GsoPlacement {
                             treat_as_char: true,
                             flow_with_text: true,
                             vert_rel_to: 2, // PARA
                             horz_rel_to: 3, // PARA
-                            width: col_w.iter().sum::<i64>() as i32,
-                            height: row_h.iter().sum::<i64>() as i32,
+                            width: hwpx::write::section::written_table_width(table) as i32,
+                            height: hwpx::write::section::written_table_height(table) as i32,
                             out_margins: [283; 4],
                             ..Default::default()
                         });
+                    }
+                    if matches!(target, Some(SemanticTarget::Hwpx))
+                        && table.placement.as_ref().is_some_and(|p| p.height <= 0)
+                    {
+                        // #895: the HWPX writer stores a zero or negative height as the grid
+                        // total (`written_table_height`), and the reader returns that value.
+                        // Project the expected table the same way; a positive height is
+                        // compared as stored.
+                        let height = hwpx::write::section::written_table_height(table);
+                        if let Some(placement) = table.placement.as_mut() {
+                            placement.height = height as i32;
+                        }
                     }
                     for cell in &mut table.cells {
                         if matches!(target, Some(SemanticTarget::Hwp))
@@ -6076,10 +6216,22 @@ fn canonical_document(
                                 equation.placement = None;
                             }
                         }
-                    } else if matches!(target, Some(SemanticTarget::Hwp))
-                        && hwp5::write::is_materialized_default_column_def(generic)
-                    {
-                        generic.data.clear();
+                    } else if matches!(target, Some(SemanticTarget::Hwp)) {
+                        // The payload the writer built is an encoding of `column_def`, which
+                        // stays compared, so a lost or changed column setting still differs.
+                        if hwp5::write::is_materialized_default_column_def(generic)
+                            || hwp5::write::is_built_multi_column_payload(generic)
+                        {
+                            generic.data.clear();
+                        }
+                        // HWPX states "no divider" as a `NONE` line; COLDEF states it as type 0,
+                        // which reads back as no divider.
+                        if generic.ctrl_id == *b"cold"
+                            && let Some(def) = &mut generic.column_def
+                            && def.divider.is_some_and(|line| line.line_type == 0)
+                        {
+                            def.divider = None;
+                        }
                     }
                     for list in &mut generic.paragraph_lists {
                         for paragraph in &mut list.paragraphs {
@@ -6293,6 +6445,17 @@ fn canonical_document(
                 .cmp(&right.name)
                 .then_with(|| left.data.cmp(&right.data))
         });
+        // The writer points a reference to an undefined id at the empty definition (#906).
+        // Apply the same rule before the missing slots are filled below.
+        let written_tab_ids: Vec<u16> = canonical
+            .header
+            .para_shapes
+            .iter()
+            .map(|shape| hwp5::write::tab_def_id_for_write(&canonical.header, shape.tab_def_id))
+            .collect();
+        for (shape, id) in canonical.header.para_shapes.iter_mut().zip(written_tab_ids) {
+            shape.tab_def_id = id;
+        }
         // The writer supplies native defaults for both omitted and unconfigured HWPX
         // tab tables. Fill only missing modeled slots before comparing the two views.
         // Retain every supplied item and native payload, even when they disagree (#896).
@@ -7343,6 +7506,125 @@ pub(super) fn verify_loaded_output(
     verify_loaded_output_projected(output, doc, Some(expected), true, None)
 }
 
+/// The group a builder described completely and the HWPX writer therefore writes from the model.
+fn is_authored_group(generic: &hwp_model::GenericControl) -> bool {
+    generic.hwpx_raw_xml.is_none() && generic.container_box.as_ref().is_some_and(|c| c.authored)
+}
+
+/// Whether `test` holds for a generic control anywhere the HWPX check compares one: the body,
+/// table cells, captions and the paragraph lists of other controls.
+fn any_generic(
+    paragraphs: &[hwp_model::Paragraph],
+    test: &dyn Fn(&hwp_model::GenericControl) -> bool,
+) -> bool {
+    use hwp_model::Control::{Generic, Picture, SectionDef, Table};
+    let any = |paragraphs: &[hwp_model::Paragraph]| any_generic(paragraphs, test);
+    paragraphs.iter().flat_map(|p| &p.controls).any(|control| {
+        let caption = match control {
+            Table(table) => &table.caption,
+            Picture(picture) => &picture.caption,
+            Generic(generic) => &generic.caption,
+            SectionDef(_) => &None,
+        };
+        caption.as_ref().is_some_and(|c| any(&c.paragraphs))
+            || match control {
+                Table(table) => table.cells.iter().any(|cell| any(&cell.paragraphs)),
+                Generic(generic) => {
+                    test(generic) || generic.paragraph_lists.iter().any(|l| any(&l.paragraphs))
+                }
+                _ => false,
+            }
+    })
+}
+
+/// The shapes whose text the HWPX writer centers because the model names no alignment (#879). A
+/// control the writer copies from its XML keeps what that XML says.
+fn text_centered_by_writer(generic: &hwp_model::GenericControl) -> Vec<usize> {
+    if hwpx::write::section::writes_hwpx_raw_xml(generic).is_some() {
+        return Vec::new();
+    }
+    let mut owners: Vec<usize> = generic.text_owners().into_iter().flatten().collect();
+    owners.retain(|&owner| generic.gso_shapes[owner].text_vert_align.is_none());
+    owners
+}
+
+/// Calls `visit` on the generic controls [`any_generic`] looks at.
+fn visit_generics(
+    paragraphs: &mut [hwp_model::Paragraph],
+    visit: &mut dyn FnMut(&mut hwp_model::GenericControl),
+) {
+    use hwp_model::Control::{Generic, Picture, SectionDef, Table};
+    for control in paragraphs.iter_mut().flat_map(|p| &mut p.controls) {
+        let caption = match control {
+            Table(table) => table.caption.as_mut(),
+            Picture(picture) => picture.caption.as_mut(),
+            Generic(generic) => generic.caption.as_mut(),
+            SectionDef(_) => None,
+        };
+        if let Some(caption) = caption {
+            visit_generics(&mut caption.paragraphs, visit);
+        }
+        match control {
+            Table(table) => {
+                for cell in &mut table.cells {
+                    visit_generics(&mut cell.paragraphs, visit);
+                }
+            }
+            Generic(generic) => {
+                visit(generic);
+                for list in &mut generic.paragraph_lists {
+                    visit_generics(&mut list.paragraphs, visit);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A group read from HWPX keeps its XML and is never `authored` (#879). Where the written document
+/// holds an authored group in the same place, those two differences are how the group is stored;
+/// its box, children, text and description stay compared. Groups that came from a file are left
+/// alone, so their XML is still checked.
+fn match_authored_groups(expected: &[hwp_model::Paragraph], actual: &mut [hwp_model::Paragraph]) {
+    use hwp_model::Control::{Generic, Picture, Table};
+    for (expected, actual) in expected.iter().zip(actual) {
+        for (expected, actual) in expected.controls.iter().zip(&mut actual.controls) {
+            let captions = match (expected, &mut *actual) {
+                (Table(expected), Table(actual)) => (&expected.caption, &mut actual.caption),
+                (Picture(expected), Picture(actual)) => (&expected.caption, &mut actual.caption),
+                (Generic(expected), Generic(actual)) => (&expected.caption, &mut actual.caption),
+                _ => continue,
+            };
+            if let (Some(expected), Some(actual)) = captions {
+                match_authored_groups(&expected.paragraphs, &mut actual.paragraphs);
+            }
+            match (expected, actual) {
+                (Table(expected), Table(actual)) => {
+                    for (expected, actual) in expected.cells.iter().zip(&mut actual.cells) {
+                        match_authored_groups(&expected.paragraphs, &mut actual.paragraphs);
+                    }
+                }
+                (Generic(expected), Generic(actual)) => {
+                    if is_authored_group(expected)
+                        && let Some(group) = &mut actual.container_box
+                    {
+                        group.authored = true;
+                        actual.hwpx_raw_xml = None;
+                    }
+                    let lists = expected
+                        .paragraph_lists
+                        .iter()
+                        .zip(&mut actual.paragraph_lists);
+                    for (expected, actual) in lists {
+                        match_authored_groups(&expected.paragraphs, &mut actual.paragraphs);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
 fn verify_loaded_output_projected(
     output: &Path,
     doc: &hwp_model::Document,
@@ -7368,6 +7650,37 @@ fn verify_loaded_output_projected(
         {
             verify_composed_hwp_numbering(expected, doc)?;
         }
+        let mut written = std::borrow::Cow::Borrowed(doc);
+        let mut expected = std::borrow::Cow::Borrowed(expected);
+        let holds = |test: &dyn Fn(&hwp_model::GenericControl) -> bool| {
+            matches!(target, Some(SemanticTarget::Hwpx))
+                && expected
+                    .sections
+                    .iter()
+                    .any(|s| any_generic(&s.paragraphs, test))
+        };
+        let (groups, centered) = (
+            holds(&is_authored_group),
+            holds(&|generic| !text_centered_by_writer(generic).is_empty()),
+        );
+        // Stated in the written document only: the reopened one stays as it was read, so an
+        // alignment missing from the file is still a difference.
+        if centered {
+            for section in &mut expected.to_mut().sections {
+                visit_generics(&mut section.paragraphs, &mut |generic| {
+                    for owner in text_centered_by_writer(generic) {
+                        generic.gso_shapes[owner].text_vert_align = Some(1);
+                    }
+                });
+            }
+        }
+        let expected = expected.as_ref();
+        if groups {
+            for (expected, actual) in expected.sections.iter().zip(&mut written.to_mut().sections) {
+                match_authored_groups(&expected.paragraphs, &mut actual.paragraphs);
+            }
+        }
+        let doc = written.as_ref();
         let projected = reported.filter(|_| matches!(target, Some(SemanticTarget::Hwpx)));
         let (expected_signature, actual_signature) = match projected {
             Some(reported) => (
@@ -8174,17 +8487,30 @@ mod tests {
             placement.height = grid.1;
             native.common_data = hwp5::write::synthesized_table_common_data(native);
             native.table_tail = vec![0, 0];
-            if width > 0 || height > 0 {
+            assert_eq!(
+                signature(&base),
+                signature(&materialized),
+                "unset dimension ({width}, {height}) materializes both grid totals"
+            );
+            for (w, h) in [(grid.0 + 1, grid.1), (grid.0, grid.1 + 1)] {
+                let mut wrong = materialized.clone();
+                let size = table(&mut wrong).placement.as_mut().unwrap();
+                size.width = w;
+                size.height = h;
                 assert_ne!(
                     signature(&base),
-                    signature(&materialized),
-                    "mixed placement ({width}, {height}) must not hide its positive dimension loss"
+                    signature(&wrong),
+                    "wrong readback ({w}, {h})"
                 );
-            } else {
-                assert_eq!(
-                    signature(&base),
+
+                let mut positive = base.clone();
+                let size = table(&mut positive).placement.as_mut().unwrap();
+                size.width = w;
+                size.height = h;
+                assert_ne!(
+                    signature(&positive),
                     signature(&materialized),
-                    "wholly unset placement ({width}, {height}) materializes the grid"
+                    "positive pair must compare exactly"
                 );
             }
 
@@ -9174,6 +9500,264 @@ mod tests {
             .secpr_raw_children
             .push("<hp:extension value=\"opaque\"/>".to_string());
         assert_ne!(signature(&base), signature(&changed));
+    }
+
+    /// A composed group is written from the model and read back as XML (#879): only that storage
+    /// difference is accepted, and a group that came from a file still has its XML compared.
+    #[test]
+    fn hwpx_verification_still_compares_the_content_of_groups() {
+        fn group(doc: &mut hwp_model::Document) -> &mut hwp_model::GenericControl {
+            doc.sections[0]
+                .paragraphs
+                .iter_mut()
+                .flat_map(|paragraph| &mut paragraph.controls)
+                .find_map(|control| match control {
+                    hwp_model::Control::Generic(g) if g.container_box.is_some() => Some(g),
+                    _ => None,
+                })
+                .expect("the example holds a group")
+        }
+        let spec = hwp_cli::document_spec_v2::parse_spec_v2(
+            include_str!("../../../../examples/document-spec-v2/shapes.json"),
+            hwp_cli::document_spec::SpecInputFormat::Json,
+        )
+        .unwrap();
+        let output = std::env::temp_dir().join(format!("ahwp-group-{}.hwpx", std::process::id()));
+        let composed = hwp_cli::document_spec_v2::compile_spec_v2(
+            &spec,
+            std::path::Path::new("."),
+            &output,
+            false,
+            &[],
+        )
+        .unwrap()
+        .document;
+        hwpx::write_document(&composed, &output).unwrap();
+        let written = hwpx::read_document(&output).unwrap().document;
+        std::fs::remove_file(&output).unwrap();
+        let verify = |expected: &hwp_model::Document| {
+            verify_loaded_output(&output, &written, expected).map_err(|e| e.to_string())
+        };
+
+        assert_eq!(verify(&composed), Ok(()));
+        let mut changed = composed.clone();
+        group(&mut changed).gso_shapes[1].fill ^= 0xff;
+        assert!(verify(&changed).is_err(), "a child's fill");
+        let mut changed = composed.clone();
+        group(&mut changed).gso_shapes.swap(0, 1);
+        assert!(verify(&changed).is_err(), "the order of the children");
+        let mut changed = composed.clone();
+        group(&mut changed).paragraph_lists.pop();
+        assert!(verify(&changed).is_err(), "a child's text");
+
+        assert_eq!(verify(&written), Ok(()));
+        let mut changed = written.clone();
+        group(&mut changed)
+            .hwpx_raw_xml
+            .as_mut()
+            .expect("a group read from a file keeps its XML")
+            .push(' ');
+        assert!(verify(&changed).is_err(), "the XML of a group from a file");
+    }
+
+    /// A composed group in the caption of a table, a picture or another object is matched to its
+    /// written form like one in the body (#879).
+    #[test]
+    fn hwpx_verification_matches_an_authored_group_in_every_caption() {
+        use hwp_model::Control::{Generic, Picture, Table};
+        fn caption(control: &mut hwp_model::Control) -> &mut Option<hwp_model::Caption> {
+            match control {
+                Table(table) => &mut table.caption,
+                Picture(picture) => &mut picture.caption,
+                Generic(generic) => &mut generic.caption,
+                _ => unreachable!(),
+            }
+        }
+        let spec = hwp_cli::document_spec_v2::parse_spec_v2(
+            include_str!("../../../../examples/document-spec-v2/shapes.json"),
+            hwp_cli::document_spec::SpecInputFormat::Json,
+        )
+        .unwrap();
+        let output = std::env::temp_dir().join(format!("ahwp-caption-{}.hwpx", std::process::id()));
+        let composed = hwp_cli::document_spec_v2::compile_spec_v2(
+            &spec,
+            std::path::Path::new("."),
+            &output,
+            false,
+            &[],
+        )
+        .unwrap()
+        .document;
+        let holding = |group: bool| {
+            let paragraphs = &composed.sections[0].paragraphs;
+            let is_wanted = |c: &hwp_model::Control| matches!(c, Generic(g) if !g.gso_shapes.is_empty() && g.container_box.is_some() == group);
+            paragraphs
+                .iter()
+                .find(|p| p.controls.iter().any(is_wanted))
+                .expect("the example holds a group and a single shape")
+                .clone()
+        };
+        let mut table = hwp_convert::from_markdown("| a | b |\n| --- | --- |\n| 1 | 2 |\n")
+            .sections[0]
+            .paragraphs
+            .clone();
+        let table = table
+            .iter_mut()
+            .flat_map(|p| p.controls.drain(..))
+            .find(|c| matches!(c, Table(_)))
+            .expect("a table");
+        let picture = Picture(hwp_model::Picture {
+            instance_id: None,
+            common_data: Vec::new(),
+            width: hwp_model::HwpUnit(1200),
+            height: hwp_model::HwpUnit(600),
+            treat_as_char: true,
+            z_order: 0,
+            vert_offset: 0,
+            horz_offset: 0,
+            description: None,
+            crop: None,
+            flip: 0,
+            rotation: None,
+            brightness: 0,
+            contrast: 0,
+            effect_flags: 0,
+            effects_raw: Vec::new(),
+            placement: None,
+            caption: None,
+            bin_ref: hwp_model::BinRef::ItemRef("owner.png".into()),
+            extras: Vec::new(),
+        });
+        let shape = holding(false)
+            .controls
+            .into_iter()
+            .find(|c| matches!(c, Generic(g) if !g.gso_shapes.is_empty()))
+            .expect("a shape");
+        for (name, mut owner) in [("table", table), ("picture", picture), ("shape", shape)] {
+            *caption(&mut owner) = Some(hwp_model::Caption {
+                side: hwp_model::CaptionSide::Bottom,
+                direction: hwp_model::CaptionDirection::Horizontal,
+                gap: 850,
+                width: None,
+                last_width: 0,
+                paragraphs: vec![holding(true)],
+            });
+            let mut expected = composed.sections[0].paragraphs[0].clone();
+            expected.controls = vec![owner];
+            let expected = [expected];
+            // What the reader makes of a written group: its XML, and no `authored`.
+            let mut read = expected.clone();
+            visit_generics(&mut read, &mut |generic| {
+                if let Some(group) = &mut generic.container_box {
+                    group.authored = false;
+                    generic.hwpx_raw_xml = Some("<hp:container/>".into());
+                }
+            });
+            assert_ne!(read, expected, "{name}");
+            match_authored_groups(&expected, &mut read);
+            assert_eq!(read, expected, "{name}");
+        }
+    }
+
+    /// The writer centers shape text that names no alignment (#879). That default belongs to the
+    /// written document: an alignment missing from the reopened file is a difference, wherever
+    /// the shape stands.
+    #[test]
+    fn hwpx_verification_requires_the_written_shape_text_alignment() {
+        use hwp_model::Control::{Generic, Table};
+        /// Clears the alignment of the text-bearing shape number `only`, or of all of them, and
+        /// returns how many there are.
+        fn clear(doc: &mut hwp_model::Document, only: Option<usize>) -> usize {
+            let mut count = 0;
+            visit_generics(&mut doc.sections[0].paragraphs, &mut |generic| {
+                for owner in generic.text_owners().into_iter().flatten() {
+                    if only.is_none_or(|only| only == count) {
+                        generic.gso_shapes[owner].text_vert_align = None;
+                    }
+                    count += 1;
+                }
+            });
+            count
+        }
+        let spec = hwp_cli::document_spec_v2::parse_spec_v2(
+            include_str!("../../../../examples/document-spec-v2/shapes.json"),
+            hwp_cli::document_spec::SpecInputFormat::Json,
+        )
+        .unwrap();
+        let output = std::env::temp_dir().join(format!("ahwp-valign-{}.hwpx", std::process::id()));
+        let mut expected = hwp_cli::document_spec_v2::compile_spec_v2(
+            &spec,
+            std::path::Path::new("."),
+            &output,
+            false,
+            &[],
+        )
+        .unwrap()
+        .document;
+        // The labelled rectangle again in a table cell, in the table's caption and in a text box,
+        // next to the example's own rectangle and its group of three.
+        let labelled = |paragraph: &&hwp_model::Paragraph| {
+            paragraph.controls.iter().any(
+                |c| matches!(c, Generic(g) if g.container_box.is_none() && !g.paragraph_lists.is_empty() && !g.gso_shapes.is_empty()),
+            )
+        };
+        let body = &mut expected.sections[0].paragraphs;
+        let shape = body
+            .iter()
+            .find(labelled)
+            .expect("a labelled rectangle")
+            .clone();
+        let mut text_box = shape.clone();
+        for control in &mut text_box.controls {
+            if let Generic(generic) = control
+                && let Some(text) = generic.paragraph_lists.first_mut()
+            {
+                text.paragraphs.push(shape.clone());
+            }
+        }
+        body.push(text_box);
+        let table = hwp_convert::from_markdown(
+            "| a | b |
+| --- | --- |
+| 1 | 2 |
+",
+        );
+        body.extend(table.sections[0].paragraphs.iter().cloned().map(|mut p| {
+            p.controls.retain_mut(|control| match control {
+                Table(table) => {
+                    table.cells[0].paragraphs.push(shape.clone());
+                    table.caption = Some(hwp_model::Caption {
+                        side: hwp_model::CaptionSide::Bottom,
+                        direction: hwp_model::CaptionDirection::Horizontal,
+                        gap: 850,
+                        width: None,
+                        last_width: 0,
+                        paragraphs: vec![shape.clone()],
+                    });
+                    true
+                }
+                _ => true,
+            });
+            p
+        }));
+        let shapes = clear(&mut expected, None);
+        assert_eq!(shapes, 8);
+
+        hwpx::write_document(&expected, &output).unwrap();
+        let written = hwpx::read_document(&output).unwrap().document;
+        std::fs::remove_file(&output).unwrap();
+        let verify = |actual: &hwp_model::Document| {
+            verify_loaded_output(&output, actual, &expected).map_err(|e| e.to_string())
+        };
+        assert_eq!(verify(&written), Ok(()));
+        for shape in 0..shapes {
+            let mut changed = written.clone();
+            assert_eq!(clear(&mut changed, Some(shape)), shapes);
+            assert!(
+                verify(&changed).is_err(),
+                "shape {shape} lost its alignment"
+            );
+        }
     }
 
     #[test]
@@ -10402,6 +10986,87 @@ mod tests {
             .expect("column definition");
         column.data[0] ^= 1;
         assert_ne!(signature(&source), signature(&custom_column));
+    }
+
+    /// A multi-column payload the HWP5 writer built from `column_def` is representation, but a
+    /// changed count, gap or payload byte is a real difference.
+    #[test]
+    fn hwp_generated_multi_column_payload_is_ignored_but_a_changed_column_is_not() {
+        fn signature(doc: &hwp_model::Document) -> SemanticSignature {
+            semantic_signature_for(doc, Some(SemanticTarget::Hwp))
+        }
+        fn cold(doc: &mut hwp_model::Document) -> &mut hwp_model::GenericControl {
+            doc.sections[0]
+                .paragraphs
+                .iter_mut()
+                .flat_map(|paragraph| &mut paragraph.controls)
+                .find_map(|control| match control {
+                    hwp_model::Control::Generic(generic) if generic.ctrl_id == *b"cold" => {
+                        Some(generic)
+                    }
+                    _ => None,
+                })
+                .expect("column definition")
+        }
+
+        let spec = hwp_cli::document_spec::parse_spec(
+            r#"{
+              "version":"1.0",
+              "sections":[{"blocks":[{"type":"paragraph","runs":[{"type":"text","text":"본문"}]}]}]
+            }"#,
+            hwp_cli::document_spec::SpecInputFormat::Json,
+        )
+        .unwrap();
+        let mut source = hwp_cli::document_spec::compile_spec(
+            &spec,
+            std::path::Path::new("."),
+            std::path::Path::new("out.hwp"),
+            false,
+            false,
+            &[],
+        )
+        .unwrap()
+        .document;
+        let column = cold(&mut source);
+        column.data.clear();
+        column.column_def = Some(hwp_model::ColumnDef {
+            count: 2,
+            kind: 0,
+            direction: 0,
+            same_width: true,
+            gap: 2268,
+            widths: Vec::new(),
+            divider: None,
+        });
+        let output = std::env::temp_dir().join(format!(
+            "hwp-cli-hwp-canonical-columns-{}.hwp",
+            std::process::id()
+        ));
+        let write_read = |doc: &hwp_model::Document| {
+            crate::commands::convert::write_hwp_structural(doc, &output).unwrap();
+            let read = crate::commands::cat::load_document(&output).unwrap();
+            let _ = std::fs::remove_file(&output);
+            read
+        };
+        let materialized = write_read(&source);
+        assert_eq!(signature(&source), signature(&materialized));
+
+        // Changed settings, written consistently (payload and definition agree with each other).
+        for (count, gap) in [(3, 2268), (2, 1134), (1, 0)] {
+            let mut changed = source.clone();
+            let def = cold(&mut changed).column_def.as_mut().unwrap();
+            def.count = count;
+            def.gap = gap;
+            assert_ne!(
+                signature(&source),
+                signature(&write_read(&changed)),
+                "count {count}, gap {gap}"
+            );
+        }
+        // A payload the writer would not build for its definition stays compared.
+        let mut custom = materialized;
+        cold(&mut custom).data[4] ^= 1;
+        assert_ne!(signature(&source), signature(&custom));
     }
 
     fn generated_floating_picture_documents(

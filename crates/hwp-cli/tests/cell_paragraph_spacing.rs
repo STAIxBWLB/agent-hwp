@@ -1,0 +1,140 @@
+//! #933: Hangul 12.30 cell positions from the #912 probes, in HWPUNIT.
+#[path = "common/temp_path.rs"]
+mod temp_path;
+
+use hwp_model::{CharShapeId, Control, Document, HwpChar, HwpUnit, ParaShapeId, Paragraph};
+use hwp_render::{FontStore, RenderIssueAccumulator, lineseg};
+use temp_path::TempPath;
+
+fn cell(doc: &mut Document) -> &mut Vec<Paragraph> {
+    doc.sections[0]
+        .paragraphs
+        .iter_mut()
+        .flat_map(|p| &mut p.controls)
+        .find_map(|c| match c {
+            Control::Table(t) => Some(&mut t.cells[0].paragraphs),
+            _ => None,
+        })
+        .unwrap()
+}
+
+fn sample(width: i32, before: i32, after: i32) -> Document {
+    let mut doc = hwp_convert::from_markdown("Anchor\n\n| H |\n| --- |\n");
+    doc.header.char_shapes[0].base_size = 1000;
+    let mut shape = doc.header.para_shapes[0].clone();
+    shape.margin_left = 0;
+    shape.margin_right = 0;
+    shape.spacing_top = before * 2;
+    shape.spacing_bottom = after * 2;
+    shape.line_spacing_type = 0;
+    shape.line_spacing = 160;
+    shape.line_spacing_old = 160;
+    let id = ParaShapeId(doc.header.para_shapes.len() as u16);
+    doc.header.para_shapes.push(shape);
+    let p = Paragraph {
+        para_shape: id,
+        chars: vec![HwpChar::Text('X')],
+        char_shape_runs: vec![(0, CharShapeId(0))],
+        ..Default::default()
+    };
+    for ctrl in doc.sections[0]
+        .paragraphs
+        .iter_mut()
+        .flat_map(|p| &mut p.controls)
+    {
+        if let Control::Table(t) = ctrl {
+            t.inner_margins = [510, 510, 141, 141];
+            t.cells[0].width = HwpUnit(width);
+            t.cells[0].margins = t.inner_margins;
+            t.cells[0].paragraphs = vec![p.clone(); 3];
+        }
+    }
+    doc
+}
+
+fn convert(name: &str, doc: &Document) -> Document {
+    let input = TempPath::new("cell-spacing", &format!("{name}.hwpx"));
+    let output = TempPath::new("cell-spacing", &format!("{name}.hwp"));
+    hwpx::write_document(doc, &input).unwrap();
+    let result = std::process::Command::new(env!("CARGO_BIN_EXE_ahwp"))
+        .arg("convert")
+        .arg(&*input)
+        .arg("-o")
+        .arg(&*output)
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    hwp5::read_document(&output).unwrap().document
+}
+
+#[test]
+fn saved_cell_positions_add_both_spacings_once() {
+    // Force the middle paragraph's measured line count without relying on glyph widths.
+    for (width, before, after, lines, starts, line_width) in [
+        (14173, 0, 300, 8, [0, 1900, 15000], 13152),
+        (11339, 0, 300, 10, [0, 1900, 18200], 10316),
+        (14173, 0, 900, 8, [0, 2500, 16200], 13152),
+        (14173, 500, 0, 8, [500, 2600, 15900], 13152),
+        (14173, 1200, 0, 8, [1200, 4000, 18000], 13152),
+        (14173, 500, 300, 8, [500, 2900, 16500], 13152),
+        (9001, 500, 300, 12, [500, 2900, 22900], 7980),
+    ] {
+        let mut doc = sample(width, before, after);
+        for _ in 1..lines {
+            cell(&mut doc)[1].chars.extend([
+                HwpChar::CharCtrl(hwp_model::ctrl_char::LINE_BREAK),
+                HwpChar::Text('X'),
+            ]);
+        }
+        let mut out = convert("positions", &doc);
+        let paras = cell(&mut out);
+        assert_eq!(paras[1].line_segs.len(), lines);
+        assert_eq!(paras[0].line_segs[0].seg_width, line_width);
+        let actual: Vec<_> = paras.iter().map(|p| p.line_segs[0].v_pos).collect();
+        assert_eq!(actual, starts, "{width} before {before} after {after}");
+    }
+}
+
+fn keep_nested(doc: &mut Document) {
+    lineseg::synthesize_linesegs_seeded(
+        doc,
+        &mut FontStore::new_isolated(),
+        &mut RenderIssueAccumulator::new(),
+        &lineseg::BodyFlow {
+            seeds: &[],
+            preserve_nested: true,
+        },
+    );
+}
+
+#[test]
+fn a_retained_prefix_advances_by_its_own_space_after() {
+    let mut doc = convert("prefix", &sample(14173, 500, 300));
+    let paras = cell(&mut doc);
+    paras[0].line_segs[0].v_pos = 700;
+    let kept = paras[0].line_segs.clone();
+    paras[1].line_segs.clear();
+    keep_nested(&mut doc);
+    let paras = cell(&mut doc);
+    assert_eq!(paras[0].line_segs, kept);
+    assert_eq!(paras[1].line_segs[0].v_pos, 3100);
+    assert_eq!(paras[2].line_segs[0].v_pos, 5500);
+}
+
+#[test]
+fn complete_native_cell_caches_and_body_lines_stay_intact() {
+    let mut doc = convert("native", &sample(14173, 500, 300));
+    // Deliberately different positions make a silent recomputation observable.
+    cell(&mut doc)[1].line_segs[0].v_pos = 2731;
+    let saved = cell(&mut doc).clone();
+    let body: Vec<_> = doc.sections[0]
+        .paragraphs
+        .iter()
+        .map(|p| p.line_segs.clone())
+        .collect();
+    keep_nested(&mut doc);
+    assert_eq!(cell(&mut doc), &saved);
+    for (p, expected) in doc.sections[0].paragraphs.iter().zip(body) {
+        assert_eq!(p.line_segs, expected);
+    }
+}

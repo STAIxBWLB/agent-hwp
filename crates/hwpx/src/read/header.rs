@@ -77,8 +77,9 @@ pub(crate) fn width_index(s: &str) -> u8 {
         .unwrap_or(1)
 }
 
-/// Hangul Save As pairs DOT with HWP5 dashes and DASH with dots on borderFill edges (#892) and tab leaders (#896).
-fn edge_and_leader_code(s: &str) -> u8 {
+/// Hangul Save As pairs DOT with HWP5 dashes and DASH with dots on borderFill edges (#892), tab leaders (#896)
+/// and column dividers (#876).
+pub(crate) fn edge_and_leader_code(s: &str) -> u8 {
     match s {
         "DOT" => 2,
         "DASH" => 3,

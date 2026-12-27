@@ -42,6 +42,10 @@ The contract is deliberately closed:
 - invalid references, unsupported values, non-finite dimensions, and unavailable assets are typed
   errors, never warnings or silent substitutions;
 - JSON and YAML map to the same data model;
+- Omit optional fields or provide a value of the declared type. Explicit `null` is valid only
+  where the schema allows it. Integer fields accept integral numbers such as `160.0` within the
+  existing bounds. Fractional values and forbidden nulls identify the JSON path in either format.
+  The same rules apply under `document` in a v2 wrapper.
 - object maps use deterministic key ordering and compilation never depends on hash iteration order.
 
 ## Authoring model
@@ -65,10 +69,14 @@ DocumentSpec
         └── break: page | column | section
 ```
 
-Paragraph runs are `text`, `field`, `equation`, `image`, or `line_break`. Text runs may combine a
-named style with explicit run formatting; explicit values win. Paragraphs may reference a named
-list and zero-based level. Table cells support rectangular `col_span` and `row_span`; covered cells
-must be omitted from later rows/cells.
+Paragraph runs are `text`, `hyperlink`, `field`, `equation`, `image`, or `line_break`.
+A `hyperlink` run requires a single-line, nonblank `text` label and an absolute HTTPS `url`
+with a host and no user information or whitespace. Each value accepts 1 to 4096 Unicode scalars.
+Both formats reject control characters, U+FFFE and U+FFFF in either value.
+
+Text runs may combine a named style with explicit run formatting. Explicit values win.
+Paragraphs may reference a named list and zero-based level. Table cells support rectangular
+`col_span` and `row_span`. Omit covered cells from later rows and cells.
 
 Ordered lists request the Digit format. HWP compose refuses a declared marker/start that the
 existing NUMBERING fallback cannot preserve; every supplied level must match its default marker
@@ -145,7 +153,7 @@ actual fallback must be listed in `visual_fallback_used`. v1 has no request that
 falls back, so opting in does not convert an unsupported native feature into success.
 
 The v1 native intersection deliberately fails closed for distinct first-page headers/footers,
-non-decimal page numbers, unequal page-number side characters, `keep_with_next`, and non-empty
+non-decimal page numbers, unequal page-number side characters, and non-empty
 image `alt`. The last item remains in the schema for forward compatibility but is never silently
 dropped; support requires a future Picture description model implemented by both writers.
 
@@ -159,6 +167,12 @@ publishing. Every violation is returned as a typed validation issue.
 
 ## Compatibility
 
-The optional table fields in #878 are an explicit exception to the version rule. Other additions
-that v1 readers would reject require a new explicit schema version. Existing v1 meanings never change. Future versions are separate Rust variants and
-schema files; they do not reuse `"1.0"` with permissive parsing.
+DocumentSpec 1.0 permits optional table formatting (#878), typography (#882) and pagination
+(#884) fields under the existing version. Styles and text runs can set
+`char_width_percent` and `letter_spacing_percent`. Styles can also set `indent_first_line_mm` and
+`tab_stops`. Paragraphs and styles can set `keep_with_next` and `keep_lines`. An explicit
+`false` overrides an inherited `true`. A table can override `placement` and an inline table
+can set `keep_with_next` on its host paragraph. Older readers can reject these additions.
+
+Other additions that v1 readers would reject require a new explicit schema version. Existing v1
+meanings stay the same. Future versions use separate Rust variants and schema files.

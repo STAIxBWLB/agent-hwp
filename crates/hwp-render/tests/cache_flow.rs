@@ -215,7 +215,7 @@ fn floating_table_in_another_section_does_not_change_inline_caches() {
 }
 
 #[test]
-fn wholly_uncached_cells_keep_prior_nested_cache_convention() {
+fn synthesized_and_uncached_cells_follow_the_measured_spacing_rule() {
     let mut source = hwp_convert::from_markdown("Anchor\n");
     let fill_color = 0x0034_5678;
     let fill = add_fill(&mut source, fill_color);
@@ -253,28 +253,25 @@ fn wholly_uncached_cells_keep_prior_nested_cache_convention() {
     let second = &outer.cells[0].paragraphs[1].line_segs[0];
     assert_eq!(first.col_start, 1000, "left paragraph margin must survive");
     assert_eq!(
-        first.seg_width, 19800,
-        "prior nested synthesis uses the supplied cell width without paragraph-margin narrowing"
+        first.seg_width, 16800,
+        "both paragraph margins come off the cell's inner width 19800 (#912)"
     );
     assert_eq!(
-        first.v_pos, 0,
-        "prior nested synthesis does not apply body space-before to a cell"
-    );
-    assert_eq!(
-        second.v_pos - first.v_pos,
-        1600,
-        "prior nested synthesis accumulates line advance without body paragraph gaps"
+        (first.v_pos, second.v_pos),
+        (500, 500 + 1600 + 700 + 500),
+        "both spaces before and the first space after contribute (#912, #933)"
     );
     assert_eq!(uncached.len(), 1);
     assert!(
-        (uncached[0].3 - 28.0).abs() < 0.01,
-        "prior nested convention ends the row at the last line bottom: {uncached:?}"
+        (uncached[0].3 - 45.0).abs() < 0.01,
+        "33 pt to the second line, 10 pt of text and 2 pt of cell margins: {uncached:?}"
     );
     let synthesized = rectangles(&layout(&cached), fill_color);
     assert_eq!(synthesized.len(), 1);
+    // The last 7 pt space-after contributes to neither height (#933).
     assert!(
-        (uncached[0].3 - synthesized[0].3).abs() < 0.01,
-        "temporary and persisted cell geometry must have the same height"
+        (synthesized[0].3 - uncached[0].3).abs() < 0.01,
+        "cached {synthesized:?}, uncached {uncached:?}"
     );
 }
 
@@ -1603,4 +1600,180 @@ fn native_floating_translation_reflows_when_a_line_would_leave_the_body() {
         "source6312 + delta1600 + height1000 exceeds body8000; ordinary flow starts a page"
     );
     assert_eq!(edited.sections[0].paragraphs[5].line_segs[0].v_pos, 1900);
+}
+
+#[path = "support/font.rs"]
+mod font;
+#[path = "../../hwp-cli/tests/common/temp_path.rs"]
+mod temp_path;
+
+// #950: the test face contains A. The body holds no A, so only the
+// paragraph list being compared contributes to these positions.
+fn compare_unsaved_list(id: [u8; 4], fixed: bool, blank: bool) {
+    let mut doc = hwp_convert::from_markdown("AA\n");
+    let family = "HWP Layout Fixture";
+    let file = temp_path::TempPath::new(
+        "spacing",
+        &format!("{}-{fixed}-{blank}.ttf", String::from_utf8_lossy(&id)),
+    );
+    std::fs::write(&file, font::weight_font(family, 400)).unwrap();
+    let mut fonts = FontStore::new_isolated();
+    fonts.load_file(&file).unwrap();
+    for slot in &mut doc.header.fonts {
+        for face in slot {
+            face.name = family.into();
+        }
+    }
+    let p = paragraph(&doc);
+    let shape = &mut doc.header.para_shapes[p.para_shape.0 as usize];
+    shape.spacing_top = 1000;
+    shape.spacing_bottom = if fixed { 0 } else { 600 };
+    shape.line_spacing_type = u8::from(fixed);
+    shape.line_spacing = if fixed { 600 } else { 160 };
+    shape.margin_left = 2000;
+    shape.margin_right = 1200;
+    let fill_color = 0x0009_5000;
+    let fill = add_fill(&mut doc, fill_color);
+    let mut paras = vec![p.clone(), p];
+    if blank {
+        let mut empty = paras[0].clone();
+        empty.chars.clear();
+        paras.insert(1, empty);
+    }
+    let ctrl = if id == *b"cell" {
+        // After cell margins only 2103 remain. Rounding and the two
+        // paragraph margins leave 500, so #912 starts the line at zero.
+        let mut t = table(paras, fill, 1);
+        if fixed {
+            t.cells[0].height = HwpUnit(6000);
+        }
+        t.cells[0].width = HwpUnit(2303);
+        Control::Table(t)
+    } else {
+        let mut g = generic_list(&doc);
+        g.ctrl_id = id;
+        g.paragraph_lists[0].paragraphs = paras;
+        Control::Generic(g)
+    };
+    let body = &mut doc.sections[0].paragraphs[0];
+    body.chars.clear();
+    body.controls.push(ctrl);
+    let draw = |doc: &Document, fonts: &mut FontStore| {
+        let list = hwp_render::layout::layout_document(doc, fonts, &mut Default::default());
+        let points: Vec<_> = list
+            .pages
+            .iter()
+            .flat_map(|page| &page.items)
+            .filter_map(|item| match item {
+                Item::Glyphs { x, y, run } if run.text.contains('A') => {
+                    Some(((x * 100.).round() as i32, (y * 100.).round() as i32))
+                }
+                _ => None,
+            })
+            .collect();
+        (points, rectangles(&list, fill_color))
+    };
+    hwp_render::lineseg::synthesize_linesegs(&mut doc, &mut fonts, &mut Default::default());
+    let cached = draw(&doc, &mut fonts);
+    // Vary just the nested cache. Keep the host paragraph at its saved position.
+    let list = match doc.sections[0].paragraphs[0].controls.last_mut().unwrap() {
+        Control::Table(t) => &mut t.cells[0].paragraphs,
+        Control::Generic(g) => &mut g.paragraph_lists[0].paragraphs,
+        _ => unreachable!(),
+    };
+    for p in list {
+        p.line_segs.clear();
+    }
+    let uncached = draw(&doc, &mut fonts);
+    assert_eq!(cached.0.len(), 2, "two fixture lines");
+    if id == *b"cell" {
+        assert_eq!(cached.1.len(), 1);
+        assert_eq!(uncached.1, cached.1, "cell rectangles");
+    }
+    assert_eq!(
+        uncached.0, cached.0,
+        "line origins with and without saved lines"
+    );
+    assert_eq!(
+        cached.0[1].1 - cached.0[0].1,
+        if fixed {
+            if blank { 2000 } else { 1000 }
+        } else {
+            1600 + 300 + 500
+        },
+        "line positions include spacing and respect the painted floor"
+    );
+}
+
+#[test]
+fn cacheless_narrow_cell_matches_synthesized_positions() {
+    compare_unsaved_list(*b"cell", false, false);
+}
+
+#[test]
+fn cacheless_header_matches_synthesized_positions() {
+    compare_unsaved_list(*b"head", false, false);
+}
+
+#[test]
+fn cacheless_footer_matches_synthesized_positions() {
+    compare_unsaved_list(*b"foot", false, false);
+}
+
+#[test]
+fn short_fixed_cell_advance_keeps_the_same_floor() {
+    for blank in [false, true] {
+        compare_unsaved_list(*b"cell", true, blank);
+    }
+}
+
+#[test]
+fn short_fixed_head_advance_keeps_the_same_floor() {
+    for blank in [false, true] {
+        compare_unsaved_list(*b"head", true, blank);
+    }
+}
+
+#[test]
+fn short_fixed_foot_advance_keeps_the_same_floor() {
+    for blank in [false, true] {
+        compare_unsaved_list(*b"foot", true, blank);
+    }
+}
+
+// Hangul 12.30, s912-b: four lines in the middle paragraph.
+#[test]
+fn measured_band_starts_include_both_paragraph_spacings() {
+    for id in [*b"head", *b"foot"] {
+        let mut doc = hwp_convert::from_markdown("A\n");
+        let p = paragraph(&doc);
+        let shape = &mut doc.header.para_shapes[p.para_shape.0 as usize];
+        shape.spacing_top = 1000;
+        shape.spacing_bottom = 600;
+        shape.line_spacing_type = 0;
+        shape.line_spacing = 160;
+        let mut middle = p.clone();
+        middle.chars = vec![hwp_model::HwpChar::CharCtrl(10); 3];
+        middle.chars.extend(p.chars.clone());
+        let mut g = generic_list(&doc);
+        g.ctrl_id = id;
+        g.paragraph_lists[0].paragraphs = vec![p.clone(), middle, p];
+        doc.sections[0].paragraphs[0]
+            .controls
+            .push(Control::Generic(g));
+        hwp_render::lineseg::synthesize_linesegs(
+            &mut doc,
+            &mut FontStore::new_isolated(),
+            &mut Default::default(),
+        );
+        let Control::Generic(g) = doc.sections[0].paragraphs[0].controls.last().unwrap() else {
+            unreachable!()
+        };
+        let starts: Vec<_> = g.paragraph_lists[0]
+            .paragraphs
+            .iter()
+            .map(|p| p.line_segs[0].v_pos)
+            .collect();
+        assert_eq!(starts, [500, 2900, 10100], "{id:?}");
+    }
 }

@@ -256,8 +256,9 @@ Walks `para.controls`, placing objects vertically from `object_y` (the anchor to
   paragraphs are split into columns by `split_columns` (a v_pos decrease is a column break), and
   `continuation_columns` (a floating gso further right with the same width, height and vertical
   offset) locates linked text boxes so text flows into them. The text is laid out inside the box
-  minus its left and right text margins (`text_box_inset`: HWPX `ShapeGeom.text_margins`, HWP5
-  LIST_HEADER @8/@10; rule B19).
+  minus its text margins (`text_box_inset` and `text_box_top`: HWPX `ShapeGeom.text_margins`, HWP5
+  LIST_HEADER @8..@16; rule B19). `align_shape_text` then moves the text of an HWPX shape to the
+  center or the bottom when the shape states it (`hp:subList@vertAlign`, #879).
 - **Pure shapes (gso with no paragraph_lists, `has_shape`)**: `draw_gso_shapes`.
 - **hwpx structured shapes (with `gso_shapes`)**: when anchored, cloned and adjusted to the flow
   position, then `draw_ir_shapes`.
@@ -470,8 +471,11 @@ cursor where it is, and `KeepMeasured` keeps the cached prefix, advances the cur
 and re-synthesizes from the first cacheless paragraph. An unedited document runs `Recompute` at the
 top, which maps to `KeepInPlace` for a caption and a generic list and to `Recompute` for a table cell:
 that is base behaviour, so a caption, a generic list and a table nested inside either are synthesized
-exactly as before ([#509](https://github.com/STAIxBWLB/agent-hwp/pull/509)). Only an edited document's
-body runs `KeepMeasured`, and it keeps it through captions and cells on that path.
+exactly as before ([#509](https://github.com/STAIxBWLB/agent-hwp/pull/509)). An edited document's
+body runs `KeepMeasured`, and it keeps it through captions and cells on that path. The one other user
+is a header or footer that follows the measured line box rule (rule 07, #912): it reads `KeepInPlace`
+as `KeepMeasured` for its own paragraphs, so text after a saved line starts below that line and a saved
+line after new text is laid out again. A table inside it still recomputes its cells.
 
 Inside one list the seam is positional, not per paragraph. A list's saved `v_pos` values are
 cumulative, so only the part before its first *moved* paragraph still describes it:
@@ -565,7 +569,9 @@ the standard flag value of a genuine body line.
 
 `fill_nested` first fills the line layout of paragraphs inside cells and text boxes (cell width is
 `cell.width - margins[0] - margins[1]`, v_pos resets per cell, and `content_h=i32::MAX` disables page
-splitting; a text box uses width `gso_shapes[0].w - 566`). A wholly cache-less list is drawn through
+splitting; an HWPX shape that states its text margins
+uses the width between them, each child of a group its own, and any other text box uses
+`gso_shapes[0].w - 566`). A wholly cache-less list is drawn through
 the same ephemeral synthesis as its neighbours, with one exception: an empty paragraph is not
 synthesized, so it never reaches `marker_for_render` and cannot consume an invisible list number, but
 it still owns exactly one line: that line advances the flow cursor by `paragraph_metrics`, and its
@@ -575,13 +581,18 @@ line bottom is what the row measures, including when it is the cell's last parag
 The table height formula (derived from genuine measurements):
 
 ```
-line block (paragraph) = last line.v_pos + last line.line_height       // para_line_block
-rowH                   = margins[2] (top) + Σ paragraph line blocks + margins[3] (bottom)
-table height           = Σ_rows max(rowH of cells with row_span==1) + 566
+line block (cell) = v_pos + line_height of the last line of its last paragraph   // para_line_block
+need (cell)       = margins[2] (top) + line block + margins[3] (bottom)
+rowH              = max need over cells with row_span==1
+table height      = Σ rowH + merged-cell deficits + 566
 ```
 
-Cells with `row_span!=1` are excluded from the row height computation, and a fully merged row falls
-back to `141+1000+141`.
+`v_pos` runs on through a cell, so the last line's bottom covers the whole cell and paragraph heights
+are not summed. A row with no `row_span==1` cell falls back to `141+1000+141`. After that, merged
+cells (`row_span>1`) are taken by their end row: when a cell's need exceeds the rows it covers, the
+difference goes to its last covered row (rule 07, #912). The stored `cell.height` is not used here,
+unlike in the renderer's `measure_table_rows`
+([#954](https://github.com/STAIxBWLB/agent-hwp/issues/954)).
 
 ---
 
@@ -758,6 +769,10 @@ thickness).
 `parse_gradient` (table 28): type(i16) angle(i16) ... num(i16); when num > 2 an INT32[num] position
 array follows (normalized), then COLORREF[num]. `radial = (gtype==1)`. `parse_image_fill` searches
 backwards from the 4-byte-aligned tail for a valid BinData id and calls `resolve_bin`.
+
+The stored angle of a drawing object gives the line the colours spread from, through the stored
+centre. `gradient_direction` turns it into the direction in which the stops run (rule B26). Cell and
+paragraph backgrounds still use the stored angle as it is, because that case is not measured.
 
 ### 4.8 gso common properties (`gso.rs`, `parse_gso_box`)
 

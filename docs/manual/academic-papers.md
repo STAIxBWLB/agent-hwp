@@ -107,19 +107,46 @@ compare the profile source URL and read date with the current venue rules. Witho
 On Markdown, the required `references` block rule only sees text under a `References` or
 `참고문헌` heading and does not receive the bibliography passed to `paper build --bib`.
 
+Source reference counts assume a math-enabled build. A paragraph containing only a formula
+does not count as an entry. If math import fails, lint retries with literal dollar text.
+When building without `--math`, check the built copy for the actual count because literal
+formulas can count as entries.
+
 Lint the built copy too, with the map it was built from. On a built `.hwp`/`.hwpx` the venue rules
 also check page limit (a layout estimate, reported as a warning), caption placement, and the
 reference list `paper build` wrote, including a `--bib` list. `paper/reference-format` checks DOI,
 English fields of Korean entries, numeric or author-year style and entry count on both inputs.
-Blind review on a built copy passes only for `paper anonymize -o` output:
+The blind-review check on a built copy scans the document's metadata and history and the
+identifying-role paragraphs, and passes whenever that scan finds nothing. When it reports
+findings, make a scrubbed review copy with `paper anonymize -o` and lint that instead:
 
 ```sh
 ahwp lint review.hwp --venue venue-profile.json --map paper-map.json --variant review --strict
 ```
 
+With `same_line_brackets`, `paper build` saves a caption record such as `paper.hwp.captions.json`
+alongside the document. Keep it with the manuscript and exclude it from your submission.
+For a copy made with `paper anonymize -o`, add `--captions paper.hwp.captions.json` to the command
+above to use the original record. Omit the flag for `next_line`, which produces no record.
+
 Without `--bib`, `paper build` removes the template's sample reference list when its mapped range is
 safe. If the range is unsafe, it keeps the list and warns, so built lint judges the retained sample
 list.
+
+A map may assign several roles to one style. Built lint checks every role that shares a style
+among the body, body-first and reference roles, so sharing those styles never drops a check.
+When a front-matter field role or a heading role shares a style with any other role, the two
+cannot be told apart by style alone, so built lint refuses the map and asks for one style per
+role instead of reporting clean on the dropped role. The refused field roles are `title`,
+`title_en`, `abstract`, `abstract_en`, `keywords`, `keywords_en`, `author`, `acknowledgement`
+and `bio`, plus every heading role. The three front-matter roles `author_en`, `affiliation`
+and `affiliation_en` are not refused on their own: built lint reads them but does not
+distinguish them. When the profile's blind-review rule applies, one of these roles sharing
+its style with a role that does not identify the authors is refused instead, because every
+paragraph in that style would count as identifying; sharing among `author_en`, `affiliation`
+and `affiliation_en` only is accepted (`author`, `acknowledgement`, `bio` and `bio_heading`
+are refused by the front-matter rule above). Sharing among roles built lint does not read (captions, table text, and
+similar) is accepted.
 
 ### Render and inspect the pages
 

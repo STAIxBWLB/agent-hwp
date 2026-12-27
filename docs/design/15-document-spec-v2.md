@@ -6,8 +6,8 @@
 
 `schemas/document-spec-v2.schema.json` is the normative input contract and
 `schemas/document-report-v2.schema.json` is the normative compose-report contract.
-`hwp_cli::document_spec_v2` is their closed Rust/serde implementation. DocumentSpec v1 remains
-unchanged and is nested under the v2 `document` property.
+`hwp_cli::document_spec_v2` is their closed Rust/serde implementation. The v2 `document` property
+contains a DocumentSpec v1 body.
 
 Version 2 intentionally freezes only visual operations that the writers and post-write verifier can
 prove:
@@ -15,11 +15,13 @@ prove:
 - exact PNG, JPEG, GIF, or BMP embedding;
 - deterministic crop/rotation/resize to PNG when fallback is explicitly allowed;
 - a bounded, closed SVG geometry subset rasterized to deterministic PNG;
-- native inline rectangle text boxes in HWPX.
+- native inline rectangle text boxes in HWPX
+- inline chart visuals starting in 2.1;
+- native inline shapes and shape groups in HWPX starting in 2.1.
 
-Charts, diagrams, arbitrary shapes, floating placement, SVG text, and any implicit visual fallback
-are outside this version. They require a later schema version after a deterministic font/rendering
-or native writer contract exists.
+Automatic diagram layout, connectors, freeform curves, shape rotation and opacity, floating placement,
+SVG text, and any implicit visual fallback are outside this version. They require a later schema
+version after a deterministic font/rendering or native writer contract exists.
 
 ## Target policy
 
@@ -35,6 +37,90 @@ Omitted targets default to `required_native`. The deprecated CLI/MCP
 `allow_visual_fallback` flag remains a DocumentSpec v1 compatibility input. Passing it with v2 is a
 typed `policy_conflict`; it never overrides per-target v2 policy.
 
+## Chart visuals in 2.1
+
+For `content.type = chart`, `content.data` references the v1 `$defs/chartData` definition. The
+visual supplies its own ID, paragraph location, dimensions, alt text and target policy. A chart
+block inside `document` has no visual policy. HWP dry run and write both refuse that block with
+`chart_control_unrepresentable`.
+
+HWPX native selection reports `native_hwpx_chart_available`. HWP requires explicit
+`prefer_native` or `force_visual_fallback` to render a picture. The affected visual's reason
+contains `chart_picture`. The picture cannot carry editable chart values. Keep the source spec
+for edits. Inspect `chart_font_resolved` and `chart_font_substituted` for the rendering fonts.
+Missing fonts fail with `chart_font_missing`. Set `HWP_FONT_DIR` to the font directory or add
+the requested font to the isolated font list. If `chart_font_load` names a file, check its path or replace it
+with a readable font in the isolated list. A `chart_label_fit` warning calls for checking the
+rendered labels at the requested size. Native editing and save/reopen fidelity require separate
+verification in Hangul.
+
+In [Hangul tests on clustered bars](https://github.com/STAIxBWLB/agent-hwp/pull/934#issuecomment-7975623952),
+a series with its own label settings ignored chart defaults and hid values unless explicitly
+enabled. The writer sets series visibility and writes the format and supported position on
+each enabled point. For imported charts with conflicting point styles, the preview uses the
+single style available for that series.
+
+When importing a readable HWPX chart, ahwp keeps the values and supported styles.
+It omits unsupported style groups independently. An unsupported grouping displays
+the series unstacked. A missing or out-of-range point index is ignored, and a
+repeated index has no point label override. The original chart part is retained.
+DocumentSpec validation still rejects unsupported options.
+
+## Shapes and groups in 2.1
+
+`content.type = shape` draws one shape in the visual's box. `content.type = group` draws 2 to 500
+shapes that move and scale as one object; Hangul does not draw the label of a group of one. Each entry of `children` gives a box in millimetres from the
+top left of the group and a `shape`. A child box must stay inside the group, and later children paint
+over earlier ones. Version 2.0 refuses both types with `shape_requires_v2_1`.
+
+| `kind` | Geometry | HWPX element |
+|---|---|---|
+| `rect` | the box, with `corner_radius_percent` from 0 to 50 | `hp:rect` |
+| `ellipse` | the ellipse inside the box | `hp:ellipse` |
+| `line` | two `points_mm`, with optional `arrow_start` and `arrow_end` | `hp:line` |
+| `polygon` | 3 to 1000 `points_mm` | `hp:polygon` |
+| `arc` | `points_mm` for the centre, start and end of a quarter ellipse | `hp:arc` |
+| `chevron`, `pentagon_arrow`, `hexagon`, `triangle`, `speech_bubble`, `ribbon` | fixed outline scaled to the box | `hp:polygon` |
+
+`points_mm` are measured from the top left of the shape's box and must lie inside it. Once
+rounded to HWPUNIT (1/7200 inch), a line needs two distinct points and an arc or polygon three that are not all on one line; a
+shape without them is refused. A shape has a
+solid `fill` or a two-color `gradient`, and an optional `border` with one of six dash styles. A line
+and an arc need a border and take neither a fill nor text. A shape with no fill, gradient, border or
+text is refused.
+
+The gradient's `angle_deg` is the angle Hangul stores, in whole degrees. 0 and 180 run from the first
+color at the top to the second at the bottom, and 90 and 270 run from left to right. At other angles
+Hangul fades from a slanted line to both sides, while `ahwp render` draws one direction, so prefer 0
+or 90.
+
+`text.blocks` holds v1 paragraphs that use the document's styles. Lists, tables, fields, images and
+hyperlinks inside a shape are refused, as is a character XML cannot hold. The text of one visual is at
+most 32768 characters and 1000 line breaks. `vertical_align` defaults to `center` and `padding_mm` to 1
+(at most 231.19). Padding must leave at least 8 pt (2.83 mm) of width and 1 mm of height for the text, and so must the
+indent of a paragraph's style for the width, first-line or hanging. A
+paragraph cannot end in a line break (use an empty paragraph), and its style needs a
+`line_height_percent` of at least 100, because closer lines overlap. The box never grows to fit its text. Compose lays each label out with the fonts on this machine and
+reports `shape_text_fit` with the path of the shape or child whose text needs more height or
+width than the box has. `shape_text_fit_unchecked` means that the check could not run. The text is kept in both cases.
+The check and the `.hwp` picture follow the lines Hangul saves for a text box: a line is as tall as the
+largest character size on it, and paragraph spacing and margins count. `ahwp render` of the `.hwpx` file
+is less exact until Hangul has saved it: it takes every line height from the paragraph's first run and
+leaves out the space between paragraphs.
+
+HWPX reports `native_hwpx_shape_available`. HWP has no native writer for shapes: `required_native`
+is refused, and `prefer_native` or `force_visual_fallback` renders the shape or the whole group as one
+picture, with `shape_picture` in the reason. The picture cannot be edited, so keep the source spec.
+Borders and arrowheads reach outside the stated box. The picture includes them and keeps the shape at
+its stated size, so the picture is larger than the box; the report gives its size in `dimensions`,
+and the limit on the total pixels of one spec counts it. A shape or group whose dashed and dotted
+outlines take over 900,000 dashes together is refused, because the picture could not show them.
+
+A group holds shapes only, not pictures. Draw a simple icon from shapes, or place an image visual and a
+shape in the same paragraph. `ahwp render` stacks several inline objects of one paragraph from the left
+edge, whereas Hangul sets them along the line after the text, so give an object its own paragraph when
+the rendered page matters.
+
 ## Accessibility and placement
 
 `alt` is mandatory. The embedded object description is derived as `title + "\n\n" + alt` when a
@@ -43,6 +129,8 @@ carriage return, and fit 65,535 UTF-16 code units. Text-box content has the same
 
 Version 2 supports `inline` placement only. Multiple objects at one paragraph location retain visual
 array order through paragraph control order; inline z-order is canonically zero in both HWP and HWPX.
+`location.paragraph` counts the paragraphs of the compiled section. Paragraph 0 holds the section
+settings, so the first block of a section is paragraph 1.
 
 ## Contained assets and SVG fallback
 

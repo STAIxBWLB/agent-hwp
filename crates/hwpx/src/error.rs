@@ -22,6 +22,22 @@ pub enum HwpxError {
     #[error("HWPX 패키지 무결성 오류: {0}")]
     PackageIntegrity(String),
 
+    // A row of a table may hold at most u16::MAX cells: row_cell_counts is u16 per row.
+    // `count` is the number of cells starting in `row` when the limit was passed.
+    // `location` names the owning body paragraph on the write side (구역 N 문단 M) and, on the
+    // read side, the section entry that holds the table, filled in by `read_document_impl`
+    // once the error escapes the nested paragraph readers. The remedy tells the user what
+    // to do with the input either way: the HWPX field is `rowAddr`, the JSON IR field is
+    // `row` (#901).
+    #[error(
+        "표의 행 {row}에 셀 {count}개가 있어 u16 상한(65535)을 넘습니다{location} (해결: 행이나 표를 나누거나, 입력의 rowAddr(HWPX) 또는 row(JSON IR)를 고치세요)"
+    )]
+    TableRowCellCountOverflow {
+        row: u16,
+        count: u64,
+        location: String,
+    },
+
     #[error("HWPX 보호 프로필은 지원하지 않습니다.")]
     UnsupportedEncryptionProfile,
 

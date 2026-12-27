@@ -11,6 +11,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::commands::covered_row_repair::RepairOperation;
 use anyhow::Context as _;
 use hwp_cli::cli::PasswordArgs;
 use hwp_convert::document_split::{PageRange, SplitOutcome};
@@ -405,11 +406,10 @@ pub(crate) fn execute(
     // output directory) — an unguarded report write would silently overwrite
     // the input with JSON. Same rejection merge applies, before any work.
     if let Some(report_path) = loss_report {
-        crate::commands::merge::reject_report_aliases(
+        crate::commands::output::reject_report_aliases(
             "--loss-report",
             report_path,
-            &[input.to_path_buf()],
-            out_dir,
+            &[("INPUT", input), ("--out-dir", out_dir)],
         )?;
     }
 
@@ -425,17 +425,31 @@ pub(crate) fn execute(
             String::new(),
         )
     };
+    // #877: on the unlocked document, before any range is selected or any ledger is written.
+    // Fragments take the source format (detected from the bytes, whatever the suffix).
+    crate::commands::output::refuse_covered_row_document(
+        &document,
+        source_format == crate::format::FileFormat::Hwpx,
+        input,
+        match range {
+            Some(request) => RepairOperation::SplitRange {
+                source_sha256: request.source_sha256.is_some(),
+            },
+            None if !pages.is_empty() => RepairOperation::SplitPages,
+            None => RepairOperation::Rerun,
+        },
+        None,
+    )?;
 
     // The range report is a second output of the same transaction, so it gets the same alias
     // guard the loss report does, before any work.
     let mut range_extraction = None;
     if let Some(request) = range {
         if let Some(report_path) = &request.report {
-            crate::commands::merge::reject_report_aliases(
+            crate::commands::output::reject_report_aliases(
                 "--range-report",
                 report_path,
-                &[input.to_path_buf()],
-                out_dir,
+                &[("INPUT", input), ("--out-dir", out_dir)],
             )?;
             // Two reports on one path would publish one over the other without a word, and the
             // loss ledger is written first, so the range report would silently replace it.
@@ -610,6 +624,12 @@ pub(crate) fn execute(
     // D-16: publish the whole fragment set in one transaction — never per
     // member inside the build loop above, which has no outer transaction.
     crate::commands::output::write_validated_files_avoiding(
+        // The fragments take the source format; an entry after them is the range report.
+        |index| {
+            crate::commands::output::Emitted::hwpx_if(
+                index < destinations.len() && source_format == crate::format::FileFormat::Hwpx,
+            )
+        },
         &fragment_bytes,
         Some(input),
         &published_alone,

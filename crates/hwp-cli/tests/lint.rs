@@ -2534,6 +2534,165 @@ fn venue_built_stale_map_roles_are_rejected() {
     }
 }
 
+/// AC3: a map whose `reference` role reuses the `body` style must still get
+/// its reference entries checked on a built document. The manuscript is built
+/// with the distinct-style map, then linted with the shared map; the two
+/// References entries exceed the profile's `max_count` of 1, so the report
+/// must carry `paper/reference-format` instead of passing clean on a
+/// dropped role. Building with the shared map and linting that output with
+/// the same map must judge the same entries.
+#[test]
+fn venue_built_shared_reference_style_still_checks_reference_format() {
+    let case = BuiltCase::new("venue-built-shared-reference-style");
+    let profile = case.profile("profile.json", |profile| {
+        profile["reference_format"] = serde_json::json!({"max_count": 1});
+    });
+    let manuscript = case.manuscript("paper.md", BUILT_MANUSCRIPT);
+    let built = case.build(&manuscript, &case.map, "review");
+    let shared_map = case.map_with("shared-reference.json", |map| {
+        map["roles"]["reference"]["style"]["id"] =
+            serde_json::json!(map["roles"]["body"]["style"]["id"].clone());
+        map["roles"]["reference"]["style"]["name"] =
+            serde_json::json!(map["roles"]["body"]["style"]["name"].clone());
+    });
+    let (found, code) = venue_rules(&built, &profile, Some(&shared_map));
+    assert_eq!(
+        found,
+        rules(&["paper/reference-format"]),
+        "a reference role sharing the body style must still be checked"
+    );
+    assert_eq!(code, Some(1), "strict status for the over-limit list");
+
+    // Build with the shared map itself and lint that output with the same
+    // map: the reference entries are written under the shared style, so the
+    // same over-limit list must be judged.
+    let shared_built = case.build(&manuscript, &shared_map, "review");
+    let (found, code) = venue_rules(&shared_built, &profile, Some(&shared_map));
+    assert_eq!(
+        found,
+        rules(&["paper/reference-format"]),
+        "a build made with the shared map must still be checked"
+    );
+    assert_eq!(code, Some(1), "strict status for the over-limit list");
+}
+
+/// A lint map where a distinguishing role (front matter or heading) shares a
+/// style with another role must be refused with a usage error, not checked
+/// clean on the dropped role. The built document itself is valid; only the
+/// lint map is edited.
+#[test]
+fn venue_built_lint_map_refuses_shared_distinguishing_role_styles() {
+    let case = BuiltCase::new("venue-built-refused-shared-styles");
+    let profile = case.profile("profile.json", |_| {});
+    let manuscript = case.manuscript("paper.md", BUILT_MANUSCRIPT);
+    let built = case.build(&manuscript, &case.map, "review");
+
+    for (name, role, other) in [
+        ("front-matter", "abstract", "body"),
+        ("heading", "heading1", "body"),
+        ("reference-heading", "reference_heading", "body"),
+    ] {
+        let shared = case.map_with(&format!("shared-{name}.json"), |map| {
+            map["roles"][role]["style"]["id"] =
+                serde_json::json!(map["roles"][other]["style"]["id"].clone());
+            map["roles"][role]["style"]["name"] =
+                serde_json::json!(map["roles"][other]["style"]["name"].clone());
+        });
+        let out = hwp()
+            .args(["lint", "--strict", "--json", "--venue"])
+            .arg(&profile)
+            .arg("--map")
+            .arg(&shared)
+            .arg(&built)
+            .output()
+            .unwrap();
+        assert!(
+            !out.status.success(),
+            "{name}: shared style must be refused"
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains(role) && stderr.contains(other),
+            "{name}: refusal must name both roles: {stderr}"
+        );
+        assert!(
+            stderr.contains(&shared.display().to_string()),
+            "{name}: refusal must name the map path: {stderr}"
+        );
+        assert!(
+            stderr.contains("`paper build`로 다시 빌드하고"),
+            "{name}: refusal must say to rebuild with `paper build`: {stderr}"
+        );
+        assert!(
+            out.stdout.is_empty(),
+            "{name}: refusal must not print a lint report"
+        );
+    }
+}
+
+/// AC1: under the blind-review rule, an identifying role sharing its style
+/// with a non-identifying role (affiliation with body) is refused. The same
+/// map is accepted without the rule, and affiliation sharing with
+/// affiliation_en stays accepted under the rule.
+#[test]
+fn venue_built_blind_review_refuses_identifying_role_sharing_with_body() {
+    let case = BuiltCase::new("venue-built-blind-shared-identifying");
+    let blind_profile = case.profile("blind.json", |profile| {
+        profile["blind_review"] = serde_json::json!({"required_on": ["review"]});
+    });
+    let plain_profile = case.profile("plain.json", |_| {});
+    let manuscript = case.manuscript("paper.md", BUILT_MANUSCRIPT);
+    let built = case.build(&manuscript, &case.map, "review");
+    let shared = case.map_with("shared-affiliation.json", |map| {
+        map["roles"]["affiliation"]["style"]["id"] =
+            serde_json::json!(map["roles"]["body"]["style"]["id"].clone());
+        map["roles"]["affiliation"]["style"]["name"] =
+            serde_json::json!(map["roles"]["body"]["style"]["name"].clone());
+    });
+
+    let out = hwp()
+        .args(["lint", "--strict", "--json", "--venue"])
+        .arg(&blind_profile)
+        .arg("--map")
+        .arg(&shared)
+        .arg(&built)
+        .output()
+        .unwrap();
+    assert!(
+        !out.status.success(),
+        "affiliation sharing the body style must be refused under the blind-review rule"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("affiliation") && stderr.contains("body"),
+        "refusal must name both roles: {stderr}"
+    );
+    assert!(
+        stderr.contains(&shared.display().to_string()),
+        "refusal must name the map path: {stderr}"
+    );
+    assert!(
+        out.stdout.is_empty(),
+        "refusal must not print a lint report"
+    );
+
+    // Without the blind-review rule the same map is accepted.
+    let (found, code) = venue_rules(&built, &plain_profile, Some(&shared));
+    assert_eq!(found, rules(&[]), "no blind-review rule: no refusal");
+    assert_eq!(code, Some(0));
+
+    // Affiliation sharing with affiliation_en stays accepted under the rule.
+    let identifying_shared = case.map_with("shared-affiliations.json", |map| {
+        map["roles"]["affiliation"]["style"]["id"] =
+            serde_json::json!(map["roles"]["affiliation_en"]["style"]["id"].clone());
+        map["roles"]["affiliation"]["style"]["name"] =
+            serde_json::json!(map["roles"]["affiliation_en"]["style"]["name"].clone());
+    });
+    let (found, code) = venue_rules(&built, &blind_profile, Some(&identifying_shared));
+    assert_eq!(found, rules(&["paper/blind-review", NAMES_UNCHECKED]));
+    assert_eq!(code, Some(1));
+}
+
 #[test]
 fn venue_built_stale_map_roles_do_not_become_blind_review_findings() {
     let case = BuiltCase::new("venue-built-stale-map-blind-review");
@@ -2809,4 +2968,288 @@ fn venue_reference_style_is_unchecked_when_the_profile_omits_it() {
         expected,
         "built any"
     );
+}
+
+fn caption_build(map: &Path, source: &Path, out: &Path) -> std::process::Output {
+    hwp()
+        .args(["paper", "build", "--template"])
+        .arg(repo("fixtures/samples/journal-template.hwp"))
+        .arg("--map")
+        .arg(map)
+        .arg("--from")
+        .arg(source)
+        .args(["--variant", "review", "--report", "-o"])
+        .arg(out)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn caption_record_preserves_authored_brackets() {
+    let case = BuiltCase::new("authored-brackets");
+    let map = case.map_with("same.json", |m| {
+        m["caption_en_layout"] = serde_json::json!("same_line_brackets")
+    });
+    let profile = profile_with_rule(
+        &case,
+        "profile.json",
+        "caption_language",
+        serde_json::json!("english"),
+    );
+    let mut failed = Vec::new();
+    for (kind, old, new) in [
+        (
+            "figure",
+            r#"![그림 설명](figure.png){#fig:one caption_en="Observation chart"}"#,
+            "![그림 설명 [Data]](figure.png){#fig:one}",
+        ),
+        (
+            "table",
+            r#"Table: 관측 값 {#tbl:one caption_en="Observed values"}"#,
+            "Table: 관측 값 [Data] {#tbl:one}",
+        ),
+    ] {
+        let source = case.manuscript("paper.md", &BUILT_MANUSCRIPT.replace(old, new));
+        let expected = venue_rules(&source, &profile, None).0;
+        assert_eq!(expected, rules(&["paper/caption-language"]));
+        for ext in ["hwp", "hwpx"] {
+            let built = case.dir.join(format!("{kind}.{ext}"));
+            let out = caption_build(&map, &source, &built);
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            use sha2::{Digest, Sha256};
+            eprintln!(
+                "{kind}.{ext} {:02x?}",
+                Sha256::digest(std::fs::read(&built).unwrap())
+            );
+            if venue_rules(&built, &profile, Some(&map)).0 != expected {
+                failed.push(format!("{kind}.{ext}"));
+            }
+        }
+    }
+    assert!(
+        failed.is_empty(),
+        "authored brackets treated as English in {failed:?}"
+    );
+}
+
+fn lint_record(file: &Path, profile: &Path, map: &Path, record: Option<&Path>) -> Output {
+    let mut cmd = hwp();
+    cmd.args(["lint", "--strict", "--json", "--venue"])
+        .arg(profile)
+        .arg("--map")
+        .arg(map);
+    if let Some(path) = record {
+        cmd.arg("--captions").arg(path);
+    }
+    cmd.arg(file).output().unwrap()
+}
+
+#[test]
+fn caption_record_matches_printed_numbers_and_the_anonymized_copy() {
+    let case = BuiltCase::new("record-native");
+    let map = case.map_with("same.json", |m| {
+        m["caption_en_layout"] = serde_json::json!("same_line_brackets");
+        m["native_caption_numbers"] = serde_json::json!(true);
+        m["caption_label"]["figure"] = serde_json::json!("그림 {n}");
+        m["caption_label"]["table"] = serde_json::json!("표 {n}");
+    });
+    let source = case.manuscript(
+        "paper.md",
+        &BUILT_MANUSCRIPT
+            .replace("그림 설명]", "그림 설명 [자료]]")
+            .replace("Observation chart", "  Observation [data] chart  ")
+            .replace("Table: 관측 값 {", "Table: 관측 값 [Data] {")
+            .replace("Observed values", "  "),
+    );
+    let profile = profile_with_rule(
+        &case,
+        "en.json",
+        "caption_language",
+        serde_json::json!("english"),
+    );
+    let schema: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../schemas/paper-captions-v1.schema.json"
+    ))
+    .unwrap();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    let expected = venue_rules(&source, &profile, None);
+    for ext in ["hwp", "hwpx"] {
+        let built = case.dir.join(format!("paper.{ext}"));
+        let record = case.dir.join(format!("paper.{ext}.captions.json"));
+        let out = caption_build(&map, &source, &built);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
+        assert!(validator.is_valid(&json), "{json}");
+        let doc = if ext == "hwp" {
+            hwp5::read_document(&built).unwrap().document
+        } else {
+            hwpx::read_document(&built).unwrap().document
+        };
+        let printed: Vec<_> = doc
+            .sections
+            .iter()
+            .flat_map(|s| &s.paragraphs)
+            .flat_map(|p| &p.controls)
+            .filter_map(|control| match control {
+                hwp_model::Control::Table(t) => t.caption.as_ref(),
+                hwp_model::Control::Picture(p) => p.caption.as_ref(),
+                _ => None,
+            })
+            .map(|c| hwp_convert::from_markdown::caption_paragraph_text(&c.paragraphs[0]))
+            .collect();
+        let entries = json["captions"].as_array().unwrap();
+        assert_eq!(entries.len(), 2);
+        for entry in entries {
+            let text = entry["text"].as_str().unwrap();
+            assert!(
+                printed.iter().any(|line| line == text),
+                "{text:?} vs {printed:?}"
+            );
+            if entry["kind"] == "figure" {
+                assert!(text.contains("그림 1") && text.contains("[자료]"), "{text}");
+                assert_eq!(entry["caption_en"], "Observation [data] chart");
+            } else {
+                assert!(text.contains("표 1"), "{text}");
+                assert!(entry["caption_en"].is_null());
+            }
+        }
+        assert_eq!(venue_rules(&built, &profile, Some(&map)), expected);
+        if ext == "hwp" {
+            let copy = case.anonymize(&built);
+            let inferred = lint_record(&copy, &profile, &map, None);
+            assert!(String::from_utf8_lossy(&inferred.stderr).contains("for 2 caption"));
+            assert!(!String::from_utf8_lossy(&inferred.stdout).contains("paper/caption-language"));
+            let out = lint_record(&copy, &profile, &map, Some(&record));
+            assert_eq!(
+                out.status.code(),
+                expected.1,
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(String::from_utf8_lossy(&out.stdout).contains("paper/caption-language"));
+            assert!(!String::from_utf8_lossy(&out.stderr).contains("Inferred"));
+        }
+    }
+}
+
+#[test]
+fn caption_record_fallback_is_counted_once_and_explicit_errors_are_actionable() {
+    let case = BuiltCase::new("record-inference");
+    let map = case.map_with("same.json", |m| {
+        m["caption_en_layout"] = serde_json::json!("same_line_brackets")
+    });
+    let source = case.manuscript("doc.md", BUILT_MANUSCRIPT);
+    let profile = profile_with_rule(
+        &case,
+        "en.json",
+        "caption_language",
+        serde_json::json!("english"),
+    );
+    let built = case.build(&source, &map, "review");
+    let path = case.dir.join("doc.review.hwp.captions.json");
+    let matched = lint_record(&built, &profile, &map, None);
+    assert!(
+        matched.status.success(),
+        "{}",
+        String::from_utf8_lossy(&matched.stderr)
+    );
+    assert!(!String::from_utf8_lossy(&matched.stderr).contains("Inferred"));
+    let mut record: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let mut conflict = record["captions"][0].clone();
+    conflict["caption_en"] = serde_json::Value::Null;
+    record["captions"].as_array_mut().unwrap().push(conflict);
+    std::fs::write(&path, record.to_string()).unwrap();
+    let out = lint_record(&built, &profile, &map, None);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("for 1 caption"));
+    assert_eq!(out.stdout, matched.stdout);
+    for (input, m) in [(&source, &map), (&built, &case.map)] {
+        let bad = lint_record(input, &profile, m, Some(&path));
+        assert!(
+            !bad.status.success() && String::from_utf8_lossy(&bad.stderr).contains("--captions")
+        );
+    }
+    record["captions"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("caption_en");
+    std::fs::write(&path, record.to_string()).unwrap();
+    for absent in [false, true] {
+        if absent {
+            std::fs::remove_file(&path).unwrap();
+        }
+        let bad = lint_record(&built, &profile, &map, Some(&path));
+        assert!(
+            !bad.status.success()
+                && String::from_utf8_lossy(&bad.stderr).contains("paper-captions-v1")
+        );
+        let inferred = lint_record(&built, &profile, &map, None);
+        let warning = String::from_utf8_lossy(&inferred.stderr);
+        assert_eq!(warning.matches("Inferred").count(), 1, "{warning}");
+        assert!(
+            warning.contains("for 2 caption") && warning.contains("doc.review.hwp.captions.json")
+        );
+        assert_eq!(inferred.status.code(), matched.status.code());
+        assert_eq!(inferred.stdout, matched.stdout);
+    }
+    let no_rule = case.profile("other.json", |p| {
+        p.as_object_mut().unwrap().remove("caption_language");
+    });
+    assert!(
+        !String::from_utf8_lossy(&lint_record(&built, &no_rule, &map, None).stderr)
+            .contains("Inferred")
+    );
+}
+
+#[test]
+fn caption_record_preserves_unrelated_destinations_and_inputs() {
+    let case = BuiltCase::new("record-publish");
+    let map = case.map_with("same.json", |m| {
+        m["caption_en_layout"] = serde_json::json!("same_line_brackets")
+    });
+    let source = case.manuscript("doc.md", BUILT_MANUSCRIPT);
+    let built = case.build(&source, &case.map, "review");
+    let path = case.dir.join("doc.review.hwp.captions.json");
+    assert!(!path.exists());
+    std::fs::write(&built, b"original").unwrap();
+    std::fs::write(&path, b"unrelated").unwrap();
+    let fails = caption_build(&map, &source, &built);
+    assert!(!fails.status.success());
+    let error = String::from_utf8_lossy(&fails.stderr);
+    assert!(
+        error.contains("doc.review.hwp.captions.json") && error.contains("paper-captions-v1"),
+        "{error}"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), b"unrelated");
+    std::fs::copy(&map, &path).unwrap();
+    let alias = caption_build(&path, &source, &built);
+    assert!(!alias.status.success());
+    assert_eq!(std::fs::read(&path).unwrap(), std::fs::read(&map).unwrap());
+    assert_eq!(std::fs::read(&built).unwrap(), b"original");
+    std::fs::remove_file(&path).unwrap();
+    case.build(&source, &map, "review");
+    let old = std::fs::read(&built).unwrap();
+    let old_record = std::fs::read(&path).unwrap();
+    let invalid = case.manuscript("bad.md", "---\n");
+    assert!(!caption_build(&map, &invalid, &built).status.success());
+    assert_eq!(std::fs::read(&built).unwrap(), old);
+    assert_eq!(std::fs::read(&path).unwrap(), old_record);
+    let empty = case.manuscript("empty.md", BUILT_MANUSCRIPT.split("![").next().unwrap());
+    let out = caption_build(&map, &empty, &built);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let record: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(record["captions"], serde_json::json!([]));
 }

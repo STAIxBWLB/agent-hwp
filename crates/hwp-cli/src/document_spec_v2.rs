@@ -1,6 +1,6 @@
-//! DocumentSpec 2.0 rich-visual extension.
+//! DocumentSpec 2.x rich-visual extension.
 //!
-//! Version 1 remains frozen. Version 2 wraps an unchanged v1 document and adds
+//! Version 2 wraps a DocumentSpec v1 document and adds
 //! target-aware visual objects. Every fallback is explicit, deterministic, and
 //! recorded with stable capability reasons and distinct semantic/media hashes.
 
@@ -10,6 +10,12 @@ use std::rc::Rc;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+
+mod shapes;
+pub use shapes::{
+    ArrowHead, BorderStyle, GroupChild, GroupSpec, ShapeBorder, ShapeGradient, ShapeKindSpec,
+    ShapeSpec, ShapeText, VerticalAlign,
+};
 
 use crate::document_spec::{
     self, CompiledSpec, ComposeError, DocumentSpec, SpecInputFormat, SpecIssue,
@@ -30,6 +36,8 @@ const MAX_TOTAL_SVG_RENDER_WORK: u64 = 400_000_000;
 pub enum SpecVersionV2 {
     #[serde(rename = "2.0")]
     V2,
+    #[serde(rename = "2.1")]
+    V21,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -40,9 +48,7 @@ pub struct DocumentSpecV2 {
     pub document: DocumentSpec,
     #[serde(default)]
     pub visuals: Vec<VisualSpec>,
-    /// Document-level table defaults (#296). `placement` rewrites the placement of every
-    /// table the v1 document produced (v1 compiles tables inline) — floating lets a long
-    /// table split across pages.
+    /// Default placement for tables without a block-level override (#296, #884).
     #[serde(default)]
     pub tables: TableDefaultsSpec,
     /// Opt-in report blocks (#620). Headings are paragraphs whose style is named `개요 N`
@@ -73,21 +79,7 @@ pub struct TableDefaultsSpec {
     pub placement: Option<TablePlacementSpec>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TablePlacementSpec {
-    Inline,
-    Floating,
-}
-
-impl TablePlacementSpec {
-    fn canonical(self) -> hwp_convert::TablePlacement {
-        match self {
-            Self::Inline => hwp_convert::TablePlacement::Inline,
-            Self::Floating => hwp_convert::TablePlacement::Floating,
-        }
-    }
-}
+pub use crate::document_spec::TablePlacementSpec;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -146,6 +138,9 @@ pub enum VisualPlacement {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum VisualContent {
+    Chart {
+        data: Box<hwp_model::ChartData>,
+    },
     Image {
         path: PathBuf,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -163,6 +158,8 @@ pub enum VisualContent {
         #[serde(default = "default_border")]
         border: String,
     },
+    Shape(Box<ShapeSpec>),
+    Group(GroupSpec),
 }
 
 fn default_fill() -> String {
@@ -256,27 +253,7 @@ pub struct CompiledSpecV2 {
 }
 
 pub fn parse_spec_v2(input: &str, format: SpecInputFormat) -> Result<DocumentSpecV2, ComposeError> {
-    if input.len() > document_spec::MAX_SPEC_BYTES {
-        return Err(validation_issue(
-            "limit_exceeded",
-            "$",
-            format!(
-                "spec is {} bytes; maximum is {}",
-                input.len(),
-                document_spec::MAX_SPEC_BYTES
-            ),
-        ));
-    }
-    match format {
-        SpecInputFormat::Json => serde_json::from_str(input).map_err(|error| ComposeError::Parse {
-            format,
-            message: error.to_string(),
-        }),
-        SpecInputFormat::Yaml => serde_yaml::from_str(input).map_err(|error| ComposeError::Parse {
-            format,
-            message: error.to_string(),
-        }),
-    }
+    document_spec::parse_wire(input, format, true)
 }
 
 pub fn compile_spec_v2(
@@ -286,32 +263,63 @@ pub fn compile_spec_v2(
     dry_run: bool,
     roots: &[PathBuf],
 ) -> Result<CompiledSpecV2, ComposeError> {
+    compile_spec_v2_with_fonts(spec, base_dir, output, dry_run, roots, None)
+}
+
+/// Keep MCP rendering isolated to the caller's font files, including an empty set.
+pub fn compile_spec_v2_with_fonts(
+    spec: &DocumentSpecV2,
+    base_dir: &Path,
+    output: &Path,
+    dry_run: bool,
+    roots: &[PathBuf],
+    font_files: Option<&[PathBuf]>,
+) -> Result<CompiledSpecV2, ComposeError> {
     let target = TargetFormat::from_output(output)?;
     let CompiledSpec {
         mut document,
         report: base_report,
-    } = document_spec::compile_spec(&spec.document, base_dir, output, dry_run, false, roots)?;
+    } = document_spec::compile_spec_with_placement(
+        &spec.document,
+        base_dir,
+        output,
+        dry_run,
+        false,
+        roots,
+        spec.tables.placement,
+    )?;
     validate_v2(spec, base_dir, &document)?;
-    // #296: document-level table placement applies to every table the v1 compile produced.
-    if let Some(placement) = spec.tables.placement {
-        hwp_convert::set_table_placement(&mut document, None, placement.canonical());
-    }
 
+    let mut warnings = base_report.warnings;
+    let mut chart_fonts = hwp_render::ChartFonts::new(font_files);
     let mut reports = Vec::with_capacity(spec.visuals.len());
     let mut assets = AssetStore::new(base_dir, roots);
     for (index, visual) in spec.visuals.iter().enumerate() {
-        let report = compile_visual(&mut document, visual, index, target, &mut assets)?;
+        let report = compile_visual(
+            &mut document,
+            &spec.document.styles,
+            visual,
+            index,
+            target,
+            &mut assets,
+            &mut chart_fonts,
+            &mut warnings,
+        )?;
         reports.push(report);
     }
     if spec.report_blocks.section_strips {
         hwp_convert::report_blocks::apply_section_strips(&mut document);
     }
     document.meta.source_format = "document-spec-v2".to_string();
-    document.meta.source_version = "2.0".to_string();
+    document.meta.source_version = match spec.version {
+        SpecVersionV2::V2 => "2.0",
+        SpecVersionV2::V21 => "2.1",
+    }
+    .into();
     Ok(CompiledSpecV2 {
         document,
         report: ComposeReportV2 {
-            schema_version: SpecVersionV2::V2,
+            schema_version: spec.version,
             base_schema_version: document_spec::SpecVersion::V1,
             dry_run,
             deterministic: true,
@@ -331,7 +339,7 @@ pub fn compile_spec_v2(
             equations: base_report.equations,
             fields: base_report.fields,
             visuals: reports,
-            warnings: Vec::new(),
+            warnings,
         },
     })
 }
@@ -355,7 +363,7 @@ impl TargetFormat {
             _ => Err(validation_issue(
                 "unsupported_output_format",
                 "$.output",
-                "DocumentSpec 2.0 output must be .hwp or .hwpx",
+                "DocumentSpec 2.x output must be .hwp or .hwpx",
             )),
         }
     }
@@ -401,6 +409,23 @@ impl<'a> AssetStore<'a> {
             total_bytes: 0,
             svg_render_work: 0,
         }
+    }
+
+    /// Counts a picture this compose pass drew itself against the asset byte budget.
+    fn count_picture(&mut self, png: &[u8], kind: &str, path: &str) -> Result<(), ComposeError> {
+        let (size, most) = (png.len() as u64, document_spec::MAX_ASSET_BYTES);
+        self.total_bytes = self.total_bytes.saturating_add(size);
+        let (total, most_total) = (self.total_bytes, document_spec::MAX_TOTAL_ASSET_BYTES);
+        let message = if size > most {
+            format!("{kind} is {size} bytes; maximum is {most}. Make the visual smaller or simpler")
+        } else if total > most_total {
+            format!(
+                "{kind} brings the visual assets to {total} bytes; maximum is {most_total}. Use fewer or smaller visuals"
+            )
+        } else {
+            return Ok(());
+        };
+        Err(compile_error(path, message))
     }
 
     fn read_asset(
@@ -524,6 +549,7 @@ fn validate_v2(
     let mut total_raster_pixels = 0_u64;
     for (index, visual) in spec.visuals.iter().enumerate() {
         let path = format!("$.visuals[{index}]");
+        let earlier_issues = issues.len();
         if !valid_id(&visual.id) {
             issues.push(issue(
                 "invalid_id",
@@ -584,15 +610,6 @@ fn validate_v2(
                 ));
             }
         }
-        if visual.width_mm.is_finite()
-            && visual.height_mm.is_finite()
-            && visual.width_mm > 0.0
-            && visual.height_mm > 0.0
-        {
-            let width = (visual.width_mm * 96.0 / 25.4).round().max(1.0) as u64;
-            let height = (visual.height_mm * 96.0 / 25.4).round().max(1.0) as u64;
-            total_raster_pixels = total_raster_pixels.saturating_add(width.saturating_mul(height));
-        }
         match document.sections.get(visual.location.section) {
             None => issues.push(issue(
                 "invalid_location",
@@ -608,7 +625,49 @@ fn validate_v2(
             }
             _ => {}
         }
+        if spec.version == SpecVersionV2::V2
+            && matches!(visual.content, VisualContent::Chart { .. })
+        {
+            issues.push(issue(
+                "chart_requires_v2_1",
+                format!("{path}.content.type"),
+                "chart visuals require version 2.1",
+            ));
+        }
+        if spec.version == SpecVersionV2::V2
+            && matches!(
+                visual.content,
+                VisualContent::Shape(_) | VisualContent::Group(_)
+            )
+        {
+            issues.push(issue(
+                "shape_requires_v2_1",
+                format!("{path}.content.type"),
+                "shape visuals require version 2.1",
+            ));
+        }
         validate_content(&visual.content, base_dir, &path, &mut issues);
+        shapes::validate(spec, visual, &path, &mut issues);
+        if visual.width_mm.is_finite()
+            && visual.height_mm.is_finite()
+            && visual.width_mm > 0.0
+            && visual.height_mm > 0.0
+        {
+            // A drawing's picture also covers what its borders and arrowheads paint outside the
+            // stated box.
+            let frame = (issues.len() == earlier_issues)
+                .then(|| shapes::picture_frame(visual))
+                .flatten();
+            let (width, height) = frame.map_or_else(
+                || {
+                    let pixels = |mm: f32| (mm * 96.0 / 25.4).round().max(1.0) as u32;
+                    (pixels(visual.width_mm), pixels(visual.height_mm))
+                },
+                |frame| frame.pixels(),
+            );
+            let pixels = u64::from(width).saturating_mul(u64::from(height));
+            total_raster_pixels = total_raster_pixels.saturating_add(pixels);
+        }
     }
     if total_raster_pixels > MAX_TOTAL_RASTER_PIXELS {
         issues.push(issue(
@@ -633,6 +692,15 @@ fn validate_content(
     issues: &mut Vec<SpecIssue>,
 ) {
     match content {
+        VisualContent::Chart { data } => {
+            if let Err(message) = hwpx::validate_chart_part(data) {
+                issues.push(issue(
+                    "invalid_value",
+                    format!("{path}.content.data"),
+                    message,
+                ));
+            }
+        }
         VisualContent::Svg { path: asset } => {
             if !valid_asset_path(asset) {
                 issues.push(issue(
@@ -687,6 +755,8 @@ fn validate_content(
             }
             validate_colors(fill, border, path, issues);
         }
+        // `shapes::validate` checks these; it needs the visual's size and the document's styles.
+        VisualContent::Shape(_) | VisualContent::Group(_) => {}
     }
 }
 
@@ -710,16 +780,23 @@ fn validate_colors(fill: &str, border: &str, path: &str, issues: &mut Vec<SpecIs
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn compile_visual(
     document: &mut hwp_model::Document,
+    styles: &BTreeMap<String, document_spec::StyleSpec>,
     visual: &VisualSpec,
     index: usize,
     target: TargetFormat,
     assets: &mut AssetStore<'_>,
+    chart_fonts: &mut hwp_render::ChartFonts<'_>,
+    warnings: &mut Vec<String>,
 ) -> Result<VisualReport, ComposeError> {
     let path = format!("$.visuals[{index}]");
-    let dimensions = dimensions(visual.width_mm, visual.height_mm)?;
+    let mut dimensions = dimensions(visual.width_mm, visual.height_mm)?;
     let description = target_description(visual.title.as_deref(), &visual.alt);
+    if let VisualContent::Chart { data } = &visual.content {
+        document_spec::report_chart_positions(data, &format!("{path}.content.data"), warnings);
+    }
     let requested_policy = target.policy(visual.policy);
     let (native, native_reason) = native_capability(&visual.content, target);
     let (fallback, fallback_reason) = fallback_capability(&visual.content);
@@ -728,10 +805,16 @@ fn compile_visual(
             (VisualRepresentation::Native, native_reason.to_string())
         }
         VisualPolicy::RequiredNative => {
-            return Err(compile_error(
-                &path,
-                format!("native_unavailable: {native_reason}"),
-            ));
+            let mut message = format!("native_unavailable: {native_reason}");
+            let object = match &visual.content {
+                VisualContent::Chart { .. } => Some("차트를"),
+                VisualContent::Shape(_) | VisualContent::Group(_) => Some("도형을"),
+                _ => None,
+            };
+            if let Some(object) = object.filter(|_| target == TargetFormat::Hwp) {
+                message.push_str(&format!(". HWP에 {object} 그림으로 넣으려면 policy.hwp를 prefer_native 또는 force_visual_fallback으로 설정하세요."));
+            }
+            return Err(compile_error(&path, message));
         }
         VisualPolicy::PreferNative if native => {
             (VisualRepresentation::Native, native_reason.to_string())
@@ -780,6 +863,21 @@ fn compile_visual(
         .or_else(|| svg.as_ref().map(|asset| asset.source_sha256.clone()));
     let sanitized_svg_sha256 = svg.as_ref().map(|asset| asset.sanitized_sha256.clone());
     let semantic_sha256 = semantic_sha256(visual, source_sha256.as_deref())?;
+    let drawing = match &visual.content {
+        VisualContent::Shape(_) | VisualContent::Group(_) => {
+            let control = shapes::control(
+                document,
+                styles,
+                visual,
+                &description,
+                (assets.base_dir, assets.roots),
+                &path,
+            )?;
+            shapes::report_text_fit(document, &control, &path, chart_fonts, warnings);
+            Some(control)
+        }
+        _ => None,
+    };
 
     if representation == VisualRepresentation::Native {
         match &visual.content {
@@ -799,10 +897,62 @@ fn compile_visual(
             VisualContent::TextBox { text, fill, border } => {
                 attach_text_box(document, visual, text, fill, border, &description)?
             }
+            VisualContent::Chart { data } => attach_control(
+                document,
+                visual.location,
+                document_spec::chart_control(
+                    data,
+                    visual.width_mm,
+                    visual.height_mm,
+                    Some(description),
+                ),
+            )?,
+            VisualContent::Shape(_) | VisualContent::Group(_) => attach_control(
+                document,
+                visual.location,
+                drawing.expect("drawing object built"),
+            )?,
             VisualContent::Svg { .. } => unreachable!(),
         }
     } else {
         let media = match &visual.content {
+            VisualContent::Chart { data } => {
+                let (png, diagnostics) = hwp_render::render_chart_png(
+                    document,
+                    &document_spec::chart_data(data),
+                    dimensions.width_px,
+                    dimensions.height_px,
+                    chart_fonts,
+                )
+                .map_err(|e| compile_error(&path, e))?;
+                assets.count_picture(&png, "chart_picture", &path)?;
+                warnings.extend(
+                    diagnostics
+                        .into_iter()
+                        .map(|d| format!("{}: {d}", visual.id)),
+                );
+                png
+            }
+            VisualContent::Shape(_) | VisualContent::Group(_) => {
+                let (png, frame, diagnostics) = hwp_render::render_drawing_png(
+                    document,
+                    &drawing.expect("drawing object built"),
+                    chart_fonts,
+                )
+                .map_err(|e| compile_error(&path, e))?;
+                assets.count_picture(&png, "shape_picture", &path)?;
+                // Borders and arrowheads reach outside the box. The picture includes them, so it
+                // is placed larger than the box and the shape keeps its size.
+                (dimensions.width_px, dimensions.height_px) = frame.pixels();
+                (dimensions.width_mm, dimensions.height_mm) =
+                    (hwp_to_mm(frame.width), hwp_to_mm(frame.height));
+                warnings.extend(
+                    diagnostics
+                        .into_iter()
+                        .map(|d| format!("{}: {d}", visual.id)),
+                );
+                png
+            }
             VisualContent::Svg { .. } => hwp_convert::svg::rasterize_svg_png(
                 &svg.expect("SVG asset loaded").canonical,
                 dimensions.width_px,
@@ -835,6 +985,10 @@ fn compile_visual(
 
 fn native_capability(content: &VisualContent, target: TargetFormat) -> (bool, &'static str) {
     match content {
+        VisualContent::Chart { .. } if target == TargetFormat::Hwpx => {
+            (true, "native_hwpx_chart_available")
+        }
+        VisualContent::Chart { .. } => (false, "chart_control_unrepresentable"),
         VisualContent::Image { crop, rotation, .. } => {
             if crop.is_none() && *rotation == Rotation::Deg0 {
                 (true, "exact_raster_embedding_available")
@@ -847,11 +1001,19 @@ fn native_capability(content: &VisualContent, target: TargetFormat) -> (bool, &'
         }
         VisualContent::TextBox { .. } => (false, "native_text_box_unavailable_for_hwp"),
         VisualContent::Svg { .. } => (false, "svg_requires_deterministic_png_fallback"),
+        VisualContent::Shape(_) | VisualContent::Group(_) if target == TargetFormat::Hwpx => {
+            (true, "native_hwpx_shape_available")
+        }
+        VisualContent::Shape(_) | VisualContent::Group(_) => {
+            (false, "native_shape_unavailable_for_hwp")
+        }
     }
 }
 
 fn fallback_capability(content: &VisualContent) -> (bool, &'static str) {
     match content {
+        VisualContent::Chart { .. } => (true, "chart_picture"),
+        VisualContent::Shape(_) | VisualContent::Group(_) => (true, "shape_picture"),
         VisualContent::Image { .. } => (true, "deterministic_raster_fallback_available"),
         VisualContent::Svg { .. } => (true, "sanitized_svg_to_png_fallback_available"),
         VisualContent::TextBox { .. } => (
@@ -863,9 +1025,12 @@ fn fallback_capability(content: &VisualContent) -> (bool, &'static str) {
 
 fn visual_kind(content: &VisualContent) -> &'static str {
     match content {
+        VisualContent::Chart { .. } => "chart",
         VisualContent::Image { .. } => "image",
         VisualContent::Svg { .. } => "svg",
         VisualContent::TextBox { .. } => "text_box",
+        VisualContent::Shape(_) => "shape",
+        VisualContent::Group(_) => "group",
     }
 }
 
@@ -902,7 +1067,7 @@ fn semantic_sha256(
 /// Validates a bounded, closed SVG subset. External references, scripts,
 /// event handlers, CSS URLs, DTDs, processing instructions, and text nodes are
 /// rejected. The function never dereferences a network or filesystem resource.
-/// 구현의 단일 원천은 `hwp_convert::svg`다 (from_html과 공용).
+/// This function and `from_html` share the implementation in `hwp_convert::svg`.
 pub fn sanitize_svg(input: &str) -> Result<String, ComposeError> {
     hwp_convert::svg::sanitize_svg(input).map_err(|e| compile_error("$.visuals", e))
 }
@@ -932,6 +1097,9 @@ fn fallback_png(
                 path,
             )
         }
+        VisualContent::Chart { .. } => {
+            Err(compile_error(path, "chart requires the chart renderer"))
+        }
         VisualContent::Svg { .. } => Err(compile_error(
             path,
             "sanitized SVG must use the dedicated rasterizer",
@@ -940,6 +1108,9 @@ fn fallback_png(
             path,
             "text box fallback is unavailable without deterministic font rendering",
         )),
+        VisualContent::Shape(_) | VisualContent::Group(_) => {
+            Err(compile_error(path, "shape fallback is drawn, not decoded"))
+        }
     }
 }
 
@@ -1067,6 +1238,7 @@ fn attach_text_box(
         description: Some(description.to_string()),
         image_fill_dropped: false,
         text_margins: None,
+        text_vert_align: None,
     };
     let paragraph_lists = vec![hwp_model::ParagraphList {
         header_data: Vec::new(),
@@ -1160,6 +1332,10 @@ fn parse_color(value: &str) -> Option<[u8; 3]> {
 
 fn color_to_bgr([r, g, b]: [u8; 3]) -> u32 {
     u32::from(r) | (u32::from(g) << 8) | (u32::from(b) << 16)
+}
+
+fn hwp_to_mm(value: i32) -> f32 {
+    (f64::from(value) * 25.4 / 7200.0) as f32
 }
 
 fn mm_to_hwp(value: f32) -> i32 {
@@ -1662,7 +1838,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            3
+            6
         );
         for raw_field in ["path", "title", "alt", "description", "output"] {
             assert!(
@@ -1680,15 +1856,15 @@ mod tests {
         for (bytes, expected) in [
             (
                 include_bytes!("../../../schemas/document-spec-v1.schema.json").as_slice(),
-                "0e108009c897c788be663fc52309dd8af136d6ea03ee0505f15e2cdf38acf8e0",
+                "a55d4090daf58414f67355283fd0fd2e4ff792a7748be7148c24e871a8797be6",
             ),
             (
                 include_bytes!("../../../schemas/document-spec-v2.schema.json").as_slice(),
-                "f7a7b5f9915656d98df99b2d5827b55feed0fb7fac8858cff3ae0a87ee4f4b09",
+                "a07aa4fa10f439b2ad2e8030db1fb5f049081402be130e727d38d737bd785ebd",
             ),
             (
                 include_bytes!("../../../schemas/document-report-v2.schema.json").as_slice(),
-                "45c20f499a6df18e25890b6fbd8cedb61f2f06ce519207fe49ac079e96989821",
+                "dcd162aef6faafec5a2df2d0b9a2cf5dab8e830b338cdd2918c72c775685cbe1",
             ),
         ] {
             assert_eq!(sha256_hex(bytes), expected);

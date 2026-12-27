@@ -1,4 +1,4 @@
-//! DocumentSpec v1 CLI 계약: parse/validation, dry-run, deterministic atomic publish.
+//! DocumentSpec v1 CLI contract: parsing, validation, dry-run and deterministic atomic publication.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -652,11 +652,10 @@ fn unsupported_native_request_is_typed_and_does_not_publish() {
         &spec,
         r#"{
           "version": "1.0",
-          "styles": {"body": {"keep_with_next": true}},
           "sections": [{
+            "page_number": {"position": "bottom_center", "format": "roman_upper"},
             "blocks": [{
               "type": "paragraph",
-              "style": "body",
               "runs": [{"type": "text", "text": "x"}]
             }]
           }]
@@ -676,7 +675,7 @@ fn unsupported_native_request_is_typed_and_does_not_publish() {
     let stderr = String::from_utf8_lossy(&result.stderr);
     assert!(
         stderr.contains("\"code\": \"unsupported_native\"")
-            && stderr.contains("$.styles.body.keep_with_next"),
+            && stderr.contains("$.sections[0].page_number.format"),
         "stderr: {stderr}"
     );
     assert!(!output.exists());

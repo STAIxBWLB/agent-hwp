@@ -197,21 +197,21 @@ fn insert_blocks_unknown_style_carries_the_name() {
     assert_eq!(refusal["values"]["missing_style"], "refuse");
 }
 
-/// The issue's ambiguity case: a style named `a; layout_overflow at $.z: b` with an invalid
-/// definition reads as a layout overflow in the joined prose. Its code is the real one and its
-/// path keeps the name as one segment.
+/// An injected definition name can look like a second issue in joined prose.
+/// Only a bullet list requires a start of one, so the schema accepts this
+/// operation and the semantic validator has to classify the actual issue.
 #[test]
 fn injected_style_name_is_classified_by_its_real_code() {
     let fixture = Fixture::new("injected");
-    let report = fixture.refused_ops(
-        "injected",
-        insert(
-            "after",
-            "create",
-            json!({INJECTED: {"keep_with_next": true}}),
-            paragraph(INJECTED),
-        ),
+    let mut ops = insert(
+        "after",
+        "create",
+        json!({INJECTED: {"font_size_pt": 10}}),
+        paragraph(INJECTED),
     );
+    ops[0]["lists"] = json!({INJECTED: {"kind":"bullet","levels":[{"marker":"-","start":2}]}});
+    ops[0]["blocks"][0]["list"] = json!({"name":INJECTED,"level":0});
+    let report = fixture.refused_ops("injected", ops);
     let refusal = &report["ops"][0]["refusal"];
     assert_eq!(
         refusal["code"], "insert_blocks.invalid_definition",
@@ -219,10 +219,10 @@ fn injected_style_name_is_classified_by_its_real_code() {
     );
     let issues = refusal["values"]["issues"].as_array().unwrap();
     assert_eq!(issues.len(), 1, "{report}");
-    assert_eq!(issues[0]["code"], "unsupported_native");
+    assert_eq!(issues[0]["code"], "invalid_value");
     assert_eq!(
         issues[0]["path"],
-        json!(["$", "styles", INJECTED, "keep_with_next"])
+        json!(["$", "lists", INJECTED, "levels", 0, "start"])
     );
 }
 

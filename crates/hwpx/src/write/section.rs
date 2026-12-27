@@ -9,14 +9,15 @@ use std::fmt::Write as _;
 
 use hwp_model::{
     BinRef, Caption, CaptionDirection, CaptionSide, Cell, Control, Document, Equation,
-    GenericControl, HwpChar, PageDef, Paragraph, Picture, PreservationCode,
+    GenericControl, HwpChar, PageDef, Paragraph, ParagraphList, Picture, PreservationCode,
     PreservationDisposition, PreservationResourceKind, Section, SectionDef, ShapeKind, Table,
     WriteReport,
 };
 
 use crate::write::templates::{color_attr, esc};
+use quick_xml::events::BytesStart;
 
-// HWP5 range-tag record id (한글문서파일형식 5.0 §4.3.5); the payload has no verified HWPX mapping.
+// HWP5 range-tag record id (HWP 5.0 §4.3.5); the payload has no verified HWPX mapping.
 const PARA_RANGE_TAG: u16 = 0x10 + 54;
 
 /// How the section writer emits a Generic whose `hwpx_raw_xml` is set (rule B20, #633),
@@ -82,9 +83,10 @@ impl BinCollector {
         Some(self.allocate(ext, mime, bytes))
     }
 
-    fn register_chart(&mut self, doc: &Document, data: &hwp_model::ChartData) -> Option<String> {
+    fn register_chart(&mut self, doc: &Document, chart: &hwp_model::Chart) -> Option<String> {
+        let data = chart.data.as_deref()?;
         data.validate().ok()?;
-        let bytes = crate::chart::write(data);
+        let bytes = crate::chart::write(data, chart.reversed_categories);
         if bytes.len() > crate::chart::MAX_PART {
             return None;
         }
@@ -175,7 +177,7 @@ pub fn write_section_with_report(
     )
 }
 
-/// Drawing-object ids held outside the section being written: ids written in earlier sections
+/// Drawing-object ids unavailable to fresh objects: ids written in earlier sections
 /// (tables, pictures, equations, shapes, charts and raw captured objects), or held in the package
 /// sections a surgical rewrite leaves alone. A fresh object id skips them, so object ids stay
 /// unique across the document (#850). Field and memo ids are not covered.
@@ -206,44 +208,65 @@ const OBJECT_ELEMENTS: &[&str] = &[
 
 impl ObjectIds {
     /// Also avoid the ids of the raw captured objects (`hwpx_raw_xml`) in `section`, which are
-    /// written as they are. A full write reserves those of the sections after the one it writes.
+    /// written as they are. The package writers also reserve later sections in advance.
     pub fn reserve_raw(&mut self, section: &Section) {
-        fn walk(paragraphs: &[Paragraph], ids: &mut ObjectIds) {
+        self.reserve_raw_in(section, &[]);
+    }
+
+    pub(crate) fn reserve_raw_in(&mut self, section: &Section, xmlns: &[String]) {
+        fn walk(paragraphs: &[Paragraph], ids: &mut ObjectIds, root: &BytesStart<'_>) {
             for para in paragraphs {
                 for control in &para.controls {
                     if let Control::Generic(g) = control
                         && let Some(raw) = &g.hwpx_raw_xml
+                        && writes_hwpx_raw_xml(g).is_some()
                     {
-                        ids.reserve_xml(raw);
+                        ids.reserve_xml_in(raw, Some(root));
                     }
                     for list in object_lists(control) {
-                        walk(list, ids);
+                        walk(list, ids, root);
                     }
                 }
             }
         }
-        walk(&section.paragraphs, self);
+        // The fragment alone cannot distinguish a paragraph alias from a vendor prefix.
+        let root = BytesStart::from_content(format!("sec {}", xmlns.join(" ")), 3);
+        walk(&section.paragraphs, self, &root);
     }
 
     /// Also avoid every object id written in `section_xml`: the `id` of each element in
     /// [`OBJECT_ELEMENTS`], raw captured objects included. A surgical rewrite passes the source
     /// XML of the sections it leaves alone.
     pub fn reserve_xml(&mut self, section_xml: &str) {
-        let mut rest = section_xml;
-        while let Some(at) = rest.find("<hp:") {
-            rest = &rest[at + 4..];
-            let name_end = rest
-                .find(|c: char| c.is_whitespace() || c == '>' || c == '/')
-                .unwrap_or(rest.len());
-            if !OBJECT_ELEMENTS.contains(&&rest[..name_end]) {
+        self.reserve_xml_in(section_xml, None);
+    }
+
+    fn reserve_xml_in(&mut self, section_xml: &str, root: Option<&BytesStart<'_>>) {
+        use quick_xml::{XmlVersion, events::Event, name::ResolveResult, reader::NsReader};
+
+        let mut reader = NsReader::from_str(section_xml);
+        if let Some(root) = root {
+            // Reuse the declarations carried onto the emitted section.
+            let _ = reader.resolver_mut().push(root);
+        }
+        while let Ok((namespace, event)) = reader.read_resolved_event() {
+            let tag = match event {
+                Event::Start(tag) | Event::Empty(tag) => tag,
+                Event::Eof => break,
+                _ => continue,
+            };
+            let paragraph = match namespace {
+                ResolveResult::Bound(ns) => ns.as_ref() == crate::patch::HWPX_PARAGRAPH_NAMESPACE,
+                // The writer always supplies hp on the section, outside raw captures.
+                ResolveResult::Unknown(prefix) => prefix == "hp",
+                ResolveResult::Unbound => false,
+            };
+            if !paragraph || !OBJECT_ELEMENTS.contains(&tag.local_name().as_ref()) {
                 continue;
             }
-            let tag = &rest[..rest.find('>').unwrap_or(rest.len())];
-            if let Some(id) = tag
-                .split_whitespace()
-                .find_map(|attr| attr.strip_prefix("id=\""))
-                .and_then(|value| value.split('"').next())
-                .and_then(|value| value.parse::<u32>().ok())
+            if let Ok(Some(attr)) = tag.try_get_attribute("id")
+                && let Ok(value) = attr.normalized_value(XmlVersion::Implicit1_0)
+                && let Ok(id) = value.trim().parse::<u32>()
             {
                 self.taken.insert(id);
             }
@@ -332,6 +355,9 @@ pub fn write_section_with_object_ids(
         out.push_str(decl);
     }
     out.push('>');
+    // Both full and surgical writes can allocate an ID before reaching a raw
+    // object later in this section. Its verbatim ID cannot be reassigned.
+    objects.reserve_raw_in(section, &doc.hwpx_section_xmlns);
     let mut ids = IdSeq {
         elsewhere: std::mem::take(&mut objects.taken),
         ..IdSeq::default()
@@ -458,7 +484,7 @@ struct IdSeq {
     kept: std::collections::BTreeSet<u32>,
     /// Object ids that several objects of the document share; none of them is kept.
     duplicated: std::collections::BTreeSet<u32>,
-    /// Object ids held outside this section ([`ObjectIds`]); a fresh object id skips them.
+    /// Object IDs held by raw captures or other sections. A fresh object ID skips them.
     elsewhere: std::collections::BTreeSet<u32>,
     /// Object ids this section writes.
     written: std::collections::BTreeSet<u32>,
@@ -673,11 +699,10 @@ fn write_paragraph(
     // the rest (annual p.6 ring not rendered, hardware-confirmed: 35 shapes/run, ellipses after the 22nd lost).
     // Force a run split before the limit so every shape renders.
     let mut run_shapes = 0usize;
-    // Pending XML queue and ordinal for inline tabs in the paragraph. A tab must be emitted as a nested
-    // <hp:tab .../> **inside** <hp:t> (genuine mixed content). Hangul ignores a bare sibling tab outside t
-    // as zero width (D3 tight-spacing defect). At InlineCtrl(9) build the XML from the paragraph tab
-    // definition, queue it and push a '\t' sentinel into the text buffer. flush_text then replaces the
-    // sentinel with the queued XML inside the open <hp:t> (position preserved).
+    // For InlineCtrl(9), compose takes the type and leader from the measured payload.
+    // Imported or unmeasured tabs fall back to the paragraph tab definition by ordinal.
+    // Queue the XML and put a tab sentinel in the text buffer. flush_text replaces it
+    // inside <hp:t> because Hangul treats a sibling <hp:tab> as zero width (D3).
     let mut pending_tabs: Vec<String> = Vec::new();
     let mut tab_ordinal = 0usize;
 
@@ -723,7 +748,7 @@ fn write_paragraph(
             }
             HwpChar::CharCtrl(code) => match *code {
                 // Forced line break: genuine Hangul puts <hp:lineBreak/> **inside** <hp:t>
-                // (`<hp:t>앞<hp:lineBreak/>뒤</hp:t>`). Outside t, Hangul does not treat it as a line
+                // (`<hp:t>before<hp:lineBreak/>after</hp:t>`). Outside t, Hangul does not treat it as a line
                 // break (hardware-confirmed). Push a '\n' sentinel into the buffer and flush_text turns it
                 // into <hp:lineBreak/> inside <hp:t> (normal text has no '\n').
                 10 => {
@@ -744,12 +769,11 @@ fn write_paragraph(
                 }
                 _ => {}
             },
-            HwpChar::InlineCtrl { code, .. } => match *code {
+            HwpChar::InlineCtrl { code, payload } => match *code {
                 9 => {
-                    // Build the tab XML now (the Nth entry of the paragraph tab definition), queue it and push only
-                    // a '\t' sentinel into the buffer. flush_text does the actual emission inside <hp:t>.
+                    // Queue the resolved XML for flush_text to emit inside <hp:t>.
                     open_run!(cur_shape);
-                    pending_tabs.push(tab_xml(doc, para, tab_ordinal));
+                    pending_tabs.push(tab_xml(doc, para, tab_ordinal, payload));
                     tab_ordinal += 1;
                     text_buf.push('\t');
                 }
@@ -1027,6 +1051,20 @@ fn write_paragraph(
                         write_ir_shapes(out, doc, g, ids, bins, preserve_linesegs, report);
                         run_shapes += count_shape_tags(&out[before..]);
                     }
+                    Control::Generic(g)
+                        if g.hwpx_raw_xml.is_none()
+                            && g.container_box
+                                .as_ref()
+                                .is_some_and(|c| c.authored && c.skipped_objects == 0) =>
+                    {
+                        // A group built from the model (#879).
+                        open_run!(cur_shape);
+                        flush_text(out, &mut text_buf, &mut pending_tabs);
+                        shape_break!();
+                        let before = out.len();
+                        write_group(out, doc, g, ids, bins, preserve_linesegs, report);
+                        run_shapes += count_shape_tags(&out[before..]);
+                    }
                     Control::Generic(g) if g.ctrl_id == *b"gso " => {
                         // hwp5-origin gso: emit both text boxes (rect+drawText, preserving text/fields/bookmarks)
                         // and decorative shapes (SHAPE_COMPONENT to shape elements).
@@ -1051,11 +1089,7 @@ fn write_paragraph(
                         let chart = g.chart.as_deref().expect("checked chart");
                         if let Some(raw) = &g.hwpx_raw_xml {
                             out.push_str(raw);
-                        } else if let Some(key) = chart
-                            .data
-                            .as_deref()
-                            .and_then(|data| bins.register_chart(doc, data))
-                        {
+                        } else if let Some(key) = bins.register_chart(doc, chart) {
                             out.push_str(&chart_wrapper(
                                 chart,
                                 &format!("Chart/{key}.xml"),
@@ -1155,26 +1189,36 @@ pub(super) fn tab_leader_attr(fill: u8) -> u8 {
     }
 }
 
-/// Default inline tab width (HWPUNIT), measured genuine default 4000. Hangul **recomputes** tab
-/// widths from rendered text on open (genuine TOC tab width is inversely proportional to title length:
-/// short "개요" 33718 vs long "현황 및 문제점" 24718), so this value is an approximate placeholder.
+/// HWPX placeholder in HWPUNIT. Hangul lays out tabs on opening the
+/// cacheless HWPX probes. Cached HWPX was not measured (#902).
 const DEFAULT_TAB_WIDTH: i32 = 4000;
 
 /// `<hp:tab .../>` XML for the paragraph's `ordinal`th (0-based) tab.
 ///
-/// Kind/fill come from the same-ordinal entry of the tab definition referenced by the paragraph
-/// shape (`tab_def_id` to `tab_stops`). Genuine: TOC paragraph to tabPr id=3 to RIGHT/DASH to `type="2" leader="3"`.
-/// Without a definition or enough entries, use the genuine default tab (left, no fill: `type="1" leader="0"`).
-/// Attribute order (width, leader, type) also matches genuine output.
-fn tab_xml(doc: &Document, para: &Paragraph, ordinal: usize) -> String {
-    let item = doc
+/// Compose fills the #902 payload with the reached stop's one-based type
+/// and leader. Imported controls can describe an earlier layout, so retain
+/// the ordinal rule for those. Without a measurement, use the definition item
+/// or the default left tab. Keep the cacheless HWPX width and attribute order.
+fn tab_xml(doc: &Document, para: &Paragraph, ordinal: usize, payload: &[u8]) -> String {
+    let definition = doc
         .header
         .para_shapes
         .get(para.para_shape.0 as usize)
         .map(|ps| ps.tab_def_id)
-        .and_then(|id| doc.header.tab_stops.get(id as usize))
-        .and_then(|td| td.items.get(ordinal));
-    let (kind, fill) = item.map_or((0, 0), |it| (it.kind, it.fill));
+        .and_then(|id| doc.header.tab_stops.get(id as usize));
+    let Some(definition) = definition.filter(|def| !def.items.is_empty()) else {
+        return DEFAULT_TAB_XML.to_owned();
+    };
+    let (kind, fill) = match (doc.meta.source_format.as_str(), payload) {
+        (
+            "document-spec-v1" | "document-spec-v2",
+            [_, _, _, _, fill, wire @ 1..=4, 32, 0, 32, 0, 32, 0],
+        ) => (wire - 1, *fill),
+        _ => definition
+            .items
+            .get(ordinal)
+            .map_or((0, 0), |it| (it.kind, it.fill)),
+    };
     format!(
         r##"<hp:tab width="{}" leader="{}" type="{}"/>"##,
         DEFAULT_TAB_WIDTH,
@@ -1486,10 +1530,10 @@ fn write_page_border_fills(out: &mut String, raws: &[Vec<u8>]) {
 }
 
 /// The text margins an HWP5 text box stores in its text LIST_HEADER (@8/@10/@12/@14 left,
-/// right, top, bottom; 한글문서파일형식 5.0 §4.3.9), the same fields the renderer lays the text out
+/// right, top, bottom; HWP 5.0 §4.3.9), the same fields the renderer lays the text out
 /// inside (rule B19, #672). `None` for a header too short to hold them.
-fn hwp5_list_text_margins(g: &GenericControl) -> Option<[u16; 4]> {
-    let h = &g.paragraph_lists.first()?.header_data;
+fn hwp5_list_text_margins(lists: &[ParagraphList]) -> Option<[u16; 4]> {
+    let h = &lists.first()?.header_data;
     let at = |o: usize| Some(u16::from_le_bytes(h.get(o..o + 2)?.try_into().ok()?));
     Some([at(8)?, at(10)?, at(12)?, at(14)?])
 }
@@ -1616,7 +1660,7 @@ fn write_col_ctrl(out: &mut String, col: Option<&hwp_model::ColumnDef>) {
             let _ = write!(
                 out,
                 r##"<hp:ctrl><hp:colPr id="" type="{ty}" layout="{layout}" colCount="{count}" sameSz="{same}" sameGap="{gap}"><hp:colLine type="{}" width="{}" color="{}"/></hp:colPr></hp:ctrl>"##,
-                crate::write::header::line_type_name(d.line_type),
+                crate::write::header::edge_and_leader_name(d.line_type),
                 crate::write::header::width_mm_attr(d),
                 note_line_color(d.color),
             );
@@ -1775,7 +1819,7 @@ pub fn generated_chart_part<'a>(doc: &Document, control: &'a GenericControl) -> 
     }
     let href = format!("Chart/{part}.xml");
     let data = chart.data.as_deref()?;
-    let bytes = crate::chart::write(data);
+    let bytes = crate::chart::write(data, chart.reversed_categories);
     if doc
         .hwpx_opf_extra_items
         .iter()
@@ -1831,8 +1875,13 @@ fn chart_wrapper(chart: &hwp_model::Chart, reference: &str, id: u32) -> String {
         u8::from(placement.treat_as_char),
         u8::from(placement.flow_with_text),
     );
+    let comment = chart
+        .description
+        .as_deref()
+        .map(|value| format!("<hp:shapeComment>{}</hp:shapeComment>", esc(value)))
+        .unwrap_or_default();
     format!(
-        r#"<hp:chart id="{id}" chartIDRef="{}" zOrder="{}" numberingType="PICTURE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None"><hp:sz width="{}" widthRelTo="ABSOLUTE" height="{}" heightRelTo="ABSOLUTE" protect="0"/><hp:pos treatAsChar="{treat}" affectLSpacing="0" flowWithText="{flow}" allowOverlap="0" holdAnchorAndSO="0" vertRelTo="{}" horzRelTo="{}" vertAlign="TOP" horzAlign="LEFT" vertOffset="{}" horzOffset="{}"/></hp:chart>"#,
+        r#"<hp:chart id="{id}" chartIDRef="{}" zOrder="{}" numberingType="PICTURE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None"><hp:sz width="{}" widthRelTo="ABSOLUTE" height="{}" heightRelTo="ABSOLUTE" protect="0"/><hp:pos treatAsChar="{treat}" affectLSpacing="0" flowWithText="{flow}" allowOverlap="0" holdAnchorAndSO="0" vertRelTo="{}" horzRelTo="{}" vertAlign="TOP" horzAlign="LEFT" vertOffset="{}" horzOffset="{}"/>{comment}</hp:chart>"#,
         esc(reference),
         placement.z_order,
         placement.width,
@@ -2073,10 +2122,22 @@ fn arrow_name(code: u8) -> &'static str {
 }
 
 /// Common object children (offset/orgSz/curSz/flip/rotationInfo/identity matrix), copied from the genuine line/pic scaffold.
-fn write_obj_scaffold(out: &mut String, w: i32, h: i32, cur_w: i32, cur_h: i32) {
+/// `at` is the place inside a group and `None` outside one. Hangul writes one scale/rotation pair
+/// per nesting level, so a direct group child has two (#879).
+fn write_obj_scaffold(
+    out: &mut String,
+    w: i32,
+    h: i32,
+    cur_w: i32,
+    cur_h: i32,
+    at: Option<(i32, i32)>,
+) {
+    const PAIR: &str = r##"<hc:scaMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/><hc:rotMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/>"##;
+    let (x, y) = at.unwrap_or((0, 0));
+    let child_pair = if at.is_some() { PAIR } else { "" };
     let _ = write!(
         out,
-        r##"<hp:offset x="0" y="0"/><hp:orgSz width="{w}" height="{h}"/><hp:curSz width="{cur_w}" height="{cur_h}"/><hp:flip horizontal="0" vertical="0"/><hp:rotationInfo angle="0" centerX="{}" centerY="{}" rotateimage="1"/><hp:renderingInfo><hc:transMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/><hc:scaMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/><hc:rotMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/></hp:renderingInfo>"##,
+        r##"<hp:offset x="{x}" y="{y}"/><hp:orgSz width="{w}" height="{h}"/><hp:curSz width="{cur_w}" height="{cur_h}"/><hp:flip horizontal="0" vertical="0"/><hp:rotationInfo angle="0" centerX="{}" centerY="{}" rotateimage="1"/><hp:renderingInfo><hc:transMatrix e1="1" e2="0" e3="{x}" e4="0" e5="1" e6="{y}"/>{PAIR}{child_pair}</hp:renderingInfo>"##,
         w / 2,
         h / 2,
     );
@@ -2089,22 +2150,23 @@ fn write_obj_scaffold(out: &mut String, w: i32, h: i32, cur_w: i32, cur_h: i32) 
 fn write_draw_text(
     out: &mut String,
     doc: &Document,
-    g: &GenericControl,
+    lists: &[ParagraphList],
     ids: &mut IdSeq,
     bins: &mut BinCollector,
     width: i32,
     margins: [u16; 4],
+    vert_align: &str,
     report: &mut WriteReport,
 ) {
-    if g.paragraph_lists.is_empty() {
+    if lists.is_empty() {
         return;
     }
-    // lastWidth=box width, vertAlign=CENTER (measured on genuine files). Inner margin (textMargin) is also required.
+    // lastWidth=box width; vertAlign defaults to CENTER (measured on genuine files). Inner margin (textMargin) is also required.
     let _ = write!(
         out,
-        r##"<hp:drawText lastWidth="{width}" name="" editable="0"><hp:subList id="" textDirection="HORIZONTAL" lineWrap="BREAK" vertAlign="CENTER" linkListIDRef="0" linkListNextIDRef="0" textWidth="0" textHeight="0" hasTextRef="0" hasNumRef="0">"##,
+        r##"<hp:drawText lastWidth="{width}" name="" editable="0"><hp:subList id="" textDirection="HORIZONTAL" lineWrap="BREAK" vertAlign="{vert_align}" linkListIDRef="0" linkListNextIDRef="0" textWidth="0" textHeight="0" hasTextRef="0" hasNumRef="0">"##,
     );
-    for list in &g.paragraph_lists {
+    for list in lists {
         for para in &list.paragraphs {
             // Shape text always emits linesegarray (measured on genuine files: Hangul always stores line
             // layout for text box paragraphs). No-op without line_segs, so safe. Forced regardless of the body
@@ -2168,6 +2230,8 @@ fn gso_pos_xml(attr: u32, voff: i32, hoff: i32) -> String {
 
 /// Emit one shape as an OWPML element (scaffold + lineShape + fill + points + optional drawText + sz/pos).
 /// Both hwpx origin (Arm A) and hwp5 origin (write_gso) go through this function.
+/// `pos_xml` is `None` for a group child: Hangul gives it a group level, its place in the
+/// rendering matrix, and no `sz`/`pos`/`outMargin`/`caption`/`shapeComment` (#879).
 #[allow(clippy::too_many_arguments)]
 fn write_shape_element(
     out: &mut String,
@@ -2176,9 +2240,9 @@ fn write_shape_element(
     ids: &mut IdSeq,
     bins: &mut BinCollector,
     sz: (i32, i32),
-    pos_xml: &str,
+    pos_xml: Option<&str>,
     zorder: i32,
-    text: Option<&GenericControl>,
+    text: Option<&[ParagraphList]>,
     caption: Option<&Caption>,
     _preserve_linesegs: bool,
     report: &mut WriteReport,
@@ -2193,10 +2257,13 @@ fn write_shape_element(
     };
     // textWrap=IN_FRONT_OF_TEXT: measured on floating shapes in genuine 테스트2.hwpx. With TOP_AND_BOTTOM (body
     // flow insertion) Hangul fails to place many shapes and the page is blank (hardware-confirmed).
+    let (id, numbering, wrap, level) = match pos_xml {
+        Some(_) => (ids.object(None), "PICTURE", "IN_FRONT_OF_TEXT", 0),
+        None => (0, "NONE", "TOP_AND_BOTTOM", 1),
+    };
     let _ = write!(
         out,
-        r##"<hp:{el} id="{}" zOrder="{zorder}" numberingType="PICTURE" textWrap="IN_FRONT_OF_TEXT" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" href="" groupLevel="0" instid="{}""##,
-        ids.object(None),
+        r##"<hp:{el} id="{id}" zOrder="{zorder}" numberingType="{numbering}" textWrap="{wrap}" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" href="" groupLevel="{level}" instid="{}""##,
         ids.object(None),
     );
     // Per-shape extra open-tag attributes (measured on genuine files): Rect=ratio, Ellipse=three arc attributes, Arc=type.
@@ -2216,9 +2283,11 @@ fn write_shape_element(
     // curSz: genuine ellipses/arcs use (0,0) (marker for no preset size). Rectangles etc. keep (w,h).
     let (cur_w, cur_h) = match s.kind {
         ShapeKind::Ellipse | ShapeKind::Arc => (0, 0),
+        _ if pos_xml.is_none() => (0, 0),
         _ => (sz.0, sz.1),
     };
-    write_obj_scaffold(out, sz.0, sz.1, cur_w, cur_h);
+    let at = pos_xml.is_none().then_some((s.x, s.y));
+    write_obj_scaffold(out, sz.0, sz.1, cur_w, cur_h, at);
     if s.border_width <= 0 {
         // Even with no border (NONE), keep the source lineShape color attribute. Genuine files carry
         // the measured color on NONE borders too, and flattening it to #000000 breaks round trips.
@@ -2278,14 +2347,15 @@ fn write_shape_element(
     }
     // shadow (type=NONE) is also a required element (measured on genuine files).
     out.push_str(r##"<hp:shadow type="NONE" color="#B2B2B2" offsetX="0" offsetY="0" alpha="0"/>"##);
-    if let Some(g) = text {
+    if let Some(lists) = text {
         // The read text margins (rule B19, #672): HWPX `ShapeGeom.text_margins`, else the HWP5
         // text LIST_HEADER @8/@10/@12/@14 the renderer honors, else the standard 283.
         let margins = s
             .text_margins
-            .or_else(|| hwp5_list_text_margins(g))
+            .or_else(|| hwp5_list_text_margins(lists))
             .unwrap_or(DEFAULT_TEXT_MARGINS);
-        write_draw_text(out, doc, g, ids, bins, sz.0, margins, report);
+        let align = vert_align_name(s.text_vert_align.unwrap_or(1));
+        write_draw_text(out, doc, lists, ids, bins, sz.0, margins, align, report);
     }
     // Geometry points come after drawText (genuine order). Rect/Ellipse use bbox corners pt0~3.
     // Without these points Hangul does not know the shape outline and does not render it (cause of blank pages).
@@ -2302,7 +2372,13 @@ fn write_shape_element(
                 p0.0, p0.1, p1.0, p1.1,
             );
         }
-        ShapeKind::Polygon | ShapeKind::Curve => {
+        // Hangul saves a polygon as repeated `hc:pt` (#879).
+        ShapeKind::Polygon => {
+            for (px, py) in &s.points {
+                let _ = write!(out, r##"<hc:pt x="{px}" y="{py}"/>"##);
+            }
+        }
+        ShapeKind::Curve => {
             for (pi, (px, py)) in s.points.iter().enumerate() {
                 let _ = write!(out, r##"<hc:pt{pi} x="{px}" y="{py}"/>"##);
             }
@@ -2342,6 +2418,10 @@ fn write_shape_element(
             }
         }
     }
+    let Some(pos_xml) = pos_xml else {
+        let _ = write!(out, "</hp:{el}>");
+        return;
+    };
     let _ = write!(
         out,
         r##"<hp:sz width="{}" widthRelTo="ABSOLUTE" height="{}" heightRelTo="ABSOLUTE" protect="0"/>{pos_xml}<hp:outMargin left="0" right="0" top="0" bottom="0"/>"##,
@@ -2407,6 +2487,7 @@ fn write_gso(
             description: parse_gso_description(&g.data),
             image_fill_dropped: style.is_some_and(|s| s.image_fill_dropped),
             text_margins: None,
+            text_vert_align: None,
         };
         let pos = gso_pos_xml(attr, voff, hoff);
         write_shape_element(
@@ -2416,9 +2497,9 @@ fn write_gso(
             ids,
             bins,
             (w, h),
-            &pos,
+            Some(&pos),
             zorder * Z_SCALE,
-            Some(g),
+            Some(&g.paragraph_lists),
             g.caption.as_ref(),
             preserve_linesegs,
             report,
@@ -2445,7 +2526,7 @@ fn write_gso(
             } else {
                 s
             };
-            let pos = gso_pos_xml(attr, voff + s.y, hoff + s.x);
+            let pos = gso_pos_xml(attr, voff.saturating_add(s.y), hoff.saturating_add(s.x));
             write_shape_element(
                 out,
                 doc,
@@ -2453,7 +2534,7 @@ fn write_gso(
                 ids,
                 bins,
                 (s.w.max(1), s.h.max(1)),
-                &pos,
+                Some(&pos),
                 zorder * Z_SCALE + i as i32,
                 None,
                 (i == 0).then_some(g.caption.as_ref()).flatten(),
@@ -2493,7 +2574,7 @@ fn write_ir_shapes(
             pos_offset(s.y),
             pos_offset(s.x),
         );
-        let text = if i == 0 { Some(g) } else { None };
+        let text = (i == 0).then_some(g.paragraph_lists.as_slice());
         // hwpx-origin ShapeGeom has no z-order, so assign increasing values in shape order (better than all 0).
         write_shape_element(
             out,
@@ -2502,7 +2583,7 @@ fn write_ir_shapes(
             ids,
             bins,
             (s.w, s.h),
-            &pos,
+            Some(&pos),
             i as i32,
             text,
             (i == 0).then_some(g.caption.as_ref()).flatten(),
@@ -2510,6 +2591,88 @@ fn write_ir_shapes(
             report,
         );
     }
+}
+
+/// Writes a group whose children the model describes completely ([`ContainerBox::authored`]) as
+/// `hp:container`, in the form Hangul saves (#879).
+///
+/// [`ContainerBox::authored`]: hwp_model::ContainerBox::authored
+#[allow(clippy::too_many_arguments)]
+fn write_group(
+    out: &mut String,
+    doc: &Document,
+    g: &GenericControl,
+    ids: &mut IdSeq,
+    bins: &mut BinCollector,
+    preserve_linesegs: bool,
+    report: &mut WriteReport,
+) {
+    let Some(group) = &g.container_box else {
+        return;
+    };
+    let _ = write!(
+        out,
+        r##"<hp:container id="{}" zOrder="0" numberingType="PICTURE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" href="" groupLevel="0" instid="{}">"##,
+        ids.object(None),
+        ids.object(None),
+    );
+    write_obj_scaffold(out, group.w, group.h, 0, 0, None);
+    // A child holds one `hp:drawText`, so a list without a child of its own has no place.
+    let owners = g.text_owners();
+    let mut unplaced = g.paragraph_lists.len();
+    for (i, child) in g.gso_shapes.iter().enumerate() {
+        let text = owners
+            .iter()
+            .position(|owner| *owner == Some(i))
+            .map(|list| std::slice::from_ref(&g.paragraph_lists[list]));
+        unplaced -= usize::from(text.is_some());
+        write_shape_element(
+            out,
+            doc,
+            child,
+            ids,
+            bins,
+            (child.w, child.h),
+            None,
+            0,
+            text,
+            None,
+            preserve_linesegs,
+            report,
+        );
+    }
+    if unplaced > 0 {
+        report.loss(
+            PreservationCode::GsoShapeUnrepresentable,
+            PreservationResourceKind::Control,
+            PreservationDisposition::Unrepresentable,
+            unplaced,
+        );
+    }
+    let (treat, overlap, vrel, hrel) = if group.anchored {
+        (1, 0, "PARA", "COLUMN")
+    } else {
+        (0, 1, "PAPER", "PAPER")
+    };
+    let _ = write!(
+        out,
+        r##"<hp:sz width="{}" widthRelTo="ABSOLUTE" height="{}" heightRelTo="ABSOLUTE" protect="0"/><hp:pos treatAsChar="{treat}" affectLSpacing="0" flowWithText="{treat}" allowOverlap="{overlap}" holdAnchorAndSO="0" vertRelTo="{vrel}" horzRelTo="{hrel}" vertAlign="TOP" horzAlign="LEFT" vertOffset="{}" horzOffset="{}"/><hp:outMargin left="0" right="0" top="0" bottom="0"/>"##,
+        group.w,
+        group.h,
+        pos_offset(group.y),
+        pos_offset(group.x),
+    );
+    if let Some(caption) = &g.caption {
+        write_caption(out, doc, caption, i64::from(group.w), ids, bins, report);
+    }
+    if let Some(description) = group.description.as_deref().filter(|d| !d.is_empty()) {
+        let _ = write!(
+            out,
+            "<hp:shapeComment>{}</hp:shapeComment>",
+            esc(description)
+        );
+    }
+    out.push_str("</hp:container>");
 }
 
 /// The table width `write_table` stores in `hp:sz` (and gives an unknown caption `lastWidth`):
@@ -2528,6 +2691,31 @@ pub fn written_table_width(table: &Table) -> i64 {
         }
     }
     col_w.iter().sum()
+}
+
+/// The `hp:sz` height the HWPX writer stores for `table` (#895): a positive placement height, or
+/// otherwise (no placement, or a stored height of zero or less) the sum, per row, of the tallest
+/// cell that spans only that row. This is the one place the rule lives: `write_table` writes it,
+/// the edit read-back comparison projects an expected zero height through it, and the covered-row
+/// projection (#877) uses it for a table whose rows it collapses.
+pub fn written_table_height(table: &Table) -> i64 {
+    if let Some(height) = table
+        .placement
+        .as_ref()
+        .map(|p| p.height)
+        .filter(|&h| h > 0)
+    {
+        return i64::from(height);
+    }
+    let rows = table.rows.max(1) as usize;
+    let mut row_h = vec![0i64; rows];
+    for cell in &table.cells {
+        let r = cell.row as usize;
+        if cell.row_span == 1 && r < rows {
+            row_h[r] = row_h[r].max(i64::from(cell.height.0));
+        }
+    }
+    row_h.iter().sum()
 }
 
 /// The `lastWidth` the HWPX writer stores for `caption` on an object `object_width` wide: the
@@ -2593,22 +2781,6 @@ fn write_table(
     _preserve_linesegs: bool,
     report: &mut WriteReport,
 ) {
-    let cols = table.cols.max(1) as usize;
-    let rows = table.rows.max(1) as usize;
-    // Grid estimation (same rule as the renderer)
-    let mut col_w = vec![0i64; cols];
-    let mut row_h = vec![0i64; rows];
-    for cell in &table.cells {
-        let (c, r) = (cell.col as usize, cell.row as usize);
-        if cell.col_span == 1 && c < cols {
-            col_w[c] = col_w[c].max(i64::from(cell.width.0));
-        }
-        if cell.row_span == 1 && r < rows {
-            row_h[r] = row_h[r].max(i64::from(cell.height.0));
-        }
-    }
-    let total_h: i64 = row_h.iter().sum();
-
     let m = table.inner_margins;
     // Table object attribute (attr, Table 75): bits0-1=split at page boundary (NONE=0/TABLE=1/CELL=2),
     // bit2=repeat header row, bit3=no auto width adjustment. Emit the source (hwp5/hwpx origin) value
@@ -2633,10 +2805,7 @@ fn write_table(
     // Only synthetic tables (md/synth, placement=None) fall back to inline defaults and recomputation.
     let pl = table.placement.as_ref();
     let sz_w = written_table_width(table);
-    let sz_h = pl
-        .map(|p| p.height)
-        .filter(|&h| h > 0)
-        .map_or(total_h, i64::from);
+    let sz_h = written_table_height(table);
     let treat_as_char = pl.map_or(1, |p| u32::from(p.treat_as_char));
     let affect_lspacing = pl.map_or(0, |p| u32::from(p.affect_line_spacing));
     let flow_with_text = pl.map_or(1, |p| u32::from(p.flow_with_text));
@@ -3069,10 +3238,13 @@ mod tests {
             chart: None,
             container_box: None,
         };
-        assert_eq!(hwp5_list_text_margins(&g), Some([1417, 567, 283, 141]));
+        assert_eq!(
+            hwp5_list_text_margins(&g.paragraph_lists),
+            Some([1417, 567, 283, 141])
+        );
         let mut short = g.clone();
         short.paragraph_lists[0].header_data.truncate(12);
-        assert_eq!(hwp5_list_text_margins(&short), None);
+        assert_eq!(hwp5_list_text_margins(&short.paragraph_lists), None);
     }
 
     /// #675: an `hp:autoNum` note number survives HWPX -> HWPX with numType, num and every

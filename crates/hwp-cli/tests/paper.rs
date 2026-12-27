@@ -2031,6 +2031,7 @@ fn paper_anonymize_reports_a_caption_and_keeps_the_destination() {
             description: None,
             image_fill_dropped: false,
             text_margins: None,
+            text_vert_align: None,
         }],
         equation: None,
         column_def: None,

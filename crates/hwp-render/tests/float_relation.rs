@@ -1438,8 +1438,10 @@ fn main_p22_z6_header_footer_note_and_caption_pictures() {
 fn chart_control(p: GsoPlacement) -> Control {
     Control::Generic(GenericControl {
         chart: Some(Box::new(Chart {
+            description: None,
             placement: p,
             part_id: None,
+            reversed_categories: false,
             data: Some(std::sync::Arc::new(ChartData {
                 kind: ChartKind::Bar,
                 title: String::new(),
@@ -1448,10 +1450,17 @@ fn chart_control(p: GsoPlacement) -> Control {
                     name: String::new(),
                     values: vec![2.0, 6.0],
                     x_values: Vec::new(),
+                    point_colors: Vec::new(),
+                    point_labels: Default::default(),
+                    data_labels: None,
                     color: Some("#173F73".into()),
                 }],
                 legend: ChartLegend::None,
                 x_label: String::new(),
+                stacking: Default::default(),
+                data_labels: None,
+                axes: None,
+                gap_width_percent: None,
                 y_label: String::new(),
             })),
         })),
@@ -1693,6 +1702,7 @@ fn hwpx_shape(vert: (u8, u8), horz: (u8, u8), wrap: TextWrap, text: bool) -> Gen
         description: None,
         image_fill_dropped: false,
         text_margins: None,
+        text_vert_align: None,
     }];
     g
 }

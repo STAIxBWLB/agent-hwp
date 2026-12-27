@@ -1,0 +1,204 @@
+{
+  "version": "1.0",
+  "sections": [
+    {
+      "blocks": [
+        {
+          "type": "chart",
+          "width_mm": 130,
+          "height_mm": 44,
+          "data": {
+            "kind": "bar",
+            "title": "Orders before and after",
+            "categories": [
+              "North",
+              "South"
+            ],
+            "series": [
+              {
+                "name": "Before",
+                "values": [
+                  35.125,
+                  48
+                ],
+                "color": "#17568C"
+              },
+              {
+                "name": "After",
+                "values": [
+                  55,
+                  72
+                ],
+                "color": "#F27935",
+                "data_labels": {
+                  "show": true,
+                  "position": "inside_end",
+                  "number_format": "0"
+                }
+              }
+            ],
+            "data_labels": {
+              "show": true,
+              "position": "outside_end",
+              "number_format": "0.0"
+            },
+            "axes": {
+              "x": {
+                "visible": true,
+                "gridlines": false
+              },
+              "y": {
+                "visible": true,
+                "gridlines": true,
+                "min": 0,
+                "max": 100,
+                "number_format": "0"
+              }
+            },
+            "gap_width_percent": 65
+          }
+        },
+        {
+          "type": "chart",
+          "width_mm": 130,
+          "height_mm": 44,
+          "data": {
+            "kind": "bar",
+            "title": "Share of orders",
+            "categories": [
+              "All"
+            ],
+            "stacking": "percent",
+            "series": [
+              {
+                "name": "North",
+                "values": [
+                  0.6
+                ],
+                "color": "#17568C"
+              },
+              {
+                "name": "South",
+                "values": [
+                  0.399
+                ],
+                "color": "#F27935"
+              },
+              {
+                "name": "Other",
+                "values": [
+                  0.001
+                ],
+                "color": "#329170",
+                "point_labels": {
+                  "0": false
+                }
+              }
+            ],
+            "data_labels": {
+              "show": true,
+              "position": "center",
+              "number_format": "0.0%"
+            }
+          }
+        },
+        {
+          "type": "chart",
+          "width_mm": 130,
+          "height_mm": 44,
+          "data": {
+            "kind": "pie",
+            "title": "Delivery modes",
+            "categories": [
+              "Road",
+              "Rail",
+              "Sea"
+            ],
+            "series": [
+              {
+                "name": "Orders",
+                "values": [
+                  45,
+                  30,
+                  25
+                ],
+                "point_colors": [
+                  "#17568C",
+                  "#F27935",
+                  "#329170"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "type": "chart",
+          "width_mm": 130,
+          "height_mm": 44,
+          "data": {
+            "kind": "column",
+            "title": "Quarterly orders",
+            "categories": [
+              "Q1",
+              "Q2"
+            ],
+            "series": [
+              {
+                "name": "Retail",
+                "values": [
+                  18,
+                  25
+                ],
+                "point_colors": [
+                  "#17568C",
+                  "#329170"
+                ]
+              },
+              {
+                "name": "Wholesale",
+                "values": [
+                  14,
+                  20
+                ],
+                "point_colors": [
+                  "#F27935",
+                  "#993366"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "type": "chart",
+          "width_mm": 130,
+          "height_mm": 44,
+          "data": {
+            "kind": "line",
+            "title": "Orders over time",
+            "categories": [
+              "Jan",
+              "Feb",
+              "Mar"
+            ],
+            "series": [
+              {
+                "name": "Orders",
+                "values": [
+                  23,
+                  36,
+                  31
+                ],
+                "color": "#17568C"
+              }
+            ],
+            "data_labels": {
+              "show": true,
+              "position": "outside_end",
+              "number_format": "0"
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

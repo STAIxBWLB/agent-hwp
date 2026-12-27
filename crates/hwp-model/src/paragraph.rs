@@ -1,9 +1,8 @@
-//! 문단과 문자 모델.
+//! Paragraph and character model.
 //!
-//! HWP 텍스트는 UTF-16 코드 유닛(WCHAR) 열이며 0~31은 컨트롤 문자다.
-//! 컨트롤 문자 분류표([`char_kind`])는 reader/writer/텍스트 추출 모두의
-//! **단일 진실 공급원**이다 — 확장/인라인 컨트롤(8 WCHAR)을 잘못 세면
-//! 이후 모든 위치 계산이 어긋난다.
+//! HWP text consists of UTF-16 code units (WCHARs). Codes 0 to 31 denote controls.
+//! Readers, writers and text extraction share [`char_kind`]. An inline or extended
+//! control consumes eight WCHARs, so a wrong classification shifts every later offset.
 
 use serde::{Deserialize, Serialize};
 
@@ -11,106 +10,114 @@ use crate::control::Control;
 use crate::ids::{CharShapeId, ParaShapeId, StyleId};
 use crate::opaque::{OpaqueRecord, hex_bytes};
 
-/// 컨트롤 문자 분류 (한글문서파일형식 5.0 §3.2.3 표 6 「제어 문자」).
+/// Control classes (HWP 5.0 §3.2.3, table 6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CharKind {
-    /// 1 WCHAR — 그 자체로 의미를 갖는 문자형 컨트롤 (0, 10, 13, 24~31)
+    /// Single WCHAR (0, 10, 13, 24 through 31).
     Char,
-    /// 8 WCHAR — [코드, 정보 6, 코드] 인라인 컨트롤 (4~9, 19, 20)
+    /// Eight WCHARs with a code at either end of six data words (4 through 9, 19, 20).
     Inline,
-    /// 8 WCHAR — 별도 CTRL_HEADER 레코드를 가리키는 확장 컨트롤
+    /// Eight WCHARs referencing a separate CTRL_HEADER.
     /// (1~3, 11, 12, 14~18, 21~23)
     Extended,
 }
 
-/// 컨트롤 문자 분류표 — 단일 진실 공급원.
+/// Shared classification for control character codes.
 pub fn char_kind(code: u16) -> CharKind {
     match code {
         0 | 10 | 13 | 24..=31 => CharKind::Char,
         4..=9 | 19 | 20 => CharKind::Inline,
         1..=3 | 11 | 12 | 14..=18 | 21..=23 => CharKind::Extended,
-        _ => CharKind::Char, // 32 이상 = 일반 문자
+        _ => CharKind::Char, // Ordinary characters from code 32.
     }
 }
 
-/// 잘 알려진 컨트롤 문자 코드 (한글문서파일형식 5.0 §3.2.3 표 6 「제어 문자」).
+/// Named control character codes (HWP 5.0 §3.2.3, table 6).
 ///
-/// 각 상수의 주석은 표 6 해당 행의 설명·컨트롤 형식을 옮긴 것이다. 0~31 중
-/// 여기 없는 코드는 예약(1·5~7·12·14·19~20·25~29)·unusable(0)·title mark(8,
-/// 코드베이스 미사용)뿐이며, 분류 전수는 [`char_kind`](super::char_kind)가 다룬다.
+/// Reserved codes, code 0 (unusable) and code 8 (title mark) have no constants.
+/// The full classification is in [`char_kind`](super::char_kind).
 pub mod ctrl_char {
-    /// 한 줄 끝(line break) — char (§3.2.3 표 6 코드 10)
+    /// Line break.
     pub const LINE_BREAK: u16 = 10;
-    /// 문단 끝(para break) — char (§3.2.3 표 6 코드 13)
+    /// Paragraph break.
     pub const PARA_BREAK: u16 = 13;
-    /// 하이픈 — char (§3.2.3 표 6 코드 24)
+    /// Hyphen.
     pub const HYPHEN: u16 = 24;
-    /// 묶음 빈칸 — char (§3.2.3 표 6 코드 30)
+    /// Nonbreaking space.
     pub const NB_SPACE: u16 = 30;
-    /// 고정폭 빈칸 — char (§3.2.3 표 6 코드 31)
+    /// Fixed-width space.
     pub const FW_SPACE: u16 = 31;
-    /// 필드 끝 — inline (§3.2.3 표 6 코드 4)
+    /// Field end.
     pub const FIELD_END: u16 = 4;
-    /// 탭 — inline (§3.2.3 표 6 코드 9)
+    /// Tab.
     pub const TAB: u16 = 9;
-    /// 구역 정의/단 정의 — extended (§3.2.3 표 6 코드 2)
+    /// Section or column definition.
     pub const SECTION_COLUMN_DEF: u16 = 2;
-    /// 필드 시작(누름틀·하이퍼링크·블록 책갈피·표 계산식·상호 참조·메모 등)
-    /// — extended (§3.2.3 표 6 코드 3)
+    /// Field start (including placeholders, hyperlinks, bookmarks, formulas and comments).
     pub const FIELD_START: u16 = 3;
-    /// 그리기 개체/표 — extended (§3.2.3 표 6 코드 11)
+    /// Drawing object or table.
     pub const OBJECT: u16 = 11;
-    /// 숨은 설명 — extended (§3.2.3 표 6 코드 15)
+    /// Hidden comment.
     pub const HIDDEN_COMMENT: u16 = 15;
-    /// 머리말/꼬리말 — extended (§3.2.3 표 6 코드 16)
+    /// Header or footer.
     pub const HEADER_FOOTER: u16 = 16;
-    /// 각주/미주 — extended (§3.2.3 표 6 코드 17)
+    /// Footnote or endnote.
     pub const FOOTNOTE_ENDNOTE: u16 = 17;
-    /// 자동번호(각주, 표 등) — extended (§3.2.3 표 6 코드 18)
+    /// Automatic number.
     pub const AUTO_NUMBER: u16 = 18;
-    /// 페이지 컨트롤(감추기, 새 번호로 시작 등) — extended (§3.2.3 표 6 코드 21)
+    /// Page control.
     pub const PAGE_CONTROL: u16 = 21;
-    /// 책갈피/찾아보기 표식 — extended (§3.2.3 표 6 코드 22)
+    /// Bookmark or index mark.
     pub const BOOKMARK: u16 = 22;
-    /// 덧말/글자 겹침 — extended (§3.2.3 표 6 코드 23)
+    /// Overlapping characters.
     pub const OVERLAP: u16 = 23;
 }
 
-/// 문단을 구성하는 문자 하나.
+/// One element of a paragraph.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HwpChar {
-    /// 일반 문자 (서로게이트 쌍은 합쳐서 char 하나)
+    /// Unicode scalar, including a decoded surrogate pair.
     Text(char),
-    /// 1 WCHAR 문자형 컨트롤
+    /// One-WCHAR character control.
     CharCtrl(u16),
-    /// 8 WCHAR 인라인 컨트롤 — payload는 정보 6 WCHAR(12바이트)
+    /// Eight-WCHAR inline control with a twelve-byte payload.
     ///
-    /// **불변식(탭)**: 탭 문자는 항상 `InlineCtrl { code: 9, .. }`로 모델링한다
-    /// (§3.2.3 표 6: 코드 9 = 8 WCHAR 인라인 컨트롤). `Text('\t')`(1 WCHAR)로
-    /// 적재하면 hwp5 PARA_TEXT는 코드 9를 인라인 컨트롤 선두로 오인해 뒤 7 WCHAR를
-    /// 잘못 삼키고, hwpx `<hp:t>`는 raw 0x09를 그대로 방출해 둘 다 한글이 파일을
-    /// 거부한다. 유입 경로(from_markdown, hwpx read)에서 InlineCtrl로 정규화하고,
-    /// 방출부(hwp5 emit_para_text·hwpx flush_text/esc)는 방어선으로 재정규화한다.
+    /// A tab is always an InlineCtrl with code 9 (HWP 5.0 §3.2.3, table 6).
+    /// A one-WCHAR text tab would consume the next seven words in PARA_TEXT
+    /// and produce a raw control in HWPX text. Importers normalize tabs and
+    /// both writers also defend against malformed text tabs.
     InlineCtrl {
         code: u16,
         #[serde(with = "hex_bytes")]
         payload: Vec<u8>,
     },
-    /// 8 WCHAR 확장 컨트롤 — `Paragraph::controls[ctrl_index]`를 가리킴
+    /// Eight-WCHAR extended control referring to [`Paragraph::controls`].
     ExtCtrl {
         code: u16,
-        /// 정방향 ctrl_id (예: b"secd") — 스트림에는 역순으로 저장됨
+        /// Control id in reading order. The record stores it in reverse order.
         ctrl_id: [u8; 4],
-        /// 정보 6 WCHAR 원본 12바이트 (선두 4바이트 = 역순 ctrl_id) — 왕복 보존용
+        /// Original twelve bytes, including the reversed id, for round trips.
         #[serde(with = "hex_bytes")]
         payload: Vec<u8>,
-        /// 대응하는 컨트롤 인덱스 (CTRL_HEADER 매칭 실패 시 None)
+        /// Matching control index, if the reader found its CTRL_HEADER.
         ctrl_index: Option<u32>,
     },
 }
 
 impl HwpChar {
-    /// 이 문자가 차지하는 WCHAR 수. 위치 계산의 기준.
+    /// An eight-WCHAR tab with its measured advance in HWPUNIT. The wire kind is
+    /// one-based. Both HWPX import and HWP5 line synthesis use this layout (#902).
+    pub fn tab(width: u32, leader: u8, kind: u8) -> Self {
+        let mut payload = Vec::with_capacity(12);
+        payload.extend_from_slice(&width.to_le_bytes());
+        payload.extend_from_slice(&[leader, kind, 32, 0, 32, 0, 32, 0]);
+        Self::InlineCtrl {
+            code: ctrl_char::TAB,
+            payload,
+        }
+    }
+
+    /// Length in WCHARs, used for paragraph offsets.
     pub fn wchar_width(&self) -> u32 {
         match self {
             HwpChar::Text(c) => c.len_utf16() as u32,
@@ -120,57 +127,56 @@ impl HwpChar {
     }
 }
 
-/// PARA_LINE_SEG의 줄 하나 (36바이트).
-/// 한글이 저장한 줄 배치 — 렌더러가 그대로 신뢰하는 1급 입력.
+/// One 36-byte PARA_LINE_SEG entry.
+/// The renderer uses saved line layout when available.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LineSeg {
-    /// 줄 시작 텍스트 위치 (문단 내 WCHAR 오프셋)
+    /// WCHAR offset of the line in the paragraph.
     pub text_start: u32,
-    /// 줄 세로 위치
+    /// Vertical position.
     pub v_pos: i32,
-    /// 줄 높이
+    /// Line height.
     pub line_height: i32,
-    /// 텍스트 부분 높이
+    /// Text height.
     pub text_height: i32,
-    /// 줄 세로 위치에서 베이스라인까지 거리
+    /// Distance from the top to the baseline.
     pub baseline_gap: i32,
-    /// 줄간격
+    /// Line spacing.
     pub line_spacing: i32,
-    /// 컬럼에서의 시작 위치
+    /// Offset within the column.
     pub col_start: i32,
-    /// 세그먼트 폭
+    /// Segment width.
     pub seg_width: i32,
-    /// 플래그 (페이지 첫 줄, 컬럼 첫 줄, 빈 세그먼트 등)
+    /// Flags indicating page and column starts, empty segments and other line properties.
     pub flags: u32,
 }
 
-/// PARA_HEADER에서 보존하는 부가 정보.
+/// Extra information retained from PARA_HEADER.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ParaHeaderInfo {
-    /// nchars 필드의 최상위 비트 등 플래그
+    /// Flags including the high bit of nchars.
     pub chars_flags: u8,
     pub ctrl_mask: u32,
-    /// 단 나누기 종류 비트
+    /// Break type bits.
     pub break_type: u8,
     pub instance_id: u32,
-    /// 버전에 따라 붙는 꼬리 (변경 추적 병합 등) — 왕복 보존
+    /// Version-specific trailing bytes, including change-tracking information.
     #[serde(with = "hex_bytes")]
     pub tail: Vec<u8>,
-    /// HWP5 PARA_HEADER 아래에서 opaque 레코드와 CTRL_HEADER가 나타난 순서.
+    /// Relative order of opaque records and CTRL_HEADER children of PARA_HEADER.
     ///
-    /// CTRL_DATA처럼 컨트롤과 같은 레벨에 저장되는 레코드는 이 순서를 잃으면
-    /// 한글이 문서를 손상된 것으로 판정할 수 있다. 다른 포맷에는 의미가 없는
-    /// HWP5 왕복 캐시이며, 합성 문서는 비어 있다.
+    /// Hangul can reject a document if peers such as CTRL_DATA move. This HWP5
+    /// round-trip information is empty for synthesized documents.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hwp5_child_order: Vec<Hwp5ParagraphChild>,
 }
 
-/// HWP5 문단의 비표준 자식 레코드 순서.
+/// HWP5 paragraph child order outside the standard records.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Hwp5ParagraphChild {
-    /// [`Paragraph::extras`]의 다음 레코드.
+    /// Next record from [`Paragraph::extras`].
     Extra,
-    /// [`Paragraph::controls`]의 다음 컨트롤.
+    /// Next control from [`Paragraph::controls`].
     Control,
 }
 
@@ -179,19 +185,19 @@ pub struct Paragraph {
     pub para_shape: ParaShapeId,
     pub style: StyleId,
     pub chars: Vec<HwpChar>,
-    /// (WCHAR 시작 위치, 문자 모양 ID) — PARA_CHAR_SHAPE
+    /// PARA_CHAR_SHAPE entries (starting WCHAR offset, character shape id).
     pub char_shape_runs: Vec<(u32, CharShapeId)>,
-    /// PARA_LINE_SEG — 비어 있으면 줄 배치 정보 없음 (렌더러 폴백 경로)
+    /// PARA_LINE_SEG entries. An empty list selects the layout fallback.
     pub line_segs: Vec<LineSeg>,
-    /// 확장 컨트롤이 가리키는 컨트롤들 (등장 순서)
+    /// Extended controls in encounter order.
     pub controls: Vec<Control>,
     pub header: ParaHeaderInfo,
-    /// 해석하지 못한 자식 레코드
+    /// Unparsed child records.
     pub extras: Vec<OpaqueRecord>,
 }
 
 impl Paragraph {
-    /// 총 WCHAR 수 (PARA_HEADER nchars와 대조용).
+    /// WCHAR count for comparison with PARA_HEADER nchars.
     pub fn wchar_len(&self) -> u32 {
         self.chars.iter().map(HwpChar::wchar_width).sum()
     }
@@ -201,7 +207,7 @@ impl Paragraph {
 mod tests {
     use super::*;
 
-    /// 분류표가 0~31 전 영역을 빠짐없이 커버하는지, 스펙 표와 일치하는지.
+    /// Check codes 0 through 31 against the classification in table 6.
     #[test]
     fn 컨트롤_문자_분류표() {
         let char_codes = [0u16, 10, 13, 24, 25, 26, 27, 28, 29, 30, 31];
@@ -218,15 +224,15 @@ mod tests {
         for c in ext_codes {
             assert_eq!(char_kind(c), CharKind::Extended, "code {c}");
         }
-        // 일반 문자
+        // Ordinary characters.
         assert_eq!(char_kind(32), CharKind::Char);
-        assert_eq!(char_kind(0xAC00), CharKind::Char); // '가'
+        assert_eq!(char_kind(0xAC00), CharKind::Char);
     }
 
     #[test]
     fn wchar_너비() {
         assert_eq!(HwpChar::Text('가').wchar_width(), 1);
-        assert_eq!(HwpChar::Text('𝕏').wchar_width(), 2); // 서로게이트 쌍
+        assert_eq!(HwpChar::Text('𝕏').wchar_width(), 2); // Surrogate pair.
         assert_eq!(HwpChar::CharCtrl(13).wchar_width(), 1);
         let ext = HwpChar::ExtCtrl {
             code: 2,
