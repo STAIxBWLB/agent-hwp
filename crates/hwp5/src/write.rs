@@ -92,17 +92,37 @@ pub fn write_document_with_report(
     opts: &WriteOptions,
 ) -> Result<WriteReport> {
     let mut materialization = materialize_document(doc, opts, true, false)?;
-    let total = terminate_written_paragraphs(&mut materialization, true, None)?;
-    report_terminated_paragraphs(&mut materialization.report, total);
+    let total = repair_written_sections(&mut materialization, true, None)?;
+    report_section_repairs(&mut materialization.report, total);
     write_materialized_document(path, &materialization)?;
     Ok(materialization.report)
 }
 
-/// Appends the paragraph end (char 13) to every PARA_TEXT that lacks it in the materialized
-/// body-section streams (all of them, or only the indices in `only`), and returns how many it
-/// fixed (#660). The caller reports the count once it knows which repaired streams the output
-/// carries.
+/// What [`repair_section_records`] changed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct SectionRepairs {
+    /// Paragraphs that received a paragraph end (#660).
+    paragraphs: usize,
+    /// Cells whose row span was cut at the last row of their table (#913).
+    spans: usize,
+}
+
+impl std::ops::AddAssign for SectionRepairs {
+    fn add_assign(&mut self, other: Self) {
+        self.paragraphs += other.paragraphs;
+        self.spans += other.spans;
+    }
+}
+
+/// Repairs what makes Hancom refuse the file in the materialized body-section streams (all of
+/// them, or only the indices in `only`), and returns how much it fixed. The caller reports the
+/// counts once it knows which repaired streams the output carries.
 ///
+/// Row spans (#913): Hancom opens an `.hwpx` table with a cell whose `rowSpan` reaches past
+/// `rowCnt` and draws it as if the span ended at the last row, but refuses the `.hwp` of the same
+/// table. The span is cut at the last row; none of 1,250 tables in local `.hwpx` files has one.
+///
+/// Paragraph ends (#660): appends char 13 to every PARA_TEXT that lacks it.
 /// Hancom rejects a paragraph with text but no paragraph end as damaged: the #660 probe changed
 /// only that character on an otherwise identical file, and only the file with it opened. Running
 /// on the serialized records (not the IR) covers every record the file actually carries: a
@@ -112,12 +132,12 @@ pub fn write_document_with_report(
 /// written. Every Hancom-saved
 /// paragraph with text already ends in 13 (0 of 18,073 in 242 local files lack it), so a genuine
 /// round trip finds nothing and its streams stay byte-identical.
-fn terminate_written_paragraphs(
+fn repair_written_sections(
     materialization: &mut HwpStreamMaterialization,
     compressed: bool,
     only: Option<&BTreeSet<usize>>,
-) -> Result<usize> {
-    let mut total = 0usize;
+) -> Result<SectionRepairs> {
+    let mut total = SectionRepairs::default();
     let paths: Vec<(usize, String)> = materialization
         .streams
         .keys()
@@ -134,7 +154,7 @@ fn terminate_written_paragraphs(
         } else {
             stored.clone()
         };
-        if let Some((repaired, fixed)) = terminate_section_records(&decoded)? {
+        if let Some((repaired, fixed)) = repair_section_records(&decoded)? {
             total += fixed;
             materialization
                 .streams
@@ -144,11 +164,42 @@ fn terminate_written_paragraphs(
     Ok(total)
 }
 
-/// Repairs one decoded body-section stream: returns the re-serialized records and the number of
-/// paragraphs that received a paragraph end, or `None` when every paragraph already ends in 13.
-fn terminate_section_records(decoded: &[u8]) -> Result<Option<(Vec<u8>, usize)>> {
-    fn visit(nodes: &mut [RecordNode], fixed: &mut usize) {
+/// Repairs one decoded body-section stream: returns the re-serialized records and what changed,
+/// or `None` when there is nothing to repair.
+fn repair_section_records(decoded: &[u8]) -> Result<Option<(Vec<u8>, SectionRepairs)>> {
+    /// Cuts the row span of every cell of the table control `node` at the table's last row.
+    fn cut_row_spans(node: &mut RecordNode) -> usize {
+        let word = |data: &[u8], at: usize| {
+            data.get(at..at + 2)
+                .map(|bytes| u16::from_le_bytes([bytes[0], bytes[1]]))
+        };
+        let Some(table) = node.children.iter().position(|c| c.tag == tag::TABLE) else {
+            return 0;
+        };
+        let Some(rows) = word(&node.children[table].data, 4) else {
+            return 0;
+        };
+        let mut cut = 0;
+        // Cell headers follow the TABLE record. A caption comes before it or after the cells.
+        for cell in node.children[table..].iter_mut().filter(|child| {
+            child.tag == tag::LIST_HEADER && crate::body_text::is_cell_list_header(&child.data)
+        }) {
+            let (Some(row), Some(span)) = (word(&cell.data, 10), word(&cell.data, 14)) else {
+                continue;
+            };
+            let written = row_span_within(rows, row, span);
+            if written != span {
+                cell.data[14..16].copy_from_slice(&written.to_le_bytes());
+                cut += 1;
+            }
+        }
+        cut
+    }
+    fn visit(nodes: &mut [RecordNode], fixed: &mut SectionRepairs) {
         for node in nodes {
+            if node.tag == tag::CTRL_HEADER && node.data.starts_with(b" lbt") {
+                fixed.spans += cut_row_spans(node);
+            }
             if node.tag == tag::PARA_HEADER && node.data.len() >= 4 {
                 let text = node.children.iter_mut().find(|c| c.tag == tag::PARA_TEXT);
                 if let Some(text) = text
@@ -163,19 +214,27 @@ fn terminate_section_records(decoded: &[u8]) -> Result<Option<(Vec<u8>, usize)>>
                     let count = (nchars & 0x7fff_ffff) + 1;
                     node.data[0..4]
                         .copy_from_slice(&((nchars & 0x8000_0000) | count).to_le_bytes());
-                    *fixed += 1;
+                    fixed.paragraphs += 1;
                 }
             }
             visit(&mut node.children, fixed);
         }
     }
     let mut roots = scan_stream(decoded, ScanMode::Strict)?.roots;
-    let mut fixed = 0usize;
+    let mut fixed = SectionRepairs::default();
     visit(&mut roots, &mut fixed);
-    Ok((fixed > 0).then(|| (RecordNode::serialize_forest(&roots), fixed)))
+    Ok((fixed != SectionRepairs::default()).then(|| (RecordNode::serialize_forest(&roots), fixed)))
 }
 
-fn report_terminated_paragraphs(report: &mut WriteReport, total: usize) {
+fn report_section_repairs(report: &mut WriteReport, total: SectionRepairs) {
+    if total.spans > 0 {
+        report.warning(format!(
+            "표의 마지막 행을 넘는 행 병합이 있는 셀 {}개의 병합을 마지막 행까지로 줄여 저장했습니다 \
+             (그대로 쓰면 한글이 .hwp 파일을 열지 못함)",
+            total.spans
+        ));
+    }
+    let total = total.paragraphs;
     if total > 0 {
         report.warning(format!(
             "문단 끝 문자(13)가 없는 문단 {total}개에 문단 끝을 붙여 저장했습니다 \
@@ -252,7 +311,7 @@ pub fn rewrite_document_with_report(
     // Changed sections are written from the materialization: repair them there. Every other
     // section is copied from the source, so repair the source records and write that section
     // too; otherwise the warning would count a repair the output never carries.
-    let mut total = terminate_written_paragraphs(
+    let mut total = repair_written_sections(
         &mut materialization,
         compressed,
         Some(&plan.changed_sections),
@@ -265,7 +324,7 @@ pub fn rewrite_document_with_report(
         }
         let stream_path = format!("/BodyText/Section{index}");
         let decoded = source_container.read_record_stream(&stream_path)?;
-        if let Some((repaired, fixed)) = terminate_section_records(&decoded)? {
+        if let Some((repaired, fixed)) = repair_section_records(&decoded)? {
             total += fixed;
             materialization
                 .streams
@@ -274,7 +333,7 @@ pub fn rewrite_document_with_report(
         }
     }
     drop(source_container);
-    report_terminated_paragraphs(&mut materialization.report, total);
+    report_section_repairs(&mut materialization.report, total);
     std::fs::copy(source, path)?;
     patch_source_container(path, &plan, &source_bin_paths, &materialization)?;
     Ok(materialization.report)
@@ -5786,6 +5845,16 @@ fn emit_section_def(def: &SectionDef, warnings: &mut WriteReport) -> RecordNode 
     }
 }
 
+/// The row span the HWP5 writer writes for a cell at `row` of a table with `rows` rows (#913): a
+/// span that reaches past the last row ends there. A cell that starts past it keeps its span.
+pub fn row_span_within(rows: u16, row: u16, span: u16) -> u16 {
+    if row < rows {
+        span.min(rows - row)
+    } else {
+        span
+    }
+}
+
 /// Sums total table-cell grid width/height, skipping merged cells and adding column/row maxima.
 /// Matches HWPX grid estimation in write/section.rs write_table.
 pub fn table_grid_totals(table: &Table) -> (i32, i32) {
@@ -5796,7 +5865,7 @@ pub fn table_grid_totals(table: &Table) -> (i32, i32) {
         if cell.col_span == 1 && c < col_w.len() {
             col_w[c] = col_w[c].max(i64::from(cell.width.0));
         }
-        if cell.row_span == 1 && r < row_h.len() {
+        if row_span_within(table.rows, cell.row, cell.row_span) == 1 && r < row_h.len() {
             row_h[r] = row_h[r].max(i64::from(cell.height.0));
         }
     }

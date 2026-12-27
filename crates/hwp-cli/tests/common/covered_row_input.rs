@@ -145,8 +145,16 @@ pub fn old_gap_with(dir: &Path, author: bool, last: &str) -> PathBuf {
     }
     let old = dir.join("old-gap.hwpx");
     rewrite_section(&fresh, &old, |xml| {
+        // 2.7.0 took the height from the last row alone, the only one with single-row cells.
+        let height =
+            |value: &str| format!(r#"<hp:sz width="42520" widthRelTo="ABSOLUTE" height="{value}""#);
+        assert!(
+            xml.contains(&height("5100")),
+            "the height of the native form"
+        );
         replace_n(
-            &xml.replace("rowCnt=\"2\"", "rowCnt=\"3\"")
+            &xml.replace(&height("5100"), &height("1700"))
+                .replace("rowCnt=\"2\"", "rowCnt=\"3\"")
                 .replace("rowAddr=\"1\"", "rowAddr=\"2\""),
             "rowSpan=\"1\"",
             "rowSpan=\"2\"",

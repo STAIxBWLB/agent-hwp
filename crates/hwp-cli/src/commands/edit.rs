@@ -6074,6 +6074,13 @@ fn canonical_document(
                                 hwp5::body_text::parse_gso_common_placement(&table.common_data);
                         }
                     }
+                    if matches!(target, Some(SemanticTarget::Hwp)) {
+                        // The HWP5 writer ends a row span at the table's last row (#913).
+                        for cell in &mut table.cells {
+                            cell.row_span =
+                                hwp5::write::row_span_within(table.rows, cell.row, cell.row_span);
+                        }
+                    }
                     table.instance_id = None;
                     if matches!(target, Some(SemanticTarget::Hwpx))
                         && table.common_data.is_empty()

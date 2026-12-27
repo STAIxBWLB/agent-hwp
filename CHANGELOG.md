@@ -44,6 +44,13 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- `convert --out-dir` with a password converts each protected input once. It converted and reported
+  them twice before (#913).
+- A table cell whose row span reaches past the last row no longer makes a `.hwp` that Hangul refuses
+  (#913). Hangul opens such an `.hwpx`, but not the `.hwp` written from it. Writing `.hwp` now ends
+  the span at the last row and warns. `validate` reports the span as an error in `.hwp` and as a
+  warning in `.hwpx`. In `.hwp` it also reports a cell that starts past the last row, which Hangul
+  drops; it took one such cell for a damaged caption before.
 - Rendered shapes match Hangul more closely: HWPX shape text follows the stated vertical alignment,
   text boxes apply their top and bottom margins, rounded corners have the full radius, linear
   gradients run in Hangul's direction, and PNG output no longer paints a gradient as one color. A
@@ -60,7 +67,6 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   the refusal for an identifying role sharing a style with a non-identifying role names the
   blind-review rule and the ordered next steps: fix the map, rebuild, lint the new output, and
   only then anonymize the rebuilt file with the corrected map (#841).
-
 - Commands that write `.hwpx` from an existing document (`edit` in every mode, including form
   bindings and MCP `hwp_edit`, plus `fill`, `redact`, `split`, `merge`, `template` and `paper
   anonymize`) now refuse an input holding a table that `ahwp convert` repairs, instead of writing it
