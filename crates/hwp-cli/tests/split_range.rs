@@ -1430,9 +1430,9 @@ fn raw_fields_in_the_model() -> std::collections::BTreeSet<String> {
                     .next()
                     .unwrap()
                     .to_string();
-                // A type named with a `Shadow` suffix is a deserialize-only mirror of a
-                // real IR type, so its fields are not classified separately.
-                current = if ident.ends_with("Shadow") {
+                // `TableShadow` is the deserialize-only mirror of `Table`, whose own fields are
+                // classified. Named exactly, so another type cannot leave the scan by its name.
+                current = if ident == "TableShadow" {
                     None
                 } else {
                     Some(ident)

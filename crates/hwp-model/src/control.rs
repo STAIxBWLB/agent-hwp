@@ -741,15 +741,12 @@ pub struct Table {
     /// source has none. Read it through [`crate::object_instance_id`], never directly.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance_id: Option<u32>,
-    /// 배치 정보: hwpx 출신은 start 태그에서, hwp5 출신은 common_data가 24바이트 이상일 때
-    /// common_data에서 도출한다. common_data가 짧으면 None이다. Serialization always writes
-    /// `text_wrap`, SQUARE included, so a JSON IR round trip keeps a SQUARE table distinct;
-    /// a missing `text_wrap` on read is recovered from `common_data` (see [`TableShadow`]).
-    #[serde(
-        default,
-        serialize_with = "table_placement::serialize",
-        skip_serializing_if = "Option::is_none"
-    )]
+    /// Placement: read from the start tag of an HWPX table, or derived from the `common_data`
+    /// of an HWP5 table when that holds at least 24 bytes (None when it is shorter).
+    /// Serialization always writes `text_wrap`, SQUARE included, so a JSON IR round trip keeps
+    /// a SQUARE table distinct; a missing `text_wrap` on read is recovered from `common_data`
+    /// (see [`TableShadow`]). None is written as `null`, as 2.8.0 did.
+    #[serde(default, serialize_with = "table_placement::serialize")]
     pub placement: Option<GsoPlacement>,
     pub attr: u32,
     pub rows: u16,
@@ -1444,6 +1441,17 @@ mod tests {
             serde_json::Value::String("Square".to_owned()),
             "a SQUARE table placement must write text_wrap: {json}"
         );
+    }
+
+    /// A table without a placement keeps writing `"placement": null`, the shape 2.8.0 wrote.
+    #[test]
+    fn a_table_without_placement_still_writes_null() {
+        let mut json = table_with_wrap_json(None);
+        json["placement"] = serde_json::Value::Null;
+        let table: Table = serde_json::from_value(json).unwrap();
+        assert_eq!(table.placement, None);
+        let json = serde_json::to_value(&table).unwrap();
+        assert_eq!(json.get("placement"), Some(&serde_json::Value::Null));
     }
 
     #[test]
