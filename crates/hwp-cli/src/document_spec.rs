@@ -855,7 +855,7 @@ pub(crate) fn parse_wire<T: serde::de::DeserializeOwned>(
         if let Some(body) = wire.get_mut("document") {
             strip_local_tags(body);
         }
-        strip_shape_tags(&mut wire);
+        strip_visual_tags(&mut wire);
     }
     let root: &serde_json::Value = if wrapped { &V2_RULES } else { &V1_SCHEMA };
     let check =
@@ -893,8 +893,8 @@ static V1_SCHEMA: std::sync::LazyLock<serde_json::Value> = std::sync::LazyLock::
     .expect("embedded DocumentSpec v1 schema")
 });
 
-/// The part of a v2 spec that takes the v1 scalar rules: the `document`, and the shapes with their
-/// labels. `true` leaves a value to the typed pass, as in JSON Schema.
+/// The part of a v2 spec that takes the v1 scalar rules: the `document`, the location of a visual,
+/// and the shapes with their labels. `true` leaves a value to the typed pass, as in JSON Schema.
 static V2_RULES: std::sync::LazyLock<serde_json::Value> = std::sync::LazyLock::new(|| {
     use serde_json::json;
     let shape = json!({"properties": {
@@ -912,8 +912,13 @@ static V2_RULES: std::sync::LazyLock<serde_json::Value> = std::sync::LazyLock::n
     }});
     let content = json!({"type": ["object", "null"], "oneOf": [alone, group],
         "additionalProperties": true});
-    let visual = json!({"type": ["object", "null"], "properties": {"content": content},
-        "additionalProperties": true});
+    let index = json!({"type": "integer", "minimum": 0, "maximum": i64::MAX});
+    let cell = json!({"type": "object", "properties": {"row": index, "column": index,
+        "paragraph": index}, "additionalProperties": true});
+    let location = json!({"type": "object", "properties": {"section": index, "paragraph": index,
+        "cell": cell}, "additionalProperties": true});
+    let visual = json!({"type": ["object", "null"],
+        "properties": {"location": location, "content": content}, "additionalProperties": true});
     json!({
         "properties": {
             "document": *V1_SCHEMA,
@@ -923,15 +928,18 @@ static V2_RULES: std::sync::LazyLock<serde_json::Value> = std::sync::LazyLock::n
     })
 });
 
-/// Local tags carry no meaning in a shape or a group either, nor around the list and the visual
-/// that hold it: a wrapper left in place would hide the numbers inside it from the checks.
-fn strip_shape_tags(wire: &mut serde_yaml::Value) {
+/// Local tags carry no meaning in a location, a shape or a group either, nor around the list and the
+/// visual that hold it: a wrapper left in place would hide the numbers inside it from the checks.
+fn strip_visual_tags(wire: &mut serde_yaml::Value) {
     let Some(visuals) = wire.get_mut("visuals") else {
         return;
     };
     untag(visuals);
     for visual in visuals.as_sequence_mut().into_iter().flatten() {
         untag(visual);
+        if let Some(location) = visual.get_mut("location") {
+            strip_local_tags(location);
+        }
         if let Some(content) = visual.get_mut("content")
             && matches!(
                 content.get("type").and_then(|t| t.as_str()),

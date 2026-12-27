@@ -146,8 +146,10 @@ settings, so the first block of a section is paragraph 1.
 - `row` and `column` are zero-based grid coordinates of the cell's top left corner. Columns covered by a
   merge from an earlier cell or row still count. A place inside a merged cell is refused with
   `covered_cell`, which names the corner to use.
-- `paragraph` is the zero-based paragraph within the cell. The picture goes after the paragraph's text.
-  An empty paragraph gives the picture its own line, and the next paragraph can hold an editable caption.
+- `paragraph` is the zero-based paragraph within the cell. An empty paragraph gives the picture its own
+  line, and the next paragraph can hold an editable caption. In a paragraph with text the picture goes
+  after the text: Hangul draws both on one line, but `ahwp render` still draws the picture over the
+  text, as it does for a body paragraph (#977).
 
 Targets are found before the contents table and section strips are generated, so those never move a
 picture. Only `image` content is accepted (`cell_location_requires_image`), and version 2.0 refuses the
@@ -155,10 +157,12 @@ field with `cell_location_requires_v2_1`. A plain image keeps its source bytes, 
 asset and policy rules above and below are the same as in the body.
 
 The image must fit between the cell's left and right padding: the sum of the covered column widths less
-both paddings, each rounded to HWPUNIT as the writers do. A wider image is refused with
-`layout_overflow` at `$.visuals[i].width_mm`; it is never scaled. An unknown table or an index out of
-range is `invalid_location`, and an id used twice is `ambiguous_location`. Every refusal exits 1 and
-leaves an existing output file as it was. Specs without cell locations compile to the same bytes.
+both paddings, each rounded to HWPUNIT as the writers do. A cell without padding of its own has the
+table's. A wider image is refused with `layout_overflow` at `$.visuals[i].width_mm`; it is never scaled.
+An unknown table or an index out of range is `invalid_location`, and an id used twice is
+`ambiguous_location`. Every index in a location, for a body paragraph too, is a whole number of zero or
+more (`1`, `1.0` and `1e0` are the same); anything else is `invalid_value` at that field. Every refusal
+exits 1 and leaves an existing output file as it was. Specs without cell locations compile to the same bytes.
 
 ## Contained assets and SVG fallback
 

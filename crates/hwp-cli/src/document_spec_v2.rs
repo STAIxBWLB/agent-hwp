@@ -660,9 +660,12 @@ fn validate_v2(
                 ));
             }
         }
+        if visual.location.cell.is_some() {
+            validate_cell_use(spec.version, visual, &path, &mut issues);
+        }
         match resolve_location(&visual.location, document, body_tables, &path) {
             Ok(location) => {
-                validate_cell_visual(spec.version, visual, location, document, &path, &mut issues);
+                validate_cell_width(visual, location, document, &path, &mut issues);
                 locations.push(location);
             }
             Err(problem) => issues.push(problem),
@@ -849,19 +852,13 @@ fn table_of(paragraph: &hwp_model::Paragraph) -> Option<&hwp_model::Table> {
     })
 }
 
-/// The rules that apply only to a cell target: version 2.1, an image, and a width that fits
-/// between the cell's left and right padding.
-fn validate_cell_visual(
+/// The rules for a stated cell target that hold wherever the cell is: version 2.1 and an image.
+fn validate_cell_use(
     version: SpecVersionV2,
     visual: &VisualSpec,
-    location: ResolvedLocation,
-    document: &hwp_model::Document,
     path: &str,
     issues: &mut Vec<SpecIssue>,
 ) {
-    let Some((index, _)) = location.cell else {
-        return;
-    };
     if version == SpecVersionV2::V2 {
         issues.push(issue(
             "cell_location_requires_v2_1",
@@ -876,12 +873,27 @@ fn validate_cell_visual(
             "only an image can be placed in a table cell",
         ));
     }
-    let Some(cell) = table_of(&document.sections[location.section].paragraphs[location.paragraph])
-        .and_then(|table| table.cells.get(index))
+}
+
+/// An image in a cell fits between the left and right padding the cell has, its own or the table's.
+fn validate_cell_width(
+    visual: &VisualSpec,
+    location: ResolvedLocation,
+    document: &hwp_model::Document,
+    path: &str,
+    issues: &mut Vec<SpecIssue>,
+) {
+    let Some((index, _)) = location.cell else {
+        return;
+    };
+    let Some(table) = table_of(&document.sections[location.section].paragraphs[location.paragraph])
     else {
         return;
     };
-    let [left, right, ..] = cell.margins;
+    let Some(cell) = table.cells.get(index) else {
+        return;
+    };
+    let [left, right, ..] = table.cell_margins(cell);
     let usable = (cell.width.0 - i32::from(left) - i32::from(right)).max(0);
     if visual.width_mm.is_finite() && mm_to_hwp(visual.width_mm) > usable {
         issues.push(issue(
@@ -915,7 +927,7 @@ fn validate_content(
             if !valid_asset_path(asset) {
                 issues.push(issue(
                     "invalid_asset_path",
-                    format!("{path}.path"),
+                    format!("{path}.content.path"),
                     "asset path must contain only relative normal components",
                 ));
             }
@@ -926,7 +938,7 @@ fn validate_content(
             if !valid_asset_path(asset) {
                 issues.push(issue(
                     "invalid_asset_path",
-                    format!("{path}.path"),
+                    format!("{path}.content.path"),
                     "asset path must contain only relative normal components",
                 ));
             }
@@ -944,7 +956,7 @@ fn validate_content(
             {
                 issues.push(issue(
                     "invalid_crop",
-                    format!("{path}.crop"),
+                    format!("{path}.content.crop"),
                     "crop uses normalized coordinates and must fit within 0..=1",
                 ));
             }
@@ -957,7 +969,7 @@ fn validate_content(
             {
                 issues.push(issue(
                     "invalid_text",
-                    format!("{path}.text"),
+                    format!("{path}.content.text"),
                     format!(
                         "text is required, must be XML-safe without CR, and cannot exceed {MAX_VISUAL_TEXT} Unicode scalars or 65535 UTF-16 code units"
                     ),
@@ -983,7 +995,7 @@ fn validate_colors(fill: &str, border: &str, path: &str, issues: &mut Vec<SpecIs
         if parse_color(value).is_none() {
             issues.push(issue(
                 "invalid_color",
-                format!("{path}.{name}"),
+                format!("{path}.content.{name}"),
                 "color must be #RRGGBB",
             ));
         }
@@ -1056,14 +1068,14 @@ fn compile_visual(
     let mut media_type = None;
     let raster = match &visual.content {
         VisualContent::Image { path: asset, .. } => {
-            Some(assets.read_valid_raster(asset, &format!("{path}.path"))?)
+            Some(assets.read_valid_raster(asset, &format!("{path}.content.path"))?)
         }
         _ => None,
     };
     let svg = match &visual.content {
         VisualContent::Svg { path: asset } => Some(assets.read_sanitized_svg(
             asset,
-            &format!("{path}.path"),
+            &format!("{path}.content.path"),
             u64::from(dimensions.width_px) * u64::from(dimensions.height_px),
         )?),
         _ => None,
