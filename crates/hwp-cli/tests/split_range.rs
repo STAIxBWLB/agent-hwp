@@ -1425,12 +1425,18 @@ fn raw_fields_in_the_model() -> std::collections::BTreeSet<String> {
                 .or_else(|| trimmed.strip_prefix("struct "))
                 .or_else(|| trimmed.strip_prefix("enum "));
             if let Some(name) = item {
-                current = Some(
-                    name.split(|c: char| !c.is_alphanumeric() && c != '_')
-                        .next()
-                        .unwrap()
-                        .to_string(),
-                );
+                let ident = name
+                    .split(|c: char| !c.is_alphanumeric() && c != '_')
+                    .next()
+                    .unwrap()
+                    .to_string();
+                // `TableShadow` is the deserialize-only mirror of `Table`, whose own fields are
+                // classified. Named exactly, so another type cannot leave the scan by its name.
+                current = if ident == "TableShadow" {
+                    None
+                } else {
+                    Some(ident)
+                };
                 continue;
             }
             let Some(owner) = &current else { continue };

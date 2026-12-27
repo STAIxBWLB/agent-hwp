@@ -82,6 +82,27 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   the refusal for an identifying role sharing a style with a non-identifying role names the
   blind-review rule and the ordered next steps: fix the map, rebuild, lint the new output, and
   only then anonymize the rebuilt file with the corrected map (#841).
+- A table's `textWrap` now survives conversion instead of being dropped. The HWPX reader carries
+  `hp:tbl@textWrap` into the placement, the HWPX writer emits it back, and the `.hwp` writer
+  encodes it in object-common attribute bits 21-23 (SQUARE 0, TOP_AND_BOTTOM 1, BEHIND_TEXT 2,
+  IN_FRONT_OF_TEXT 3, as measured on Hancom 12.30.0). TIGHT and THROUGH share SQUARE's code in
+  `.hwp`, so a `.hwp` round trip keeps only the code for those two (#802). The default wrap is
+  TOP_AND_BOTTOM, as in every fixture: a table without a placement, and a `hp:tbl`
+  without `textWrap`, keep the 0x082A high half. When a `.hwp` table's placement wrap is
+  edited after the read, only bits 21-23 of its stored object-common attributes are
+  patched; an unedited table stays byte-identical. A TIGHT or THROUGH table written to `.hwp`, and
+  an HWP5-code table written to HWPX, is reported as `text_wrap_unrepresentable` instead of
+  changing silently. A table placement now always writes `text_wrap` in JSON IR, SQUARE
+  included, so a SQUARE table survives a JSON round trip. JSON IR exported by 2.8.0 omits the
+  field for some tables: a missing `text_wrap` is read from the table's stored object-common
+  attributes when it has them (a table from `.hwp`), and as TOP_AND_BOTTOM otherwise. An explicit
+  wrap, Square included, is honored as written. `new --from` JSON IR refuses an edited table wrap
+  inside an object whose source is copied as is (a header, footer, note or text box read from
+  `.hwp`, an `hp:container` from `.hwpx`), where the edit was dropped without a word. One case
+  publishes with a warning and keeps the source wrap: `.hwpx` output of a table that says
+  TOP_AND_BOTTOM there, because 2.8.0 JSON reads back that way unedited. The advice for an
+  `{"Hwp5Code": n}` wrap now says that only 4-7 fit `.hwp` and that any other code must change.
+
 - Commands that write `.hwpx` from an existing document (`edit` in every mode, including form
   bindings and MCP `hwp_edit`, plus `fill`, `redact`, `split`, `merge`, `template` and `paper
   anonymize`) now refuse an input holding a table that `ahwp convert` repairs, instead of writing it
