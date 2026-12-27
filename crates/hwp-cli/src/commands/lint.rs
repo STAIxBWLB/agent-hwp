@@ -42,6 +42,7 @@ pub(crate) struct LintRunOptions<'a> {
     pub strict: bool,
     pub venue_path: &'a Path,
     pub map_path: Option<&'a Path>,
+    pub captions: Option<&'a Path>,
     pub variant: VenueVariant,
     pub output: &'a OutputPolicy,
 }
@@ -181,6 +182,7 @@ pub fn run_with_venue(file: &Path, options: LintRunOptions<'_>) -> anyhow::Resul
         strict,
         venue_path,
         map_path,
+        captions,
         variant,
         output,
     } = options;
@@ -189,6 +191,10 @@ pub fn run_with_venue(file: &Path, options: LintRunOptions<'_>) -> anyhow::Resul
         .and_then(|extension| extension.to_str())
         .map(str::to_ascii_lowercase);
     let source = if file.as_os_str() == "-" || extension.as_deref() == Some("md") {
+        anyhow::ensure!(
+            captions.is_none(),
+            "Markdown 원고를 검사할 때는 --captions와 --map을 빼세요"
+        );
         if map_path.is_some() {
             anyhow::bail!(
                 "--map은 paper build로 만든 .hwp/.hwpx 입력에만 씁니다. Markdown 원고를 검사할 때는 --map을 빼세요"
@@ -201,7 +207,7 @@ pub fn run_with_venue(file: &Path, options: LintRunOptions<'_>) -> anyhow::Resul
                 "빌드한 .hwp/.hwpx 문서에 --venue를 쓰려면 paper build에 쓴 논문 맵을 --map으로 지정하세요"
             );
         };
-        VenueSource::Built(map_path)
+        VenueSource::Built(map_path, captions)
     } else {
         anyhow::bail!(
             "--venue는 Markdown 원고나 paper build로 만든 .hwp/.hwpx 문서만 지원합니다. .md, `-`, .hwp 또는 .hwpx 파일을 지정하세요"
@@ -223,7 +229,7 @@ pub fn run_with_venue(file: &Path, options: LintRunOptions<'_>) -> anyhow::Resul
 #[derive(Clone, Copy)]
 enum VenueSource<'a> {
     Markdown,
-    Built(&'a Path),
+    Built(&'a Path, Option<&'a Path>),
 }
 
 fn run_internal(
@@ -254,8 +260,10 @@ fn run_internal(
                 }
                 material_from_markdown(&input.markdown, &venue, variant, file)?
             }
-            VenueSource::Built(map_path) => {
-                crate::commands::lint_built::material_from_built(file, map_path, &venue, variant)?
+            VenueSource::Built(map_path, captions) => {
+                crate::commands::lint_built::material_from_built(
+                    file, map_path, &venue, variant, captions, output,
+                )?
             }
         };
         findings.extend(lint_paper_material(&venue, &material, variant));

@@ -837,6 +837,10 @@ impl Walker<'_> {
                         found.extend(mask_string(description, opts, originals));
                     }
                 }
+                let group = generic.container_box.as_mut();
+                if let Some(description) = group.and_then(|group| group.description.as_mut()) {
+                    found.extend(mask_string(description, opts, originals));
+                }
                 // Only an HWP5 `gso ` header carries the common object description BSTR.
                 if &generic.ctrl_id == b"gso " {
                     let bytes = mask_object_description_bytes(&mut generic.data, opts, originals);

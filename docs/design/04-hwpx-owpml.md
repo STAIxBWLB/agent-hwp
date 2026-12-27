@@ -141,6 +141,7 @@ stripped, so `hp:p` and `p` both match the local name `p`, independent of the na
 | `hp:equation` | `ExtCtrl(11,"eqed")` plus `Generic{equation}` | Ext 11 | `parse_equation` |
 | `hp:pic` | `ExtCtrl(11,"gso ")` plus `Control::Picture` | Ext 11 | `zOrder` is an attribute of the **start tag**, not of the child pos |
 | `hp:rect/ellipse/line/polygon/curve/arc` | `ExtCtrl(11,ctrl_id)` plus `Generic{gso_shapes}` | Ext 11 | `collect_shape` |
+| `hp:container` | `ExtCtrl(11,ctrl_id)` plus `Generic{gso_shapes, container_box, hwpx_raw_xml}` | Ext 11 | `collect_container` |
 | `hp:linesegarray` | `para.line_segs` | - | `parse_linesegs` |
 | other objects | `ExtCtrl(11,ctrl_id)` plus `Generic{paragraph_lists}` | Ext 11 | `collect_sub_lists` (text box text) |
 
@@ -333,7 +334,8 @@ A control inside `hp:ctrl` maps to an hwp5 ctrl_id plus a control character code
 synthesized here. The writer drops a GenericControl with an empty payload — but since 2026-08-14
 (#90) a GenericControl that retains its source XML (`hwpx_raw_xml`, e.g. an `hp:container` read from
 an HWPX input) is re-emitted verbatim, so the drop fires only when neither a payload nor retained
-raw XML exists.
+raw XML exists. A group that `compose` built has no raw XML: `ContainerBox.authored` says that the
+model describes it completely, and `write_group` writes `hp:container` from the model (#879).
 
 | OWPML | ctrl_id | Code | Payload | Builder / inverse |
 |-------|---------|------|----------|---------|

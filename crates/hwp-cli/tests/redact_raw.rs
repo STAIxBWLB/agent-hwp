@@ -293,6 +293,46 @@ fn text_box_and_its_description_are_masked() {
     }
 }
 
+/// The description of a shape group (#879). The masked group cannot be written back yet, so the
+/// command may refuse, but it never publishes the address.
+#[test]
+fn a_group_description_is_never_published() {
+    let dir = workdir("group");
+    let child = |x: i32| {
+        serde_json::json!({"x_mm": x, "y_mm": 0, "width_mm": 10, "height_mm": 10,
+            "shape": {"kind": "rect", "fill": "#DDEEFF"}})
+    };
+    let spec = serde_json::json!({
+        "version": "2.1",
+        "document": {"version": "1.0", "sections": [{"blocks": [
+            {"type": "paragraph", "runs": [{"type": "text", "text": "본문"}]}]}]},
+        "visuals": [{"id": "g1", "location": {"section": 0, "paragraph": 0},
+            "alt": "작성 kim.younghee@example.com", "title": "작성 kim.younghee@example.com",
+            "width_mm": 30, "height_mm": 10,
+            "content": {"type": "group", "children": [child(0), child(20)]}}]
+    });
+    let (source, input) = (dir.join("g.spec.json"), dir.join("g.hwpx"));
+    std::fs::write(&source, spec.to_string()).unwrap();
+    ok(
+        run(&[
+            "compose".as_ref(),
+            source.as_os_str(),
+            "-o".as_ref(),
+            input.as_os_str(),
+        ]),
+        "compose",
+    );
+    assert_present_somewhere(&input, "kim.younghee");
+    let output = dir.join("out.hwpx");
+    let report_path = dir.join("r.json");
+    if redact(&input, &output, &report_path).status.success() {
+        assert_absent_everywhere(&output, &["kim.younghee"]);
+        assert_eq!(kinds(&report(&report_path)), ["object_description"]);
+    } else {
+        assert!(!output.exists());
+    }
+}
+
 /// I7: a table caption, written through the JSON IR (no markdown syntax makes one).
 #[test]
 fn table_caption_is_masked() {

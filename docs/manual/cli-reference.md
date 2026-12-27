@@ -589,6 +589,7 @@ Lint official-document notation and structure rules; advisory by default (always
 | `--venue` | `<profile.json>` |  | Venue rule profile (venue-profile-v1 JSON) |
 | `--variant` | `review` \| `final` | `review` | Paper variant used by variant-specific rules (default: review) |
 | `--map` | `<paper-map.json>` |  | Paper map (paper-map-v1) the document was built with; required with --venue on .hwp/.hwpx |
+| `--captions` | `<file>` |  | Caption record from paper build for a same_line_brackets map (default: <document>.captions.json) |
 
 **Examples**
 

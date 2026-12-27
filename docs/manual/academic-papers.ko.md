@@ -105,11 +105,16 @@ Markdown에서 필수 `references` 블록 규칙은 `References` 또는 `참고�
 빌드한 사본도 빌드에 쓴 맵과 함께 린트합니다. 빌드한 `.hwp`/`.hwpx`에서는 쪽수 제한(조판 추정값, 경고),
 캡션 위치, `paper build`가 쓴 참고문헌 목록(`--bib` 목록 포함)도 검사합니다. `paper/reference-format`은
 두 입력 모두에서 DOI, 한국어 항목의 영문 표기, 번호식·저자-연도식, 항목 수를 검사합니다. 빌드한 사본의
-익명 심사 검사는 `paper anonymize -o` 결과만 통과합니다.
+익명 심사 검사는 문서의 메타데이터와 기록, 식별 역할 문단을 검사하며, 검사가 아무것도 찾지 못하면 통과합니다. 검사가 문제를 보고하면 `paper anonymize -o`로 익명 사본을 만들어 그 사본을 린트합니다.
 
 ```sh
 ahwp lint review.hwp --venue venue-profile.json --map paper-map.json --variant review --strict
 ```
+
+맵이 `same_line_brackets`이면 `paper build`는 문서와 함께 `paper.hwp.captions.json` 같은
+캡션 기록을 저장합니다. 원고와 함께 보관하고 투고 파일에서는 제외하세요. `paper anonymize -o`로
+만든 복사본은 위 명령에 `--captions paper.hwp.captions.json`을 추가해 원본 기록을 사용하세요.
+`next_line`에서는 기록이 필요 없으므로 이 옵션을 빼세요.
 
 `--bib` 없이 빌드하면 맵으로 안전하게 범위를 확인할 수 있는 양식의 예시 참고문헌 목록은 제거합니다.
 범위가 안전하지 않으면 목록을 남기고 경고하므로, 빌드 린트는 남은 예시 목록을 판정합니다.

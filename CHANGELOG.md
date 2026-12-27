@@ -23,6 +23,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   Grown rows and one-line captions above or below a table count toward its height.
   A full-width region can continue on the next page even when both lines start at zero.
   In a switched region, dividers stop after the last occupied column on each page.
+- With `same_line_brackets`, `paper build` saves a separate caption record so venue lint can
+  distinguish authored brackets from English translations. Use `--captions` for an anonymized
+  copy. Lint warns when it has to infer an English caption from brackets (#825).
+
 - Compose charts with stacked or percentage series, data labels, per-point colors, axis controls
   and adjustable bar gaps (#883). DocumentSpec 2.1 chart visuals can keep native HWPX data and
   explicitly request a rendered picture for HWP. Dry runs now report the HWP refusal for chart
@@ -44,9 +48,61 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - Compose editable HTTPS hyperlinks in body paragraphs and table cells in HWP
   and HWPX. Identical labels can point to different destinations, including
   addresses with multiple query parameters (#886).
+- DocumentSpec 2.1 visuals can be native HWPX shapes and shape groups: rectangles, ellipses, lines
+  with arrowheads, polygons, arcs and six presets, with fills, two-color gradients, borders and
+  text. HWP output gets one picture for each shape or group, or a refusal under
+  `required_native`. The picture keeps the shape at its stated size and adds what borders and
+  arrowheads draw outside it. Compose reports a label that does not fit its shape, by the line
+  heights and paragraph spacing Hangul saves for a text box. Labels with under 8 pt of text width
+  after padding and indent, a line height under 100 percent, a line break at the end of a paragraph or over 1000 line breaks
+  in one visual are refused (#879).
 
 **Fixed**
 
+- `convert --out-dir` with a password converts each protected input once. It converted and reported
+  them twice before (#913).
+- A table cell whose row span reaches past the last row no longer makes a `.hwp` that Hangul refuses
+  (#913). Hangul opens such an `.hwpx`, but not the `.hwp` written from it. Writing `.hwp` now ends
+  the span at the last row and warns. `validate` reports the span as an error in `.hwp` and as a
+  warning in `.hwpx`. In `.hwp` it also reports a cell that starts past the last row, which Hangul
+  drops; it took one such cell for a damaged caption before.
+- Rendered shapes match Hangul more closely: HWPX shape text follows the stated vertical alignment,
+  text boxes apply their top and bottom margins, rounded corners have the full radius, linear
+  gradients run in Hangul's direction, and PNG output no longer paints a gradient as one color. A
+  grouped shape that covers an earlier one also covers its text when every text in the group has a
+  known shape. Line caches of grouped shapes use
+  the width of each child. Text after a manual line break in a shape, text box, caption, header,
+  footer or note keeps its saved position instead of moving down one more line (#879).
+- `ahwp compose` prints its warnings on stderr when neither `--report` nor `--dry-run` is given.
+  They were in the JSON report only, so a label cut off by its shape went unnoticed (#879).
+- Built-document lint resets the reference-list walk at each section boundary, so body paragraphs
+  in a later section no longer count as reference entries after a bibliography in an earlier one.
+  The blind-review guide now describes what the built-copy scan checks (metadata, history and
+  identifying-role paragraphs) and recommends `paper anonymize -o` when it reports findings, and
+  the refusal for an identifying role sharing a style with a non-identifying role names the
+  blind-review rule and the ordered next steps: fix the map, rebuild, lint the new output, and
+  only then anonymize the rebuilt file with the corrected map (#841).
+- Commands that write `.hwpx` from an existing document (`edit` in every mode, including form
+  bindings and MCP `hwp_edit`, plus `fill`, `redact`, `split`, `merge`, `template` and `paper
+  anonymize`) now refuse an input holding a table that `ahwp convert` repairs, instead of writing it
+  (#904): a table with a row in which no cell starts, which Hancom cannot open, whose cells all
+  start below its row count, outside XML the writer copies as is (`hp:container`). A grid that a
+  stray cell puts outside that repair is written unchanged, as before, and `validate` still flags
+  it. The refusal locates a table by its body paragraph and its number among the
+  objects there, as `validate` now does too. It lists every such table of the input. `merge` stops at
+  the first input that has one, and `template` gives the first table and the number of others. It
+  describes the repair in words: copy the document to
+  a new regular file with its real extension, whatever its name and whether it is a symbolic link,
+  then `convert` that copy to a new file (over MCP the matching tools). When a formula field makes
+  convert refuse, or the `edit` batch splits a cell, the new file is an `.hwp` that is fixed in Hangul
+  and then converted. JSON IR that `new --from` refuses goes to a new `.hwp` first. The text says how
+  to give a password and
+  what to check again afterwards. `validate`, `convert` and `new --from` use the same text. It comes
+  before any address is resolved or any report is written, except the edit-report-v1 refusal record
+  that `edit --report` and MCP `hwp_edit`'s `report` ask for. `.hwp` output is unchanged. An
+  in-place edit of a protected document still gets its protection refusal first, and form bindings
+  keep their 64 MiB input limit first. MCP `hwp_put_file` still stores such an upload, so
+  `hwp_validate` and `hwp_convert` can reach it.
 - `edit` and MCP `hwp_edit` now refuse JSON IR input for HWP or HWPX output
   before applying edits (#955). Create the document with `ahwp new --from` or
   `hwp_new` first, then edit it. JSON and Markdown output remain available.
@@ -133,6 +189,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   uses the same spacing and picture height for uncached cells (#933).
 - Converting a partly cached header or footer with the most negative hanging
   indent no longer overflows when recomputing a saved line (#933).
+- Rendering cells, headers and footers without saved lines now uses the same
+  paragraph margins and spacing as generated HWP lines. Generated header and
+  footer lines also include the space after the preceding paragraph (#950).
 - Text after an inline table no longer starts inside the table when `.hwp` output lays out a document
   without saved lines and the table has rows stored taller than their text (#954). The table's line
   now has the height Hangul gives it: each row takes its stored height or its text's, whichever is

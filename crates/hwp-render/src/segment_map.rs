@@ -2718,6 +2718,7 @@ mod tests {
                 description: None,
                 image_fill_dropped: false,
                 text_margins: None,
+                text_vert_align: None,
             });
         }
         Control::Generic(control)
@@ -3161,6 +3162,9 @@ mod tests {
             anchored: false,
             skipped_objects: 0,
             text_boxes: vec![Some([0, 0, 10_000, 5_000]), Some([0, 5_000, 10_000, 5_000])],
+            text_owners: Vec::new(),
+            authored: false,
+            description: None,
         });
         let mut doc = prose();
         let at = host(&mut doc, Control::Generic(control));

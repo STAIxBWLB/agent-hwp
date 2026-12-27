@@ -724,6 +724,9 @@ pub enum Cmd {
         /// Paper map (paper-map-v1) the document was built with; required with --venue on .hwp/.hwpx
         #[arg(long, value_name = "paper-map.json", requires = "venue")]
         map: Option<PathBuf>,
+        /// Caption record from paper build for a same_line_brackets map (default: <document>.captions.json)
+        #[arg(long, value_name = "file", requires = "map")]
+        captions: Option<PathBuf>,
     },
 
     /// Certify a document against a policy

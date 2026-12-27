@@ -28,7 +28,7 @@ use crate::fonts::FontStore;
 use crate::footnote::{self, Note};
 use crate::issues::{RenderIssueAccumulator, RenderIssueCode};
 use crate::segment_map::{CarriedSegments, SegmentMap, SegmentRecorder};
-use crate::shape::{InlineItem, shape_range_flow, shape_range_page};
+use crate::shape::{CharCursor, InlineItem, shape_range_flow, shape_range_page};
 use crate::tab::TabStop;
 
 /// Work and memory budgets applied before certification layout begins.
@@ -1980,6 +1980,7 @@ fn layout_document_pages(
             }
         }
         let furniture = Furniture {
+            measured: crate::lineseg::has_measured_body(section),
             header: header_ctrls,
             footer: footer_ctrls,
             page_def: &page_def,
@@ -2909,6 +2910,7 @@ fn layout_document_pages(
             let last_content = last_content_seg(para);
             let marks = footnote::para_marks(&notes, para);
             let links = crate::shape::hyperlink_ranges(para);
+            let mut cursor = CharCursor::default();
             for (i, seg) in para.line_segs.iter().enumerate() {
                 // Bits0/1 declare authoritative page/column starts in saved
                 // and synthesized caches. Without either boundary flag, use
@@ -3084,7 +3086,7 @@ fn layout_document_pages(
                 let line_end = para
                     .line_segs
                     .get(i + 1)
-                    .map_or(para.wchar_len(), |next| next.text_start);
+                    .map_or_else(|| para.wchar_len(), |next| next.text_start);
                 if line_end <= line_start {
                     continue;
                 }
@@ -3096,6 +3098,7 @@ fn layout_document_pages(
                     doc,
                     para,
                     (line_start, line_end),
+                    &mut cursor,
                     &marks,
                     page_numbers.visible_number(),
                     has_inline_equation,
@@ -4196,6 +4199,7 @@ fn cached_cell_split_plan(
 /// Header/footer entries retain their apply target and are selected by printed
 /// page parity (GG-16).
 struct Furniture<'a> {
+    measured: bool,
     header: Vec<(&'a hwp_model::GenericControl, u8)>,
     footer: Vec<(&'a hwp_model::GenericControl, u8)>,
     page_def: &'a PageDef,
@@ -4249,7 +4253,11 @@ impl Furniture<'_> {
                     top,
                     self.body_width,
                     warnings,
-                    None,
+                    if self.measured {
+                        BoxTextKind::HeaderFooter
+                    } else {
+                        BoxTextKind::Other
+                    },
                     page_number,
                 );
             }
@@ -4268,7 +4276,11 @@ impl Furniture<'_> {
                     top,
                     self.body_width,
                     warnings,
-                    None,
+                    if self.measured {
+                        BoxTextKind::HeaderFooter
+                    } else {
+                        BoxTextKind::Other
+                    },
                     page_number,
                 );
             }
@@ -4468,7 +4480,7 @@ fn render_one_note(
             bottom,
             width,
             warnings,
-            None,
+            BoxTextKind::Other,
             None,
         );
     }
@@ -4700,7 +4712,7 @@ fn layout_caption_items(
         0.0,
         wrap_width.max(4.0),
         warnings,
-        None,
+        BoxTextKind::Other,
         None,
     );
     (scratch.items, bottom)
@@ -5179,19 +5191,47 @@ fn draw_inline_table(
 /// after removing the left and right text margins (HWPUNIT). Hancom PDFs of
 /// `corpus/hancom-repro/issue-672/textbox.hwpx` (margins 283x4, 1417/567, 283/2834, 0x4) put
 /// the left-aligned line start at box left + L and the right-aligned end at box right - R, and
-/// its Save As caches store seg_width = box width - L - R. Top and bottom margins are not
-/// applied here (unmeasured for the text origin). A margin pair that leaves no room keeps the
-/// frame width.
+/// its Save As caches store seg_width = box width - L - R. The text origin sits T below the box
+/// top ([`text_box_top`]). A margin pair that leaves no room keeps the frame width.
 fn text_box_inset(margins: Option<[u16; 4]>, box_width: f32) -> (f32, f32) {
     let Some([left, right, ..]) = margins else {
         return (0.0, box_width);
     };
     let (left, right) = (f32::from(left) / 100.0, f32::from(right) / 100.0);
     let width = box_width - left - right;
-    if width < 8.0 {
+    // In HWPUNIT: exactly 8 pt left over is not always 8.0 in `f32`.
+    if (width * 100.0).round() < 800.0 {
         return (0.0, box_width);
     }
     (left, width)
+}
+
+/// The top text margin in pt (rule B19): the Hancom PDF of `issue-672/textbox.hwpx` starts the text
+/// 0, 2.9 and 5.7 pt below the box top for top margins of 0, 283 and 567 (#879).
+fn text_box_top(margins: Option<[u16; 4]>) -> f32 {
+    margins.map_or(0.0, |[_, _, top, _]| f32::from(top) / 100.0)
+}
+
+/// Moves a drawing object's text, `items` laid out from the top margin of the `(top, height)` box
+/// down to `text_bottom`, to the vertical alignment the object states (`hp:subList@vertAlign`,
+/// #879), inside its bottom text margin. Text taller than the room stays at the top.
+fn align_shape_text(
+    items: &mut [Item],
+    vert_align: Option<u8>,
+    margins: Option<[u16; 4]>,
+    (top, height): (f32, f32),
+    text_bottom: f32,
+) {
+    let bottom = margins.map_or(0.0, |[_, _, _, bottom]| f32::from(bottom) / 100.0);
+    let spare = (top + height - bottom - text_bottom).max(0.0);
+    let dy = match vert_align {
+        Some(1) => spare * 0.5,
+        Some(2) => spare,
+        _ => return,
+    };
+    for item in items {
+        translate_item_in_place(item, 0.0, dy);
+    }
 }
 
 /// The text margins of an HWP5 text-box LIST_HEADER: left/right/top/bottom u16 at @8..@16, as
@@ -6256,12 +6296,12 @@ fn layout_para_objects<'s>(
                 let mut max_bottom = by;
                 let mut box_list_state = crate::list::ListState::default();
                 // Rule B19: the text lays out inside the box minus the list header's text margins.
-                let (tdx, tw) = text_box_inset(
-                    g.paragraph_lists
-                        .first()
-                        .and_then(|l| hwp5_text_box_margins(&l.header_data)),
-                    bw,
-                );
+                let margins = g
+                    .paragraph_lists
+                    .first()
+                    .and_then(|l| hwp5_text_box_margins(&l.header_data));
+                let (tdx, tw) = text_box_inset(margins, bw);
+                let tdy = text_box_top(margins);
                 for (k, range) in columns.iter().enumerate() {
                     let (cx, cy) = if k == 0 {
                         (bx + tdx, by)
@@ -6278,7 +6318,7 @@ fn layout_para_objects<'s>(
                             .iter()
                             .map(|para| (*para, BoxParaSelection::All)),
                         cx,
-                        cy,
+                        cy + tdy,
                         tw,
                         warnings,
                         Some(&mut box_list_state),
@@ -6393,19 +6433,27 @@ fn layout_para_objects<'s>(
                     .iter()
                     .map(|s| {
                         let mut s2 = s.clone();
-                        s2.x += origin.0;
-                        s2.y += origin.1;
+                        s2.x = s2.x.saturating_add(origin.0);
+                        s2.y = s2.y.saturating_add(origin.1);
                         s2.anchored = false;
                         s2
                     })
                     .collect();
-                crate::shape_draw::draw_ir_shapes(&adjusted, page, warnings);
+                // A child is painted with its own text, so a later child covers both. Text that no
+                // child is known to own says nothing about that order: a group that holds some
+                // gets all its shapes first and then all its text.
+                let owners = g.text_owners();
+                let mut unpainted = &adjusted[..];
+                if owners.iter().any(Option::is_none) {
+                    crate::shape_draw::draw_ir_shapes(unpainted, page, warnings);
+                    unpainted = &[];
+                }
                 let (bx, by) = (origin.0 as f32 / 100.0, origin.1 as f32 / 100.0);
                 let mut flow_end = by + bh;
                 // Lay out container text (single column in v1). With text_boxes, each list uses
                 // its owning child-shape box; otherwise lay it out flat in the container box.
                 if !g.paragraph_lists.is_empty() {
-                    if cb.text_boxes.is_empty() {
+                    if cb.text_boxes.is_empty() && owners.iter().all(Option::is_none) {
                         let flat = g.paragraph_lists.iter().flat_map(|l| l.paragraphs.iter());
                         let mut box_list_state = crate::list::ListState::default();
                         let inner = layout_box_para_iter(
@@ -6435,16 +6483,34 @@ fn layout_para_objects<'s>(
                         // text box above.
                         let mut first = 0;
                         for (i, list) in g.paragraph_lists.iter().enumerate() {
+                            // Up to and with the owner.
+                            let painted = adjusted.len() - unpainted.len();
+                            let through = owners[i].map_or(painted, |child| child + 1);
+                            let (now, later) = unpainted
+                                .split_at(through.saturating_sub(painted).min(unpainted.len()));
+                            crate::shape_draw::draw_ir_shapes(now, page, warnings);
+                            unpainted = later;
                             // The owning box is relative to the container origin; translate it to page coordinates.
                             // None means the container itself owns the text, so use the container box.
-                            let (tx, ty, tw) = match cb.text_boxes.get(i).copied().flatten() {
-                                Some([sx, sy, sw, _]) => (
-                                    (origin.0 + sx) as f32 / 100.0,
-                                    (origin.1 + sy) as f32 / 100.0,
+                            let owner = owners[i].map(|child| &g.gso_shapes[child]);
+                            let owning_box = owner
+                                .map(|child| [child.x, child.y, child.w, child.h])
+                                .or_else(|| cb.text_boxes.get(i).copied().flatten());
+                            let (tx, ty, tw, th) = match owning_box {
+                                Some([sx, sy, sw, sh]) => (
+                                    origin.0.saturating_add(sx) as f32 / 100.0,
+                                    origin.1.saturating_add(sy) as f32 / 100.0,
                                     (sw as f32 / 100.0).max(8.0),
+                                    sh as f32 / 100.0,
                                 ),
-                                None => (bx, by, bw),
+                                None => (bx, by, bw, bh),
                             };
+                            // A child's text keeps its own margins and alignment, as a single
+                            // text box's does (rule B19): the line boxes Hangul saves for the
+                            // children are width - L - R wide.
+                            let margins = owner.and_then(|child| child.text_margins);
+                            let (tdx, tw) = text_box_inset(margins, tw);
+                            let start = page.items.len();
                             let mut box_list_state = crate::list::ListState::default();
                             let inner = layout_box_para_iter(
                                 doc,
@@ -6453,8 +6519,8 @@ fn layout_para_objects<'s>(
                                 list.paragraphs
                                     .iter()
                                     .map(|para| (para, BoxParaSelection::All)),
-                                tx,
-                                ty,
+                                tx + tdx,
+                                ty + text_box_top(margins),
                                 tw,
                                 warnings,
                                 Some(&mut box_list_state),
@@ -6469,11 +6535,19 @@ fn layout_para_objects<'s>(
                                 notes,
                                 None,
                             );
+                            align_shape_text(
+                                &mut page.items[start..],
+                                owner.and_then(|child| child.text_vert_align),
+                                margins,
+                                (ty, th),
+                                inner,
+                            );
                             first += list.paragraphs.len();
                             flow_end = flow_end.max(inner);
                         }
                     }
                 }
+                crate::shape_draw::draw_ir_shapes(unpainted, page, warnings);
                 if let Some(caption) = caption {
                     flow_end = flow_end.max(place_caption_block(
                         page,
@@ -6523,8 +6597,8 @@ fn layout_para_objects<'s>(
                             s2.x = (left * 100.0).round() as i32;
                             s2.y = (top * 100.0).round() as i32;
                         } else {
-                            s2.x += (nested_origin.0 * 100.0) as i32;
-                            s2.y += (nested_origin.1 * 100.0) as i32;
+                            s2.x = s2.x.saturating_add((nested_origin.0 * 100.0) as i32);
+                            s2.y = s2.y.saturating_add((nested_origin.1 * 100.0) as i32);
                         }
                         s2
                     })
@@ -6538,13 +6612,14 @@ fn layout_para_objects<'s>(
                     let (tdx, tw) = text_box_inset(source.text_margins, bw);
                     let flat = g.paragraph_lists.iter().flat_map(|l| l.paragraphs.iter());
                     let mut box_list_state = crate::list::ListState::default();
+                    let start = page.items.len();
                     let inner = layout_box_para_iter(
                         doc,
                         store,
                         page,
                         flat.map(|para| (para, BoxParaSelection::All)),
                         bx + tdx,
-                        by,
+                        by + text_box_top(source.text_margins),
                         tw,
                         warnings,
                         Some(&mut box_list_state),
@@ -6562,6 +6637,13 @@ fn layout_para_objects<'s>(
                         None,
                         notes,
                         anchor.map(|a| a.nested()).as_ref(),
+                    );
+                    align_shape_text(
+                        &mut page.items[start..],
+                        source.text_vert_align,
+                        source.text_margins,
+                        (by, bh),
+                        inner,
                     );
                     flow_end = flow_end.max(inner);
                 }
@@ -6907,6 +6989,7 @@ fn wrap_body(
         doc,
         para,
         (0, end),
+        &mut CharCursor::default(),
         &marks,
         page_numbers.visible_number(),
         measure_equations,
@@ -8845,7 +8928,7 @@ fn layout_box_paragraphs(
     origin_y: f32,
     width: f32,
     warnings: &mut RenderIssueAccumulator,
-    list_state: Option<&mut crate::list::ListState>,
+    text_kind: BoxTextKind,
     page_number: Option<u32>,
 ) -> f32 {
     layout_box_para_iter(
@@ -8857,7 +8940,7 @@ fn layout_box_paragraphs(
         origin_y,
         width,
         warnings,
-        list_state,
+        None,
         page_number,
         0,
         None,
@@ -8867,7 +8950,7 @@ fn layout_box_paragraphs(
         // to nothing. Cell measurement calls layout_box_para_iter directly with no recorder.
         None,
         None,
-        BoxTextKind::Other,
+        text_kind,
         false,
         None,
         &[],
@@ -8889,26 +8972,9 @@ enum BoxParaSelection {
 #[derive(Clone, Copy)]
 enum BoxTextKind {
     Cell,
+    HeaderFooter,
     TextBox,
     Other,
-}
-
-// Render-only cell caches are not serialized by synthesize_linesegs.
-fn compute_cell_render_linesegs(
-    store: &mut FontStore,
-    doc: &Document,
-    para: &Paragraph,
-    width: i32,
-    v: &mut i32,
-    warnings: &mut RenderIssueAccumulator,
-) -> Vec<hwp_model::LineSeg> {
-    // Keep paragraph margins within the rendered cell box. These temporary lines are
-    // never written: the caches saved in native files come from `lineseg::fill_list` (#912).
-    let shape = doc.header.para_shapes.get(para.para_shape.0 as usize);
-    let left = shape.map_or(0, |shape| shape.margin_left.max(0) / 2);
-    let right = shape.map_or(0, |shape| shape.margin_right.max(0) / 2);
-    let width = width.saturating_sub(left).saturating_sub(right).max(1);
-    crate::lineseg::compute_box_linesegs(store, doc, para, width, v, warnings)
 }
 
 /// Project only the single-line cell paragraphs measured in the Hancom #689
@@ -8942,9 +9008,11 @@ fn cacheless_cell_fragment_lines(
         if shape.is_some_and(|shape| shape.head_type() != 0) {
             return None;
         }
-        let before = shape.map_or(0, |shape| shape.spacing_top.max(0) / 2);
+        let before = crate::lineseg::list_space_before(doc, para);
         v = v.saturating_add(before);
-        let lines = compute_cell_render_linesegs(store, doc, para, width_hu, &mut v, warnings);
+        let lines = crate::lineseg::compute_box_linesegs(
+            store, doc, para, width_hu, true, &mut v, warnings,
+        );
         let [line] = lines.as_slice() else {
             return None;
         };
@@ -8976,7 +9044,7 @@ fn cacheless_cell_fragment_lines(
                 return None;
             }
         }
-        v = v.saturating_add(shape.map_or(0, |shape| shape.spacing_bottom.max(0) / 2));
+        v = v.saturating_add(crate::lineseg::list_space_after(doc, para));
         projection.lines.push(lines);
         projection.space_before.push(before);
     }
@@ -9053,8 +9121,8 @@ fn layout_box_para_iter<'a>(
     let mut uncached_next_v = v_origin;
     // A mixed list still uses its saved cache and existing flow-floor contract.
     // Only wholly cache-less lists receive ephemeral synthesized geometry.
-    let synthesize_uncached =
-        cell_paragraphs && paras.clone().all(|(para, _)| para.line_segs.is_empty());
+    let synthesize_uncached = (cell_paragraphs || matches!(text_kind, BoxTextKind::HeaderFooter))
+        && paras.clone().all(|(para, _)| para.line_segs.is_empty());
     // Enumerated before the `Empty` skip: the index is the paragraph's own position in the
     // cell, which is what the envelope's path component for it is.
     for (para_index, (para, selection)) in paras.enumerate() {
@@ -9082,13 +9150,12 @@ fn layout_box_para_iter<'a>(
                 page.height_pt,
                 notes,
             ),
-            BoxTextKind::Other => None,
+            BoxTextKind::HeaderFooter | BoxTextKind::Other => None,
         };
         let inline_shape = inline_table.as_ref().map(InlineTable::shape);
         let mut synthesized;
         let was_uncached = para.line_segs.is_empty();
-        // Text boxes share the render-only wrapper for cacheless lists. Stored text-box
-        // geometry is outside the measured body/cell cases.
+        // Keep the stored geometry of text boxes when measuring equations.
         let measure_equations = measure_equations && (cell_paragraphs || was_uncached);
         let line_segs = if let Some(lines) = projected_lines {
             lines.as_slice()
@@ -9097,20 +9164,25 @@ fn layout_box_para_iter<'a>(
             && !para.chars.is_empty()
             && !(measure_equations && crate::shape::has_unsized_inline_equation(para))
         {
-            let mut v = (((content_bottom - origin_y) * 100.0).round() as i32)
-                .saturating_add(v_origin)
-                .max(uncached_next_v)
-                .saturating_add(crate::lineseg::list_space_before(doc, para));
-            synthesized = compute_cell_render_linesegs(
+            // Keep the logical cursor separate from the painted floor. A short
+            // fixed advance can put the next start inside the previous line.
+            // Apply space-before once, then let para_shift clamp the result
+            // exactly as it does for a saved line.
+            let mut v =
+                uncached_next_v.saturating_add(crate::lineseg::list_space_before(doc, para));
+            synthesized = crate::lineseg::compute_box_linesegs(
                 store,
                 doc,
                 para,
                 (width * 100.0).round() as i32,
+                cell_paragraphs,
                 &mut v,
                 warnings,
             );
             // Keep the cursor from the same lines we draw, including B24 picture growth.
-            crate::lineseg::raise_inline_picture_line(para, &mut synthesized, &mut v);
+            if cell_paragraphs {
+                crate::lineseg::raise_inline_picture_line(para, &mut synthesized, &mut v);
+            }
             uncached_next_v = v;
             synthesized.as_slice()
         } else {
@@ -9142,7 +9214,7 @@ fn layout_box_para_iter<'a>(
                     let line_bottom = origin_y
                         + (uncached_next_v.saturating_add(metrics.height) - v_origin) as f32
                             / 100.0;
-                    content_bottom = content_bottom.max(line_bottom);
+                    content_bottom = line_bottom.max(flow_floor + metrics.height as f32 / 100.0);
                     uncached_next_v = uncached_next_v.saturating_add(metrics.advance);
                 } else {
                     content_bottom += metrics.height as f32 / 100.0;
@@ -9154,6 +9226,7 @@ fn layout_box_para_iter<'a>(
                     doc,
                     para,
                     (0, end),
+                    &mut CharCursor::default(),
                     &marks,
                     page_number,
                     measure_equations,
@@ -9290,12 +9363,13 @@ fn layout_box_para_iter<'a>(
             // one its first line needs, so the run keeps its own line spacing.
             let mut run_shift = 0.0f32;
             let mut previous_v: Option<i32> = None;
+            let mut cursor = CharCursor::default();
             for i in selected {
                 let seg = &line_segs[i];
                 let line_start = seg.text_start;
                 let line_end = line_segs
                     .get(i + 1)
-                    .map_or(para.wchar_len(), |next| next.text_start);
+                    .map_or_else(|| para.wchar_len(), |next| next.text_start);
                 if line_end <= line_start {
                     continue;
                 }
@@ -9333,17 +9407,18 @@ fn layout_box_para_iter<'a>(
                     doc,
                     para,
                     (line_start, line_end),
+                    &mut cursor,
                     &marks,
                     page_number,
                     measure_equations,
                     inline_shape,
                     warnings,
                 );
-                // The following cell line already owns this break. Advancing
+                // The following cached line already owns this break. Advancing
                 // here as well would raise flow_floor and push each subsequent
-                // line below its saved position, into the next row (#884).
-                if matches!(text_kind, BoxTextKind::Cell)
-                    && i + 1 < line_segs.len()
+                // line below its saved position: into the next row of a table
+                // (#884), or past the bottom of a shape (#879).
+                if i + 1 < line_segs.len()
                     && matches!(items.last(), Some(InlineItem::LineBreak(next)) if *next == line_end)
                 {
                     items.pop();
@@ -9487,8 +9562,8 @@ fn layout_box_para_iter<'a>(
             BoxParaSelection::Segments(range) => range.start == 0,
             BoxParaSelection::Empty => false,
         };
+        let before_objects = content_bottom;
         if render_objects {
-            let before_objects = content_bottom;
             let mut disabled = SegmentRecorder::disabled();
             let (objects_bottom, _no_split, _, _) = layout_para_objects(
                 doc,
@@ -9537,14 +9612,16 @@ fn layout_box_para_iter<'a>(
         // (#222). No-op for cell-cumulative caches, which already sit below.
         flow_floor = flow_floor.max(content_bottom);
         if synthesize_uncached && was_uncached && projected_lines.is_none() {
-            // Match fill_list for synthesized cell lines (#933). Generic wrapping
+            // Match fill_list for measured lists (#933, #950). Generic wrapping
             // already includes spacing. Saved and projected positions stand alone.
             if !line_segs.is_empty() || para.chars.is_empty() {
                 uncached_next_v =
-                    uncached_next_v.saturating_add(crate::lineseg::cell_space_after(doc, para));
-            } else if inline_table.is_some() {
-                // The mixed paragraph used generic wrapping. Its measured bottom
-                // is the start of the next uncached line, including a blank line.
+                    uncached_next_v.saturating_add(crate::lineseg::list_space_after(doc, para));
+            }
+            // Generic wrapping and detached objects can occupy space outside
+            // the measured line (#738). Carry that extra extent forward,
+            // without using a clamped text baseline as the logical cursor.
+            if content_bottom > before_objects || (line_segs.is_empty() && !para.chars.is_empty()) {
                 let bottom = ((content_bottom - origin_y) * 100.0).round() as i32;
                 uncached_next_v = uncached_next_v.max(v_origin.saturating_add(bottom));
             }
@@ -9640,7 +9717,9 @@ fn last_content_seg_in(para: &Paragraph, segs: &[hwp_model::LineSeg]) -> usize {
         .rev()
         .find(|&j| {
             let ls = segs[j].text_start;
-            let le = segs.get(j + 1).map_or(para.wchar_len(), |s| s.text_start);
+            let le = segs
+                .get(j + 1)
+                .map_or_else(|| para.wchar_len(), |s| s.text_start);
             le > ls
         })
         .unwrap_or(n.saturating_sub(1))
@@ -9893,6 +9972,28 @@ fn cached_line_width(
         trim_trailing_spaces(visible);
     }
     items_width(visible, tabs, inset)
+}
+
+/// Whether a line of `para` is wider than a list `width` HWPUNIT wide leaves for it. Line breaking
+/// prevents that except for a glyph wider than the line and in a very narrow list, whose lines
+/// Hangul breaks as if it were wider (#879).
+pub(crate) fn text_leaves_list_sideways(
+    store: &mut FontStore,
+    doc: &Document,
+    para: &Paragraph,
+    width: i32,
+    warnings: &mut RenderIssueAccumulator,
+) -> bool {
+    let tabs = crate::tab::tab_stops(doc, para);
+    let (first, rest) = line_indents(&para_geometry(doc, para), 0.0);
+    para.line_segs.iter().enumerate().any(|(i, seg)| {
+        let next = para.line_segs.get(i + 1).map(|next| next.text_start);
+        let range = (seg.text_start, next.unwrap_or(u32::MAX));
+        let mut items = crate::shape::shape_range(store, doc, para, range, warnings);
+        let room = seg.seg_width.min(width) as f32 / 100.0 - if i == 0 { first } else { rest };
+        // The spaces that end a line are invisible, on the last line too.
+        cached_line_width(&mut items, &tabs, true, None) > room.max(1.0) + 0.05
+    })
 }
 
 /// Natural width of one line, from its start. `inset` names that start: `None` when the line
@@ -10325,7 +10426,7 @@ fn measure_cached_equation_lines(
             let end = para
                 .line_segs
                 .get(index + 1)
-                .map_or(para.wchar_len(), |next| next.text_start);
+                .map_or_else(|| para.wchar_len(), |next| next.text_start);
             let mut items = shape_range_page(
                 store,
                 doc,
@@ -12926,6 +13027,7 @@ mod certification_budget_tests {
             description: None,
             image_fill_dropped: false,
             text_margins: None,
+            text_vert_align: None,
         }
     }
 
@@ -15211,12 +15313,13 @@ mod cell_render_cache_tests {
         let para = &doc.sections[0].paragraphs[0];
         let mut store = crate::FontStore::new_isolated();
         let mut warnings = crate::RenderIssueAccumulator::new();
-        let width = 10000;
-        let lines = super::compute_cell_render_linesegs(
+        let width = 10003;
+        let lines = crate::lineseg::compute_box_linesegs(
             &mut store,
             &doc,
             para,
             width,
+            true,
             &mut 0,
             &mut warnings,
         );
@@ -15234,21 +15337,10 @@ mod cell_render_cache_tests {
                 width - 2000
             );
         }
-        let unadjusted = crate::lineseg::compute_box_linesegs(
-            &mut store,
-            &doc,
-            para,
-            width,
-            &mut 0,
-            &mut warnings,
-        );
+        assert_eq!(lines[0].seg_width, 7000, "round before subtracting margins");
         assert_eq!(
-            unadjusted[0].seg_width, width,
-            "the render-only helper uses the supplied width"
-        );
-        assert_eq!(
-            unadjusted[0].col_start, 1000,
-            "the render-only helper keeps the paragraph start"
+            lines[0].col_start, 1000,
+            "start at the left paragraph margin"
         );
     }
 }
@@ -15664,6 +15756,24 @@ mod merged_cell_growth_tests {
                 (rendered * 100.0 - expected as f32).abs() < 1.0,
                 "{merged:?}: rendered {rendered} pt, synthesized {synthesized}"
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod text_box_inset_tests {
+    use super::text_box_inset;
+
+    /// `f32` puts some of these widths just under 8.0, and then the text lost its side margins.
+    #[test]
+    fn margins_that_leave_exactly_8_pt_hold() {
+        for side in 0..=6000u16 {
+            let inset = |left_over: u16| {
+                let box_width = f32::from(2 * side + left_over) / 100.0;
+                text_box_inset(Some([side, side, 0, 0]), box_width)
+            };
+            assert_eq!(inset(800).0, f32::from(side) / 100.0, "{side}");
+            assert_eq!(inset(799).0, 0.0, "{side}");
         }
     }
 }

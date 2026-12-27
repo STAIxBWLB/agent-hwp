@@ -2,6 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::commands::covered_row_repair::RepairInput;
+
 /// Shared new-document inputs after CLI/MCP profile and margin normalization.
 #[derive(Clone, Debug, Default)]
 pub struct NewOptions {
@@ -568,7 +570,13 @@ fn execute_with_optional_math_mode(
     // TOC is measured and before the `.hwpx` output is written or verified (the `.hwp` output
     // keeps the row; Hancom opens it).
     if !write_hwp {
-        hwpx::project_covered_rows(&mut doc)?;
+        crate::commands::output::project_covered_rows_from(
+            &mut doc,
+            match input_kind {
+                InputKind::Json => RepairInput::JsonIr,
+                InputKind::Markdown => RepairInput::Source,
+            },
+        )?;
     }
     if options.section_strips || options.toc {
         if matches!(input_kind, InputKind::Json) {
@@ -622,6 +630,7 @@ fn execute_with_optional_math_mode(
     }
 
     let mut writer_report = crate::commands::output::write_validated(
+        crate::commands::output::Emitted::hwpx_if(!write_hwp),
         output,
         None,
         |staged| {

@@ -107,6 +107,7 @@ n.trim_start_matches("Contents/section").trim_end_matches(".xml").parse::<u32>()
 | `hp:equation` | `ExtCtrl(11,"eqed")` + `Generic{equation}` | Ext 11 | `parse_equation` |
 | `hp:pic` | `ExtCtrl(11,"gso ")` + `Control::Picture` | Ext 11 | `zOrder`는 **시작 태그** 속성(자식 pos 아님) |
 | `hp:rect/ellipse/line/polygon/curve/arc` | `ExtCtrl(11,ctrl_id)` + `Generic{gso_shapes}` | Ext 11 | `collect_shape` |
+| `hp:container` | `ExtCtrl(11,ctrl_id)` + `Generic{gso_shapes, container_box, hwpx_raw_xml}` | Ext 11 | `collect_container` |
 | `hp:linesegarray` | `para.line_segs` | — | `parse_linesegs` |
 | 기타 개체 | `ExtCtrl(11,ctrl_id)` + `Generic{paragraph_lists}` | Ext 11 | `collect_sub_lists`(글상자 텍스트) |
 
@@ -250,7 +251,7 @@ hwpx 표/도형은 `<hp:pos>`/`<hp:sz>`/`<hp:outMargin>`/`zOrder`를 읽어 `Gso
 
 ## 5. hp:ctrl 자식 컨트롤 (parse_ctrl ↔ writer arms)
 
-`hp:ctrl` 안의 컨트롤은 hwp5 ctrl_id + 컨트롤 문자 코드로 매핑되고, 페이로드를 여기서 합성한다. writer는 빈 페이로드 GenericControl을 드롭한다 — 단 2026-08-14(#90)부터 원문 XML을 보존한 GenericControl(`hwpx_raw_xml`, 예: HWPX 입력에서 읽은 `hp:container`)은 그대로 재방출하므로, 페이로드도 보존 XML도 없을 때만 드롭이 발화한다.
+`hp:ctrl` 안의 컨트롤은 hwp5 ctrl_id + 컨트롤 문자 코드로 매핑되고, 페이로드를 여기서 합성한다. writer는 빈 페이로드 GenericControl을 드롭한다 — 단 2026-08-14(#90)부터 원문 XML을 보존한 GenericControl(`hwpx_raw_xml`, 예: HWPX 입력에서 읽은 `hp:container`)은 그대로 재방출하므로, 페이로드도 보존 XML도 없을 때만 드롭이 발화한다. `compose`가 만든 묶음에는 원문 XML이 없다. `ContainerBox.authored`는 모델이 묶음을 빠짐없이 기술한다는 표시이고, `write_group`이 모델에서 `hp:container`를 쓴다(#879).
 
 | OWPML | ctrl_id | 코드 | 페이로드 | 빌더/역 |
 |-------|---------|------|----------|---------|

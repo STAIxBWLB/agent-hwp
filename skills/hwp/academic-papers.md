@@ -78,7 +78,9 @@ Lint the built copy too, with the map it was built from. On a built `.hwp`/`.hwp
 also check page limit (a layout estimate, reported as a warning), caption placement, and the
 reference list `paper build` wrote, including a `--bib` list. `paper/reference-format` checks DOI,
 English fields of Korean entries, numeric or author-year style and entry count on both inputs.
-Blind review on a built copy passes only for `paper anonymize -o` output:
+The blind-review check on a built copy scans the document's metadata and history and the
+identifying-role paragraphs, and passes whenever that scan finds nothing. When it reports
+findings, make a scrubbed review copy with `paper anonymize -o` and lint that instead:
 
 ```sh
 ahwp lint review.hwp --venue venue-profile.json --map paper-map.json --variant review --strict

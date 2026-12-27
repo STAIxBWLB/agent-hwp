@@ -126,6 +126,7 @@ pub fn run(request: &AnonymizeRequest<'_>) -> anyhow::Result<()> {
         crate::commands::output::reject_output_aliases(output, &inputs)?;
         let scanned = RefCell::new(None);
         let written = crate::commands::output::write_validated(
+            crate::commands::output::Emitted::hwpx_if(format == crate::format::FileFormat::Hwpx),
             output,
             None,
             |staged| {
@@ -717,6 +718,16 @@ fn scrub(
     names: &[String],
 ) -> anyhow::Result<Value> {
     let original = cat::load_document(input)?;
+    // #904: on the loaded document that is scrubbed, before mapped paragraphs are deleted (which
+    // could drop the table's host). The writer keeps the input format (from the bytes), whatever
+    // the output name.
+    crate::commands::output::refuse_covered_row_document(
+        &original,
+        format == FileFormat::Hwpx,
+        input,
+        crate::commands::covered_row_repair::RepairOperation::Rerun,
+        None,
+    )?;
     let blocked = redact::name_locations(input, &original, format).map_err(|_| {
         anyhow::anyhow!(
             "문서 이력·메모·변경 추적 작성자가 있는지 끝까지 확인하지 못해 출력을 쓰지 않습니다. 한컴에서 사본을 다시 저장한 뒤 다시 실행하세요"
@@ -855,5 +866,77 @@ fn print_human(report: &Value) {
             "익명화 검출 {}건 (식별자 번호는 --names, --from 순서입니다. 지정한 역할 밖의 신원 정보는 보고만 하고 지우지 않습니다)",
             findings.len()
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// #904: the document that is scrubbed is the one that is checked. The only covered-row table
+    /// sits in a mapped author paragraph, so scrub would delete it and publish a clean copy.
+    #[test]
+    fn scrub_refuses_a_covered_row_table_in_a_paragraph_it_would_delete() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("ahwp-scrub-guard-{}-{unique}", std::process::id()));
+        // Fails on an existing path, so nothing left there or linked there is reused.
+        std::fs::create_dir(&dir).unwrap();
+        let mut doc = hwp_convert::from_markdown("Body.\n\n| A | B |\n|---|---|\n| c | d |\n");
+        let table = doc.sections[0]
+            .paragraphs
+            .iter_mut()
+            .flat_map(|para| para.controls.iter_mut())
+            .find_map(|control| match control {
+                Control::Table(table) => Some(table),
+                _ => None,
+            })
+            .expect("a table");
+        table.rows = 3;
+        for cell in &mut table.cells {
+            if cell.row == 0 {
+                cell.row_span = 2;
+            } else {
+                cell.row = 2;
+            }
+        }
+        let input = dir.join("input.hwpx");
+        hwpx::write_document(&doc, &input).unwrap();
+
+        let mut map = hwp_cli::paper_map::inspect(&doc, String::new());
+        let host = doc.sections[0]
+            .paragraphs
+            .iter()
+            .find(|para| para.controls.iter().any(|c| matches!(c, Control::Table(_))))
+            .expect("the table's paragraph");
+        let id = usize::from(host.style.0);
+        map.roles = std::collections::BTreeMap::from([(
+            PaperRole::Author,
+            hwp_cli::paper_map::RoleProposal {
+                style: hwp_cli::paper_map::PaperStyle {
+                    id,
+                    name: doc.header.styles[id].name.clone(),
+                    english_name: doc.header.styles[id].english_name.clone(),
+                    kind: hwp_cli::paper_map::StyleKind::Paragraph,
+                    body_paragraphs: 1,
+                },
+                confidence: hwp_cli::paper_map::Confidence::High,
+                evidence: hwp_cli::paper_map::NameEvidence::Reviewed,
+            },
+        )]);
+        let result = scrub(
+            &input,
+            &dir.join("candidate.hwpx"),
+            &dir,
+            FileFormat::Hwpx,
+            Some(&map),
+            &["Hong Gildong".to_owned()],
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+        let error = result.expect_err("the loaded document holds a covered row");
+        assert!(format!("{error:#}").contains("입력의 표에"), "{error:#}");
     }
 }
