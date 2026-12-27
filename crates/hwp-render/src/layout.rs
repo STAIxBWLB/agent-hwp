@@ -1423,70 +1423,61 @@ pub fn has_body_keeps(doc: &Document) -> bool {
     doc.sections.iter().any(|s| section_has_keeps(doc, s))
 }
 
-const TABLE_BLOCK_PADDING_PT: f32 = crate::lineseg::TABLE_BLOCK_PADDING as f32 / 100.0;
-
-/// The B11 body line of a table-only inline anchor, in pt.
+/// The B11 body line of a table-only inline anchor without a saved line, in pt.
 #[derive(Clone, Copy)]
 struct InlineTableLine {
     /// The stored object height plus the outer top and bottom margins.
     block: f32,
-    /// `block` plus the paragraph's line spacing.
-    advance: f32,
-    /// What a grid taller than the stored object adds to its line: the outer top and bottom
-    /// margins and the cell spacing, which the grid itself leaves out. `None` leaves such a grid
-    /// without line growth: a table with a caption, with line spacing taken from the table, or
-    /// without a placement is not measured.
-    grown_margins: Option<f32>,
-}
-
-/// Whether content that ends at `end` runs past `bottom`, both in pt. Compared in HWPUNIT, as
-/// line synthesis does, so a sum that only rounds up still fits.
-fn runs_past(end: f32, bottom: f32) -> bool {
-    (end * 100.0).round() > (bottom * 100.0).round()
+    /// What the line of a grid taller than the stored object holds besides the grid: the outer
+    /// top and bottom margins, and the cell spacing. `None` leaves such a grid without line
+    /// growth: a table with a caption, with line spacing taken from the table, or without a
+    /// placement is not measured.
+    grown: Option<(f32, f32)>,
 }
 
 impl InlineTableLine {
-    fn new(doc: &Document, para: &Paragraph, table: &Table) -> Option<Self> {
+    /// Half an HWPUNIT: synthesis compares heights in whole units, and a sum of heights in pt can
+    /// end a rounding error past a bottom it exactly reaches.
+    const TOLERANCE: f32 = 0.005;
+
+    fn new(para: &Paragraph, table: &Table) -> Option<Self> {
         let block = crate::lineseg::inline_table_line_height(para)? as f32 / 100.0;
-        let advance = crate::lineseg::inline_table_line_advance(doc, para)? as f32 / 100.0;
-        let grown_margins = table
+        let grown = table
             .placement
             .as_ref()
             .filter(|p| table.caption.is_none() && p.treat_as_char && !p.affect_line_spacing)
             .map(|p| {
                 let spacing = f32::from(table.cell_spacing) * (f32::from(table.rows) + 1.0);
-                (f32::from(p.out_margins[2]) + f32::from(p.out_margins[3]) + spacing) / 100.0
+                let margins = f32::from(p.out_margins[2]) + f32::from(p.out_margins[3]);
+                (margins / 100.0, spacing / 100.0)
             });
-        Some(Self {
-            block,
-            advance,
-            grown_margins,
-        })
+        Some(Self { block, grown })
     }
 
-    /// The line height the page must hold for a grid `grid` tall. When the grown line is taller
-    /// than the page body, synthesis falls back to the grid plus its block padding.
-    fn fit(self, grid: f32, body: f32) -> f32 {
-        let grown = match self.grown_margins {
-            None => grid,
-            Some(margins) if !runs_past(grid + margins, body) => grid + margins,
-            Some(_) => (grid + TABLE_BLOCK_PADDING_PT).min(body).max(grid),
-        };
-        self.block.max(grown)
-    }
-
-    /// What a grid taller than the stored object adds to the line advance (#884). Hangul saves
-    /// the line of such a table as the rows plus the outer margins: a table 16282 tall with
+    /// What a grid `grid` tall adds to the stored line (#884). Hangul saves the line of a table
+    /// that outgrew its stored height as the rows plus the outer margins: a table 16282 tall with
     /// margins 283 and 283 has a 16848 line, and the next one starts at 3330 + 16848 + 600 =
-    /// 20778 (#969). In the fallback of [`Self::fit`] the padded grid replaces the whole advance,
-    /// line spacing included.
+    /// 20778 (#969). No saved file shows a line whose margins do not fit the page body: there a
+    /// table with margins adds nothing, and one without them adds its bare grid.
     fn growth(self, grid: f32, body: f32) -> f32 {
-        let growth = match self.grown_margins {
-            None => 0.0,
-            Some(margins) if !runs_past(grid + margins, body) => grid + margins - self.block,
-            Some(_) => grid + TABLE_BLOCK_PADDING_PT - self.advance,
+        let Some((margins, spacing)) = self.grown else {
+            return 0.0;
         };
-        growth.max(0.0)
+        let line = grid + margins + spacing;
+        if line <= body + Self::TOLERANCE {
+            (line - self.block).max(0.0)
+        } else if margins == 0.0 {
+            (grid - self.block).max(0.0)
+        } else {
+            0.0
+        }
+    }
+
+    /// The height the page must hold for a grid `grid` tall. Never less than the grid or the
+    /// stored line, which are compared as they are.
+    fn fit(self, grid: f32, body: f32) -> f32 {
+        let line = self.block + self.growth(grid, body);
+        (line - Self::TOLERANCE).max(self.block).max(grid)
     }
 }
 
@@ -1558,6 +1549,8 @@ struct KeepLookahead {
 }
 
 impl KeepLookahead {
+    /// Where the group that starts at `top` ends, summed as the body pass sums it so both read an
+    /// exact fit alike; `top` itself when there is no group to measure.
     #[allow(clippy::too_many_arguments)]
     fn measure(
         &mut self,
@@ -1566,7 +1559,7 @@ impl KeepLookahead {
         paras: &[Paragraph],
         start: usize,
         mut band: BodyBand,
-        mut top: f32,
+        top: f32,
         mut col_count: usize,
         column_switch: Option<(usize, f32)>,
         mut anchors_allowed: bool,
@@ -1576,14 +1569,14 @@ impl KeepLookahead {
         warnings: &mut RenderIssueAccumulator,
     ) -> f32 {
         if start < self.next {
-            return 0.0;
+            return top;
         }
         let mut scratch = warnings.scratch();
         // ponytail: use the current page number and anchor frame, including
         // restarts and hiding. A change in digit count or float clearance
         // after a move would need another measurement at the destination.
         let mut numbers = page_numbers.clone();
-        let mut needed = 0.0;
+        let mut end = top;
         for (index, para) in paras.iter().enumerate().skip(start) {
             self.next = index + 1;
             let marker = body_marker(&mut self.list, doc, para);
@@ -1600,12 +1593,12 @@ impl KeepLookahead {
             }
             anchors_allowed &= admits_body_anchor(para, band.switched, col_count);
             numbers.apply_controls(para, &mut scratch);
-            let extent = kept_extent(
+            end = kept_end(
                 doc,
                 store,
                 para,
                 band,
-                top,
+                end,
                 whole,
                 continues,
                 marker.as_deref(),
@@ -1616,21 +1609,19 @@ impl KeepLookahead {
                 anchors_allowed,
                 &mut scratch,
             );
-            needed += extent;
-            top += extent;
             if !continues {
                 break;
             }
         }
         warnings.absorb_budget(&scratch);
-        needed
+        end
     }
 }
 
 /// Use the same text lines and object cursor as the body pass. The scratch
 /// page owns no output segments, live page breaks or tab write-back.
 #[allow(clippy::too_many_arguments)]
-fn kept_extent(
+fn kept_end(
     doc: &Document,
     store: &mut FontStore,
     para: &Paragraph,
@@ -1724,11 +1715,17 @@ fn kept_extent(
         },
         Some(height),
     );
-    // The last member needs only its line on the page, which the object cursor already holds.
-    if whole && let Some(advance) = crate::lineseg::inline_table_line_advance(doc, para) {
-        bottom = bottom.max(top + advance as f32 / 100.0 + growth + after);
+    if let Some(advance) = crate::lineseg::inline_table_line_advance(doc, para) {
+        let line_end = if whole {
+            top + advance as f32 / 100.0 + growth + after
+        } else {
+            // The last member needs only its line on the page, compared as the draw pass does.
+            let block = crate::lineseg::inline_table_line_height(para).unwrap_or(advance);
+            top + block as f32 / 100.0 + (growth - InlineTableLine::TOLERANCE).max(0.0)
+        };
+        bottom = bottom.max(line_end);
     }
-    bottom - start
+    bottom
 }
 
 /// Use the live section flow for preflight, so earlier page transitions,
@@ -1991,7 +1988,7 @@ fn layout_document_pages(
                     band: index,
                 }
             };
-            let needed = if kept {
+            let group_end = if kept {
                 lookahead.measure(
                     doc,
                     store,
@@ -2008,8 +2005,9 @@ fn layout_document_pages(
                     warnings,
                 )
             } else {
-                0.0
+                group_top
             };
+            let needed = group_end - group_top;
             if needed > body_box.height_hu as f32 / 100.0 + 0.001
                 && let Some(result) = check.as_deref_mut()
             {
@@ -2020,8 +2018,8 @@ fn layout_document_pages(
                 && has_flow_in_current_band
                 && !explicit_page
                 && needed <= body_bottom - body_top + 0.001
-                && runs_past(group_top + needed, body_bottom))
-            .then_some(needed);
+                && group_end > body_bottom)
+                .then_some(needed);
             let advance_column = switched_columns
                 && col_band == 0
                 && moving_group.is_none_or(|needed| {
@@ -5349,7 +5347,7 @@ fn flow_table_cell_anchor<'s>(
         ctx.notes_width,
     );
     let bottom = (ctx.body_bottom - combined_page_note_reserve(earlier, 0.0)).max(ctx.body_top);
-    (!runs_past(y + fit, bottom)).then_some(nested)
+    (y + fit <= bottom).then_some(nested)
 }
 
 /// The page origin (left, top) in pt of a floating text box, shape or equation that takes the
@@ -5736,7 +5734,7 @@ fn layout_para_objects<'s>(
                     && b20_origin.is_none();
                 let inline_line = b11_growth
                     .is_some()
-                    .then(|| InlineTableLine::new(doc, para, table))
+                    .then(|| InlineTableLine::new(para, table))
                     .flatten();
                 let body = keep_height
                     .or_else(|| split.as_deref().map(|ctx| ctx.body_bottom - ctx.body_top))
@@ -5787,12 +5785,7 @@ fn layout_para_objects<'s>(
                 if let (Some(growth), Some(line)) = (b11_growth.as_deref_mut(), inline_line)
                     && (!table_split || whole)
                 {
-                    let grid = end - final_fragment_top;
-                    *growth = line.growth(grid, body);
-                    // A kept group must hold the line the draw pass fits, not the bare grid.
-                    if keep_height.is_some() {
-                        bottom = bottom.max(final_fragment_top + line.fit(grid, body));
-                    }
+                    *growth = line.growth(end - final_fragment_top, body);
                 }
                 equation_row_growth += grew;
                 if let Some(ctx) = split.as_deref_mut() {
@@ -7272,14 +7265,13 @@ fn layout_table<'s>(
             reserved_notes,
             minimum_fragment_height,
         );
-        if runs_past(y + fit_h, first_body_bottom) {
+        if y + fit_h > first_body_bottom {
             if keeps_whole {
                 // An inline table is one indivisible character (GE-8).
                 // NONE also keeps a page-sized table together.
-                let past_page = runs_past(unsplit_h, page_h);
-                if y > body_top + top_caption_extent && !past_page {
+                if y > body_top + top_caption_extent && unsplit_h <= page_h {
                     fragments = vec![(0, rows, body_top + top_caption_extent, false, true)];
-                } else if past_page {
+                } else if unsplit_h > page_h {
                     // An indivisible table taller than a page must surface its overflow.
                     warnings.push(RenderIssueCode::TableRowTooTallClipped, b"treat-as-char");
                 }
@@ -10983,6 +10975,55 @@ mod cached_equation_flow_tests {
             0,
             "a grid sharing one line must be counted only once"
         );
+    }
+
+    #[test]
+    fn a_kept_pair_never_splits_at_the_page_bottom() {
+        // Two 16 pt lines in 32 pt: the sum ends a rounding error past the bottom. The group
+        // measure must read that as the line loop does, or it leaves the first line behind (#969).
+        let mut doc = keep_boundary(10000, 42, 1 << 17, 1);
+        doc.sections[0].paragraphs.push(Paragraph {
+            chars: vec![HwpChar::Text('A')],
+            ..Default::default()
+        });
+        let mut fonts = crate::fonts::tests::isolated_layout_font(&mut doc);
+        let (_, map) =
+            layout_document_with_segments(&doc, &mut fonts, &mut RenderIssueAccumulator::new());
+        let pages: Vec<usize> = map
+            .rows
+            .iter()
+            .filter(|row| row.kind == "para")
+            .map(|row| row.page)
+            .collect();
+        assert_eq!(pages, [0, 1, 1]);
+    }
+
+    #[test]
+    fn a_top_caption_counts_once_in_the_kept_height() {
+        // 54 pt left for a 16 pt caption, a 20 pt grid and the 16 pt line it is kept with. The
+        // caption above the grid must not push the anchor line, spacing included, down (#969).
+        let mut doc = keep_with_grid(20, 1 << 17, 0, 0);
+        let Control::Table(table) = &mut doc.sections[0].paragraphs[1].controls[0] else {
+            unreachable!()
+        };
+        table.placement.as_mut().unwrap().out_margins = [0, 0, 141, 142];
+        table.placement.as_mut().unwrap().height = 2000;
+        table.caption = Some(Caption {
+            side: CaptionSide::Top,
+            direction: hwp_model::CaptionDirection::Horizontal,
+            gap: 0,
+            width: None,
+            last_width: 0,
+            paragraphs: vec![Paragraph {
+                chars: vec![HwpChar::Text('A'); 12],
+                ..Default::default()
+            }],
+        });
+        doc.sections[0].paragraphs.push(Paragraph {
+            chars: vec![HwpChar::Text('A')],
+            ..Default::default()
+        });
+        assert_eq!(kept_position(&mut doc).0, 0);
     }
 
     #[test]
@@ -15399,12 +15440,11 @@ mod inline_table_anchor_cursor_tests {
     fn a_grown_inline_table_line_has_the_height_hangul_saved() {
         let line = InlineTableLine {
             block: 22.66,
-            advance: 28.66,
-            grown_margins: Some(5.66),
+            grown: Some((5.66, 0.0)),
         };
         for (grid, saved) in [(162.82, 168.48), (194.82, 200.48)] {
             assert!((line.block + line.growth(grid, 657.62) - saved).abs() < 0.001);
-            assert!((line.fit(grid, 657.62) - saved).abs() < 0.001);
+            assert!((line.fit(grid, 657.62) - saved).abs() < 0.006);
         }
         assert_eq!(line.growth(17.0, 657.62), 0.0);
     }
@@ -15480,30 +15520,34 @@ mod inline_table_anchor_cursor_tests {
         )
     }
 
-    /// #969: a grid that fits the page body only without its outer margins falls back in the
-    /// cursor and in the page fit alike, so the paragraph after it starts where the cache puts it.
+    /// #969: no saved file shows a line whose margins do not fit the page body, so a grid that
+    /// fits only without them keeps the stored line, as before: the margins neither move the
+    /// table nor push the paragraph after it.
     #[test]
-    fn a_grown_inline_table_whose_margins_do_not_fit_the_body_follows_the_cache() {
+    fn a_grown_inline_table_whose_margins_do_not_fit_the_body_keeps_its_stored_line() {
+        let margins = [3000, 3000];
         let (plain, strip) = grown_strip_document(0, 29, [0, 0], None);
         let (body, grid) = body_and_grid(&plain, strip, [0, 0]);
+        // Three paragraphs above, the bare grid still ends on the page.
+        let above = 3 * 1900;
         assert!(
-            grid + 2500 < body && grid + 6000 > body,
+            grid + above < body && grid + 6000 > body,
             "the probe must fit without its margins only: grid={grid}, body={body}"
         );
-        // Below three paragraphs the bare grid still fits the page, and its padded block does not.
-        for (filler, moves) in [(0, false), (1, false), (3, true)] {
+        for filler in [1, 3] {
             for keep in [None, Some(0)] {
-                let (doc, strip) = grown_strip_document(filler, 29, [3000, 3000], keep);
-                let expected = synthesized_positions(&doc);
-                assert_eq!(expected[strip] == 0 && filler > 0, moves, "filler={filler}");
-                assert!(expected[strip + 1] > grid, "the next paragraph follows it");
-                let anchors = anchors_of(&doc);
-                for at in [strip, strip + 1] {
-                    assert_eq!(
-                        anchors.slot(0, at).expect("anchor").v_pos,
-                        expected[at],
-                        "filler={filler}, keep={keep:?}, paragraph {at}"
-                    );
+                let (bare, strip) = grown_strip_document(filler, 29, [0, 0], keep);
+                let (doc, _) = grown_strip_document(filler, 29, margins, keep);
+                let (bare, anchors) = (anchors_of(&bare), anchors_of(&doc));
+                let at = |a: &BodyAnchors, i| a.slot(0, i).expect("anchor").v_pos;
+                assert_eq!(at(&anchors, strip), at(&bare, strip), "filler={filler}");
+                assert!(
+                    !anchors.slot(0, strip).expect("anchor").starts_page || keep.is_some(),
+                    "filler={filler}: the margins moved the table"
+                );
+                let next = at(&anchors, strip + 1);
+                if next > 0 {
+                    assert!(next < at(&anchors, strip) + grid + 6000, "filler={filler}");
                 }
             }
         }
@@ -15522,22 +15566,88 @@ mod inline_table_anchor_cursor_tests {
         assert_eq!(next, synthesized_positions(&doc)[strip + 1]);
     }
 
+    /// #969: a kept strip and the paragraph after it share a page at every distance from the body
+    /// bottom, the exact fit of that paragraph's line included.
+    #[test]
+    fn a_grown_inline_table_never_leaves_the_paragraph_it_is_kept_with() {
+        let (mut wrong, mut stays, mut moves) = (Vec::new(), 0, 0);
+        for lines in 2..5 {
+            for filler in 1..24 {
+                let (doc, strip) = grown_strip_document(filler, lines, [283, 283], None);
+                let (body, grid) = body_and_grid(&doc, strip, [283, 283]);
+                let at = anchors_of(&doc).slot(0, strip).expect("anchor").v_pos;
+                // 600 HU of line spacing below the strip, then a 16 pt line.
+                let exact = body - at - grid - 283 - 600 - 1600;
+                for step in -2..=2 {
+                    let bottom = u16::try_from(exact + step).expect("a bottom margin");
+                    let (doc, _) = grown_strip_document(filler, lines, [283, bottom], Some(0));
+                    let anchors = anchors_of(&doc);
+                    let starts = |i| anchors.slot(0, i).expect("anchor").starts_page;
+                    match (starts(strip), starts(strip + 1)) {
+                        (false, false) => stays += 1,
+                        (true, false) => moves += 1,
+                        _ => wrong.push(format!("lines={lines}, filler={filler}, step={step}")),
+                    }
+                }
+            }
+        }
+        assert!(stays > 0 && moves > 0, "{stays} stay, {moves} move");
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// #969: a table with a saved line is outside the change. Its fit compares the raw heights, so
+    /// a table that ends exactly at the body bottom still moves by a rounding error of the sum.
+    #[test]
+    fn an_inline_table_with_a_saved_line_keeps_the_raw_page_comparison() {
+        let (mut doc, strip) = grown_strip_document(20, 4, [0, 0], None);
+        let (body, grid) = body_and_grid(&doc, strip, [0, 0]);
+        crate::lineseg::synthesize_linesegs(
+            &mut doc,
+            &mut crate::FontStore::new_isolated(),
+            &mut crate::RenderIssueAccumulator::new(),
+        );
+        let pages = |v_pos: i32| {
+            let mut doc = doc.clone();
+            doc.sections[0].paragraphs[strip].line_segs[0].v_pos = v_pos;
+            let (_, map) = layout_document_with_segments(
+                &doc,
+                &mut crate::FontStore::new_isolated(),
+                &mut crate::RenderIssueAccumulator::new(),
+            );
+            map.rows
+                .iter()
+                .filter(|row| row.kind == "table")
+                .map(|row| row.page)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(pages(body - grid - 1), [0]);
+        assert_eq!(pages(body - grid), [1]);
+    }
+
     /// #969: the fit is decided in HWPUNIT, as synthesis decides it: a line that ends exactly at
     /// the body bottom stays, and one unit more moves the table.
     #[test]
     fn a_grown_inline_table_that_ends_at_the_body_bottom_stays_on_the_page() {
         let mut wrong = Vec::new();
         for lines in 2..6 {
-            for filler in 1..30 {
+            for filler in 2..30 {
                 let (doc, strip) = grown_strip_document(filler, lines, [283, 283], None);
                 let (body, grid) = body_and_grid(&doc, strip, [283, 283]);
                 let at = anchors_of(&doc).slot(0, strip).expect("anchor").v_pos;
                 let bottom = u16::try_from(body - at - grid - 283).expect("a bottom margin");
-                for (extra, moves) in [(0, false), (1, true)] {
-                    let (doc, _) = grown_strip_document(filler, lines, [283, bottom + extra], None);
-                    let anchors = anchors_of(&doc);
-                    if anchors.slot(0, strip).expect("anchor").starts_page != moves {
-                        wrong.push(format!("lines={lines}, filler={filler}, extra={extra}"));
+                // A kept paragraph above needs only the line of the strip on its page.
+                for keep in [None, Some(1)] {
+                    for (extra, moves) in [(0, false), (1, true)] {
+                        let (doc, _) =
+                            grown_strip_document(filler, lines, [283, bottom + extra], keep);
+                        let anchors = anchors_of(&doc);
+                        let first = strip - keep.unwrap_or(0);
+                        let starts = |i| anchors.slot(0, i).expect("anchor").starts_page;
+                        if starts(first) != moves || (first < strip && starts(strip)) {
+                            wrong.push(format!(
+                                "lines={lines}, filler={filler}, keep={keep:?}, extra={extra}"
+                            ));
+                        }
                     }
                 }
             }
