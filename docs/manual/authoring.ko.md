@@ -147,6 +147,25 @@ ahwp cat filled.hwpx --format json
 ahwp render filled.hwpx -o filled.png
 ```
 
+### 표 셀에 그림 넣기
+
+설명이 있는 그림을 표 셀에 넣으려면 [2.1 시각 객체](../../examples/document-spec-v2/cell-images.json)의
+위치를 `cell`로 지정합니다. 표에 `id`를 붙이고 그림이 들어갈 자리에 빈 문단을 두세요.
+
+```json
+{
+  "id": "photo-before", "alt": "공사 전 출입구",
+  "location": {"section": 0, "cell": {"table": "photos", "row": 0, "column": 0, "paragraph": 0}},
+  "width_mm": 40, "height_mm": 30,
+  "content": {"type": "image", "path": "before.png"}
+}
+```
+
+행, 열, 문단 번호는 0부터 셉니다. 병합된 셀은 왼쪽 위 모서리의 번호를 씁니다. 캡션은 같은 셀의 다음 문단에
+두면 편집할 수 있는 글자로 남습니다. 그림 너비는 셀이 차지하는 열 너비에서 왼쪽과 오른쪽 안 여백을 뺀 값을
+넘을 수 없습니다. 더 넓은 그림은 줄이지 않고 거부합니다. 그림 파일은 그대로 포함되고, 설명은 `.hwpx`와
+`.hwp`에 모두 저장됩니다.
+
 ## 공문서 작성하기
 
 한국 공문서는 표기법과 배치가 정해져 있다. 이 계층은 프롬프트에 맡기지 않고 바이너리에 내장했다.

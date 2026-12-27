@@ -174,10 +174,18 @@ pub(crate) fn execute_text_with_source_and_fonts(
 
 fn spec_version(input: &str, format: SpecInputFormat) -> Option<String> {
     match format {
-        SpecInputFormat::Json => serde_json::from_str::<serde_json::Value>(input).ok(),
-        SpecInputFormat::Yaml => serde_yaml::from_str::<serde_json::Value>(input).ok(),
+        SpecInputFormat::Json => serde_json::from_str::<serde_json::Value>(input)
+            .ok()?
+            .get("version")?
+            .as_str()
+            .map(str::to_string),
+        // A YAML tag has no JSON form: read the tree that keeps tags, and look through them.
+        SpecInputFormat::Yaml => serde_yaml::from_str::<serde_yaml::Value>(input)
+            .ok()?
+            .get("version")?
+            .as_str()
+            .map(str::to_string),
     }
-    .and_then(|value| value.get("version")?.as_str().map(str::to_string))
 }
 
 fn compose_fonts(

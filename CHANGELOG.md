@@ -12,6 +12,12 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Added**
 
+- Compose inline images with a description at table cell paragraphs (#887). A DocumentSpec 2.1 image
+  visual can name a table id, row, column and paragraph with `location.cell`, in both HWPX and HWP.
+  The source picture bytes are kept. An unknown or repeated table id, an index out of range, a place
+  covered by a merge and an image wider than the padded cell are refused with the spec path.
+  Section, paragraph, row and column numbers accept whole numbers in any JSON notation (`1.0`, `1e0`),
+  as the schema does, and a negative or fractional one is refused at its field.
 - With `same_line_brackets`, `paper build` saves a separate caption record so venue lint can
   distinguish authored brackets from English translations. Use `--captions` for an anonymized
   copy. Lint warns when it has to infer an English caption from brackets (#825).
@@ -48,6 +54,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- DocumentSpec v2 errors about an asset path, crop, text box text or text box color name the field where
+  it is in the spec, such as `$.visuals[0].content.path`. The path left out `content` before (#887).
 - A table that states all four inner margins as zero reads back as zero (#893). An all-zero
   `inner_margins` array was how the IR said "no margins stated", so `cat --format json`, the
   preview and the line layout replaced a stated zero with 510/510/141/141. Now only a `0xffff`
