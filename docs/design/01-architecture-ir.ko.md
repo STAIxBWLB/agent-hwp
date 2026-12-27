@@ -218,7 +218,7 @@ M1 시점에 표(`tbl `)와 구역정의(`secd`)만 의미 파싱하고 나머�
  | flow_with_text<<13    // bit13
 ```
 
-상위 16비트 `0x080a`는 관측 상수(widthRelTo/heightRelTo=ABSOLUTE 등)이며, wrap 코드는 bits 21-23에 들어간다(SQUARE 0, TOP_AND_BOTTOM 1, BEHIND_TEXT 2, IN_FRONT_OF_TEXT 3; TIGHT·THROUGH는 SQUARE로 저장). 기본 wrap은 TOP_AND_BOTTOM이라 기본 배치도 정품 `0x082a` 상위 절반을 합성한다. 이 정보를 잃으면 writer가 인라인 표를 떠 있는(floating) 개체로 덮어써 본문 흐름에서 빠지므로 회귀 테스트로 정품값(`0x082a2311` 등)을 강제한다.
+상위 16비트 `0x080a`는 관측 상수(widthRelTo/heightRelTo=ABSOLUTE 등)이며, wrap 코드는 bits 21-23에 들어간다(SQUARE 0, TOP_AND_BOTTOM 1, BEHIND_TEXT 2, IN_FRONT_OF_TEXT 3; TIGHT·THROUGH는 SQUARE로 저장). `GsoPlacement::default()`는 SQUARE라 `0x080a`를 합성한다. 정품 `0x082a` 상위 절반인 TOP_AND_BOTTOM은 표 경로에서 나온다. 표를 생성하는 쪽이 지정하고, HWPX reader는 `textWrap`이 없는 `hp:tbl`에, `.hwp` writer는 배치 정보가 없는 표에 이 값을 쓴다. 이 정보를 잃으면 writer가 인라인 표를 떠 있는(floating) 개체로 덮어써 본문 흐름에서 빠지므로 회귀 테스트로 정품값(`0x082a2311` 등)을 강제한다.
 
 **`GenericControl` (미해석 컨트롤의 무손실 컨테이너):**
 

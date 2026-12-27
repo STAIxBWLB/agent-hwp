@@ -272,8 +272,10 @@ and zOrder in order to synthesize the hwp5 CTRL_HEADER 40-byte common properties
 
 The upper 16 bits `0x080a` are an observed constant (widthRelTo and heightRelTo = ABSOLUTE and so on),
 with the wrap code in bits 21-23 (SQUARE 0, TOP_AND_BOTTOM 1, BEHIND_TEXT 2, IN_FRONT_OF_TEXT 3;
-TIGHT and THROUGH store as SQUARE). The default wrap is TOP_AND_BOTTOM, so a default placement
-still composes the genuine `0x082a` high half.
+TIGHT and THROUGH store as SQUARE). `GsoPlacement::default()` is SQUARE and composes `0x080a`.
+TOP_AND_BOTTOM, the genuine `0x082a` high half, comes from the table paths: the producers that
+generate tables set it, the HWPX reader uses it for an `hp:tbl` without `textWrap`, and the `.hwp`
+writer falls back to it for a table without a placement.
 Losing this information makes the writer overwrite an inline table as a floating object, dropping it
 out of the text flow, so a regression test pins the genuine value (`0x082a2311` and similar).
 

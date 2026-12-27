@@ -85,7 +85,12 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   included, so a SQUARE table survives a JSON round trip. JSON IR exported by 2.8.0 omits the
   field for some tables: a missing `text_wrap` is read from the table's stored object-common
   attributes when it has them (a table from `.hwp`), and as TOP_AND_BOTTOM otherwise. An explicit
-  wrap, Square included, is honored as written.
+  wrap, Square included, is honored as written. `new --from` JSON IR refuses an edited table wrap
+  inside an object whose source is copied as is (a header, footer, note or text box read from
+  `.hwp`, an `hp:container` from `.hwpx`), where the edit was dropped without a word. One case
+  publishes with a warning and keeps the source wrap: `.hwpx` output of a table that says
+  TOP_AND_BOTTOM there, because 2.8.0 JSON reads back that way unedited. The advice for an
+  `{"Hwp5Code": n}` wrap now says that only 4-7 fit `.hwp` and that any other code must change.
 
 - Commands that write `.hwpx` from an existing document (`edit` in every mode, including form
   bindings and MCP `hwp_edit`, plus `fill`, `redact`, `split`, `merge`, `template` and `paper
