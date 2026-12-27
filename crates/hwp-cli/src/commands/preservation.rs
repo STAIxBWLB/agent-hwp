@@ -275,8 +275,8 @@ fn font_type_info_acceptance_hint(context: &str) -> &'static str {
 ///   warning when #701 is fixed.
 ///
 /// It cannot arise from `compose` or `corpus` (they build from a spec; the only wraps they set
-/// are SQUARE or no placement, which both formats store), nor from `split`, `redact`,
-/// `template` or `apply_form_bindings` (same format in and out).
+/// are SQUARE, TOP_AND_BOTTOM (generated tables) or no placement, which both formats store), nor
+/// from `split`, `redact`, `template` or `apply_form_bindings` (same format in and out).
 fn text_wrap_recovery(context: &str) -> &'static str {
     match context {
         "convert" => {
