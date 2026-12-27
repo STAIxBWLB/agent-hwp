@@ -5,7 +5,7 @@ mod temp_path;
 
 use hwp_model::{Control, Document, HwpChar, Paragraph, Picture, Table};
 use hwp_render::RenderIssueCode;
-use hwp_render::display::Item;
+use hwp_render::display::{Item, PathCmd};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -212,6 +212,36 @@ fn a_merged_cell_offers_the_width_of_all_its_columns() {
         assert_eq!(found.len(), 1, "{target}");
         assert_eq!(found[0].width.0, hu(50.0), "{target}");
         assert_eq!(words(&paragraphs[0]), "Wide", "{target}");
+    }
+}
+
+/// An image exactly as wide as the room its cell offers fits. The width of the column and of the
+/// image come from the same millimetres, so they must reach the same HWP units: single precision
+/// rounds 128.24 mm one unit above the column.
+#[test]
+fn an_image_as_wide_as_its_cell_fits() {
+    let dir = workspace("exact-fit");
+    for (span, widths) in [(1, [128.24, 20.0]), (2, [64.12, 64.12])] {
+        let mut blocks = vec![json!({
+            "col_span": span, "padding_mm": 0, "blocks": [text("")]
+        })];
+        if span == 1 {
+            blocks.push(json!({"blocks": [text("Side")]}));
+        }
+        let mut spec = spec(vec![image("wide", "Wide photo", 0, 0, 0)]);
+        spec["visuals"][0]["width_mm"] = json!(128.24);
+        spec["document"]["sections"][0]["blocks"][1] = json!({
+            "type": "table", "id": "photos",
+            "columns": widths.map(|width| json!({"width_mm": width})),
+            "rows": [{"cells": blocks}, {"cells": [{"blocks": [text("A")]}, {"blocks": [text("B")]}]}]
+        });
+        for target in FORMATS {
+            let (document, _) = composed(&dir, &spec, target);
+            let host = &table(&document).cells[0];
+            let picture = pictures(&host.paragraphs[0])[0].width.0;
+            assert_eq!(picture, hu(128.24), "{target}, {span} columns");
+            assert!(picture <= host.width.0, "{target}, {span} columns");
+        }
     }
 }
 
@@ -451,6 +481,84 @@ fn an_asset_outside_the_spec_directory_is_refused() {
     );
 }
 
+/// Lay the document out as a preview does and return the first page, refusing cell overflow.
+#[track_caller]
+fn first_page(mut document: Document, target: &str) -> Vec<Item> {
+    let mut fonts = hwp_render::FontStore::new_isolated();
+    let mut issues = hwp_render::RenderIssueAccumulator::new();
+    hwp_render::lineseg::synthesize_linesegs(&mut document, &mut fonts, &mut issues);
+    let mut list = hwp_render::layout::layout_document(&document, &mut fonts, &mut issues);
+    let report = issues.finish();
+    assert!(
+        !report
+            .issues
+            .iter()
+            .any(|issue| issue.code == RenderIssueCode::TableCellContentOverflow),
+        "{target}: {:?}",
+        report.issues
+    );
+    list.pages.remove(0).items
+}
+
+/// A picture as wide as its merged cell allows ends before the right border drawn for the cell.
+#[test]
+fn a_picture_in_a_merged_cell_renders_inside_its_border() {
+    let dir = workspace("merged-render");
+    let mut wide = image("wide", "Wide photo", 1, 0, 0);
+    wide["width_mm"] = json!(56);
+    let mut spec = spec(vec![wide]);
+    // The picture has the paragraph to itself (text beside it is #977).
+    spec["document"]["sections"][0]["blocks"][1]["rows"][1]["cells"][0]["blocks"] =
+        json!([text("")]);
+    for target in FORMATS {
+        let (document, _) = composed(&dir, &spec, target);
+        let items = first_page(document, target);
+        let found: Vec<_> = items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Image { x, y, w, h, .. } => Some((*x, x + w, y + h / 2.0)),
+                _ => None,
+            })
+            .collect();
+        let [(left, right, middle)] = found[..] else {
+            panic!("{target}: one picture expected, found {}", found.len());
+        };
+        // Every cell outline drawn around the middle of the picture's left edge.
+        let outlines: Vec<_> = items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Path { commands, .. } => {
+                    let (xs, ys): (Vec<f32>, Vec<f32>) = commands
+                        .iter()
+                        .filter_map(|command| match command {
+                            PathCmd::MoveTo(x, y) | PathCmd::LineTo(x, y) => Some((*x, *y)),
+                            _ => None,
+                        })
+                        .unzip();
+                    let least = |v: &[f32]| v.iter().copied().fold(f32::INFINITY, f32::min);
+                    let most = |v: &[f32]| v.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                    (least(&xs) <= left
+                        && left <= most(&xs)
+                        && least(&ys) <= middle
+                        && middle <= most(&ys))
+                    .then(|| (least(&xs), most(&xs)))
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(
+            !outlines.is_empty(),
+            "{target}: no outline around the picture"
+        );
+        for (_, border) in outlines {
+            assert!(
+                right <= border,
+                "{target}: the picture ends at {right}, past the border at {border}"
+            );
+        }
+    }
+}
+
 /// The row grows with its picture, and the picture stays inside its cell.
 #[test]
 fn a_picture_that_fits_renders_inside_its_cell() {
@@ -460,22 +568,8 @@ fn a_picture_that_fits_renders_inside_its_cell() {
         image("two", "Second photo", 0, 1, 0),
     ]);
     for target in FORMATS {
-        let (mut document, _) = composed(&dir, &spec, target);
-        let mut fonts = hwp_render::FontStore::new_isolated();
-        let mut issues = hwp_render::RenderIssueAccumulator::new();
-        hwp_render::lineseg::synthesize_linesegs(&mut document, &mut fonts, &mut issues);
-        let list = hwp_render::layout::layout_document(&document, &mut fonts, &mut issues);
-        let report = issues.finish();
-        assert!(
-            !report
-                .issues
-                .iter()
-                .any(|issue| issue.code == RenderIssueCode::TableCellContentOverflow),
-            "{target}: {:?}",
-            report.issues
-        );
-        let mut boxes: Vec<_> = list.pages[0]
-            .items
+        let (document, _) = composed(&dir, &spec, target);
+        let mut boxes: Vec<_> = first_page(document, target)
             .iter()
             .filter_map(|item| match item {
                 Item::Image { x, w, h, .. } => Some((*x, *w, *h)),
@@ -567,5 +661,32 @@ fn the_schema_accepts_the_locations_the_compiler_takes() {
         assert_eq!(schema.is_valid(&spec), accepted, "schema: {name}");
         let output = compose(&dir, &spec, "out.hwpx", true);
         assert_eq!(output.status.success(), accepted, "compose: {name}");
+    }
+}
+
+/// A tag anywhere in a YAML spec, which JSON has no form for, does not hide its version from the
+/// command.
+#[test]
+fn a_tagged_yaml_spec_keeps_its_version() {
+    let dir = workspace("tagged-yaml");
+    let mut body = spec(vec![image("v", "Photo", 0, 0, 0)]);
+    body["visuals"][0]["location"] = json!({"section": 0, "paragraph": 0});
+    let plain = serde_yaml::to_string(&body).unwrap();
+    let tagged = plain.replacen("  location:\n", "  location: !at\n", 1);
+    assert_ne!(tagged, plain);
+    for input in [tagged, format!("!spec\n{plain}")] {
+        fs::write(dir.join("input.yaml"), &input).unwrap();
+        for target in FORMATS {
+            let output = Command::new(env!("CARGO_BIN_EXE_ahwp"))
+                .current_dir(&*dir)
+                .args(["compose", "input.yaml", "--report", "-o", target])
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{target}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
     }
 }

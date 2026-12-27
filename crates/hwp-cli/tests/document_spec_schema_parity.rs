@@ -210,7 +210,16 @@ fn location_indices_take_whole_numbers_in_any_notation() {
                         "{format:?} {field} {value}"
                     );
                 }
-                for value in ["-1", "0.5", "0.00000000000000000001", "null"] {
+                for value in [
+                    "-1",
+                    "0.5",
+                    "0.00000000000000000001",
+                    "null",
+                    "\"0\"",
+                    "true",
+                    "[0]",
+                    "{}",
+                ] {
                     let error = parse_spec_v2(&build(location, fields, at, value), format)
                         .expect_err(&format!("{format:?} {field} {value}"));
                     let issue = &error.issues()[0];

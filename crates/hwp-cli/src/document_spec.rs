@@ -1191,6 +1191,11 @@ fn parse_issue<E: fmt::Display>(
             "invalid_value",
             format!("{key} must be an integer in the supported range"),
         ),
+        // Only the location of a v2 visual has fields of these names.
+        "section" | "paragraph" | "row" | "column" => (
+            "invalid_value",
+            "Expected an integer. Use a whole number, without quotes, that counts from 0.".into(),
+        ),
         "indent_first_line_mm" | "position_mm" => {
             ("parse_error", format!("{format:?}: {}", error.inner()))
         }
@@ -4859,7 +4864,7 @@ fn hwpunit_to_mm_f32(value: i32) -> f32 {
     (f64::from(value) * 25.4 / f64::from(hwp_model::HwpUnit::PER_INCH)) as f32
 }
 
-fn mm_to_hwp(value: f32) -> i32 {
+pub(crate) fn mm_to_hwp(value: f32) -> i32 {
     (f64::from(value) / 25.4 * f64::from(hwp_model::HwpUnit::PER_INCH)).round() as i32
 }
 

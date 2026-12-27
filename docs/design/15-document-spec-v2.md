@@ -148,8 +148,9 @@ settings, so the first block of a section is paragraph 1.
   `covered_cell`, which names the corner to use.
 - `paragraph` is the zero-based paragraph within the cell. An empty paragraph gives the picture its own
   line, and the next paragraph can hold an editable caption. In a paragraph with text the picture goes
-  after the text: Hangul draws both on one line, but `ahwp render` still draws the picture over the
-  text, as it does for a body paragraph (#977).
+  after the text. Hangul lays the line out again on opening and draws both on it, but `ahwp render`
+  still draws the picture over the text, and the line height stored in a `.hwp` is that of the text.
+  A body paragraph has the same limit (#977).
 
 Targets are found before the contents table and section strips are generated, so those never move a
 picture. Only `image` content is accepted (`cell_location_requires_image`), and version 2.0 refuses the
@@ -157,7 +158,8 @@ field with `cell_location_requires_v2_1`. A plain image keeps its source bytes, 
 asset and policy rules above and below are the same as in the body.
 
 The image must fit between the cell's left and right padding: the sum of the covered column widths less
-both paddings, each rounded to HWPUNIT as the writers do. A cell without padding of its own has the
+both paddings, each rounded to HWPUNIT as the writers do. The width of the image is converted the same
+way, so an image as wide as an unpadded column fits. A cell without padding of its own has the
 table's. A wider image is refused with `layout_overflow` at `$.visuals[i].width_mm`; it is never scaled.
 An unknown table or an index out of range is `invalid_location`, and an id used twice is
 `ambiguous_location`. Every index in a location, for a body paragraph too, is a whole number of zero or

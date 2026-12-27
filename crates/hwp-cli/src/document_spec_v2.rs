@@ -895,12 +895,12 @@ fn validate_cell_width(
     };
     let [left, right, ..] = table.cell_margins(cell);
     let usable = (cell.width.0 - i32::from(left) - i32::from(right)).max(0);
-    if visual.width_mm.is_finite() && mm_to_hwp(visual.width_mm) > usable {
+    if visual.width_mm.is_finite() && document_spec::mm_to_hwp(visual.width_mm) > usable {
         issues.push(issue(
             "layout_overflow",
             format!("{path}.width_mm"),
             format!(
-                "image width exceeds the {:.2} mm between the cell's left and right padding",
+                "image width exceeds the {:.2} mm between the cell's left and right padding. Reduce width_mm or the padding, or widen the columns",
                 hwp_to_mm(usable)
             ),
         ));
@@ -1407,10 +1407,17 @@ fn attach_picture(
             data: bytes,
         });
     }
+    // In a cell the width follows the conversion of the table columns, which the width check
+    // measured it against: a picture as wide as its column must not come out one unit wider.
+    let width = if location.cell.is_some() {
+        document_spec::mm_to_hwp(dimensions.width_mm)
+    } else {
+        mm_to_hwp(dimensions.width_mm)
+    };
     let picture = hwp_model::Picture {
         instance_id: None,
         common_data: Vec::new(),
-        width: hwp_model::HwpUnit(mm_to_hwp(dimensions.width_mm)),
+        width: hwp_model::HwpUnit(width),
         height: hwp_model::HwpUnit(mm_to_hwp(dimensions.height_mm)),
         treat_as_char: visual.placement == VisualPlacement::Inline,
         // Inline objects are ordered by their paragraph control position. HWPX
