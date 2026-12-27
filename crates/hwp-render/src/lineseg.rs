@@ -37,7 +37,7 @@ pub(crate) fn hosts_floating_body_object(para: &Paragraph) -> bool {
 /// both yield table advance minus summed row heights = 566 (2.0mm is 566.93 HWPUNIT).
 /// It stays constant regardless of table top/bottom margins (141 each) or cell side margins,
 /// so treat it as table-specific outer padding added once, separately from row heights.
-const TABLE_BLOCK_PADDING: i32 = 566;
+pub(crate) const TABLE_BLOCK_PADDING: i32 = 566;
 
 /// One page's body box in HWPUNIT: the paper less its top and bottom margins and its header and
 /// footer bands. Both paginating paths read the sums from here, so the cache and the renderer
