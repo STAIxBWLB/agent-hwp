@@ -334,6 +334,68 @@ fn wide_objects_are_checked_against_the_current_column() {
 }
 
 #[test]
+fn width_refusals_name_the_next_step() {
+    let dir = workspace("width-next-step");
+    image::RgbImage::new(14, 1)
+        .save(dir.join("band.png"))
+        .unwrap();
+    let image = json!({"type":"image","path":"band.png","width_mm":140,"height_mm":10});
+    let mut width = calendar();
+    width["width_mm"] = json!(140);
+    let mut margins = table(1, 80, 10);
+    margins["outer_margin_mm"] = json!(5);
+    let chart = json!({"type":"chart","width_mm":140,"height_mm":20,"data":{"kind":"bar","categories":["A"],"series":[{"name":"S","values":[1]}]}});
+    for (object, path, steps) in [
+        (
+            image.clone(),
+            ".width_mm",
+            &["reduce width_mm to fit or place the image in a wider column"][..],
+        ),
+        (
+            json!({"type":"paragraph","runs":[image]}),
+            ".runs[0].width_mm",
+            &["reduce width_mm to fit or place the image in a wider column"],
+        ),
+        (
+            chart,
+            ".width_mm",
+            &["reduce width_mm to fit or place the chart in a wider column"],
+        ),
+        (
+            margins,
+            ".outer_margin_mm",
+            &[
+                "reduce the left and right margins or the column widths, or place the table in a wider column",
+            ],
+        ),
+        (
+            width,
+            ".width_mm",
+            &[
+                "reduce the column widths to fit or place the table in a wider column",
+                "reduce width_mm and the column widths to fit or place the table in a wider column",
+            ],
+        ),
+    ] {
+        let input = spec(json!([para("Head"), change(), object]));
+        fs::write(dir.join("spec.json"), input.to_string()).unwrap();
+        let out = run(
+            &dir,
+            &["compose", "spec.json", "-o", "next.hwpx", "--dry-run"],
+        );
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{path}");
+        assert!(
+            error.contains(&format!("blocks[2]{path}")),
+            "{path}: {error}"
+        );
+        for step in steps {
+            assert!(error.contains(step), "{path}: {error}");
+        }
+    }
+}
+
+#[test]
 fn section_counts_and_explicit_limits() {
     let dir = workspace("section");
     let mut input = spec(json!([para("One"), para("Two")]));
@@ -807,6 +869,75 @@ fn native_column_prefix_positions_the_edited_suffix() {
         }
     }
     assert!(errors.is_empty(), "{errors:?}");
+}
+
+/// #881: a kept paragraph can carry a column break in its header and the column flag on its
+/// first saved line. Both mark one boundary, so the edited suffix must not move with the flag.
+#[test]
+fn a_retained_column_break_with_a_line_flag_counts_once() {
+    use hwp_model::HwpChar::{CharCtrl, Text};
+    use hwp_model::paragraph::ctrl_char;
+    use hwp_render::lineseg::{BodyFlow, NativeBodyCache, synthesize_native_linesegs_seeded};
+    let dir = workspace("prefix-flag");
+    for count in [2, 3] {
+        let mut blocks = vec![para("Head"); 15];
+        blocks.extend([
+            json!({"type":"columns","count":count,"gap_mm":8}),
+            para("Left"),
+            json!({"type":"break","kind":"column"}),
+            para("Right"),
+        ]);
+        blocks.extend(vec![para("X"); 120]);
+        let original = compose(&dir, &spec(Value::Array(blocks)), "flag.hwp");
+        let right = original.sections[0]
+            .paragraphs
+            .iter()
+            .position(|p| p.header.break_type & 0x08 != 0)
+            .expect("a column break");
+        let positions = |flag: u32| {
+            let mut original = original.clone();
+            original.sections[0].paragraphs[right].line_segs[0].flags &= !3;
+            original.sections[0].paragraphs[right].line_segs[0].flags |= flag;
+            let mut doc = original.clone();
+            // A second line, so no later saved position fits again.
+            doc.sections[0].paragraphs[right + 1]
+                .chars
+                .splice(0..0, [Text('A'), CharCtrl(ctrl_char::LINE_BREAK)]);
+            let source = original.sections[0]
+                .paragraphs
+                .iter()
+                .enumerate()
+                .map(|(i, p)| NativeBodyCache {
+                    original: Some(p),
+                    unchanged: i != right + 1,
+                    floating_original: None,
+                    successor_v_pos: None,
+                })
+                .collect();
+            let kept = synthesize_native_linesegs_seeded(
+                &mut doc,
+                &mut hwp_render::FontStore::new_isolated(),
+                &mut Default::default(),
+                &BodyFlow {
+                    seeds: &[],
+                    preserve_nested: true,
+                },
+                &[source],
+            );
+            assert!(kept.contains(&(0, right)), "{count}: the break is kept");
+            doc.sections[0].paragraphs[right + 1..]
+                .iter()
+                .flat_map(|p| &p.line_segs)
+                .map(|l| (l.v_pos, l.flags))
+                .collect::<Vec<_>>()
+        };
+        let plain = positions(0);
+        assert!(
+            plain.windows(2).any(|w| w[1].0 < w[0].0),
+            "{count}: the suffix fills its column"
+        );
+        assert_eq!(positions(2), plain, "{count} columns");
+    }
 }
 
 #[test]

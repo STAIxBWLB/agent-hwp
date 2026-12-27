@@ -1988,7 +1988,7 @@ impl Validator<'_> {
                             format!("{block_path}.width_mm"),
                             *width_mm,
                             format!(
-                                "image width exceeds available column width {body_width_mm:.2} mm"
+                                "image width exceeds available column width {body_width_mm:.2} mm; reduce width_mm to fit or place the image in a wider column"
                             ),
                         );
                     }
@@ -2034,7 +2034,7 @@ impl Validator<'_> {
                             format!("{block_path}.width_mm"),
                             *width_mm,
                             format!(
-                                "chart exceeds the available column width {body_width_mm:.2} mm"
+                                "chart exceeds the available column width {body_width_mm:.2} mm; reduce width_mm to fit or place the chart in a wider column"
                             ),
                         );
                     }
@@ -2269,7 +2269,7 @@ impl Validator<'_> {
                     self.overflow(
                         format!("{path}.width_mm"),
                         *width_mm,
-                        format!("image width exceeds available column width {body_width_mm:.2} mm"),
+                        format!("image width exceeds available column width {body_width_mm:.2} mm; reduce width_mm to fit or place the image in a wider column"),
                     );
                 }
                 if let Some(height) = height_mm {
@@ -2553,7 +2553,7 @@ impl Validator<'_> {
                 self.overflow(
                     format!("{path}.outer_margin_mm"),
                     column_sum + left + right,
-                    format!("table and outer margins exceed available column width {body_width_mm:.2} mm"),
+                    format!("table and outer margins exceed available column width {body_width_mm:.2} mm; reduce the left and right margins or the column widths, or place the table in a wider column"),
                 );
             }
         }
@@ -2562,7 +2562,7 @@ impl Validator<'_> {
                 format!("{path}.columns"),
                 column_sum,
                 format!(
-                    "column widths total {column_sum:.2} mm; available column width is {body_width_mm:.2} mm"
+                    "column widths total {column_sum:.2} mm; available column width is {body_width_mm:.2} mm; reduce the column widths to fit or place the table in a wider column"
                 ),
             );
         }
@@ -2572,7 +2572,7 @@ impl Validator<'_> {
                 self.overflow(
                     format!("{path}.width_mm"),
                     width,
-                    format!("table width exceeds available column width {body_width_mm:.2} mm"),
+                    format!("table width exceeds available column width {body_width_mm:.2} mm; reduce width_mm and the column widths to fit or place the table in a wider column"),
                 );
             }
             if (width - column_sum).abs() > 0.01 {

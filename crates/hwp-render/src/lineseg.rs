@@ -743,17 +743,21 @@ impl ColumnPage {
 
     // A retained line does not go through fit(). Its flags or a restart
     // of the stored vertical positions mark the same boundaries as layout.
+    // `opened` says that the paragraph header (a break or a column definition)
+    // already opened the column of the first line, so its column flag marks
+    // that same boundary. A page flag still moves a region to the next page.
     fn replay(
         &mut self,
         lines: &[LineSeg],
+        opened: bool,
         mut previous: Option<i32>,
         body: i32,
         table_height: Option<i32>,
     ) {
-        for line in lines {
+        for (i, line) in lines.iter().enumerate() {
             if line.flags & 1 != 0 {
                 self.next_page();
-            } else if line.flags & 2 != 0
+            } else if (line.flags & 2 != 0 && !(opened && i == 0))
                 || previous.is_some_and(|v| {
                     line.v_pos < v
                         || (line.v_pos == v
@@ -980,13 +984,11 @@ fn synthesize_linesegs_inner(
                         * 4,
                 );
             }
-            let replay_previous = if region.is_some()
-                && pi > 0
-                && !explicit_break
-                && !column_break
-                && definition.is_none()
-                && !anchor.is_some_and(|a| a.starts_page)
-            {
+            let opened = explicit_break
+                || column_break
+                || definition.is_some()
+                || anchor.is_some_and(|a| a.starts_page);
+            let replay_previous = if region.is_some() && pi > 0 && !opened {
                 doc.sections[si].paragraphs[pi - 1]
                     .line_segs
                     .last()
@@ -997,7 +999,13 @@ fn synthesize_linesegs_inner(
             let mut replay = |page: &mut ColumnPage, current: &Paragraph| {
                 let height =
                     region_table_height(&snap, current, body_width, content_h, store, warnings);
-                page.replay(&current.line_segs, replay_previous, content_h, height);
+                page.replay(
+                    &current.line_segs,
+                    opened,
+                    replay_previous,
+                    content_h,
+                    height,
+                );
             };
             if keep_body_suffix && unchanged {
                 let original = source
