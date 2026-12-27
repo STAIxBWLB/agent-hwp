@@ -12,6 +12,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Added**
 
+- With `same_line_brackets`, `paper build` saves a separate caption record so venue lint can
+  distinguish authored brackets from English translations. Use `--captions` for an anonymized
+  copy. Lint warns when it has to infer an English caption from brackets (#825).
+
 - Compose charts with stacked or percentage series, data labels, per-point colors, axis controls
   and adjustable bar gaps (#883). DocumentSpec 2.1 chart visuals can keep native HWPX data and
   explicitly request a rendered picture for HWP. Dry runs now report the HWP refusal for chart
@@ -33,9 +37,33 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - Compose editable HTTPS hyperlinks in body paragraphs and table cells in HWP
   and HWPX. Identical labels can point to different destinations, including
   addresses with multiple query parameters (#886).
+- DocumentSpec 2.1 visuals can be native HWPX shapes and shape groups: rectangles, ellipses, lines
+  with arrowheads, polygons, arcs and six presets, with fills, two-color gradients, borders and
+  text. HWP output gets one picture for each shape or group, or a refusal under
+  `required_native`. The picture keeps the shape at its stated size and adds what borders and
+  arrowheads draw outside it. Compose reports a label that does not fit its shape, by the line
+  heights and paragraph spacing Hangul saves for a text box. Labels with under 8 pt of text width
+  after padding and indent, a line height under 100 percent, a line break at the end of a paragraph or over 1000 line breaks
+  in one visual are refused (#879).
 
 **Fixed**
 
+- `convert --out-dir` with a password converts each protected input once. It converted and reported
+  them twice before (#913).
+- A table cell whose row span reaches past the last row no longer makes a `.hwp` that Hangul refuses
+  (#913). Hangul opens such an `.hwpx`, but not the `.hwp` written from it. Writing `.hwp` now ends
+  the span at the last row and warns. `validate` reports the span as an error in `.hwp` and as a
+  warning in `.hwpx`. In `.hwp` it also reports a cell that starts past the last row, which Hangul
+  drops; it took one such cell for a damaged caption before.
+- Rendered shapes match Hangul more closely: HWPX shape text follows the stated vertical alignment,
+  text boxes apply their top and bottom margins, rounded corners have the full radius, linear
+  gradients run in Hangul's direction, and PNG output no longer paints a gradient as one color. A
+  grouped shape that covers an earlier one also covers its text when every text in the group has a
+  known shape. Line caches of grouped shapes use
+  the width of each child. Text after a manual line break in a shape, text box, caption, header,
+  footer or note keeps its saved position instead of moving down one more line (#879).
+- `ahwp compose` prints its warnings on stderr when neither `--report` nor `--dry-run` is given.
+  They were in the JSON report only, so a label cut off by its shape went unnoticed (#879).
 - Built-document lint resets the reference-list walk at each section boundary, so body paragraphs
   in a later section no longer count as reference entries after a bibliography in an earlier one.
   The blind-review guide now describes what the built-copy scan checks (metadata, history and
@@ -54,9 +82,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   patched; an unedited table stays byte-identical. A TIGHT or THROUGH table written to `.hwp`, and
   an HWP5-code table written to HWPX, is reported as `text_wrap_unrepresentable` instead of
   changing silently. A table placement now always writes `text_wrap` in JSON IR, SQUARE
-  included, so a SQUARE table survives a JSON round trip. A table exported by 2.8.0 omits the field whether the
-  wrap was Square or TOP_AND_BOTTOM, so a *missing* `text_wrap` on a table is read as
-  TOP_AND_BOTTOM on import; an explicit wrap, Square included, is honored as written.
+  included, so a SQUARE table survives a JSON round trip. JSON IR exported by 2.8.0 omits the
+  field for some tables: a missing `text_wrap` is read from the table's stored object-common
+  attributes when it has them (a table from `.hwp`), and as TOP_AND_BOTTOM otherwise. An explicit
+  wrap, Square included, is honored as written.
 
 - Commands that write `.hwpx` from an existing document (`edit` in every mode, including form
   bindings and MCP `hwp_edit`, plus `fill`, `redact`, `split`, `merge`, `template` and `paper
@@ -165,6 +194,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   uses the same spacing and picture height for uncached cells (#933).
 - Converting a partly cached header or footer with the most negative hanging
   indent no longer overflows when recomputing a saved line (#933).
+- Rendering cells, headers and footers without saved lines now uses the same
+  paragraph margins and spacing as generated HWP lines. Generated header and
+  footer lines also include the space after the preceding paragraph (#950).
 - Text after an inline table no longer starts inside the table when `.hwp` output lays out a document
   without saved lines and the table has rows stored taller than their text (#954). The table's line
   now has the height Hangul gives it: each row takes its stored height or its text's, whichever is

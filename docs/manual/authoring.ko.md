@@ -8,7 +8,7 @@
 
 `compose`는 v1 JSON/YAML 명세를 문단·런·스타일·목록·표·수식·필드·머리말/꼬리말·쪽 번호·구역으로
 컴파일한다. v2는 그 문서를 감싸고 접근성 설명이 포함된 이미지, 닫힌 SVG→PNG fallback, HWPX 네이티브
-사각형 글상자를 더한다. v2 fallback policy는 타겟별로 명시하며 생략하면 native-only로 실패한다.
+사각형 글상자, 네이티브 도형과 도형 묶음을 더한다. v2 fallback policy는 타겟별로 명시하며 생략하면 native-only로 실패한다.
 
 ```sh
 # 쓰지 않고 스키마·참조·표 span·자산·네이티브 지원 여부 확인
@@ -17,6 +17,9 @@ ahwp compose examples/document-spec-v1/basic.json -o /tmp/basic.hwpx --dry-run -
 # 검증된 파일을 원자적으로 게시
 ahwp compose examples/document-spec-v1/comprehensive.yaml -o /tmp/report.hwpx --report
 ```
+
+`--report`나 `--dry-run`을 주면 경고는 stdout의 JSON에 들어갑니다. 둘 다 없으면 `compose`가 경고를 stderr에
+한 줄씩 출력합니다.
 
 `template`은 문자열 보간이나 표현식 실행 없이 typed `value`/`if`/`each` AST만 허용한다. `reference_hwpx`는
 기존 패키지의 지정 텍스트/필드만 외과적으로 채우며, 구조 재생성은 명시적 strict gate가 필요하다.
@@ -235,8 +238,12 @@ ReferenceHeading 역할 뒤의 연속된 맵 범위에 있는 Reference 역할 �
 남아 있을 수 있으며, 작성한 참고문헌과 함께 검사한다. 캡션은 표와 그림의 네이티브 캡션이다. `paper/caption-placement`는 맵의
 `caption_placement`에 따라 `paper build`가 쓴 위치를 프로필과 비교하고, `paper/caption-language`는
 `next_line`과 `same_line_brackets` 배치 모두에서 Markdown 규칙과 같이 영문 캡션만 판정한다.
-`same_line_brackets` 배치에서는 끝의 `[...]`를 영문 캡션으로 읽으므로 `caption_en` 없이 캡션 텍스트 자체가
-괄호로 끝나면 괄호 안 텍스트로 판정한다([#825](https://github.com/STAIxBWLB/agent-hwp/issues/825)).
+`same_line_brackets` 배치에서는 `paper build`가 문서 옆에 `<문서>.captions.json`을 쓴다.
+린트는 그림과 표의 종류와 번호를 포함한 첫 캡션 문단이 일치하는 기록을 찾는다. 영문 캡션이
+없다고 기록된 경우 원문 끝의 대괄호도 본문으로 판정한다. 기록을 읽을 수 없거나 일치하는
+항목이 없거나 서로 모순되면 끝의 짝이 맞는 `[...]`를 영문으로 추정한다. 이때
+`caption_language` 규칙이 있으면 stderr에 추정한 개수를 한 번 알린다. 복사본은
+`--map`과 함께 `--captions paper.hwp.captions.json`으로 원래 기록을 지정한다.
 `paper/page-limit`는 조판 단계의 쪽수를 추정값으로 보고하며 `--strict`를 실패시키지 않는 경고다. 쪽수는
 한글에서 확인한다. `paper/blind-review`는 저장된 미리보기 이미지를 보지 않고 `paper anonymize` 검사(문서 정보,
 이력, 식별 역할 문단)를 실행하므로 바뀌지 않은 한글 미리보기만으로는 지적하지 않고 `paper anonymize -o` 결과는

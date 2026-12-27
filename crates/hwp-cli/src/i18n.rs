@@ -1200,6 +1200,11 @@ pub const KO: &[(&str, &str, &str)] = &[
         "map",
         "문서를 빌드할 때 쓴 논문 맵(paper-map-v1). .hwp/.hwpx에 --venue를 쓸 때 필수",
     ),
+    (
+        "lint",
+        "captions",
+        "same_line_brackets 맵으로 paper build가 만든 캡션 기록 (기본: <문서>.captions.json)",
+    ),
     // certify
     (
         "certify",

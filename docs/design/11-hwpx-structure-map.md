@@ -159,7 +159,7 @@ arm** of each parser function (the exhaustive match-arm comparison is at the end
 | `linesegarray` | `p` | lineseg* | `para.line_segs` | semantic | :173 → `parse_linesegs` :1255 |
 | `pic` | `p` | zOrder (on the start tag) plus children | `ExtCtrl(11,gso )` plus `Picture` | semantic | :178 → `parse_picture` :889 |
 | `rect`/`ellipse`/`line`/`polygon`/`curve`/`arc` | `p` | (shape geometry) | `ExtCtrl(11,ctrl_id)` plus `Generic{gso_shapes}` | semantic | :191 → `collect_shape` :995 (`shape_kind` :981) |
-| *other objects* (container, textart and so on) | `p` | subList only | `ExtCtrl(11,ctrl_id)` plus `Generic{paragraph_lists}` | fallback preserved | :191 → `collect_sub_lists` :933 |
+| *other objects* (textart and so on) | `p` | subList only | `ExtCtrl(11,ctrl_id)` plus `Generic{paragraph_lists}` | fallback preserved | :191 → `collect_sub_lists` :933 |
 
 #### parse_text (inside `hp:t`)
 
@@ -412,7 +412,7 @@ approximation, so it is **lost in an hwpx → hwpx round-trip**.
 | `hp:chart` | Resolves `chartIDRef` as a package path or legacy OPF ID. Retains the original chart part and Hancom chart switch, including its fallback | ECMA-376 Part 1 §21.2. macOS Hancom saved file and path-reference experiment (#618 AC4) |
 | OLE objects (`hp:ole` and so on) | read fallback → write DROP | `collect_sub_lists` :933 → DROP `write/section.rs:364` |
 | `hp:video` and media | read fallback → write DROP | likewise |
-| `hp:container` (grouped objects) | read fallback (subList text only) → write DROP | :191 → :364 |
+| `hp:container` (grouped objects) | read into `container_box` plus child `gso_shapes`; source XML re-emitted verbatim; a composed group (`authored`) is written from the model | `collect_container` → `write_group` |
 | `hp:textart` | read fallback (text only) → write DROP | likewise |
 | `hp:formObject` (form objects) | read fallback → write DROP | likewise |
 | `hp:compose`/`hp:dutmal` (overlapping characters, ruby text) | read fallback → write DROP | likewise |
@@ -420,7 +420,7 @@ approximation, so it is **lost in an hwpx → hwpx round-trip**.
 | Master pages (`hm:` master-page) | absent from both read and write | namespace declared only |
 | Edit history (`hhs:`) | absent from both read and write | namespace declared only |
 
-**A nuance for category (c):** `container`, `textart`, `formObject` and `compose` are **not entirely
+**A nuance for category (c):** `textart`, `formObject` and `compose` are **not entirely
 ignored** by read; `collect_sub_lists` places their child `subList` paragraphs into
 `GenericControl.paragraph_lists`, so *the text does reach the IR*. On write, however, that Generic has
 no gso_shapes and no known ctrl_id, so it ends at
@@ -501,9 +501,8 @@ was compared one to one against the tables in §3.
 
 ### Summary of the input to gap document 12
 
-**Unimplemented (missing on both sides):** ole, video, container, textart, formObject,
-compose/dutmal, master pages (hm master-page) and edit history (hhs). For container, textart,
-formObject and compose, read preserves only the text as a fallback, which write then drops.
+**Unimplemented (missing on both sides):** ole, video, textart, formObject,
+compose/dutmal, master pages (hm master-page) and edit history (hhs). For textart, formObject and compose, read preserves only the text as a fallback, which write then drops.
 
 **Skip (information loss): consumed or ignored, leaving no trace in the IR:**
 

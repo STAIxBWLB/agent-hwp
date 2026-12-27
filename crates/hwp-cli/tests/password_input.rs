@@ -1057,6 +1057,15 @@ fn cli_convert_batch_and_document_stdin_keep_password_channels_distinct() {
     );
     assert!(mixed_out_dir.join("protected.md").exists());
     assert!(mixed_out_dir.join("plain-ir.md").exists());
+    // #913: every member is converted once, a protected one included.
+    let report = format!(
+        "{}{}",
+        String::from_utf8_lossy(&mixed_batch.stdout),
+        String::from_utf8_lossy(&mixed_batch.stderr)
+    );
+    for output in ["protected.md", "plain-ir.md"] {
+        assert_eq!(report.matches(output).count(), 1, "{output}: {report}");
+    }
 
     let hwpx_dir = dir.join("hwpx");
     std::fs::create_dir_all(&hwpx_dir).unwrap();

@@ -360,6 +360,7 @@ fn 원문없는_컨테이너는_도형을_합성하지_않고_손실이벤트를
                 description: None,
                 image_fill_dropped: false,
                 text_margins: None,
+                text_vert_align: None,
             }],
             equation: None,
             column_def: None,
@@ -374,6 +375,9 @@ fn 원문없는_컨테이너는_도형을_합성하지_않고_손실이벤트를
                 anchored: false,
                 skipped_objects: 0,
                 text_boxes: Vec::new(),
+                text_owners: Vec::new(),
+                authored: false,
+                description: None,
             }),
         }));
     let section = hwp_model::Section {

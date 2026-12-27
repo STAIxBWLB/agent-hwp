@@ -1701,6 +1701,7 @@ fn hwpx_shape(vert: (u8, u8), horz: (u8, u8), wrap: TextWrap, text: bool) -> Gen
         description: None,
         image_fill_dropped: false,
         text_margins: None,
+        text_vert_align: None,
     }];
     g
 }

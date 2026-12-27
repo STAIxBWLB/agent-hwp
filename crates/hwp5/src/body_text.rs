@@ -650,7 +650,9 @@ fn parse_table(common_data: Vec<u8>, children: &[RecordNode], warnings: &mut Vec
     let mut current_caption: Option<Caption> = None;
     // Distinguish caption and cell LIST_HEADER records using pyhwp's measured
     // ordering: a header before TABLE is a caption; later headers are cells.
-    // A header after the declared cell count is also treated as a caption.
+    // A header after the declared cell count is also treated as a caption, unless it has the size
+    // of a cell header: then it is a cell the row counts leave out, such as one that starts past
+    // the last row (#913).
     let mut seen_table_record = false;
     let mut declared_cells: Option<usize> = None;
 
@@ -674,7 +676,9 @@ fn parse_table(common_data: Vec<u8>, children: &[RecordNode], warnings: &mut Vec
             }
             tag::LIST_HEADER => {
                 let filled = declared_cells.is_some_and(|d| {
-                    d > 0 && table.cells.len() + usize::from(current_cell.is_some()) >= d
+                    !is_cell_list_header(&child.data)
+                        && d > 0
+                        && table.cells.len() + usize::from(current_cell.is_some()) >= d
                 });
                 let is_caption = (!seen_table_record || filled)
                     && table.caption.is_none()
@@ -805,6 +809,13 @@ fn parse_table_record(data: &[u8], table: &mut Table) -> Result<()> {
     table.border_fill = hwp_model::BorderFillId(r.read_u16()?);
     table.table_tail = r.take_rest().to_vec();
     Ok(())
+}
+
+/// Whether a table's LIST_HEADER payload is long enough for the fixed cell fields that
+/// [`parse_cell_header`] reads (34 bytes). Caption headers are shorter: over 1,424 tables in 298
+/// local files, captions have 22 or 30 bytes and cells at least 46 (#913).
+pub(crate) fn is_cell_list_header(data: &[u8]) -> bool {
+    data.len() >= 34
 }
 
 /// Cell LIST_HEADER: paragraph count i32 + attribute u32 + cell attributes (measured 46-byte

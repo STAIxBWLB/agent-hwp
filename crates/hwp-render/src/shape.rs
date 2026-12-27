@@ -190,11 +190,8 @@ fn sources_from_clusters(text: &str, infos: &[rustybuzz::GlyphInfo]) -> Vec<Stri
             group_end += 1;
         }
         let start = cluster as usize;
-        let end = starts
-            .iter()
-            .copied()
-            .find(|candidate| *candidate > start)
-            .unwrap_or(text.len());
+        let next = starts.partition_point(|candidate| *candidate <= start);
+        let end = starts.get(next).copied().unwrap_or(text.len());
         let source = text.get(start..end).unwrap_or("");
         let distributed = distribute_source(source, group_end - group_start);
         out[group_start..group_end].clone_from_slice(&distributed);
@@ -362,7 +359,18 @@ pub fn shape_range_notes(
     marks: &HashMap<u32, u32>,
     warnings: &mut RenderIssueAccumulator,
 ) -> Vec<InlineItem> {
-    shape_range_dynamic(store, doc, para, range, marks, None, false, None, warnings)
+    shape_range_dynamic(
+        store,
+        doc,
+        para,
+        range,
+        &mut CharCursor::default(),
+        marks,
+        None,
+        false,
+        None,
+        warnings,
+    )
 }
 
 /// `shape_range_notes` with page-aware automatic-number substitution.
@@ -386,6 +394,7 @@ pub(crate) fn shape_range_page(
         doc,
         para,
         range,
+        &mut CharCursor::default(),
         marks,
         page_number,
         measure_equations,
@@ -394,13 +403,24 @@ pub(crate) fn shape_range_page(
     )
 }
 
+/// Where a line-by-line walk over one paragraph stands: the index of a character and its WCHAR
+/// position. Shaping line after line from it reads each character once or twice; from the start
+/// of the paragraph every line would read all the text before it (#879).
+#[derive(Default)]
+pub(crate) struct CharCursor {
+    index: usize,
+    pos: u32,
+}
+
 /// Shape a body or nested flow, with the eligible table at its source anchor.
+/// `cursor` belongs to `para`: a new one for each paragraph, the same one for all its lines.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn shape_range_flow(
     store: &mut FontStore,
     doc: &Document,
     para: &Paragraph,
     range: (u32, u32),
+    cursor: &mut CharCursor,
     marks: &HashMap<u32, u32>,
     page_number: Option<u32>,
     measure_equations: bool,
@@ -412,6 +432,7 @@ pub(crate) fn shape_range_flow(
         doc,
         para,
         range,
+        cursor,
         marks,
         page_number,
         measure_equations,
@@ -426,6 +447,7 @@ fn shape_range_dynamic(
     doc: &Document,
     para: &Paragraph,
     range: (u32, u32),
+    cursor: &mut CharCursor,
     marks: &HashMap<u32, u32>,
     page_number: Option<u32>,
     measure_equations: bool,
@@ -441,12 +463,20 @@ fn shape_range_dynamic(
     }
     let mut pieces: Vec<Piece> = Vec::new();
     let mut items: Vec<(usize, InlineItem)> = Vec::new(); // (pieces 삽입 위치, 탭)
-    let mut pos = 0u32;
+    if cursor.pos > range.0 {
+        *cursor = CharCursor::default();
+    }
+    let mut pos = cursor.pos;
 
-    for ch in &para.chars {
+    for ch in &para.chars[cursor.index..] {
+        if pos >= range.1 {
+            break;
+        }
         let w = ch.wchar_width();
-        let in_range = pos >= range.0 && pos < range.1;
-        if in_range {
+        if pos < range.0 {
+            cursor.index += 1;
+            cursor.pos += w;
+        } else {
             match ch {
                 HwpChar::Text(c) => {
                     let shape_id = shape_id_at(para, pos);
@@ -1637,6 +1667,51 @@ mod note_number_tests {
         assert_eq!(plain, body);
     }
 
+    /// Lines shaped through one cursor are the lines shaped on their own, whatever the ranges cut,
+    /// and the cursor stands at the line's first character instead of the paragraph's (#879).
+    #[test]
+    fn a_cursor_shapes_the_same_lines_without_reading_earlier_text_again() {
+        let doc = hwp_convert::from_markdown("x");
+        let mut store = FontStore::new();
+        let mut para = atno_para(hex(b"030000000700000000000000"));
+        let atno = para.chars.remove(0);
+        para.chars = "ab 가".chars().map(HwpChar::Text).collect();
+        para.chars.push(atno);
+        para.chars.extend("𠀀c".chars().map(HwpChar::Text));
+        para.chars.push(HwpChar::CharCtrl(ctrl_char::LINE_BREAK));
+        para.chars.extend("d𠀁e".chars().map(HwpChar::Text));
+        let end = para.wchar_len();
+        let mut shape = |range: (u32, u32), cursor: &mut CharCursor| {
+            let mut warns = RenderIssueAccumulator::new();
+            let marks = HashMap::new();
+            let items = shape_range_flow(
+                &mut store, &doc, &para, range, cursor, &marks, None, false, None, &mut warns,
+            );
+            let item = |item: &InlineItem| match item {
+                InlineItem::Run(run) => format!("{}@{}", run.text, run.start_wchar),
+                InlineItem::LineBreak(next) => format!("break {next}"),
+                _ => unreachable!("no other item in this paragraph"),
+            };
+            items.iter().map(item).collect::<Vec<_>>()
+        };
+        for a in 0..=end {
+            for b in a..=end {
+                let mut cursor = CharCursor::default();
+                // The last range starts before the one it follows, so the walk starts over.
+                for range in [(0, a), (a, b), (b, end), (a, end)] {
+                    let alone = shape(range, &mut CharCursor::default());
+                    assert_eq!(shape(range, &mut cursor), alone, "{a} {b}: {range:?}");
+                    if range.0 < range.1 {
+                        let before = para.chars[..cursor.index].iter();
+                        let before: u32 = before.map(HwpChar::wchar_width).sum();
+                        assert_eq!(before, cursor.pos);
+                        assert!(cursor.pos >= range.0, "{a} {b}: {range:?}");
+                    }
+                }
+            }
+        }
+    }
+
     /// #600 GE-6: a figure (kind 3) or table (kind 4) caption number draws its stored value
     /// inline, both with and without a page number in scope; the page arm takes only kind 0.
     #[test]
@@ -1659,6 +1734,7 @@ mod note_number_tests {
                     &doc,
                     &para,
                     (0, para.wchar_len()),
+                    &mut CharCursor::default(),
                     &HashMap::new(),
                     page_number,
                     false,

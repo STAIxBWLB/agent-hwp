@@ -547,6 +547,7 @@ ahwp redact report.hwpx -o redacted.hwpx
 | `--venue` | `<profile.json>` |  | venue-profile-v1 JSON 규칙 프로필 |
 | `--variant` | `review` \| `final` | `review` | 심사본 또는 최종본 규칙을 선택 (기본: review) [가능한 값: review, final] [기본값: review] |
 | `--map` | `<paper-map.json>` |  | 문서를 빌드할 때 쓴 논문 맵(paper-map-v1). .hwp/.hwpx에 --venue를 쓸 때 필수 |
+| `--captions` | `<file>` |  | same_line_brackets 맵으로 paper build가 만든 캡션 기록 (기본: <문서>.captions.json) |
 
 **예시**
 

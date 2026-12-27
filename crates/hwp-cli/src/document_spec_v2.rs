@@ -11,6 +11,12 @@ use std::rc::Rc;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+mod shapes;
+pub use shapes::{
+    ArrowHead, BorderStyle, GroupChild, GroupSpec, ShapeBorder, ShapeGradient, ShapeKindSpec,
+    ShapeSpec, ShapeText, VerticalAlign,
+};
+
 use crate::document_spec::{
     self, CompiledSpec, ComposeError, DocumentSpec, SpecInputFormat, SpecIssue,
 };
@@ -152,6 +158,8 @@ pub enum VisualContent {
         #[serde(default = "default_border")]
         border: String,
     },
+    Shape(Box<ShapeSpec>),
+    Group(GroupSpec),
 }
 
 fn default_fill() -> String {
@@ -289,6 +297,7 @@ pub fn compile_spec_v2_with_fonts(
     for (index, visual) in spec.visuals.iter().enumerate() {
         let report = compile_visual(
             &mut document,
+            &spec.document.styles,
             visual,
             index,
             target,
@@ -400,6 +409,23 @@ impl<'a> AssetStore<'a> {
             total_bytes: 0,
             svg_render_work: 0,
         }
+    }
+
+    /// Counts a picture this compose pass drew itself against the asset byte budget.
+    fn count_picture(&mut self, png: &[u8], kind: &str, path: &str) -> Result<(), ComposeError> {
+        let (size, most) = (png.len() as u64, document_spec::MAX_ASSET_BYTES);
+        self.total_bytes = self.total_bytes.saturating_add(size);
+        let (total, most_total) = (self.total_bytes, document_spec::MAX_TOTAL_ASSET_BYTES);
+        let message = if size > most {
+            format!("{kind} is {size} bytes; maximum is {most}. Make the visual smaller or simpler")
+        } else if total > most_total {
+            format!(
+                "{kind} brings the visual assets to {total} bytes; maximum is {most_total}. Use fewer or smaller visuals"
+            )
+        } else {
+            return Ok(());
+        };
+        Err(compile_error(path, message))
     }
 
     fn read_asset(
@@ -523,6 +549,7 @@ fn validate_v2(
     let mut total_raster_pixels = 0_u64;
     for (index, visual) in spec.visuals.iter().enumerate() {
         let path = format!("$.visuals[{index}]");
+        let earlier_issues = issues.len();
         if !valid_id(&visual.id) {
             issues.push(issue(
                 "invalid_id",
@@ -583,15 +610,6 @@ fn validate_v2(
                 ));
             }
         }
-        if visual.width_mm.is_finite()
-            && visual.height_mm.is_finite()
-            && visual.width_mm > 0.0
-            && visual.height_mm > 0.0
-        {
-            let width = (visual.width_mm * 96.0 / 25.4).round().max(1.0) as u64;
-            let height = (visual.height_mm * 96.0 / 25.4).round().max(1.0) as u64;
-            total_raster_pixels = total_raster_pixels.saturating_add(width.saturating_mul(height));
-        }
         match document.sections.get(visual.location.section) {
             None => issues.push(issue(
                 "invalid_location",
@@ -616,7 +634,40 @@ fn validate_v2(
                 "chart visuals require version 2.1",
             ));
         }
+        if spec.version == SpecVersionV2::V2
+            && matches!(
+                visual.content,
+                VisualContent::Shape(_) | VisualContent::Group(_)
+            )
+        {
+            issues.push(issue(
+                "shape_requires_v2_1",
+                format!("{path}.content.type"),
+                "shape visuals require version 2.1",
+            ));
+        }
         validate_content(&visual.content, base_dir, &path, &mut issues);
+        shapes::validate(spec, visual, &path, &mut issues);
+        if visual.width_mm.is_finite()
+            && visual.height_mm.is_finite()
+            && visual.width_mm > 0.0
+            && visual.height_mm > 0.0
+        {
+            // A drawing's picture also covers what its borders and arrowheads paint outside the
+            // stated box.
+            let frame = (issues.len() == earlier_issues)
+                .then(|| shapes::picture_frame(visual))
+                .flatten();
+            let (width, height) = frame.map_or_else(
+                || {
+                    let pixels = |mm: f32| (mm * 96.0 / 25.4).round().max(1.0) as u32;
+                    (pixels(visual.width_mm), pixels(visual.height_mm))
+                },
+                |frame| frame.pixels(),
+            );
+            let pixels = u64::from(width).saturating_mul(u64::from(height));
+            total_raster_pixels = total_raster_pixels.saturating_add(pixels);
+        }
     }
     if total_raster_pixels > MAX_TOTAL_RASTER_PIXELS {
         issues.push(issue(
@@ -704,6 +755,8 @@ fn validate_content(
             }
             validate_colors(fill, border, path, issues);
         }
+        // `shapes::validate` checks these; it needs the visual's size and the document's styles.
+        VisualContent::Shape(_) | VisualContent::Group(_) => {}
     }
 }
 
@@ -727,8 +780,10 @@ fn validate_colors(fill: &str, border: &str, path: &str, issues: &mut Vec<SpecIs
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn compile_visual(
     document: &mut hwp_model::Document,
+    styles: &BTreeMap<String, document_spec::StyleSpec>,
     visual: &VisualSpec,
     index: usize,
     target: TargetFormat,
@@ -737,7 +792,7 @@ fn compile_visual(
     warnings: &mut Vec<String>,
 ) -> Result<VisualReport, ComposeError> {
     let path = format!("$.visuals[{index}]");
-    let dimensions = dimensions(visual.width_mm, visual.height_mm)?;
+    let mut dimensions = dimensions(visual.width_mm, visual.height_mm)?;
     let description = target_description(visual.title.as_deref(), &visual.alt);
     if let VisualContent::Chart { data } = &visual.content {
         document_spec::report_chart_positions(data, &format!("{path}.content.data"), warnings);
@@ -751,9 +806,13 @@ fn compile_visual(
         }
         VisualPolicy::RequiredNative => {
             let mut message = format!("native_unavailable: {native_reason}");
-            if target == TargetFormat::Hwp && matches!(visual.content, VisualContent::Chart { .. })
-            {
-                message.push_str(". HWP에 차트를 그림으로 넣으려면 policy.hwp를 prefer_native 또는 force_visual_fallback으로 설정하세요.");
+            let object = match &visual.content {
+                VisualContent::Chart { .. } => Some("차트를"),
+                VisualContent::Shape(_) | VisualContent::Group(_) => Some("도형을"),
+                _ => None,
+            };
+            if let Some(object) = object.filter(|_| target == TargetFormat::Hwp) {
+                message.push_str(&format!(". HWP에 {object} 그림으로 넣으려면 policy.hwp를 prefer_native 또는 force_visual_fallback으로 설정하세요."));
             }
             return Err(compile_error(&path, message));
         }
@@ -804,6 +863,21 @@ fn compile_visual(
         .or_else(|| svg.as_ref().map(|asset| asset.source_sha256.clone()));
     let sanitized_svg_sha256 = svg.as_ref().map(|asset| asset.sanitized_sha256.clone());
     let semantic_sha256 = semantic_sha256(visual, source_sha256.as_deref())?;
+    let drawing = match &visual.content {
+        VisualContent::Shape(_) | VisualContent::Group(_) => {
+            let control = shapes::control(
+                document,
+                styles,
+                visual,
+                &description,
+                (assets.base_dir, assets.roots),
+                &path,
+            )?;
+            shapes::report_text_fit(document, &control, &path, chart_fonts, warnings);
+            Some(control)
+        }
+        _ => None,
+    };
 
     if representation == VisualRepresentation::Native {
         match &visual.content {
@@ -833,6 +907,11 @@ fn compile_visual(
                     Some(description),
                 ),
             )?,
+            VisualContent::Shape(_) | VisualContent::Group(_) => attach_control(
+                document,
+                visual.location,
+                drawing.expect("drawing object built"),
+            )?,
             VisualContent::Svg { .. } => unreachable!(),
         }
     } else {
@@ -846,15 +925,27 @@ fn compile_visual(
                     chart_fonts,
                 )
                 .map_err(|e| compile_error(&path, e))?;
-                assets.total_bytes = assets.total_bytes.saturating_add(png.len() as u64);
-                if png.len() as u64 > document_spec::MAX_ASSET_BYTES
-                    || assets.total_bytes > document_spec::MAX_TOTAL_ASSET_BYTES
-                {
-                    return Err(compile_error(
-                        &path,
-                        "chart_picture exceeds the asset byte budget",
-                    ));
-                }
+                assets.count_picture(&png, "chart_picture", &path)?;
+                warnings.extend(
+                    diagnostics
+                        .into_iter()
+                        .map(|d| format!("{}: {d}", visual.id)),
+                );
+                png
+            }
+            VisualContent::Shape(_) | VisualContent::Group(_) => {
+                let (png, frame, diagnostics) = hwp_render::render_drawing_png(
+                    document,
+                    &drawing.expect("drawing object built"),
+                    chart_fonts,
+                )
+                .map_err(|e| compile_error(&path, e))?;
+                assets.count_picture(&png, "shape_picture", &path)?;
+                // Borders and arrowheads reach outside the box. The picture includes them, so it
+                // is placed larger than the box and the shape keeps its size.
+                (dimensions.width_px, dimensions.height_px) = frame.pixels();
+                (dimensions.width_mm, dimensions.height_mm) =
+                    (hwp_to_mm(frame.width), hwp_to_mm(frame.height));
                 warnings.extend(
                     diagnostics
                         .into_iter()
@@ -910,12 +1001,19 @@ fn native_capability(content: &VisualContent, target: TargetFormat) -> (bool, &'
         }
         VisualContent::TextBox { .. } => (false, "native_text_box_unavailable_for_hwp"),
         VisualContent::Svg { .. } => (false, "svg_requires_deterministic_png_fallback"),
+        VisualContent::Shape(_) | VisualContent::Group(_) if target == TargetFormat::Hwpx => {
+            (true, "native_hwpx_shape_available")
+        }
+        VisualContent::Shape(_) | VisualContent::Group(_) => {
+            (false, "native_shape_unavailable_for_hwp")
+        }
     }
 }
 
 fn fallback_capability(content: &VisualContent) -> (bool, &'static str) {
     match content {
         VisualContent::Chart { .. } => (true, "chart_picture"),
+        VisualContent::Shape(_) | VisualContent::Group(_) => (true, "shape_picture"),
         VisualContent::Image { .. } => (true, "deterministic_raster_fallback_available"),
         VisualContent::Svg { .. } => (true, "sanitized_svg_to_png_fallback_available"),
         VisualContent::TextBox { .. } => (
@@ -931,6 +1029,8 @@ fn visual_kind(content: &VisualContent) -> &'static str {
         VisualContent::Image { .. } => "image",
         VisualContent::Svg { .. } => "svg",
         VisualContent::TextBox { .. } => "text_box",
+        VisualContent::Shape(_) => "shape",
+        VisualContent::Group(_) => "group",
     }
 }
 
@@ -1008,6 +1108,9 @@ fn fallback_png(
             path,
             "text box fallback is unavailable without deterministic font rendering",
         )),
+        VisualContent::Shape(_) | VisualContent::Group(_) => {
+            Err(compile_error(path, "shape fallback is drawn, not decoded"))
+        }
     }
 }
 
@@ -1135,6 +1238,7 @@ fn attach_text_box(
         description: Some(description.to_string()),
         image_fill_dropped: false,
         text_margins: None,
+        text_vert_align: None,
     };
     let paragraph_lists = vec![hwp_model::ParagraphList {
         header_data: Vec::new(),
@@ -1228,6 +1332,10 @@ fn parse_color(value: &str) -> Option<[u8; 3]> {
 
 fn color_to_bgr([r, g, b]: [u8; 3]) -> u32 {
     u32::from(r) | (u32::from(g) << 8) | (u32::from(b) << 16)
+}
+
+fn hwp_to_mm(value: i32) -> f32 {
+    (f64::from(value) * 25.4 / 7200.0) as f32
 }
 
 fn mm_to_hwp(value: f32) -> i32 {
@@ -1730,7 +1838,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            4
+            6
         );
         for raw_field in ["path", "title", "alt", "description", "output"] {
             assert!(
@@ -1752,11 +1860,11 @@ mod tests {
             ),
             (
                 include_bytes!("../../../schemas/document-spec-v2.schema.json").as_slice(),
-                "3c8f9b12f5c671f1bcdafd875b6904e1675575f941b5c74491f052412e63fb48",
+                "a07aa4fa10f439b2ad2e8030db1fb5f049081402be130e727d38d737bd785ebd",
             ),
             (
                 include_bytes!("../../../schemas/document-report-v2.schema.json").as_slice(),
-                "f5464522f14096cc06486db00c52bda7366bdfc4774d5a4440d8a23350267e60",
+                "dcd162aef6faafec5a2df2d0b9a2cf5dab8e830b338cdd2918c72c775685cbe1",
             ),
         ] {
             assert_eq!(sha256_hex(bytes), expected);

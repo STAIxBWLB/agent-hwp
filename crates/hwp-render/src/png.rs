@@ -89,6 +89,20 @@ pub fn render_png_pages_with_issues(
     Ok(rendered)
 }
 
+/// The tiny-skia path of a display list path, in pt.
+pub(crate) fn outline(commands: &[PathCmd]) -> Option<tiny_skia::Path> {
+    let mut pb = PathBuilder::new();
+    for cmd in commands {
+        match *cmd {
+            PathCmd::MoveTo(x, y) => pb.move_to(x, y),
+            PathCmd::LineTo(x, y) => pb.line_to(x, y),
+            PathCmd::CubicTo(a, b, c, d, e, f) => pb.cubic_to(a, b, c, d, e, f),
+            PathCmd::Close => pb.close(),
+        }
+    }
+    pb.finish()
+}
+
 fn raster_dimensions(page: &PageList, dpi: f32) -> Result<(u32, u32), RenderError> {
     crate::validate_dpi(dpi)?;
     let px_scale = dpi / 72.0;
@@ -264,16 +278,7 @@ fn render_page(
                 } else {
                     FillRule::Winding
                 };
-                let mut pb = PathBuilder::new();
-                for cmd in commands {
-                    match *cmd {
-                        PathCmd::MoveTo(x, y) => pb.move_to(x, y),
-                        PathCmd::LineTo(x, y) => pb.line_to(x, y),
-                        PathCmd::CubicTo(a, b, c, d, e, f) => pb.cubic_to(a, b, c, d, e, f),
-                        PathCmd::Close => pb.close(),
-                    }
-                }
-                if let Some(path) = pb.finish() {
+                if let Some(path) = outline(commands) {
                     let t = Transform::from_scale(px_scale, px_scale);
                     if let Some(f) = fill {
                         let mut paint = Paint {
@@ -287,7 +292,7 @@ fn render_page(
                                 pixmap.fill_path(&path, &paint, sk_rule, t, None);
                             }
                             Fill::Gradient(grad) => {
-                                match gradient_shader(grad, commands, px_scale) {
+                                match gradient_shader(grad, commands) {
                                     Some(sh) => paint.shader = sh,
                                     None => {
                                         let (r, g, b) = grad
@@ -333,12 +338,9 @@ fn render_page(
                         let mut paint = Paint::default();
                         paint.set_color_rgba8(r, g, b, 255);
                         paint.anti_alias = true;
-                        let dash = (s.dash.len() >= 2)
-                            .then(|| tiny_skia::StrokeDash::new(s.dash.clone(), 0.0))
-                            .flatten();
                         let stroke = Stroke {
                             width: s.width.max(0.05),
-                            dash,
+                            dash: stroke_dash(s),
                             ..Stroke::default()
                         };
                         pixmap.stroke_path(&path, &paint, &stroke, t, None);
@@ -350,9 +352,16 @@ fn render_page(
     Ok(pixmap)
 }
 
-/// Gradient to tiny-skia shader. Relative to the path bbox (pt), with transform=px_scale to align
-/// with the device.
-fn gradient_shader(g: &Gradient, cmds: &[PathCmd], px_scale: f32) -> Option<Shader<'static>> {
+/// The dash pattern of a stroke; `None` draws it solid.
+pub(crate) fn stroke_dash(stroke: &crate::display::Stroke) -> Option<tiny_skia::StrokeDash> {
+    (stroke.dash.len() >= 2)
+        .then(|| tiny_skia::StrokeDash::new(stroke.dash.clone(), 0.0))
+        .flatten()
+}
+
+/// Gradient to tiny-skia shader, relative to the path bbox (pt). `fill_path` applies its own
+/// transform to the shader, so the shader must not carry the pixel scale itself.
+fn gradient_shader(g: &Gradient, cmds: &[PathCmd]) -> Option<Shader<'static>> {
     let (x0, y0, x1, y1) = path_bbox(cmds);
     let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
     let stops: Vec<GradientStop> = g
@@ -366,7 +375,7 @@ fn gradient_shader(g: &Gradient, cmds: &[PathCmd], px_scale: f32) -> Option<Shad
     if stops.len() < 2 {
         return None;
     }
-    let xf = Transform::from_scale(px_scale, px_scale);
+    let xf = Transform::identity();
     if g.radial {
         let radius = ((x1 - x0).max(y1 - y0) / 2.0).max(0.1);
         RadialGradient::new(
