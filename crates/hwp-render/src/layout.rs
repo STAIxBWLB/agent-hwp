@@ -1550,9 +1550,12 @@ struct KeepLookahead {
 
 impl KeepLookahead {
     /// Where the group that starts at `top` ends, summed as the body pass sums it so both read an
-    /// exact fit alike; `top` itself when there is no group to measure.
+    /// exact fit alike; `top` itself when there is no group to measure. The second value is the
+    /// end the page must hold: a table-only inline line also stays above the notes of its page
+    /// (`queued`, those the group brings and its own), as [`table_first_fragment_bottoms`] keeps
+    /// it. Notes that leave the line no room on a fresh page either are not counted.
     #[allow(clippy::too_many_arguments)]
-    fn measure(
+    fn measure<'n>(
         &mut self,
         doc: &Document,
         store: &mut FontStore,
@@ -1564,13 +1567,17 @@ impl KeepLookahead {
         column_switch: Option<(usize, f32)>,
         mut anchors_allowed: bool,
         section_measures_equations: bool,
-        notes: &[Note],
+        notes: &'n [Note<'n>],
+        queued: &[&'n Note<'n>],
+        notes_width: f32,
         page_numbers: &PageNumberState,
         warnings: &mut RenderIssueAccumulator,
-    ) -> f32 {
+    ) -> (f32, f32) {
         if start < self.next {
-            return top;
+            return (top, top);
         }
+        let mut page_notes = queued.to_vec();
+        let mut noted_end = top;
         let mut scratch = warnings.scratch();
         // ponytail: use the current page number and anchor frame, including
         // restarts and hiding. A change in digit count or float clearance
@@ -1593,7 +1600,8 @@ impl KeepLookahead {
             }
             anchors_allowed &= admits_body_anchor(para, band.switched, col_count);
             numbers.apply_controls(para, &mut scratch);
-            end = kept_end(
+            let line_end;
+            (end, line_end) = kept_end(
                 doc,
                 store,
                 para,
@@ -1609,17 +1617,46 @@ impl KeepLookahead {
                 anchors_allowed,
                 &mut scratch,
             );
+            page_notes.extend(
+                footnote::para_notes(notes, para)
+                    .into_iter()
+                    .map(|(_, note)| note)
+                    .filter(|note| note.kind == footnote::NoteKind::Foot),
+            );
+            let own: Vec<_> = para
+                .controls
+                .iter()
+                .flat_map(|control| footnote::object_footnotes(notes, control))
+                .collect();
+            if let Some(line_end) = line_end {
+                let page = PageList {
+                    width_pt: band.paper.0,
+                    height_pt: band.paper.1,
+                    items: Vec::new(),
+                };
+                let (left, _, _, body) = band.body;
+                let mut above = |notes: &[&Note], room| {
+                    let area = (left, notes_width);
+                    line_end + table_note_reserves(doc, store, &page, notes, &own, area, room).0
+                };
+                let room = body - (line_end - top);
+                if above(&page_notes[queued.len()..], room) - top <= body {
+                    noted_end = noted_end.max(above(&page_notes, room));
+                }
+            }
+            page_notes.extend(own);
             if !continues {
                 break;
             }
         }
         warnings.absorb_budget(&scratch);
-        end
+        (end, noted_end.max(end))
     }
 }
 
 /// Use the same text lines and object cursor as the body pass. The scratch
-/// page owns no output segments, live page breaks or tab write-back.
+/// page owns no output segments, live page breaks or tab write-back. The second
+/// value is where the line of a table-only inline anchor ends (rule B11).
 #[allow(clippy::too_many_arguments)]
 fn kept_end(
     doc: &Document,
@@ -1636,7 +1673,7 @@ fn kept_end(
     measure_equations: bool,
     anchors_allowed: bool,
     warnings: &mut RenderIssueAccumulator,
-) -> f32 {
+) -> (f32, Option<f32>) {
     let mut page = PageList {
         width_pt: band.paper.0,
         height_pt: band.paper.1,
@@ -1715,17 +1752,19 @@ fn kept_end(
         },
         Some(height),
     );
-    if let Some(advance) = crate::lineseg::inline_table_line_advance(doc, para) {
-        let line_end = if whole {
+    // ponytail: the line leaves out a top caption, so a captioned table can still be taken to
+    // fit above the notes when it does not. Returning the grid top from the object pass fixes it.
+    let line_end = crate::lineseg::inline_table_line_height(para)
+        .map(|block| top + block as f32 / 100.0 + (growth - InlineTableLine::TOLERANCE).max(0.0));
+    if let Some(line_end) = line_end {
+        // The last member needs only its line on the page, compared as the draw pass does, with
+        // or without keep-lines. The spacing below the line counts when another member follows.
+        let advance = crate::lineseg::inline_table_line_advance(doc, para).filter(|_| continues);
+        bottom = bottom.max(advance.map_or(line_end, |advance| {
             top + advance as f32 / 100.0 + growth + after
-        } else {
-            // The last member needs only its line on the page, compared as the draw pass does.
-            let block = crate::lineseg::inline_table_line_height(para).unwrap_or(advance);
-            top + block as f32 / 100.0 + (growth - InlineTableLine::TOLERANCE).max(0.0)
-        };
-        bottom = bottom.max(line_end);
+        }));
     }
-    bottom
+    (bottom, line_end)
 }
 
 /// Use the live section flow for preflight, so earlier page transitions,
@@ -1988,7 +2027,7 @@ fn layout_document_pages(
                     band: index,
                 }
             };
-            let group_end = if kept {
+            let (group_end, noted_end) = if kept {
                 lookahead.measure(
                     doc,
                     store,
@@ -2001,11 +2040,13 @@ fn layout_document_pages(
                     b20_single_column,
                     section_measures_equations,
                     &notes,
+                    &page_notes,
+                    notes_width(switched_columns, col_width),
                     &page_numbers,
                     warnings,
                 )
             } else {
-                group_top
+                (group_top, group_top)
             };
             let needed = group_end - group_top;
             if needed > body_box.height_hu as f32 / 100.0 + 0.001
@@ -2018,7 +2059,7 @@ fn layout_document_pages(
                 && has_flow_in_current_band
                 && !explicit_page
                 && needed <= body_bottom - body_top + 0.001
-                && group_end > body_bottom)
+                && noted_end > body_bottom)
                 .then_some(needed);
             let advance_column = switched_columns
                 && col_band == 0
@@ -4076,24 +4117,38 @@ fn table_first_fragment_bottoms(
     first_page_notes: &[&Note],
     minimum_fragment_height: f32,
 ) -> (f32, f32) {
-    let reserve = |store: &mut FontStore, notes: &[&Note]| {
-        page_notes_reservation_height(doc, store, page, notes, ctx.body_left, ctx.notes_width)
-    };
-    let table_reserve = reserve(store, first_page_notes);
-    // Do not make the fragment unplaceable on a fresh page. When the notes and
-    // its minimum geometry cannot coexist, retain the table's prior geometry.
-    let table_reserve = if table_reserve + minimum_fragment_height > ctx.body_bottom - ctx.body_top
-    {
-        0.0
-    } else {
-        table_reserve
-    };
-    let earlier_reserve = reserve(store, ctx.page_notes);
+    let (reserve, table_reserve) = table_note_reserves(
+        doc,
+        store,
+        page,
+        ctx.page_notes,
+        first_page_notes,
+        (ctx.body_left, ctx.notes_width),
+        ctx.body_bottom - ctx.body_top - minimum_fragment_height,
+    );
     (
-        (ctx.body_bottom - combined_page_note_reserve(earlier_reserve, table_reserve))
-            .max(ctx.body_top),
+        (ctx.body_bottom - reserve).max(ctx.body_top),
         (ctx.body_bottom - table_reserve).max(ctx.body_top),
     )
+}
+
+/// The height a table's first fragment leaves for notes: on the page that already queues
+/// `earlier`, and on a fresh page. `room` is what the fragment leaves of an empty body.
+fn table_note_reserves(
+    doc: &Document,
+    store: &mut FontStore,
+    page: &PageList,
+    earlier: &[&Note],
+    own: &[&Note],
+    (left, width): (f32, f32),
+    room: f32,
+) -> (f32, f32) {
+    let own = page_notes_reservation_height(doc, store, page, own, left, width);
+    // Do not make the fragment unplaceable on a fresh page. When the notes and
+    // its minimum geometry cannot coexist, retain the table's prior geometry.
+    let own = if own > room { 0.0 } else { own };
+    let earlier = page_notes_reservation_height(doc, store, page, earlier, left, width);
+    (combined_page_note_reserve(earlier, own), own)
 }
 
 /// Draw the footnote/endnote area at the page bottom (separator, numbers and content). The notes
@@ -15409,14 +15464,20 @@ mod inline_table_anchor_cursor_tests {
             }
         }
         if let Some(back) = keep {
-            let id = doc.sections[0].paragraphs[strip - back].para_shape.0 as usize;
-            let mut shape = doc.header.para_shapes[id].clone();
-            shape.attr1 |= 1 << 17;
-            doc.header.para_shapes.push(shape);
-            doc.sections[0].paragraphs[strip - back].para_shape =
-                hwp_model::ParaShapeId(doc.header.para_shapes.len() as u16 - 1);
+            set_para_attr(&mut doc, strip - back, 1 << 17);
         }
         (doc, strip)
+    }
+
+    /// Set `bits` in the paragraph attributes of paragraph `index` alone: `1 << 17` ties it to
+    /// the next paragraph and `1 << 18` keeps its lines together.
+    fn set_para_attr(doc: &mut Document, index: usize, bits: u32) {
+        let id = doc.sections[0].paragraphs[index].para_shape.0 as usize;
+        let mut shape = doc.header.para_shapes[id].clone();
+        shape.attr1 |= bits;
+        doc.header.para_shapes.push(shape);
+        doc.sections[0].paragraphs[index].para_shape =
+            hwp_model::ParaShapeId(doc.header.para_shapes.len() as u16 - 1);
     }
 
     /// The first body line of every paragraph in the caches `ahwp` writes for `doc`.
@@ -15592,6 +15653,122 @@ mod inline_table_anchor_cursor_tests {
             }
         }
         assert!(stays > 0 && moves > 0, "{stays} stay, {moves} move");
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// #969: the last table of a kept group needs its line on the page, not the spacing below it,
+    /// also when its paragraph keeps its lines together: a pair that fills an empty page to
+    /// within that spacing (600) still moves whole.
+    #[test]
+    fn a_pair_that_ends_in_a_grown_inline_table_moves_whole_up_to_a_full_page() {
+        let (_, strip) = grown_strip_document(3, 30, [283, 283], None);
+        let (doc, _) = grown_strip_document(3, 2, [283, 283], None);
+        let anchors = anchors_of(&doc);
+        let at = |i| anchors.slot(0, i).expect("anchor").v_pos;
+        let above = at(strip) - at(strip - 1);
+        for keep_lines in [false, true] {
+            let (doc, _) = grown_strip_document(3, 30, [283, 283], None);
+            let (body, grid) = body_and_grid(&doc, strip, [283, 283]);
+            for (left, together) in [(10, true), (300, true), (590, true), (-10, false)] {
+                let bottom = u16::try_from(body - above - 283 - grid - left).expect("a margin");
+                let (mut doc, _) = grown_strip_document(3, 30, [283, bottom], Some(1));
+                if keep_lines {
+                    set_para_attr(&mut doc, strip, 1 << 18);
+                }
+                let anchors = anchors_of(&doc);
+                let starts = |i| anchors.slot(0, i).expect("anchor").starts_page;
+                assert_eq!(
+                    (starts(strip - 1), starts(strip)),
+                    (together, !together),
+                    "keep_lines={keep_lines}, left={left}"
+                );
+            }
+        }
+    }
+
+    /// #969: a table stays above the footnotes of its page, so the paragraph it is kept with
+    /// must leave the page with it when only the notes push it off. The note is anchored before
+    /// the group, in the kept paragraph and in the table.
+    #[test]
+    fn a_grown_inline_table_above_the_page_notes_takes_its_kept_paragraph_along() {
+        let source = hwp_convert::from_markdown("A[^1]\n\n[^1]: note\n");
+        let note = source.sections[0].paragraphs[0]
+            .controls
+            .iter()
+            .find(|c| c.ctrl_id() == *b"fn  ")
+            .expect("a footnote")
+            .clone();
+        let anchor_note = |para: &mut Paragraph| {
+            para.chars.push(HwpChar::ExtCtrl {
+                code: 17,
+                ctrl_id: note.ctrl_id(),
+                payload: vec![0; 12],
+                ctrl_index: Some(para.controls.len() as u32),
+            });
+            para.controls.push(note.clone());
+        };
+        let mut wrong = Vec::new();
+        for place in ["before", "kept", "table"] {
+            for filler in 5..29 {
+                let build = |bottom: u16| {
+                    let (mut doc, strip) = grown_strip_document(filler, 4, [283, bottom], Some(1));
+                    let paras = &mut doc.sections[0].paragraphs;
+                    match place {
+                        "before" => anchor_note(&mut paras[1]),
+                        "kept" => anchor_note(&mut paras[strip - 1]),
+                        _ => {
+                            let table = paras[strip].controls.iter_mut().find_map(|c| match c {
+                                Control::Table(table) => Some(table),
+                                _ => None,
+                            });
+                            let cell = table.expect("a table").cells.last_mut().expect("a cell");
+                            anchor_note(&mut cell.paragraphs[0]);
+                        }
+                    }
+                    (doc, strip)
+                };
+                let (doc, strip) = build(283);
+                let (body, grid) = body_and_grid(&doc, strip, [283, 283]);
+                let anchors = anchors_of(&doc);
+                assert!(
+                    !anchors.slot(0, strip - 1).expect("anchor").starts_page,
+                    "the pair must start on the first page: filler={filler}"
+                );
+                let at = anchors.slot(0, strip).expect("anchor").v_pos;
+                let reserve = {
+                    let page = doc.sections[0].section_def().and_then(|d| d.page.as_ref());
+                    let page = page.expect("page");
+                    let notes = footnote::collect_notes(&doc.sections[0].paragraphs);
+                    let height = page_notes_reservation_height(
+                        &doc,
+                        &mut crate::FontStore::new_isolated(),
+                        &PageList {
+                            width_pt: page.width.0 as f32 / 100.0,
+                            height_pt: page.height.0 as f32 / 100.0,
+                            items: Vec::new(),
+                        },
+                        &notes.iter().collect::<Vec<_>>(),
+                        0.0,
+                        400.0,
+                    );
+                    (height * 100.0).round() as i32
+                };
+                assert!(reserve > 500, "a note area, got {reserve}");
+                let exact = body - reserve - at - grid - 283;
+                for (extra, moves) in [(-20, false), (20, true), (reserve - 20, true)] {
+                    let (doc, _) = build(u16::try_from(exact + extra).expect("a margin"));
+                    let anchors = anchors_of(&doc);
+                    let starts = |i| anchors.slot(0, i).expect("anchor").starts_page;
+                    if (starts(strip - 1), starts(strip)) != (moves, false) {
+                        wrong.push(format!(
+                            "{place}, filler={filler}, extra={extra}: {} {}",
+                            starts(strip - 1),
+                            starts(strip)
+                        ));
+                    }
+                }
+            }
+        }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
