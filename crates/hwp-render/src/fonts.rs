@@ -166,6 +166,9 @@ pub struct FontStore {
     /// floating table failed that fit in an earlier pass (#730). Owned by the layout like
     /// `measured_cells`.
     pub(crate) switch_off: Vec<usize>,
+    /// Whether a body paragraph of the document being laid out has a keep rule (#969). Set by the
+    /// layout on entry, so that its tables do not scan the document one by one.
+    pub(crate) body_keeps: bool,
 }
 
 /// A table cell's measure-pass input: its address in the document being laid
@@ -198,6 +201,7 @@ impl FontStore {
             switch_table_unfit: false,
             switched_top_para: None,
             switch_off: Vec::new(),
+            body_keeps: false,
         }
     }
 
