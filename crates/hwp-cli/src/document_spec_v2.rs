@@ -18,7 +18,7 @@ pub use shapes::{
 };
 
 use crate::document_spec::{
-    self, CompiledSpec, ComposeError, DocumentSpec, SpecInputFormat, SpecIssue,
+    self, BodyTable, CompiledSpec, ComposeError, DocumentSpec, SpecInputFormat, SpecIssue,
 };
 
 const MAX_VISUALS: usize = 1_000;
@@ -101,11 +101,56 @@ pub struct VisualSpec {
     pub content: VisualContent,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Where a visual goes: a body paragraph or, for an image in version 2.1, a paragraph of a table
+/// cell. Exactly one of `paragraph` and `cell` is set.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VisualLocation {
+    /// Zero-based section of the compiled document.
     pub section: usize,
+    /// Zero-based body paragraph of the compiled section.
+    #[serde(
+        default,
+        deserialize_with = "stated",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub paragraph: Option<usize>,
+    #[serde(
+        default,
+        deserialize_with = "stated",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub cell: Option<CellLocation>,
+}
+
+/// Reads an optional field that may be left out but, as in the schema, may not be null.
+fn stated<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
+/// A paragraph of a table cell. All indices are zero-based.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CellLocation {
+    /// The authored id of a body table, used once in the section.
+    pub table: String,
+    /// Grid row and column where the cell starts. A merged cell is named by its top left corner.
+    pub row: usize,
+    pub column: usize,
     pub paragraph: usize,
+}
+
+/// A [`VisualLocation`] found in the compiled document.
+#[derive(Clone, Copy)]
+struct ResolvedLocation {
+    section: usize,
+    paragraph: usize,
+    /// Index into `Table::cells`, and the paragraph within that cell.
+    cell: Option<(usize, usize)>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -279,6 +324,7 @@ pub fn compile_spec_v2_with_fonts(
     let CompiledSpec {
         mut document,
         report: base_report,
+        body_tables,
     } = document_spec::compile_spec_with_placement(
         &spec.document,
         base_dir,
@@ -288,18 +334,20 @@ pub fn compile_spec_v2_with_fonts(
         roots,
         spec.tables.placement,
     )?;
-    validate_v2(spec, base_dir, &document)?;
+    // Every target is found before any visual or generated report block is added.
+    let locations = validate_v2(spec, base_dir, &document, &body_tables)?;
     refuse_report_blocks_in_columns(&spec.report_blocks, &document)?;
 
     let mut warnings = base_report.warnings;
     let mut chart_fonts = hwp_render::ChartFonts::new(font_files);
     let mut reports = Vec::with_capacity(spec.visuals.len());
     let mut assets = AssetStore::new(base_dir, roots);
-    for (index, visual) in spec.visuals.iter().enumerate() {
+    for (index, (visual, location)) in spec.visuals.iter().zip(locations).enumerate() {
         let report = compile_visual(
             &mut document,
             &spec.document.styles,
             visual,
+            location,
             index,
             target,
             &mut assets,
@@ -586,8 +634,10 @@ fn validate_v2(
     spec: &DocumentSpecV2,
     base_dir: &Path,
     document: &hwp_model::Document,
-) -> Result<(), ComposeError> {
+    body_tables: &[BodyTable],
+) -> Result<Vec<ResolvedLocation>, ComposeError> {
     let mut issues = Vec::new();
+    let mut locations = Vec::with_capacity(spec.visuals.len());
     if spec.visuals.len() > MAX_VISUALS {
         issues.push(issue(
             "limit_exceeded",
@@ -660,20 +710,15 @@ fn validate_v2(
                 ));
             }
         }
-        match document.sections.get(visual.location.section) {
-            None => issues.push(issue(
-                "invalid_location",
-                format!("{path}.location.section"),
-                "section index is outside the compiled document",
-            )),
-            Some(section) if visual.location.paragraph >= section.paragraphs.len() => {
-                issues.push(issue(
-                    "invalid_location",
-                    format!("{path}.location.paragraph"),
-                    "paragraph index is outside the compiled section",
-                ));
+        if visual.location.cell.is_some() {
+            validate_cell_use(spec.version, visual, &path, &mut issues);
+        }
+        match resolve_location(&visual.location, document, body_tables, &path) {
+            Ok(location) => {
+                validate_cell_width(visual, location, document, &path, &mut issues);
+                locations.push(location);
             }
-            _ => {}
+            Err(problem) => issues.push(problem),
         }
         if spec.version == SpecVersionV2::V2
             && matches!(visual.content, VisualContent::Chart { .. })
@@ -729,9 +774,186 @@ fn validate_v2(
         ));
     }
     if issues.is_empty() {
-        Ok(())
+        Ok(locations)
     } else {
         Err(ComposeError::Validation { issues })
+    }
+}
+
+/// Finds the paragraph `location` names, or says which part of it names nothing.
+fn resolve_location(
+    location: &VisualLocation,
+    document: &hwp_model::Document,
+    body_tables: &[BodyTable],
+    path: &str,
+) -> Result<ResolvedLocation, SpecIssue> {
+    let invalid = |field: &str, message: String| {
+        issue(
+            "invalid_location",
+            format!("{path}.location{field}"),
+            message,
+        )
+    };
+    let section = document.sections.get(location.section).ok_or_else(|| {
+        invalid(
+            ".section",
+            "section index is outside the compiled document".into(),
+        )
+    })?;
+    let target = match (location.paragraph, &location.cell) {
+        (Some(paragraph), None) => {
+            if paragraph >= section.paragraphs.len() {
+                return Err(invalid(
+                    ".paragraph",
+                    "paragraph index is outside the compiled section".into(),
+                ));
+            }
+            return Ok(ResolvedLocation {
+                section: location.section,
+                paragraph,
+                cell: None,
+            });
+        }
+        (None, Some(target)) => target,
+        _ => {
+            return Err(invalid(
+                "",
+                "a location names either paragraph or cell".into(),
+            ));
+        }
+    };
+    let mut named = body_tables
+        .iter()
+        .filter(|table| table.section == location.section && table.id == target.table);
+    let anchor = named.next().ok_or_else(|| {
+        invalid(
+            ".cell.table",
+            format!("no body table in the section has the id {:?}", target.table),
+        )
+    })?;
+    if named.next().is_some() {
+        return Err(issue(
+            "ambiguous_location",
+            format!("{path}.location.cell.table"),
+            format!(
+                "more than one body table in the section has the id {:?}",
+                target.table
+            ),
+        ));
+    }
+    let table = document
+        .sections
+        .get(anchor.section)
+        .and_then(|section| section.paragraphs.get(anchor.paragraph))
+        .and_then(table_of)
+        .ok_or_else(|| invalid(".cell.table", "the compiled table is missing".into()))?;
+    for (name, index, count) in [
+        ("row", target.row, table.rows),
+        ("column", target.column, table.cols),
+    ] {
+        if index >= usize::from(count) {
+            return Err(invalid(
+                &format!(".cell.{name}"),
+                format!("{name} index is outside the table, which has {count}"),
+            ));
+        }
+    }
+    let (index, cell) = table
+        .cells
+        .iter()
+        .enumerate()
+        .find(|(_, cell)| {
+            let (row, column) = (usize::from(cell.row), usize::from(cell.col));
+            (row..row + usize::from(cell.row_span)).contains(&target.row)
+                && (column..column + usize::from(cell.col_span)).contains(&target.column)
+        })
+        .ok_or_else(|| invalid(".cell", "no cell covers this row and column".into()))?;
+    if (usize::from(cell.row), usize::from(cell.col)) != (target.row, target.column) {
+        return Err(issue(
+            "covered_cell",
+            format!("{path}.location.cell"),
+            format!(
+                "a merged cell covers this place; it starts at row {}, column {}",
+                cell.row, cell.col
+            ),
+        ));
+    }
+    if target.paragraph >= cell.paragraphs.len() {
+        return Err(invalid(
+            ".cell.paragraph",
+            format!(
+                "paragraph index is outside the cell, which has {}",
+                cell.paragraphs.len()
+            ),
+        ));
+    }
+    Ok(ResolvedLocation {
+        section: anchor.section,
+        paragraph: anchor.paragraph,
+        cell: Some((index, target.paragraph)),
+    })
+}
+
+/// The table a compiled body table block anchors in its paragraph.
+fn table_of(paragraph: &hwp_model::Paragraph) -> Option<&hwp_model::Table> {
+    paragraph.controls.iter().find_map(|control| match control {
+        hwp_model::Control::Table(table) => Some(table),
+        _ => None,
+    })
+}
+
+/// The rules for a stated cell target that hold wherever the cell is: version 2.1 and an image.
+fn validate_cell_use(
+    version: SpecVersionV2,
+    visual: &VisualSpec,
+    path: &str,
+    issues: &mut Vec<SpecIssue>,
+) {
+    if version == SpecVersionV2::V2 {
+        issues.push(issue(
+            "cell_location_requires_v2_1",
+            format!("{path}.location.cell"),
+            "cell locations require version 2.1",
+        ));
+    }
+    if !matches!(visual.content, VisualContent::Image { .. }) {
+        issues.push(issue(
+            "cell_location_requires_image",
+            format!("{path}.content.type"),
+            "only an image can be placed in a table cell",
+        ));
+    }
+}
+
+/// An image in a cell fits between the left and right padding the cell has, its own or the table's.
+fn validate_cell_width(
+    visual: &VisualSpec,
+    location: ResolvedLocation,
+    document: &hwp_model::Document,
+    path: &str,
+    issues: &mut Vec<SpecIssue>,
+) {
+    let Some((index, _)) = location.cell else {
+        return;
+    };
+    let Some(table) = table_of(&document.sections[location.section].paragraphs[location.paragraph])
+    else {
+        return;
+    };
+    let Some(cell) = table.cells.get(index) else {
+        return;
+    };
+    let [left, right, ..] = table.cell_margins(cell);
+    let usable = (cell.width.0 - i32::from(left) - i32::from(right)).max(0);
+    if visual.width_mm.is_finite() && document_spec::mm_to_hwp(visual.width_mm) > usable {
+        issues.push(issue(
+            "layout_overflow",
+            format!("{path}.width_mm"),
+            format!(
+                "image width exceeds the {:.2} mm between the cell's left and right padding. Reduce width_mm or the padding, or widen the columns",
+                hwp_to_mm(usable)
+            ),
+        ));
     }
 }
 
@@ -755,7 +977,7 @@ fn validate_content(
             if !valid_asset_path(asset) {
                 issues.push(issue(
                     "invalid_asset_path",
-                    format!("{path}.path"),
+                    format!("{path}.content.path"),
                     "asset path must contain only relative normal components",
                 ));
             }
@@ -766,7 +988,7 @@ fn validate_content(
             if !valid_asset_path(asset) {
                 issues.push(issue(
                     "invalid_asset_path",
-                    format!("{path}.path"),
+                    format!("{path}.content.path"),
                     "asset path must contain only relative normal components",
                 ));
             }
@@ -784,7 +1006,7 @@ fn validate_content(
             {
                 issues.push(issue(
                     "invalid_crop",
-                    format!("{path}.crop"),
+                    format!("{path}.content.crop"),
                     "crop uses normalized coordinates and must fit within 0..=1",
                 ));
             }
@@ -797,7 +1019,7 @@ fn validate_content(
             {
                 issues.push(issue(
                     "invalid_text",
-                    format!("{path}.text"),
+                    format!("{path}.content.text"),
                     format!(
                         "text is required, must be XML-safe without CR, and cannot exceed {MAX_VISUAL_TEXT} Unicode scalars or 65535 UTF-16 code units"
                     ),
@@ -823,7 +1045,7 @@ fn validate_colors(fill: &str, border: &str, path: &str, issues: &mut Vec<SpecIs
         if parse_color(value).is_none() {
             issues.push(issue(
                 "invalid_color",
-                format!("{path}.{name}"),
+                format!("{path}.content.{name}"),
                 "color must be #RRGGBB",
             ));
         }
@@ -835,6 +1057,7 @@ fn compile_visual(
     document: &mut hwp_model::Document,
     styles: &BTreeMap<String, document_spec::StyleSpec>,
     visual: &VisualSpec,
+    location: ResolvedLocation,
     index: usize,
     target: TargetFormat,
     assets: &mut AssetStore<'_>,
@@ -895,14 +1118,14 @@ fn compile_visual(
     let mut media_type = None;
     let raster = match &visual.content {
         VisualContent::Image { path: asset, .. } => {
-            Some(assets.read_valid_raster(asset, &format!("{path}.path"))?)
+            Some(assets.read_valid_raster(asset, &format!("{path}.content.path"))?)
         }
         _ => None,
     };
     let svg = match &visual.content {
         VisualContent::Svg { path: asset } => Some(assets.read_sanitized_svg(
             asset,
-            &format!("{path}.path"),
+            &format!("{path}.content.path"),
             u64::from(dimensions.width_px) * u64::from(dimensions.height_px),
         )?),
         _ => None,
@@ -938,6 +1161,7 @@ fn compile_visual(
                 attach_picture(
                     document,
                     visual,
+                    location,
                     bytes.as_ref().to_vec(),
                     &description,
                     dimensions,
@@ -945,11 +1169,11 @@ fn compile_visual(
                 )?;
             }
             VisualContent::TextBox { text, fill, border } => {
-                attach_text_box(document, visual, text, fill, border, &description)?
+                attach_text_box(document, visual, location, text, fill, border, &description)?
             }
             VisualContent::Chart { data } => attach_control(
                 document,
-                visual.location,
+                location,
                 document_spec::chart_control(
                     data,
                     visual.width_mm,
@@ -957,11 +1181,9 @@ fn compile_visual(
                     Some(description),
                 ),
             )?,
-            VisualContent::Shape(_) | VisualContent::Group(_) => attach_control(
-                document,
-                visual.location,
-                drawing.expect("drawing object built"),
-            )?,
+            VisualContent::Shape(_) | VisualContent::Group(_) => {
+                attach_control(document, location, drawing.expect("drawing object built"))?
+            }
             VisualContent::Svg { .. } => unreachable!(),
         }
     } else {
@@ -1014,7 +1236,15 @@ fn compile_visual(
         };
         media_sha256 = Some(sha256_hex(&media));
         media_type = Some(image_mime(&media)?.to_string());
-        attach_picture(document, visual, media, &description, dimensions, index)?;
+        attach_picture(
+            document,
+            visual,
+            location,
+            media,
+            &description,
+            dimensions,
+            index,
+        )?;
     }
 
     Ok(VisualReport {
@@ -1208,6 +1438,7 @@ fn transform_image(
 fn attach_picture(
     document: &mut hwp_model::Document,
     visual: &VisualSpec,
+    location: ResolvedLocation,
     bytes: Vec<u8>,
     description: &str,
     dimensions: VisualDimensions,
@@ -1226,10 +1457,17 @@ fn attach_picture(
             data: bytes,
         });
     }
+    // In a cell the width follows the conversion of the table columns, which the width check
+    // measured it against: a picture as wide as its column must not come out one unit wider.
+    let width = if location.cell.is_some() {
+        document_spec::mm_to_hwp(dimensions.width_mm)
+    } else {
+        mm_to_hwp(dimensions.width_mm)
+    };
     let picture = hwp_model::Picture {
         instance_id: None,
         common_data: Vec::new(),
-        width: hwp_model::HwpUnit(mm_to_hwp(dimensions.width_mm)),
+        width: hwp_model::HwpUnit(width),
         height: hwp_model::HwpUnit(mm_to_hwp(dimensions.height_mm)),
         treat_as_char: visual.placement == VisualPlacement::Inline,
         // Inline objects are ordered by their paragraph control position. HWPX
@@ -1251,16 +1489,13 @@ fn attach_picture(
         bin_ref: hwp_model::BinRef::ItemRef(name),
         extras: Vec::new(),
     };
-    attach_control(
-        document,
-        visual.location,
-        hwp_model::Control::Picture(picture),
-    )
+    attach_control(document, location, hwp_model::Control::Picture(picture))
 }
 
 fn attach_text_box(
     document: &mut hwp_model::Document,
     visual: &VisualSpec,
+    location: ResolvedLocation,
     text: &str,
     fill: &str,
     border: &str,
@@ -1303,7 +1538,7 @@ fn attach_text_box(
     }];
     attach_control(
         document,
-        visual.location,
+        location,
         hwp_model::Control::Generic(hwp_model::GenericControl {
             ctrl_id: *b"rect",
             data: Vec::new(),
@@ -1323,13 +1558,25 @@ fn attach_text_box(
 
 fn attach_control(
     document: &mut hwp_model::Document,
-    location: VisualLocation,
+    location: ResolvedLocation,
     control: hwp_model::Control,
 ) -> Result<(), ComposeError> {
     let paragraph = document
         .sections
         .get_mut(location.section)
         .and_then(|section| section.paragraphs.get_mut(location.paragraph))
+        .and_then(|anchor| match location.cell {
+            None => Some(anchor),
+            Some((cell, paragraph)) => anchor
+                .controls
+                .iter_mut()
+                .find_map(|control| match control {
+                    hwp_model::Control::Table(table) => Some(table),
+                    _ => None,
+                })
+                .and_then(|table| table.cells.get_mut(cell))
+                .and_then(|cell| cell.paragraphs.get_mut(paragraph)),
+        })
         .ok_or_else(|| compile_error("$.visuals.location", "compiled location disappeared"))?;
     let ctrl_id = control.ctrl_id();
     let index = paragraph.controls.len() as u32;
@@ -1768,7 +2015,32 @@ mod tests {
                 |issue| issue.code == "invalid_accessibility" && issue.path.ends_with(".title")
             )
         );
-        assert!(issues.iter().any(|issue| issue.code == "invalid_text"));
+        assert!(
+            issues
+                .iter()
+                .any(|issue| issue.code == "invalid_text"
+                    && issue.path == "$.visuals[0].content.text")
+        );
+    }
+
+    #[test]
+    fn a_text_box_color_is_refused_at_its_field() {
+        let input = r#"{
+          "version":"2.0",
+          "document":{"version":"1.0","sections":[{"blocks":[{"type":"paragraph","runs":[{"type":"text","text":"anchor"}]}]}]},
+          "visuals":[{"id":"box","location":{"section":0,"paragraph":0},"alt":"box","width_mm":40,"height_mm":20,"content":{"type":"text_box","text":"text","fill":"red","border":"blue"}}]
+        }"#;
+        let spec = parse_spec_v2(input, SpecInputFormat::Json).unwrap();
+        let Err(ComposeError::Validation { issues }) =
+            compile_spec_v2(&spec, Path::new("."), Path::new("out.hwpx"), true, &[])
+        else {
+            panic!("expected validation error")
+        };
+        let paths: Vec<_> = issues.iter().map(|issue| issue.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            ["$.visuals[0].content.fill", "$.visuals[0].content.border"]
+        );
     }
 
     #[test]
@@ -1792,7 +2064,7 @@ mod tests {
             panic!("expected validation error")
         };
         assert!(issues.iter().any(|issue| {
-            issue.code == "invalid_asset_path" && issue.path == "$.visuals[0].path"
+            issue.code == "invalid_asset_path" && issue.path == "$.visuals[0].content.path"
         }));
 
         // This object satisfies the schema's independent 0..1 field bounds.
@@ -1813,7 +2085,8 @@ mod tests {
         assert!(
             issues
                 .iter()
-                .any(|issue| issue.code == "invalid_crop" && issue.path == "$.visuals[0].crop")
+                .any(|issue| issue.code == "invalid_crop"
+                    && issue.path == "$.visuals[0].content.crop")
         );
     }
 
@@ -1910,7 +2183,7 @@ mod tests {
             ),
             (
                 include_bytes!("../../../schemas/document-spec-v2.schema.json").as_slice(),
-                "a07aa4fa10f439b2ad2e8030db1fb5f049081402be130e727d38d737bd785ebd",
+                "4afc494665e59f95cd56f0f5d7bfba58238349c322d270520f6a524a9c11c5b2",
             ),
             (
                 include_bytes!("../../../schemas/document-report-v2.schema.json").as_slice(),

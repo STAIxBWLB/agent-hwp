@@ -8,7 +8,7 @@
   "if": { "properties": { "version": { "const": "2.0" } } },
   "then": {
     "properties": {
-      "visuals": { "items": { "properties": { "content": { "not": {"properties": {"type": {"enum": ["chart", "shape", "group"]}}} } } } }
+      "visuals": { "items": { "properties": { "content": { "not": {"properties": {"type": {"enum": ["chart", "shape", "group"]}}} }, "location": { "not": { "required": ["cell"] } } } } }
     }
   },
   "properties": {
@@ -50,6 +50,8 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["id", "location", "alt", "width_mm", "height_mm", "content"],
+      "if": { "properties": { "location": { "required": ["cell"] } } },
+      "then": { "properties": { "content": { "properties": { "type": { "const": "image" } } } } },
       "properties": {
         "id": {
           "type": "string",
@@ -89,10 +91,24 @@
     "location": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["section", "paragraph"],
+      "required": ["section"],
+      "oneOf": [{ "required": ["paragraph"] }, { "required": ["cell"] }],
       "properties": {
         "section": { "type": "integer", "minimum": 0 },
-        "paragraph": { "type": "integer", "minimum": 0 }
+        "paragraph": { "type": "integer", "minimum": 0 },
+        "cell": { "$ref": "#/$defs/cellLocation" }
+      }
+    },
+    "cellLocation": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "A paragraph of a table cell, for an image visual in 2.1. All indices are zero-based.",
+      "required": ["table", "row", "column", "paragraph"],
+      "properties": {
+        "table": { "type": "string", "minLength": 1, "description": "Authored id of a body table, used once in the section." },
+        "row": { "type": "integer", "minimum": 0, "description": "Grid row where the cell starts." },
+        "column": { "type": "integer", "minimum": 0, "description": "Grid column where the cell starts." },
+        "paragraph": { "type": "integer", "minimum": 0, "description": "Paragraph within the cell." }
       }
     },
     "policy": {

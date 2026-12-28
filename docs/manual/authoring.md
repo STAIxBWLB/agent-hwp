@@ -205,6 +205,25 @@ ahwp cat filled.hwpx --format json
 ahwp render filled.hwpx -o filled.png
 ```
 
+### Images in table cells
+
+To put a described picture in a table cell, use a [2.1 visual](../../examples/document-spec-v2/cell-images.json)
+with a `cell` location. Give the table an `id` and leave an empty paragraph where the picture goes:
+
+```json
+{
+  "id": "photo-before", "alt": "The entrance before the work",
+  "location": {"section": 0, "cell": {"table": "photos", "row": 0, "column": 0, "paragraph": 0}},
+  "width_mm": 40, "height_mm": 30,
+  "content": {"type": "image", "path": "before.png"}
+}
+```
+
+Rows, columns and paragraphs count from zero. For a merged cell, use its top left corner. Put the caption
+in the next paragraph of the same cell so that it stays editable text. The picture must be no wider than
+the cell's columns less its left and right padding; compose refuses a wider one instead of shrinking it.
+The picture file is embedded unchanged, and its description is saved in both `.hwpx` and `.hwp`.
+
 ## Write an official document (공문서)
 
 Korean official documents follow a fixed notation and layout. That layer is built into the binary

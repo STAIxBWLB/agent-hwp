@@ -36,3 +36,13 @@ HWPX에서는 그리기 개체로, HWP에서는 그림으로 저장한다. 한�
 ahwp compose examples/document-spec-v2/shapes.json --report -o shapes.hwpx
 ahwp compose examples/document-spec-v2/shapes.json --report -o shapes.hwp
 ```
+
+## 2.1 표 셀 안의 그림
+
+`cell-images.json`은 사진 행의 캡션 위에 설명이 있는 그림 세 개를 넣고, 병합된 셀에 네 번째 그림을 넣는다.
+두 형식 모두 그림 파일을 그대로 포함한다.
+
+```bash
+ahwp compose examples/document-spec-v2/cell-images.json --report -o cell-images.hwpx
+ahwp compose examples/document-spec-v2/cell-images.json --report -o cell-images.hwp
+```

@@ -38,3 +38,13 @@ leaders, a cycle with arrows, a two by two matrix, a hub with six nodes and an i
 ahwp compose examples/document-spec-v2/shapes.json --report -o shapes.hwpx
 ahwp compose examples/document-spec-v2/shapes.json --report -o shapes.hwp
 ```
+
+## Images in table cells in 2.1
+
+`cell-images.json` places three described pictures above their captions in a photo row, and a fourth
+in a merged cell. The pictures are embedded unchanged in both formats.
+
+```bash
+ahwp compose examples/document-spec-v2/cell-images.json --report -o cell-images.hwpx
+ahwp compose examples/document-spec-v2/cell-images.json --report -o cell-images.hwp
+```
