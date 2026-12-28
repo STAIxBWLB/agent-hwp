@@ -66,7 +66,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - The preview of a document without saved lines keeps the outer top and bottom margins, the cell
   spacing and the anchor's line spacing of an inline table that grows past its stored height (#969).
   The next paragraph used to start too high, so the preview could break pages in other places than
-  the `.hwp` ahwp writes.
+  the `.hwp` ahwp writes. Cell lines spaced closer than their height count as they do in that
+  `.hwp`; such a table used to push the next paragraph too low.
 - `convert --out-dir` with a password converts each protected input once. It converted and reported
   them twice before (#913).
 - `.hwp` output caches the lines of more table cells inside the table's margins, where Hangul draws
