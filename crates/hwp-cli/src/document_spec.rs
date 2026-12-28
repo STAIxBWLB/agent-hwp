@@ -798,6 +798,15 @@ impl std::error::Error for ComposeError {}
 pub struct CompiledSpec {
     pub document: hwp_model::Document,
     pub report: ComposeReport,
+    pub(crate) body_tables: Vec<BodyTable>,
+}
+
+/// Where a body table with an authored id was compiled: the section and paragraph index of its
+/// anchor paragraph in the compiled document. Tables in cells, headers and footers have no entry.
+pub(crate) struct BodyTable {
+    pub(crate) id: String,
+    pub(crate) section: usize,
+    pub(crate) paragraph: usize,
 }
 
 pub fn parse_spec(input: &str, format: SpecInputFormat) -> Result<DocumentSpec, ComposeError> {
@@ -846,7 +855,7 @@ pub(crate) fn parse_wire<T: serde::de::DeserializeOwned>(
         if let Some(body) = wire.get_mut("document") {
             strip_local_tags(body);
         }
-        strip_shape_tags(&mut wire);
+        strip_visual_tags(&mut wire);
     }
     let root: &serde_json::Value = if wrapped { &V2_RULES } else { &V1_SCHEMA };
     let check =
@@ -884,8 +893,8 @@ static V1_SCHEMA: std::sync::LazyLock<serde_json::Value> = std::sync::LazyLock::
     .expect("embedded DocumentSpec v1 schema")
 });
 
-/// The part of a v2 spec that takes the v1 scalar rules: the `document`, and the shapes with their
-/// labels. `true` leaves a value to the typed pass, as in JSON Schema.
+/// The part of a v2 spec that takes the v1 scalar rules: the `document`, the location of a visual,
+/// and the shapes with their labels. `true` leaves a value to the typed pass, as in JSON Schema.
 static V2_RULES: std::sync::LazyLock<serde_json::Value> = std::sync::LazyLock::new(|| {
     use serde_json::json;
     let shape = json!({"properties": {
@@ -903,8 +912,13 @@ static V2_RULES: std::sync::LazyLock<serde_json::Value> = std::sync::LazyLock::n
     }});
     let content = json!({"type": ["object", "null"], "oneOf": [alone, group],
         "additionalProperties": true});
-    let visual = json!({"type": ["object", "null"], "properties": {"content": content},
-        "additionalProperties": true});
+    let index = json!({"type": "integer", "minimum": 0, "maximum": i64::MAX});
+    let cell = json!({"type": "object", "properties": {"row": index, "column": index,
+        "paragraph": index}, "additionalProperties": true});
+    let location = json!({"type": "object", "properties": {"section": index, "paragraph": index,
+        "cell": cell}, "additionalProperties": true});
+    let visual = json!({"type": ["object", "null"],
+        "properties": {"location": location, "content": content}, "additionalProperties": true});
     json!({
         "properties": {
             "document": *V1_SCHEMA,
@@ -914,15 +928,18 @@ static V2_RULES: std::sync::LazyLock<serde_json::Value> = std::sync::LazyLock::n
     })
 });
 
-/// Local tags carry no meaning in a shape or a group either, nor around the list and the visual
-/// that hold it: a wrapper left in place would hide the numbers inside it from the checks.
-fn strip_shape_tags(wire: &mut serde_yaml::Value) {
+/// Local tags carry no meaning in a location, a shape or a group either, nor around the list and the
+/// visual that hold it: a wrapper left in place would hide the numbers inside it from the checks.
+fn strip_visual_tags(wire: &mut serde_yaml::Value) {
     let Some(visuals) = wire.get_mut("visuals") else {
         return;
     };
     untag(visuals);
     for visual in visuals.as_sequence_mut().into_iter().flatten() {
         untag(visual);
+        if let Some(location) = visual.get_mut("location") {
+            strip_local_tags(location);
+        }
         if let Some(content) = visual.get_mut("content")
             && matches!(
                 content.get("type").and_then(|t| t.as_str()),
@@ -1173,6 +1190,11 @@ fn parse_issue<E: fmt::Display>(
         "char_width_percent" | "letter_spacing_percent" => (
             "invalid_value",
             format!("{key} must be an integer in the supported range"),
+        ),
+        // Only the location of a v2 visual has fields of these names.
+        "section" | "paragraph" | "row" | "column" => (
+            "invalid_value",
+            "Expected an integer. Use a whole number, without quotes, that counts from 0.".into(),
         ),
         "indent_first_line_mm" | "position_mm" => {
             ("parse_error", format!("{format:?}: {}", error.inner()))
@@ -4118,6 +4140,7 @@ struct Compiler<'a> {
     spec: &'a DocumentSpec,
     blocks: BlockCompiler<'a>,
     report: ComposeReport,
+    body_tables: Vec<BodyTable>,
 }
 
 impl<'a> Compiler<'a> {
@@ -4159,6 +4182,7 @@ impl<'a> Compiler<'a> {
                 fields: 0,
                 warnings: Vec::new(),
             },
+            body_tables: Vec::new(),
         };
         compiler.blocks.compile_styles(&spec.styles)?;
         compiler.blocks.compile_lists(&spec.lists)?;
@@ -4183,6 +4207,7 @@ impl<'a> Compiler<'a> {
         Ok(CompiledSpec {
             document: self.blocks.into_document(),
             report: self.report,
+            body_tables: self.body_tables,
         })
     }
 
@@ -4212,6 +4237,13 @@ impl<'a> Compiler<'a> {
                 continue;
             }
             let path = format!("$.sections[{section_index}].blocks[{block_index}]");
+            if let BlockSpec::Table { id: Some(id), .. } = block {
+                self.body_tables.push(BodyTable {
+                    id: id.clone(),
+                    section: self.blocks.document.sections.len() + output.len(),
+                    paragraph: paragraphs.len(),
+                });
+            }
             paragraphs.extend(self.blocks.compile_block(block, &path)?);
         }
         output.push(hwp_model::Section {
@@ -4832,7 +4864,7 @@ fn hwpunit_to_mm_f32(value: i32) -> f32 {
     (f64::from(value) * 25.4 / f64::from(hwp_model::HwpUnit::PER_INCH)) as f32
 }
 
-fn mm_to_hwp(value: f32) -> i32 {
+pub(crate) fn mm_to_hwp(value: f32) -> i32 {
     (f64::from(value) / 25.4 * f64::from(hwp_model::HwpUnit::PER_INCH)).round() as i32
 }
 

@@ -12,6 +12,12 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Added**
 
+- Compose inline images with a description at table cell paragraphs (#887). A DocumentSpec 2.1 image
+  visual can name a table id, row, column and paragraph with `location.cell`, in both HWPX and HWP.
+  The source picture bytes are kept. An unknown or repeated table id, an index out of range, a place
+  covered by a merge and an image wider than the padded cell are refused with the spec path.
+  Section, paragraph, row and column numbers accept whole numbers in any JSON notation (`1.0`, `1e0`),
+  as the schema does, and a negative or fractional one is refused at its field.
 - With `same_line_brackets`, `paper build` saves a separate caption record so venue lint can
   distinguish authored brackets from English translations. Use `--captions` for an anonymized
   copy. Lint warns when it has to infer an English caption from brackets (#825).
@@ -48,6 +54,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- DocumentSpec v2 errors about an asset path, crop, text box text or text box color name the field where
+  it is in the spec, such as `$.visuals[0].content.path`. The path left out `content` before (#887).
 - A table that states all four inner margins as zero reads back as zero (#893). An all-zero
   `inner_margins` array was how the IR said "no margins stated", so `cat --format json`, the
   preview and the line layout replaced a stated zero with 510/510/141/141. Now only a `0xffff`
@@ -61,6 +69,11 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   the `.hwp` ahwp writes.
 - `convert --out-dir` with a password converts each protected input once. It converted and reported
   them twice before (#913).
+- `.hwp` output caches the lines of more table cells inside the table's margins, where Hangul draws
+  them (#914): cells converted from HWP 3.0, and HWPX cells without `hp:cellMargin` whose
+  own-margin setting (`hasMargin`) is off. Those lines were as wide as the whole cell before. A side
+  missing from `hp:inMargin` keeps Hangul's default instead of reading as zero, and an `hp:inMargin`
+  written as a start and an end tag is no longer skipped.
 - A table cell whose row span reaches past the last row no longer makes a `.hwp` that Hangul refuses
   (#913). Hangul opens such an `.hwpx`, but not the `.hwp` written from it. Writing `.hwp` now ends
   the span at the last row and warns. `validate` reports the span as an error in `.hwp` and as a
