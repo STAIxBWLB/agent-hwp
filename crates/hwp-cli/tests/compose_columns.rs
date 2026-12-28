@@ -617,25 +617,36 @@ fn first_column_page_reserves_the_prefix_then_restores_the_full_height() {
 }
 
 fn divider_origin(doc: &Document) -> Option<f32> {
+    divider_origins(doc).first().copied()
+}
+
+/// The top of every column divider on the first page, from the body top.
+fn divider_origins(doc: &Document) -> Vec<f32> {
     use hwp_render::display::{Item, PathCmd};
     let mut fonts = hwp_render::FontStore::new_isolated();
     let list = hwp_render::layout::layout_document(doc, &mut fonts, &mut Default::default());
     let page = doc.sections[0].section_def().unwrap().page.unwrap();
     let center = page.width.0 as f32 / 200.;
-    list.pages[0].items.iter().find_map(|item| {
-        if let Item::Path {
-            commands,
-            stroke: Some(_),
-            ..
-        } = item
-            && let [PathCmd::MoveTo(x, y), PathCmd::LineTo(x2, end)] = commands.as_slice()
-            && (*x - center).abs() < 0.1
-            && x == x2
-        {
-            return Some(y.min(*end) - (page.margin_top.0 + page.margin_header.0) as f32 / 100.);
-        }
-        None
-    })
+    list.pages[0]
+        .items
+        .iter()
+        .filter_map(|item| {
+            if let Item::Path {
+                commands,
+                stroke: Some(_),
+                ..
+            } = item
+                && let [PathCmd::MoveTo(x, y), PathCmd::LineTo(x2, end)] = commands.as_slice()
+                && (*x - center).abs() < 0.1
+                && x == x2
+            {
+                return Some(
+                    y.min(*end) - (page.margin_top.0 + page.margin_header.0) as f32 / 100.,
+                );
+            }
+            None
+        })
+        .collect()
 }
 
 #[test]
@@ -729,6 +740,56 @@ fn region_matrix_uses_geometry_for_every_source() {
                         }
                     }
                 }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// A body with no saved lines draws each region where its synthesized cache puts it: 1136 HU
+/// below the last line box, without that line's spacing. The region matrix has no expected
+/// value for a cacheless source, so the two paths are compared here. Texts of one, two and
+/// three lines, an empty paragraph, and a two-column region that ends in a return.
+#[test]
+fn cacheless_regions_open_where_their_synthesized_lines_do() {
+    let dir = workspace("cacheless-origin");
+    let mut failures = Vec::new();
+    let lines = |n: usize| {
+        let mut runs = Vec::new();
+        for _ in 1..n {
+            runs.push(json!({"type":"text","text":"Line"}));
+            runs.push(json!({"type":"line_break"}));
+        }
+        runs.push(json!({"type":"text","text":"Last"}));
+        json!({"type":"paragraph","runs":runs})
+    };
+    for (name, before) in [
+        ("one line", lines(1)),
+        ("two lines", lines(2)),
+        ("three lines", lines(3)),
+        ("empty", para("")),
+    ] {
+        for returns in [false, true] {
+            let mut blocks = vec![before.clone(), change(), para("Left"), para("Left")];
+            if returns {
+                blocks.extend([
+                    json!({"type":"columns","count":1}),
+                    para("Middle"),
+                    change(),
+                    para("Last"),
+                ]);
+            }
+            let cached = compose(&dir, &spec(Value::Array(blocks)), "origin.hwp");
+            let mut plain = cached.clone();
+            for p in &mut plain.sections[0].paragraphs {
+                p.line_segs.clear();
+            }
+            let (want, got) = (divider_origins(&cached), divider_origins(&plain));
+            if want.len() != 1 + usize::from(returns)
+                || got.len() != want.len()
+                || want.iter().zip(&got).any(|(a, b)| (a - b).abs() > 0.02)
+            {
+                failures.push(format!("{name} returns={returns}: {got:?} vs {want:?}"));
             }
         }
     }

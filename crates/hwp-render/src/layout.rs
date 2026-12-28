@@ -2458,6 +2458,7 @@ fn layout_document_pages(
                         lines,
                         max_size,
                         last_y,
+                        box_bottom,
                         extra,
                         line_advance,
                     } = wrap_body(
@@ -2670,7 +2671,11 @@ fn layout_document_pages(
                                 &mut switch_extent,
                                 pages.len(),
                                 col_band,
-                                line.baseline + dy + line.descent(max_size),
+                                if flowing {
+                                    (line.box_bottom(max_size) + dy).max(grid_bottom)
+                                } else {
+                                    line.baseline + dy + line.descent(max_size)
+                                },
                             );
                         }
                     }
@@ -2691,7 +2696,7 @@ fn layout_document_pages(
                     }
                     let text_bottom = (last_y + last_dy + descent + extra).max(grid_bottom);
                     if flowing {
-                        last_line_bottom = Some(text_bottom);
+                        last_line_bottom = Some((box_bottom + last_dy).max(grid_bottom));
                     }
                     content_bottom = text_bottom + geom.spacing_bottom;
                     equation_extra = extra;
@@ -3095,10 +3100,15 @@ fn layout_document_pages(
                     inline_shape,
                     warnings,
                 );
-                // The next saved line already accounts for a terminal hard break. In
-                // flowing sections and on the equation and column paths a second advance can draw past the bottom
+                // The next saved line already accounts for a terminal hard break. In a section
+                // with columns, its one-column parts included, a second advance would lower the
+                // next region. On the equation and column paths it can also draw past the bottom
                 // before the next segment resets to the top of the following column.
-                if (flowing || col_count > 1 || equation_flow.active || measured.grows)
+                if (flowing
+                    || column_switch.is_some()
+                    || col_count > 1
+                    || equation_flow.active
+                    || measured.grows)
                     && i + 1 < para.line_segs.len()
                     && matches!(items.last(), Some(InlineItem::LineBreak(_)))
                 {
@@ -6949,6 +6959,8 @@ struct WrappedBody {
     lines: Vec<WrappedLine>,
     max_size: f32,
     last_y: f32,
+    /// Bottom of the last line's box, without line spacing (`WrappedLine::box_bottom`).
+    box_bottom: f32,
     extra: f32,
     line_advance: f32,
 }
@@ -7072,6 +7084,10 @@ fn wrap_body(
         first.start = 0;
     }
     let extra = reserve_inline_lines(&mut scratch, &mut lines, max_size);
+    // Taken before the trim below: a trailing line that draws nothing still takes its place.
+    let box_bottom = lines
+        .last()
+        .map_or(last_y, |line| line.box_bottom(max_size));
     let total_items = scratch.items.len();
     // `place_wrapped` keeps advancing the baseline after `charge_display_items`
     // stops accepting items, so a truncated wrap ends in a run of lines that
@@ -7089,6 +7105,7 @@ fn wrap_body(
         lines,
         max_size,
         last_y,
+        box_bottom,
         extra,
         line_advance,
     }
@@ -11730,6 +11747,14 @@ impl WrappedLine {
 
     fn descent(&self, text_size: f32) -> f32 {
         (text_size * 0.4).max(self.object_descent)
+    }
+
+    /// Bottom of the line box a synthesized cache would store for this line. The text band
+    /// (`ascent` + `descent`) is 1.6 times the text size, so it also holds line spacing,
+    /// which a region change does not count (B22, `region_origin`).
+    fn box_bottom(&self, text_size: f32) -> f32 {
+        self.baseline - self.ascent(text_size)
+            + text_size.max(self.object_ascent + self.object_descent)
     }
 }
 
