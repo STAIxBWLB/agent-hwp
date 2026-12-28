@@ -2148,6 +2148,13 @@ fn layout_document_pages(
             } else {
                 0.0
             };
+            // Only a kept group can be too tall for its keep rule, not a lone table or picture.
+            if needed > body_box.height_hu as f32 / 100.0 + 0.001
+                && let Some(result) = check.as_deref_mut()
+            {
+                *result = Some((section_index, para_index));
+                return DisplayList { pages };
+            }
             // Measure the table once per anchor, for both saved and cacheless lines. A table
             // taller than the body has no height here and keeps the row split.
             let region_object = flowing
@@ -2171,12 +2178,6 @@ fn layout_document_pages(
             } else {
                 needed
             };
-            if needed > body_box.height_hu as f32 / 100.0 + 0.001
-                && let Some(result) = check.as_deref_mut()
-            {
-                *result = Some((section_index, para_index));
-                return DisplayList { pages };
-            }
             let moving_group = (needed > 0.0
                 && (has_flow_in_current_band || (flowing && content_bottom > body_top))
                 && !explicit_page

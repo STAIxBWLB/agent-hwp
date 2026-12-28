@@ -18,12 +18,13 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   what to reduce when one does not fit.
   Hyperlinks and fields keep the column layout. A standalone inline picture or
   HWPX chart in a column raises its line to the object height. Compose rejects unsupported controls that
-  would disable column flow. Native edits retain column widths after saved lines.
+  would disable column flow, and `keep_with_next` or `keep_lines` in a multi-column section.
   The renderer and HWP line cache start the next region below the lowest
   line of text or inline table in the preceding columns, including after conversion.
   Grown rows and one-line captions above or below a table count toward its height.
   A full-width region can continue on the next page even when both lines start at zero.
   In a switched region, dividers stop after the last occupied column on each page.
+  HWPX conversion keeps the page binding (`gutterType`), so only a left gutter narrows the body.
   A table of contents or section strips cannot be combined with columns yet; compose
   says which one to turn off.
 - Compose inline images with a description at table cell paragraphs (#887). A DocumentSpec 2.1 image

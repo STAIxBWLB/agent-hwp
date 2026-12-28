@@ -167,7 +167,7 @@ Preview text는 재생성한다. `META-INF/*`는 여전히 IR 읽기 경로가 �
 
 | 요소 | 읽는 속성 | IR 대상 | 상태 | 근거 |
 |---|---|---|---|---|
-| `pagePr` | width, height, landscape | `PageDef`(크기·attr bit0) | 부분파싱 | :335 |
+| `pagePr` | width, height, landscape, gutterType | `PageDef`(크기·attr bit0-2) | 부분파싱 | :335 |
 | `margin` | left/right/top/bottom/header/footer/gutter | `PageDef` 여백 | 의미파싱 | :344 |
 | *그 외*(grid/startNum/visibility/footNotePr/endNotePr/pageBorderFill/lineNumberShape) | — | — | **skip(무시)** | :353 `_ => {}` |
 

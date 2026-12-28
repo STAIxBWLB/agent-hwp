@@ -574,6 +574,12 @@ fn parse_sec_pr(reader: &mut XmlReader<'_>) -> Result<SectionDef> {
                         if attr(e, "landscape").as_deref() == Some("NARROWLY") {
                             page.attr |= 1;
                         }
+                        // Bits 1-2 hold the binding: 0 left, 1 facing pages, 2 top.
+                        page.attr |= match attr(e, "gutterType").as_deref() {
+                            Some("LEFT_RIGHT") => 1 << 1,
+                            Some("TOP_BOTTOM") => 2 << 1,
+                            _ => 0,
+                        };
                         if !empty {
                             parse_page_pr_children(reader, &mut page)?;
                         }

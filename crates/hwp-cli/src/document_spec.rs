@@ -2005,7 +2005,7 @@ impl Validator<'_> {
                         );
                     }
                     self.validate_positive_dimension(*width_mm, &format!("{block_path}.width_mm"));
-                    if *width_mm > body_width_mm {
+                    if is_wider(*width_mm, body_width_mm) {
                         self.overflow(
                             format!("{block_path}.width_mm"),
                             *width_mm,
@@ -2051,7 +2051,7 @@ impl Validator<'_> {
                         *height_mm,
                         &format!("{block_path}.height_mm"),
                     );
-                    if *width_mm > body_width_mm {
+                    if is_wider(*width_mm, body_width_mm) {
                         self.overflow(
                             format!("{block_path}.width_mm"),
                             *width_mm,
@@ -2287,7 +2287,7 @@ impl Validator<'_> {
                 alt,
             } => {
                 self.validate_positive_dimension(*width_mm, &format!("{path}.width_mm"));
-                if *width_mm > body_width_mm {
+                if is_wider(*width_mm, body_width_mm) {
                     self.overflow(
                         format!("{path}.width_mm"),
                         *width_mm,
@@ -2571,7 +2571,9 @@ impl Validator<'_> {
         }
         if let Some(margins) = outer_margin_mm {
             let [left, right, ..] = margins.sides();
-            if column_sum <= body_width_mm && column_sum + left + right > body_width_mm {
+            if !is_wider(column_sum, body_width_mm)
+                && is_wider(column_sum + left + right, body_width_mm)
+            {
                 self.overflow(
                     format!("{path}.outer_margin_mm"),
                     column_sum + left + right,
@@ -2579,7 +2581,7 @@ impl Validator<'_> {
                 );
             }
         }
-        if !column_sum.is_finite() || column_sum > body_width_mm {
+        if is_wider(column_sum, body_width_mm) {
             self.overflow(
                 format!("{path}.columns"),
                 column_sum,
@@ -2590,7 +2592,7 @@ impl Validator<'_> {
         }
         if let Some(width) = *width_mm {
             self.validate_positive_dimension(width, &format!("{path}.width_mm"));
-            if width > body_width_mm {
+            if is_wider(width, body_width_mm) {
                 self.overflow(
                     format!("{path}.width_mm"),
                     width,
@@ -3990,6 +3992,19 @@ impl<'a> BlockCompiler<'a> {
         Ok(paragraphs)
     }
 
+    /// The keep rule that a paragraph has from its own block or from its style.
+    fn keep_rule(&self, paragraphs: &[hwp_model::Paragraph]) -> Option<&'static str> {
+        let shapes = &self.document.header.para_shapes;
+        paragraphs.iter().find_map(|paragraph| {
+            let shape = shapes.get(usize::from(paragraph.para_shape.0))?;
+            if shape.keep_with_next() {
+                Some("keep_with_next")
+            } else {
+                shape.keep_lines().then_some("keep_lines")
+            }
+        })
+    }
+
     // Apply overrides after style and list resolution. A shared shape must never be
     // changed in place, including when the block explicitly clears an inherited flag.
     fn override_keep(
@@ -4359,6 +4374,12 @@ impl<'a> Compiler<'a> {
         let initial_multi = section.columns.as_ref().is_some_and(|cols| cols.count > 1);
         let mut multi = initial_multi;
         let mut column_break = false;
+        // Any region counts: the layout and the line cache place kept groups for the section.
+        let any_multi = initial_multi
+            || section
+                .blocks
+                .iter()
+                .any(|block| matches!(block, BlockSpec::Columns(cols) if cols.count > 1));
         for (block_index, block) in section.blocks.iter().enumerate() {
             // In the #881 save the right-hand content paragraph itself carries
             // bit 3. Keep the old standalone break for specs without columns.
@@ -4407,6 +4428,14 @@ impl<'a> Compiler<'a> {
                 });
             }
             let mut emitted = self.blocks.compile_block(block, &path)?;
+            if any_multi && let Some(rule) = self.blocks.keep_rule(&emitted) {
+                return Err(ComposeError::Compile {
+                    path,
+                    message: format!(
+                        "{rule} cannot be combined with the multi-column layout of $.sections[{section_index}] yet. Set {rule} to false on this block or in its style, or make the section single-column"
+                    ),
+                });
+            }
             if std::mem::take(&mut column_break) {
                 emitted[0].header.break_type |= 0x08;
             }
@@ -4859,6 +4888,12 @@ fn tab_leader_code(leader: TabLeader) -> u8 {
         TabLeader::Dash => 2,
         TabLeader::Dot => 3,
     }
+}
+
+/// Whether a length does not fit an available width. The file stores whole HWPUNIT, and equal
+/// lengths can differ in the last `f32` digit, which may put them on two sides of one rounding step.
+fn is_wider(length_mm: f32, available_mm: f32) -> bool {
+    !length_mm.is_finite() || mm_to_hwp(length_mm) > mm_to_hwp(available_mm).saturating_add(1)
 }
 
 /// The error for a visual that is wider than its column.

@@ -66,6 +66,9 @@ column. Leave off captions and outer margins. For a v2 visual, target an empty
 paragraph. HWP chart pictures still require the v2 fallback policy.
 Use a separate single-column section for floating objects and equations.
 Compose rejects unsupported objects anywhere they would disable column layout.
+It also rejects `keep_with_next` and `keep_lines` in a section that uses more than one column
+at any point, including a rule that comes from a style. Set the rule to `false` on the block, or
+keep the section in one column.
 When only some line records survive or the layout includes unsupported floating objects,
 the renderer keeps its existing fallback and may show the body in one column.
 If you change the column count again without an explicit column break, Hangul may

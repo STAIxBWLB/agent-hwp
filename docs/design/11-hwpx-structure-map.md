@@ -173,7 +173,7 @@ arm** of each parser function (the exhaustive match-arm comparison is at the end
 
 | Element | Attributes read | IR target | Status | Evidence |
 |---|---|---|---|---|
-| `pagePr` | width, height, landscape | `PageDef` (size, attr bit0) | partial | :335 |
+| `pagePr` | width, height, landscape, gutterType | `PageDef` (size, attr bits 0-2) | partial | :335 |
 | `margin` | left, right, top, bottom, header, footer, gutter | `PageDef` margins | semantic | :344 |
 | *others* (grid, startNum, visibility, footNotePr, endNotePr, pageBorderFill, lineNumberShape) | - | - | **skip (ignored)** | :353 `_ => {}` |
 
