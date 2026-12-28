@@ -1518,7 +1518,12 @@ fn fill_nested(
                 }
                 for cell in &mut t.cells {
                     let margins = native_cache_cell_margins(cell.margins, t.inner_margins);
-                    let w = (cell.width.0 - i32::from(margins[0]) - i32::from(margins[1])).max(1);
+                    // Saturating: a file can state any i32 as the width.
+                    let w = cell
+                        .width
+                        .0
+                        .saturating_sub(i32::from(margins[0]) + i32::from(margins[1]))
+                        .max(1);
                     fill_list(
                         &mut cell.paragraphs,
                         w,
@@ -3158,8 +3163,13 @@ mod tests {
     // Exercise the existing native-cache entry point so the pre-fix test compiles and
     // fails on geometry, not on a missing resolver API. No fonts or fixture files are used.
     fn native_test_width(margins: [u16; 4]) -> i32 {
+        native_test_width_in(5000, margins)
+    }
+
+    fn native_test_width_in(width: i32, margins: [u16; 4]) -> i32 {
         let snap = hwp_convert::from_markdown("Cell\n");
         let mut cell = cell_with(&[0]);
+        cell.width = HwpUnit(width);
         cell.margins = margins;
         cell.paragraphs[0].line_segs.clear();
         let mut table = table_with(cell);
@@ -3206,6 +3216,16 @@ mod tests {
         assert_eq!(
             native_test_height([u16::MAX; 4]),
             141 + 1000 + 141 + TABLE_BLOCK_PADDING
+        );
+    }
+
+    #[test]
+    fn a_corrupt_negative_cell_width_does_not_overflow() {
+        let margins = [510, 510, 141, 141];
+        // The narrowest box: the same as for any other width that the margins use up.
+        assert_eq!(
+            native_test_width_in(i32::MIN, margins),
+            native_test_width_in(0, margins)
         );
     }
 

@@ -4,6 +4,9 @@
 //! No assertion depends on glyph widths: they pin the line box and the first line, and texts are
 //! either one letter or far longer than the narrow box.
 
+#[allow(dead_code)]
+#[path = "../../hwp5/tests/support/hwp3.rs"]
+mod hwp3_fixture;
 #[path = "common/temp_path.rs"]
 mod temp_path;
 
@@ -210,6 +213,30 @@ fn cell_line_box_rounds_the_container_and_then_subtracts_the_margins() {
         .map(|table| boxes(&table.cells[0].paragraphs[0]))
         .collect();
     assert_eq!(actual, measured.map(|(_, line_box)| vec![line_box]));
+}
+
+/// The table states 510 on each side, so a converted HWP 3.0 cell caches lines 1020 narrower than
+/// the cell (#914).
+#[test]
+fn a_converted_hwp3_cell_caches_lines_inside_the_table_margins() {
+    let source = TempPath::new("nested-cache", "legacy.hwp");
+    let target = TempPath::new("nested-cache", "legacy-converted.hwp");
+    std::fs::write(&source, hwp3_fixture::rich_document()).unwrap();
+    run("convert", &source, &target);
+    let doc = hwp5::read_document(&target).unwrap().document;
+    let cells: Vec<_> = tables(&doc)[0]
+        .cells
+        .iter()
+        .map(|cell| (cell.width.0, boxes(&cell.paragraphs[0])))
+        .collect();
+    assert_eq!(
+        cells,
+        [
+            (9600, vec![(0, 8580)]),
+            (4800, vec![(0, 3780)]),
+            (4800, vec![(0, 3780)]),
+        ]
+    );
 }
 
 #[test]
