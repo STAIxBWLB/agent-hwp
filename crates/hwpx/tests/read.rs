@@ -1,4 +1,4 @@
-//! HWPX reader 테스트: fixture 통합 + 합성 XML 단위.
+//! HWPX reader tests: whole fixtures, and synthetic XML for single elements.
 
 use std::path::PathBuf;
 
@@ -41,7 +41,7 @@ fn minimal_추출() {
     assert!(text.contains("hwp-cli 테스트 픽스처입니다."));
     assert!(text.contains("첫 번째 문단: 한글 텍스트와 English text 혼합."));
 
-    // 첫 문단: secd + cold 컨트롤 (hwp5와 동일한 IR 의미)
+    // First paragraph: secd + cold controls (same IR meaning as hwp5).
     let first = &doc.sections[0].paragraphs[0];
     assert_eq!(first.controls.len(), 2);
     assert_eq!(first.controls[0].ctrl_id(), *b"secd");
@@ -52,10 +52,10 @@ fn minimal_추출() {
     assert_eq!(page.width.0, 59528);
     assert_eq!(page.height.0, 84186);
 
-    // lineseg 흡수 확인
+    // The line segments were read.
     assert!(!first.line_segs.is_empty());
 
-    // 헤더 테이블
+    // Header tables.
     assert_eq!(doc.header.char_shapes.len(), 7);
     assert_eq!(doc.header.fonts[0].len(), 2);
     assert_eq!(doc.header.fonts[0][0].name, "함초롬돋움");
@@ -192,9 +192,9 @@ fn style_type_char_reads_as_a_character_style() {
     assert_eq!(unknown, [false, false, true, true]);
 }
 
-/// 취소선 shape 매핑: SOLID는 취소선, NONE/3D는 비취소선.
-/// "3D" 취소선은 한글에서 보이지 않게 렌더되는데(정품 한라대 실측·사용자 확인),
-/// 비트18(실선)로 매핑하면 인라인 표 폭에 걸친 가로선이 합성돼 목차에 취소선이 보였다.
+/// Strikeout shape mapping: SOLID is a strikeout, NONE and 3D are not.
+/// Hangul draws a "3D" strikeout invisibly (measured in a genuine file, confirmed by the user).
+/// Mapping it to bit 18 (solid) drew a line across inline tables and struck out the contents page.
 #[test]
 fn 취소선_3d_shape는_비취소선() {
     let xml = r##"<?xml version="1.0"?>
@@ -300,17 +300,17 @@ fn 합성_섹션_표와_컨트롤문자() {
     assert_eq!(section.paragraphs.len(), 1);
     let para = &section.paragraphs[0];
 
-    // 탭(8 WCHAR)/줄나눔(1)/이스케이프 처리 + 위치 산수
+    // Tab (8 WCHAR), line break (1) and escapes, plus the position arithmetic.
     assert_eq!(
         para.plain_text().trim_end(),
         "앞\t뒤\n둘째 줄 & 이스케이프\n병합 셀\n가\t나"
     );
     assert!(para.chars.contains(&HwpChar::CharCtrl(10)));
-    // run 경계: charPrIDRef 0 → 1
+    // Run boundary: charPrIDRef 0 → 1.
     assert_eq!(para.char_shape_runs.len(), 2);
     assert_eq!(para.char_shape_runs[0].0, 0);
 
-    // 표 구조
+    // Table structure.
     let Some(Control::Table(table)) = para.controls.first() else {
         panic!("표 컨트롤이 있어야 한다");
     };
@@ -473,10 +473,10 @@ fn group_transforms_out_of_range_are_not_applied() {
     );
 }
 
-/// hp:container는 자식 도형을 gso_shapes로 파싱한다: 최외곽 상자(pos/sz/
-/// treatAsChar)는 container_box에, 자식 도형은 컨테이너 원점 기준 상대좌표로,
-/// 중첩 컨테이너는 자신의 pos를 오프셋에 누적한다. 원문 XML은 hwpx_raw_xml에
-/// 그대로 남는다(재직렬화 원본).
+/// hp:container parses its child shapes into gso_shapes: the outermost box (pos/sz/
+/// treatAsChar) goes to container_box, child shapes are relative to the container's origin, and a
+/// nested container adds its own pos to the offset. The source XML stays in hwpx_raw_xml
+/// unchanged, as the source for writing it back.
 #[test]
 fn container_children_are_parsed_into_gso_shapes() {
     let xml = r##"<?xml version="1.0"?>
@@ -531,9 +531,9 @@ fn container_children_are_parsed_into_gso_shapes() {
             w: 6000,
             h: 2400,
             anchored: true,
-            // hp:pic 직계 자식은 미지원 가시 개체 — 건너뛰고 1로 집계.
+            // A direct hp:pic child is an unsupported visible object: skipped and counted as 1.
             skipped_objects: 1,
-            // rect 소유 subList 1개(도형 상자) + 컨테이너 직속 subList 1개(None).
+            // One subList owned by the rect (shape box) and one directly in the container (None).
             text_boxes: vec![Some([100, 200, 2000, 1000]), None],
             text_owners: vec![Some(0), None],
             authored: false,
@@ -541,7 +541,7 @@ fn container_children_are_parsed_into_gso_shapes() {
         })
     );
     assert_eq!(generic.gso_shapes.len(), 3);
-    // 최외곽 컨테이너의 직계 자식은 작성 좌표 그대로(렌더러가 원점을 더한다).
+    // Direct children of the outermost container keep their coordinates (the renderer adds the origin).
     let rect = &generic.gso_shapes[0];
     assert_eq!(rect.kind, hwp_model::ShapeKind::Rect);
     assert_eq!((rect.x, rect.y, rect.w, rect.h), (100, 200, 2000, 1000));
@@ -551,7 +551,7 @@ fn container_children_are_parsed_into_gso_shapes() {
     assert_eq!(polygon.kind, hwp_model::ShapeKind::Polygon);
     assert_eq!((polygon.x, polygon.y), (300, 400));
     assert_eq!(polygon.points, vec![(0, 0), (150, 100), (300, 0)]);
-    // 중첩 컨테이너의 자식은 작성 좌표 + 중첩 컨테이너 pos 누적.
+    // Children of a nested container: their coordinates plus the nested container's pos.
     let ellipse = &generic.gso_shapes[2];
     assert_eq!(ellipse.kind, hwp_model::ShapeKind::Ellipse);
     assert_eq!((ellipse.x, ellipse.y), (80 + 60, 70 + 50));
@@ -623,9 +623,92 @@ fn margin_sentinel_is_preserved_on_read() {
     assert_eq!(table.cells[0].margins, [u16::MAX, 510, u16::MAX, 141]);
 }
 
-/// 정품 형식: `<hp:t>` **안**에 중첩된 `<hp:tab width leader type/>`(mixed content)를
-/// InlineCtrl(9)로 읽고, 앞/뒤 텍스트와의 WCHAR 순서가 보존돼야 한다. 정품 한글이 목차
-/// 문단을 이 형식(`<hp:t>. 개요<hp:tab width leader type/> 1</hp:t>`)으로 저장한다.
+/// The table and cell margins read from a one-cell table whose own margin elements are given as XML.
+/// They must not depend on whether `hp:inMargin` comes before or after the rows.
+fn margins_read(in_margin: &str, tc_attrs: &str, cell_margin: &str) -> ([u16; 4], [u16; 4]) {
+    let before = margins_read_at(in_margin, "", tc_attrs, cell_margin);
+    let after = margins_read_at("", in_margin, tc_attrs, cell_margin);
+    assert_eq!(before, after, "{in_margin}");
+    after
+}
+
+fn margins_read_at(
+    before: &str,
+    after: &str,
+    tc_attrs: &str,
+    cell_margin: &str,
+) -> ([u16; 4], [u16; 4]) {
+    let xml = format!(
+        r##"<?xml version="1.0"?>
+<hs:sec xmlns:hs="http://www.hancom.co.kr/hwpml/2011/section" xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph">
+  <hp:p paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0"><hp:tbl rowCnt="1" colCnt="1">
+    {before}<hp:tr><hp:tc {tc_attrs}>
+      <hp:subList><hp:p><hp:run><hp:t>x</hp:t></hp:run></hp:p></hp:subList>
+      <hp:cellAddr colAddr="0" rowAddr="0"/>{cell_margin}
+    </hp:tc></hp:tr>{after}
+  </hp:tbl></hp:run></hp:p>
+</hs:sec>"##
+    );
+    let (section, warnings) = hwpx::read::section::parse_section(&xml).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let Some(Control::Table(table)) = section.paragraphs[0].controls.first() else {
+        panic!("table control");
+    };
+    assert_eq!(table.cells.len(), 1, "{before}{after}");
+    (table.inner_margins, table.cells[0].margins)
+}
+
+/// Hangul 12.30.0 reads an absent hp:inMargin as 510/510/141/141, whatever the cells store, and a
+/// stated zero as zero (rule 07, #914).
+#[test]
+fn an_absent_table_margin_reads_as_the_hangul_default() {
+    let own = r#"<hp:cellMargin left="1200" right="800" top="300" bottom="400"/>"#;
+    let cell = [1200, 800, 300, 400];
+    assert_eq!(margins_read("", "", own), ([510, 510, 141, 141], cell));
+    // The same element as one tag and as a start and end tag.
+    for zero in [
+        r#"<hp:inMargin left="0" right="0" top="0" bottom="0"/>"#,
+        r#"<hp:inMargin left="0" right="0" top="0" bottom="0"></hp:inMargin>"#,
+    ] {
+        assert_eq!(margins_read(zero, "", own), ([0; 4], cell), "{zero}");
+        assert_eq!(margins_read(zero, "", ""), ([0; 4], [0; 4]), "{zero}");
+    }
+}
+
+#[test]
+fn a_missing_or_unusable_table_margin_side_keeps_its_default() {
+    for (stated, expected) in [
+        ("<hp:inMargin/>", [510, 510, 141, 141]),
+        (r#"<hp:inMargin left="0" bottom="7"/>"#, [0, 510, 141, 7]),
+        (
+            r#"<hp:inMargin left="x" right="65536" top="-1" bottom="4294967295"/>"#,
+            [510, 510, 141, u16::MAX],
+        ),
+    ] {
+        let (table, cell) = margins_read(stated, "", "");
+        assert_eq!(table, expected, "{stated}");
+        // The table keeps a 0xffff side as stored; a cell that takes it stores the resolved value.
+        let resolved = expected.map(|side| if side == u16::MAX { 141 } else { side });
+        assert_eq!(cell, resolved, "{stated}");
+    }
+}
+
+/// A cell without hp:cellMargin takes the table's margins, also when hp:inMargin follows it. An
+/// own-margin flag keeps the cell's numbers.
+#[test]
+fn a_cell_without_margins_takes_the_table_margins() {
+    let stated = r#"<hp:inMargin left="100" right="200" top="30" bottom="40"/>"#;
+    let unflagged = r#"hasMargin="0""#;
+    assert_eq!(margins_read(stated, unflagged, "").1, [100, 200, 30, 40]);
+    assert_eq!(margins_read("", unflagged, "").1, [510, 510, 141, 141]);
+    assert_eq!(margins_read(stated, r#"hasMargin="1""#, "").1, [0; 4]);
+    let zero = r#"<hp:cellMargin left="0" right="0" top="0" bottom="0"/>"#;
+    assert_eq!(margins_read(stated, unflagged, zero).1, [0; 4]);
+}
+
+/// Genuine form: an `<hp:tab width leader type/>` nested **inside** `<hp:t>` (mixed content) reads
+/// as InlineCtrl(9) and keeps its WCHAR order with the text around it. Hangul saves contents-page
+/// paragraphs in this form (`<hp:t>. 개요<hp:tab width leader type/> 1</hp:t>`).
 #[test]
 fn 정품_중첩탭_hp_t안_인라인컨트롤9() {
     let xml = r##"<?xml version="1.0"?>
@@ -637,9 +720,9 @@ fn 정품_중첩탭_hp_t안_인라인컨트롤9() {
     let (section, warnings) = hwpx::read::section::parse_section(xml).unwrap();
     assert!(warnings.is_empty(), "{warnings:?}");
     let para = &section.paragraphs[0];
-    // 텍스트 순서 보존(탭은 평문에서 '\t').
+    // Text order is kept (a tab is '\t' in plain text).
     assert_eq!(para.plain_text().trim_end(), ". 개요\t 1");
-    // 탭이 정확히 1개, InlineCtrl(9)로 복원.
+    // Exactly one tab, read as InlineCtrl(9).
     let tabs = para
         .chars
         .iter()
@@ -650,7 +733,7 @@ fn 정품_중첩탭_hp_t안_인라인컨트롤9() {
         "중첩 탭이 InlineCtrl(9) 1개로 읽혀야: {:?}",
         para.chars
     );
-    // 탭 앞에 텍스트 문자(Text), 뒤에도 텍스트가 오는 순서.
+    // A text character comes before the tab, and text after it.
     let tab_at = para
         .chars
         .iter()
@@ -663,9 +746,9 @@ fn 정품_중첩탭_hp_t안_인라인컨트롤9() {
     );
 }
 
-/// 표 개체 공통 속성(<hp:pos>/<hp:sz>/<hp:outMargin>/zOrder)이 GsoPlacement로 보존되는지.
-/// 글자처럼 취급(treatAsChar)을 잃으면 인라인 표가 떠 있는 개체가 돼 본문 흐름에서
-/// 빠지고 한글이 재배치(겹침/빈 페이지)한다 — 정품 한라대 실측 기반 회귀 방지.
+/// A table's common object attributes (<hp:pos>/<hp:sz>/<hp:outMargin>/zOrder) land in GsoPlacement.
+/// Without treatAsChar an inline table becomes a floating object, leaves the body flow, and Hangul
+/// lays the page out again (overlaps, blank pages). Measured in a genuine file.
 #[test]
 fn 표_배치정보_보존() {
     let xml = r##"<?xml version="1.0"?>
@@ -694,15 +777,15 @@ fn 표_배치정보_보존() {
     assert_eq!(pl.vert_rel_to, 2); // PARA
     assert_eq!(pl.horz_rel_to, 3); // PARA
     assert_eq!(pl.z_order, 8);
-    assert_eq!(pl.width, 18279); // <hp:sz> — 병합 셀 합산 아님
+    assert_eq!(pl.width, 18279); // <hp:sz>, not the sum of merged cells
     assert_eq!(pl.height, 3931);
     assert_eq!(pl.out_margins, [283, 283, 283, 283]);
     // Synthesized attr equals the genuine inline-table value (TOP_AND_BOTTOM, bits 21-23 = 1)
     assert_eq!(pl.synth_attr(), 0x082a_2311);
 }
 
-/// 그림 z-순서(<hp:pic zOrder>)가 보존되는지 — 누락하면 머리말/본문 로고 겹침 순서가
-/// 어긋난다(정품 머리말 로고 z=4, 본문 로고 z=7).
+/// A picture's z-order (<hp:pic zOrder>) is kept. Without it the header and body logos overlap in
+/// the wrong order (genuine header logo z=4, body logo z=7).
 #[test]
 fn 그림_zorder_보존() {
     let xml = r##"<?xml version="1.0"?>
@@ -723,7 +806,7 @@ fn 그림_zorder_보존() {
     };
     assert_eq!(pic.z_order, 7);
     assert!(pic.treat_as_char);
-    // 글자처럼 취급이어도 오프셋은 보존돼야 한다(정품 본문 로고 voff=68401).
+    // The offset is kept even for an inline picture (genuine body logo voff=68401).
     assert_eq!(pic.vert_offset, 68401);
     assert_eq!(pic.horz_offset, 25510);
 }
@@ -753,8 +836,8 @@ fn pos_reads_hancom_unsigned_negative_offset() {
     assert_eq!(pic.horz_offset, 11739);
 }
 
-/// hwpx 여백류(HWPUNIT)는 hwp5 PARA_SHAPE 단위(2배)로 저장돼야 한다.
-/// 정품 한라대 실측: hwpx left=1500 → hwp5 ml=3000. 줄간격은 2배 아님.
+/// HWPX paragraph margins (HWPUNIT) are stored in the hwp5 PARA_SHAPE unit (doubled).
+/// Measured in a genuine file: hwpx left=1500 → hwp5 ml=3000. Line spacing is not doubled.
 #[test]
 fn 문단_여백_2배_단위() {
     let xml = r##"<?xml version="1.0"?>
@@ -814,7 +897,7 @@ fn 목록_정의_idref를_0기반_ir로_정규화() {
     assert_eq!(header.bullet_chars, vec!['•', '■']);
 }
 
-/// 미정의 idRef는 야생 파일 관용 — 읽기를 막지 않고 경고 + 첫 정의(0) 폴백.
+/// An undefined idRef occurs in real files: reading goes on with a warning and the first definition.
 #[test]
 fn 정의되지_않은_목록_idref는_경고_후_폴백() {
     let xml = r#"<hh:head><hh:refList><hh:numberings><hh:numbering id="7"/></hh:numberings><hh:paraProperties><hh:paraPr id="0"><hh:heading type="NUMBER" idRef="42" level="0"/></hh:paraPr></hh:paraProperties></hh:refList></hh:head>"#;
@@ -826,7 +909,7 @@ fn 정의되지_않은_목록_idref는_경고_후_폴백() {
     );
 }
 
-/// 개요(OUTLINE) heading은 정규화 없이 원시 idRef를 왕복 보존한다(정품 표본은 idRef=0).
+/// An OUTLINE heading keeps its raw idRef through a round trip (genuine samples have idRef=0).
 #[test]
 fn 개요_heading_idref_왕복_보존() {
     let xml = r#"<hh:head><hh:refList><hh:paraProperties itemCnt="1"><hh:paraPr id="0"><hh:heading type="OUTLINE" idRef="0" level="0"/></hh:paraPr></hh:paraProperties></hh:refList></hh:head>"#;
@@ -880,7 +963,7 @@ fn subst_font_alt_name_round_trip() {
     );
 }
 
-/// 쪽번호/감추기/새번호 컨트롤이 올바른 ctrl_id로 매핑·보존돼야 한다(드롭 방지).
+/// Page-number, hide and new-number controls map to the right ctrl_id and are not dropped.
 #[test]
 fn 쪽번호_감추기_컨트롤_매핑() {
     let xml = r##"<?xml version="1.0"?>
@@ -911,7 +994,7 @@ fn 쪽번호_감추기_컨트롤_매핑() {
         .map(|c| c.ctrl_id())
         .collect();
     assert!(ids1.contains(b"pghd"), "pageHiding → pghd: {ids1:?}");
-    // 데이터가 비어 있지 않아야 writer가 드롭하지 않는다.
+    // The writer drops a control without data, so the data must not be empty.
     for p in &section.paragraphs {
         for c in &p.controls {
             if let Control::Generic(g) = c
@@ -923,8 +1006,8 @@ fn 쪽번호_감추기_컨트롤_매핑() {
     }
 }
 
-/// borderFill의 `<hh:slash>`/`<hh:backSlash>` type≠NONE을 대각선 방향 비트(attr)로
-/// 합성해야 한다(렌더러 diagonal_dirs: slash=bit2, backSlash=bit5).
+/// A borderFill `<hh:slash>`/`<hh:backSlash>` whose type is not NONE sets the diagonal direction
+/// bits in attr (renderer diagonal_dirs: slash=bit2, backSlash=bit5).
 #[test]
 fn 테두리채움_대각선_방향_파싱() {
     let xml = r##"<?xml version="1.0"?>
@@ -949,14 +1032,14 @@ fn 테두리채움_대각선_방향_파싱() {
     let (header, _) = hwpx::read::header::parse_header(xml).unwrap();
     let bfs = &header.border_fills;
     assert_eq!(bfs.len(), 3);
-    // id=1: 대각선 라인은 있으나 방향 NONE → 방향 비트 0 (그리지 않음).
+    // id=1: a diagonal line with direction NONE → no direction bits, not drawn.
     assert_eq!(bfs[0].attr & 0x4, 0, "slash off");
     assert_eq!(bfs[0].attr & 0x20, 0, "backSlash off");
     assert!(bfs[0].diagonal.is_visible(), "대각선 스타일은 SOLID");
-    // id=2: backSlash만.
+    // id=2: backSlash only.
     assert_eq!(bfs[1].attr & 0x4, 0);
     assert_ne!(bfs[1].attr & 0x20, 0, "backSlash on");
-    // id=3: 둘 다(X).
+    // id=3: both (X).
     assert_ne!(bfs[2].attr & 0x4, 0, "slash on");
     assert_ne!(bfs[2].attr & 0x20, 0, "backSlash on");
 }

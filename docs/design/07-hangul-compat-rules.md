@@ -737,6 +737,38 @@ not measure the cell properties dialog or a zero override.
 - HWPX SHA-256 `adeedda7fc61f25a53c061b2f26f4a51e99019bb8a3eb45d6cac8f78685cdc9c`
 - HWP5 SHA-256 `fca152cae29b87102bf8b7f64e77224ad578252364b3c8297cec6827e7413ccd`
 
+### HWPX tables that state no inner margins (#914)
+
+Hangul reads a table without `hp:inMargin` as 510/510/141/141 (left/right/top/bottom). The value
+is a default, not a copy of the cells' margins, and unflagged cells are laid out with it. A stated
+zero stays zero. The reader does the same. It also keeps the default for a side of `hp:inMargin`
+that is missing or is not a valid number; no saved file with such a side has been seen.
+
+An unflagged cell without `hp:cellMargin` gets the table's margins as its stored numbers, so the
+line cache written for it is as wide as the text Hangul draws in an unflagged cell. No file
+without `hp:cellMargin` was measured: this follows from the line widths below.
+A flagged cell without `hp:cellMargin` is not measured and still reads as zero.
+
+The HWP 3.0 reader parses no margins in a table header. Its tables and cells state the same
+defaults until a genuine sample shows the stored ones (#683).
+
+**Evidence.** Hangul 12.30.0 on macOS 27.2.1, HCR Batang, opened three `.hwpx` files without line
+caches whose cells are 21260 wide and have `hasMargin="0"`, and saved a copy of each:
+
+| `hp:inMargin` in the source | `hp:cellMargin` | Saved `hp:inMargin` | Line width |
+|---|---|---|---|
+| absent | 510/510/141/141 | 510/510/141/141 | 20240 |
+| absent | 1200/800/300/400 | 510/510/141/141 | 20240 |
+| 0/0/0/0 | 510/510/141/141 | 0/0/0/0 | 21260 |
+
+The `.hwp` copy of the first row stores the same four values in its TABLE record. Hangul for
+Windows was not checked. SHA-256 of the saved files:
+
+- first row `.hwpx` `041907c936cb1dcf28c7fd57a590da4c1e58f455d15925bca89731c70ecc0aaf`
+- first row `.hwp` `4b5c8ee41528d940620e1aa986dbb187e90246ece1bbbfb9727463967ee56586`
+- second row `.hwpx` `82c62548261377f47e98daa29a5b41ee196992f7a443486faa0afd8d7762ab2f`
+- third row `.hwpx` `030119dd40650fb6ab6e7e3eea7b84dc2ccc3e7a6971ee3912152bae33339908`
+
 ### Dashed and dotted HWPX table borders (#892)
 
 On the left, right, top and bottom edges of `hh:borderFill`, Hangul draws `DOT` as dashes
