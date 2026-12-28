@@ -1635,13 +1635,15 @@ impl KeepLookahead {
                     items: Vec::new(),
                 };
                 let (left, _, _, body) = band.body;
-                let mut above = |notes: &[&Note], room| {
+                let mut above = |notes: &[&Note]| {
                     let area = (left, notes_width);
-                    line_end + table_note_reserves(doc, store, &page, notes, &own, area, room).0
+                    let height = line_end - top;
+                    let reserves =
+                        table_note_reserves(doc, store, &page, notes, &own, area, height, body);
+                    line_end + reserves.0
                 };
-                let room = body - (line_end - top);
-                if above(&page_notes[queued.len()..], room) - top <= body {
-                    noted_end = noted_end.max(above(&page_notes, room));
+                if above(&page_notes[queued.len()..]) - top <= body {
+                    noted_end = noted_end.max(above(&page_notes));
                 }
             }
             page_notes.extend(own);
@@ -4124,7 +4126,8 @@ fn table_first_fragment_bottoms(
         ctx.page_notes,
         first_page_notes,
         (ctx.body_left, ctx.notes_width),
-        ctx.body_bottom - ctx.body_top - minimum_fragment_height,
+        minimum_fragment_height,
+        ctx.body_bottom - ctx.body_top,
     );
     (
         (ctx.body_bottom - reserve).max(ctx.body_top),
@@ -4133,7 +4136,8 @@ fn table_first_fragment_bottoms(
 }
 
 /// The height a table's first fragment leaves for notes: on the page that already queues
-/// `earlier`, and on a fresh page. `room` is what the fragment leaves of an empty body.
+/// `earlier`, and on a fresh page. `minimum` is the height of that fragment.
+#[allow(clippy::too_many_arguments)]
 fn table_note_reserves(
     doc: &Document,
     store: &mut FontStore,
@@ -4141,12 +4145,14 @@ fn table_note_reserves(
     earlier: &[&Note],
     own: &[&Note],
     (left, width): (f32, f32),
-    room: f32,
+    minimum: f32,
+    body: f32,
 ) -> (f32, f32) {
     let own = page_notes_reservation_height(doc, store, page, own, left, width);
     // Do not make the fragment unplaceable on a fresh page. When the notes and
     // its minimum geometry cannot coexist, retain the table's prior geometry.
-    let own = if own > room { 0.0 } else { own };
+    // Compare the sum: `body - minimum` can round below notes that fit exactly.
+    let own = if own + minimum > body { 0.0 } else { own };
     let earlier = page_notes_reservation_height(doc, store, page, earlier, left, width);
     (combined_page_note_reserve(earlier, own), own)
 }
@@ -15799,6 +15805,75 @@ mod inline_table_anchor_cursor_tests {
         };
         assert_eq!(pages(body - grid - 1), [0]);
         assert_eq!(pages(body - grid), [1]);
+    }
+
+    /// #969: a table and its own footnotes that fill the body exactly still reserve the note area,
+    /// so a table that starts lower moves. Heights where `body - table` rounds below the notes are
+    /// the ones a comparison of the difference loses.
+    #[test]
+    fn a_table_with_a_saved_line_keeps_its_notes_at_an_exact_fit() {
+        let (mut doc, strip) = grown_strip_document(1, 1, [0, 0], None);
+        let source = hwp_convert::from_markdown("A[^1]\n\n[^1]: note\n");
+        let note = source.sections[0].paragraphs[0]
+            .controls
+            .iter()
+            .find(|c| c.ctrl_id() == *b"fn  ")
+            .expect("a footnote")
+            .clone();
+        for control in &mut doc.sections[0].paragraphs[strip].controls {
+            if let Control::Table(table) = control {
+                let cell = &mut table.cells.last_mut().expect("a cell").paragraphs[0];
+                cell.chars.push(HwpChar::ExtCtrl {
+                    code: 17,
+                    ctrl_id: note.ctrl_id(),
+                    payload: vec![0; 12],
+                    ctrl_index: Some(cell.controls.len() as u32),
+                });
+                cell.controls.push(note.clone());
+            }
+        }
+        let (body, _) = body_and_grid(&doc, strip, [0, 0]);
+        crate::lineseg::synthesize_linesegs(
+            &mut doc,
+            &mut crate::FontStore::new_isolated(),
+            &mut crate::RenderIssueAccumulator::new(),
+        );
+        doc.sections[0].paragraphs[strip].line_segs[0].v_pos = 1600;
+        let (mut rounded, mut wrong) = (0, Vec::new());
+        for note_line in 900..1000 {
+            let mut doc = doc.clone();
+            // The note area is one saved line, the gap below it and the separator gap.
+            let grid = body - note_line - 300 - (PAGE_NOTE_SEPARATOR_GAP * 100.0) as i32;
+            for control in &mut doc.sections[0].paragraphs[strip].controls {
+                if let Control::Table(table) = control {
+                    let cell = table.cells.last_mut().expect("a cell");
+                    cell.height = hwp_model::HwpUnit(grid);
+                    for control in &mut cell.paragraphs[0].controls {
+                        if let Control::Generic(note) = control {
+                            let line = &mut note.paragraph_lists[0].paragraphs[0].line_segs[0];
+                            (line.line_height, line.line_spacing) = (note_line, 0);
+                        }
+                    }
+                }
+            }
+            let points = |height: i32| height as f32 / 100.0;
+            let area = points(note_line) + 3.0 + PAGE_NOTE_SEPARATOR_GAP;
+            if points(grid) + area > points(body) {
+                continue;
+            }
+            rounded += usize::from(area > points(body) - points(grid));
+            let (_, map) = layout_document_with_segments(
+                &doc,
+                &mut crate::FontStore::new_isolated(),
+                &mut crate::RenderIssueAccumulator::new(),
+            );
+            let row = map.rows.iter().find(|row| row.kind == "table");
+            if row.expect("the table").page != 1 {
+                wrong.push(note_line);
+            }
+        }
+        assert!(rounded > 0, "no height where the difference rounds down");
+        assert!(wrong.is_empty(), "stayed over the note area: {wrong:?}");
     }
 
     /// #969: the fit is decided in HWPUNIT, as synthesis decides it: a line that ends exactly at
