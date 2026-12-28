@@ -3992,15 +3992,41 @@ impl<'a> BlockCompiler<'a> {
         Ok(paragraphs)
     }
 
-    /// The keep rule that a paragraph has from its own block or from its style.
-    fn keep_rule(&self, paragraphs: &[hwp_model::Paragraph]) -> Option<&'static str> {
+    /// What a section with several columns cannot place yet, set on the block or in its style, and
+    /// what to do about it. A keep rule cannot follow a column change. A line closer than its own
+    /// height ends below the space it takes, and a second caption line is not measured, so the
+    /// next region would start over either of them (#881).
+    fn column_refusal(
+        &self,
+        paragraphs: &[hwp_model::Paragraph],
+    ) -> Option<(&'static str, &'static str)> {
         let shapes = &self.document.header.para_shapes;
         paragraphs.iter().find_map(|paragraph| {
+            let bilingual = paragraph.controls.iter().any(|control| {
+                matches!(control, hwp_model::Control::Table(table)
+                    if table.caption.as_ref().is_some_and(|c| c.paragraphs.len() > 1))
+            });
             let shape = shapes.get(usize::from(paragraph.para_shape.0))?;
             if shape.keep_with_next() {
-                Some("keep_with_next")
+                Some((
+                    "keep_with_next",
+                    "Set keep_with_next to false on this block or in its style",
+                ))
+            } else if shape.keep_lines() {
+                Some((
+                    "keep_lines",
+                    "Set keep_lines to false on this block or in its style",
+                ))
+            } else if shape.line_spacing_type == 0 && shape.line_spacing < 100 {
+                Some((
+                    "line_height_percent below 100",
+                    "Set line_height_percent to 100 or more in the style of this block",
+                ))
             } else {
-                shape.keep_lines().then_some("keep_lines")
+                bilingual.then_some((
+                    "caption_en",
+                    "Remove caption_en or put both languages in caption.text on one line",
+                ))
             }
         })
     }
@@ -4428,11 +4454,11 @@ impl<'a> Compiler<'a> {
                 });
             }
             let mut emitted = self.blocks.compile_block(block, &path)?;
-            if any_multi && let Some(rule) = self.blocks.keep_rule(&emitted) {
+            if any_multi && let Some((what, remedy)) = self.blocks.column_refusal(&emitted) {
                 return Err(ComposeError::Compile {
                     path,
                     message: format!(
-                        "{rule} cannot be combined with the multi-column layout of $.sections[{section_index}] yet. Set {rule} to false on this block or in its style, or make the section single-column"
+                        "{what} cannot be combined with the multi-column layout of $.sections[{section_index}] yet. {remedy}, or make the section single-column"
                     ),
                 });
             }
@@ -4462,7 +4488,8 @@ impl<'a> Compiler<'a> {
             extras: Vec::new(),
         });
         for part in &output {
-            if let Some((index, width)) = hwp_render::layout::unsupported_column_paragraph(part) {
+            if let Some((index, width)) = hwp_render::layout::unsupported_column_paragraph(part, 1)
+            {
                 return Err(ComposeError::Compile {
                     path: format!("$.sections[{section_index}].blocks"),
                     message: match width {

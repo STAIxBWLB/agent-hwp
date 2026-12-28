@@ -1112,15 +1112,11 @@ pub(crate) fn body_column_definition(para: &Paragraph) -> Option<&hwp_model::Col
     })
 }
 
-/// First paragraph whose controls prevent column flow. Compose uses this
-/// same check to avoid silently rendering a multi-column section at full
-/// width. Fields retain their display text. V2 attaches visuals after v1
-/// validation, so check their dimensions against the current column too:
-/// a visual that is only too wide comes with the usable width in HWPUNIT.
-pub fn unsupported_column_paragraph(section: &Section) -> Option<(usize, Option<i32>)> {
-    /// Hangul rounds a column down to 4 HWPUNIT, and each millimetre length of a spec is
-    /// rounded on its own, so an exact fit may exceed the column by a few units.
-    const ROUNDING: i32 = 4;
+/// The paragraphs of a section with several columns anywhere, each with the width of its column
+/// in HWPUNIT. `None` for a section that is one column throughout.
+fn column_paragraphs(
+    section: &Section,
+) -> Option<impl Iterator<Item = (usize, &Paragraph, i32)> + '_> {
     let paras = &section.paragraphs;
     if !paras
         .iter()
@@ -1133,13 +1129,56 @@ pub fn unsupported_column_paragraph(section: &Section) -> Option<(usize, Option<
         .and_then(|d| d.page.as_ref())
         .map_or(42520, |p| p.body_width());
     let mut width = body;
-    paras.iter().enumerate().find_map(|(i, para)| {
+    Some(paras.iter().enumerate().map(move |(i, para)| {
         if let Some(def) = body_column_definition(para) {
             let count = i32::from(def.count.max(1));
             width = body.saturating_sub(def.gap.saturating_mul(count - 1)) / count;
         }
+        (i, para, width)
+    }))
+}
+
+/// Avoid loading fonts for documents without a table caption in a multi-column section.
+pub fn has_column_captions(doc: &Document) -> bool {
+    doc.sections.iter().any(|section| {
+        column_paragraphs(section).is_some_and(|mut paras| {
+            paras.any(|(_, para, _)| {
+                para.controls
+                    .iter()
+                    .any(|c| matches!(c, Control::Table(t) if t.caption.is_some()))
+            })
+        })
+    })
+}
+
+/// The first table caption of a multi-column section that takes more than one line in its column,
+/// as section and paragraph. The region after the table counts one caption line only, so compose
+/// refuses the rest (#881).
+pub fn wrapped_column_caption(doc: &Document, store: &mut FontStore) -> Option<(usize, usize)> {
+    doc.sections.iter().enumerate().find_map(|(si, section)| {
+        column_paragraphs(section)?
+            .find(|&(_, para, width)| {
+                crate::lineseg::inline_table_caption_wraps(doc, para, width, store)
+            })
+            .map(|(pi, ..)| (si, pi))
+    })
+}
+
+/// First paragraph whose controls prevent column flow. Compose uses this
+/// same check to avoid silently rendering a multi-column section at full
+/// width. Fields retain their display text. V2 attaches visuals after v1
+/// validation, so check their dimensions against the current column too:
+/// a visual that is only too wide comes with the usable width in HWPUNIT.
+/// An exact fit may exceed the column by `rounding` HWPUNIT, because each length is rounded on its
+/// own: 1 for the millimetre lengths of a spec, 4 for a saved file, where Hangul rounds the column
+/// down to 4.
+pub fn unsupported_column_paragraph(
+    section: &Section,
+    rounding: i32,
+) -> Option<(usize, Option<i32>)> {
+    column_paragraphs(section)?.find_map(|(i, para, width)| {
         if let Some((w, _)) = crate::lineseg::column_visual(para) {
-            return (w > width.saturating_add(ROUNDING)).then_some((i, Some(width)));
+            return (w > width.saturating_add(rounding)).then_some((i, Some(width)));
         }
         let supported = para.controls.iter().all(|control| match control {
             Control::SectionDef(_) => true,
@@ -1169,7 +1208,8 @@ pub(crate) fn flowing_columns(section: &Section, body_width: f32) -> bool {
     let Some(first) = section.paragraphs.first() else {
         return false;
     };
-    if body_column_definition(first).is_none() || unsupported_column_paragraph(section).is_some() {
+    if body_column_definition(first).is_none() || unsupported_column_paragraph(section, 4).is_some()
+    {
         return false;
     }
     let mut multi = false;

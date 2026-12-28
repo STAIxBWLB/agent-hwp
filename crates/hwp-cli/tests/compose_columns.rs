@@ -1110,7 +1110,7 @@ fn measured_column_visual_lines() {
                     }
                 }
                 assert_eq!(
-                    hwp_render::layout::unsupported_column_paragraph(&doc.sections[0]),
+                    hwp_render::layout::unsupported_column_paragraph(&doc.sections[0], 4),
                     Some((3, None))
                 );
             }
@@ -1579,6 +1579,7 @@ fn report_blocks_with_columns_are_refused_by_name() {
                     &format!("$.report_blocks.{block}"),
                 );
                 refused(&dir, &wrap(document), file, "single-column");
+                refused(&dir, &wrap(document), file, "a multi-column section yet");
             }
             compose(&dir, &wrap(&one), file);
         }
@@ -1689,6 +1690,81 @@ fn keep_rules_in_a_multi_column_section_are_refused_by_name() {
     }
 }
 
+/// #881: the next region would start over a second caption line and over a line closer than its own
+/// height, so compose refuses both by name wherever the section turns multi-column.
+#[test]
+fn two_line_captions_and_tight_lines_in_a_multi_column_section_are_refused() {
+    let dir = workspace("tight-lines");
+    let captioned = |caption: Value| {
+        let mut block = table(1, 40, 10);
+        block["caption"] = caption;
+        block
+    };
+    let styled = |style: &str| {
+        let mut block = para("Styled");
+        block["style"] = json!(style);
+        block
+    };
+    let long = "Caption ".repeat(25);
+    let cases = [
+        (
+            captioned(json!({"text":"표 1","caption_en":"Table 1"})),
+            "caption_en cannot be combined with the multi-column layout",
+            "Remove caption_en",
+        ),
+        (
+            styled("Child"),
+            "line_height_percent below 100 cannot be combined with the multi-column layout",
+            "Set line_height_percent to 100 or more",
+        ),
+        (
+            captioned(json!({"text":long.trim()})),
+            "column_caption_wraps",
+            "caption.text를 줄이거나",
+        ),
+    ];
+    let wrap = |blocks: Value, leading: bool| {
+        let mut input = spec(blocks);
+        input["styles"] = json!({
+            "Parent":{"line_height_percent":99},"Child":{"based_on":"Parent"},
+            "Full":{"line_height_percent":100}
+        });
+        if leading {
+            input["sections"][0]["columns"] = json!({"count":2,"gap_mm":8});
+        }
+        input
+    };
+    for file in ["tight.hwpx", "tight.hwp"] {
+        for (block, reason, remedy) in &cases {
+            for input in [
+                wrap(json!([block, change(), para("Left")]), false),
+                wrap(json!([para("Head"), change(), block]), false),
+                wrap(json!([para("Left"), block]), true),
+            ] {
+                refused(&dir, &input, file, reason);
+                refused(&dir, &input, file, remedy);
+            }
+            // The layout check also covers a spec that wraps this one.
+            let v2 = json!({"version":"2.1","document":
+                wrap(json!([para("Head"), change(), block]), false)});
+            refused(&dir, &v2, file, reason);
+            // Another section takes the block as before.
+            let mut other = wrap(json!([para("Head"), change(), para("Left")]), false);
+            other["sections"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"blocks":[block, para("End")]}));
+            compose(&dir, &other, file);
+        }
+        let short = captioned(json!({"text":"표 1"}));
+        compose(
+            &dir,
+            &wrap(json!([styled("Full"), change(), short]), false),
+            file,
+        );
+    }
+}
+
 /// #881: 52.4 mm in a 52.4 mm column differ in the last `f32` digit only.
 #[test]
 fn a_visual_as_wide_as_its_column_fits() {
@@ -1716,6 +1792,18 @@ fn a_visual_as_wide_as_its_column_fits() {
         }
         for block in [image(52.5), sized(52.5), run_image(52.5)] {
             refused(&dir, &page(block), file, "52.40 mm; reduce");
+        }
+        // A visual of a 2.x spec follows the same limit.
+        for (width, fits) in [(52.4, true), (52.41, false)] {
+            let input = json!({"version":"2.1","document":page(para("")),"visuals":[{
+                "id":"visual","location":{"section":0,"paragraph":3},"alt":"Visual",
+                "width_mm":width,"height_mm":20,
+                "content":{"type":"image","path":"dot.png"}}]});
+            if fits {
+                compose(&dir, &input, file);
+            } else {
+                refused(&dir, &input, file, "column layout");
+            }
         }
     }
 }

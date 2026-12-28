@@ -361,7 +361,7 @@ pub fn compile_spec_v2_with_fonts(
     }
     // Visual controls and section strips are inserted after the v1 body check.
     for section in &document.sections {
-        if let Some((index, width)) = hwp_render::layout::unsupported_column_paragraph(section) {
+        if let Some((index, width)) = hwp_render::layout::unsupported_column_paragraph(section, 1) {
             return Err(compile_error(
                 "$.visuals",
                 match width {
@@ -601,19 +601,18 @@ fn refuse_report_blocks_in_columns(
     blocks: &ReportBlocksSpec,
     document: &hwp_model::Document,
 ) -> Result<(), ComposeError> {
-    let columns = document.sections.iter().position(|section| {
-        section
-            .paragraphs
-            .iter()
-            .flat_map(|p| &p.controls)
-            .any(|c| {
-                matches!(c, hwp_model::Control::Generic(g)
+    let columns = document
+        .sections
+        .iter()
+        .flat_map(|section| &section.paragraphs)
+        .flat_map(|p| &p.controls)
+        .any(|c| {
+            matches!(c, hwp_model::Control::Generic(g)
                 if g.column_def.as_ref().is_some_and(|def| def.count > 1))
-            })
-    });
-    let Some(section) = columns else {
+        });
+    if !columns {
         return Ok(());
-    };
+    }
     for (on, name) in [
         (blocks.toc, "toc"),
         (blocks.section_strips, "section_strips"),
@@ -622,7 +621,7 @@ fn refuse_report_blocks_in_columns(
             return Err(compile_error(
                 format!("$.report_blocks.{name}"),
                 format!(
-                    "{name} cannot be combined with the multi-column layout of $.sections[{section}] yet. Turn {name} off or make every section single-column"
+                    "{name} cannot be combined with a multi-column section yet. Turn {name} off or make every section single-column"
                 ),
             ));
         }

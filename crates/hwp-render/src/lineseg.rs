@@ -179,6 +179,35 @@ pub(crate) fn region_table_height(
     uncached_inline_table_line_height(anchor, height)
 }
 
+/// Whether the caption of the inline table in `para` takes more than one line `width` wide.
+/// [`uncached_inline_table_height`] does not measure such a caption.
+pub(crate) fn inline_table_caption_wraps(
+    doc: &Document,
+    para: &Paragraph,
+    width: i32,
+    store: &mut FontStore,
+) -> bool {
+    let Some(caption) = inline_table_anchor(para).and_then(|(table, _)| table.caption.as_ref())
+    else {
+        return false;
+    };
+    let mut paragraphs = caption.paragraphs.clone();
+    fill_list(
+        &mut paragraphs,
+        caption_width(caption.width, width),
+        CacheArea::Nested,
+        ListCaches::KeepMeasured,
+        ListBody {
+            width,
+            measured: false,
+        },
+        doc,
+        store,
+        &mut RenderIssueAccumulator::new(),
+    );
+    paragraphs.iter().map(|p| p.line_segs.len()).sum::<usize>() > 1
+}
+
 /// The height an inline table without a saved line takes in its line (#954): the sum of its rows,
 /// each as tall as its stored cells or its text, the cell spacing counted once per row plus one,
 /// the table's own outer top and bottom margins, and a one-line caption above or below with its

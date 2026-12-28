@@ -243,10 +243,12 @@ fn check_layout(
             }
         }
     }
-    if !hwp_render::layout::has_body_keeps(document) {
+    let keeps = hwp_render::layout::has_body_keeps(document);
+    if !keeps && !hwp_render::layout::has_column_captions(document) {
         return Ok(());
     }
     let mut store = compose_fonts(font_files)?;
+    let wrapped = hwp_render::layout::wrapped_column_caption(document, &mut store);
     let overflow = hwp_render::layout::oversized_keep_group(document, &mut store);
     let fonts = store.issues.finish().font_coverage();
     let fallback = if !fonts.substitution_free() {
@@ -254,6 +256,18 @@ fn check_layout(
     } else {
         ""
     };
+    if let Some((section, paragraph)) = wrapped {
+        return Err(compose_error(document_spec::ComposeError::Validation {
+            issues: vec![document_spec::SpecIssue {
+                code: "column_caption_wraps".into(),
+                path: format!("$.sections[{section}].paragraphs[{paragraph}]"),
+                message: format!(
+                    "다단 구역의 표 캡션이 단 너비에서 한 줄을 넘습니다. caption.text를 줄이거나 표를 더 넓은 단 또는 한 단 구역으로 옮기세요. {fallback}"
+                ),
+                measured_tenths_mm: None,
+            }],
+        }));
+    }
     if let Some((section, paragraph)) = overflow {
         return Err(compose_error(document_spec::ComposeError::Validation {
             issues: vec![document_spec::SpecIssue {
@@ -267,7 +281,12 @@ fn check_layout(
         }));
     }
     if !fallback.is_empty() {
-        warnings.push(format!("keep_layout: {fallback}"));
+        let check = if keeps {
+            "keep_layout"
+        } else {
+            "column_caption"
+        };
+        warnings.push(format!("{check}: {fallback}"));
     }
     Ok(())
 }
