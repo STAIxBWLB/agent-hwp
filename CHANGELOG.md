@@ -77,6 +77,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   a DocumentSpec table without `padding_mm`, a Markdown or HTML table, and an HWP 3.0 table keep
   the defaults they had. The fix holds for a body table, a table nested in a cell, a caption and a
   text box, in both formats, and an HWP 5.0 -> HWP 5.0 rewrite stays byte-identical.
+- A saved line that ends in a hard break counts once above a mid-page change to two columns (#881).
+  The preview moved the lines after such a break, and the columns below them, too far down.
 - A landscape section and a section with a left gutter keep the page body Hangul gives them (#881).
   The preview draws the text after the gutter. Generated line caches, the header and footer boxes of an
   `.hwp` written from `.hwpx`, and the largest width of an inserted image use the rotated width without
