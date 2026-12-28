@@ -63,11 +63,11 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   a DocumentSpec table without `padding_mm`, a Markdown or HTML table, and an HWP 3.0 table keep
   the defaults they had. The fix holds for a body table, a table nested in a cell, a caption and a
   text box, in both formats, and an HWP 5.0 -> HWP 5.0 rewrite stays byte-identical.
-- The preview of a document without saved lines keeps the outer top and bottom margins, the cell
-  spacing and the anchor's line spacing of an inline table that grows past its stored height (#969).
-  The next paragraph used to start too high, so the preview could break pages in other places than
-  the `.hwp` ahwp writes. Cell lines spaced closer than their height count as they do in that
-  `.hwp`; such a table used to push the next paragraph too low.
+- The preview of a document without saved lines keeps the outer top and bottom margins and the
+  anchor's line spacing of an inline table that grows past its stored height (#969). The next
+  paragraph used to start too high, so the preview could break pages in other places than the
+  `.hwp` ahwp writes. This covers tables whose cells hold only text, in documents without notes or
+  keep rules; #997 lists the tables that still have the old line.
 - `convert --out-dir` with a password converts each protected input once. It converted and reported
   them twice before (#913).
 - `.hwp` output caches the lines of more table cells inside the table's margins, where Hangul draws

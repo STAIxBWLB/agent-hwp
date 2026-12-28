@@ -151,9 +151,9 @@ pub struct FontStore {
     pub resolutions: Vec<FontResolution>,
     pub resolutions_complete: bool,
     /// Table-cell content heights from the layout measure pass, for one document
-    /// layout at a time (#321): as drawn, and as cache synthesis measures them. The layout owns the lifetime: it clears this on
+    /// layout at a time (#321). The layout owns the lifetime: it clears this on
     /// entry and exit, since the keys are cell addresses inside that document.
-    pub(crate) measured_cells: HashMap<MeasuredCell, (f32, f32)>,
+    pub(crate) measured_cells: HashMap<MeasuredCell, f32>,
     /// Set by the layout when a floating table in a measured switched body fails the B23
     /// body-bottom fit (Q9 in two columns, #730), for the section being laid out.
     pub(crate) switch_table_unfit: bool,

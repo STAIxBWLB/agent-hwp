@@ -251,11 +251,7 @@ fn inline_table_anchor(para: &Paragraph) -> Option<(&Table, (i32, i32, i32))> {
 /// font-based spacing. The B11 corpus had 315 HWP5 and 451 HWPX inline tables with the bit
 /// clear. Both inline tables in each public parity source have it set. `None` leaves the
 /// synthesized spacing alone (bit clear, or not a percentage mode).
-pub(crate) fn inline_table_affected_spacing(
-    doc: &Document,
-    para: &Paragraph,
-    block: i32,
-) -> Option<i32> {
+fn inline_table_affected_spacing(doc: &Document, para: &Paragraph, block: i32) -> Option<i32> {
     let table = para.controls.iter().find_map(|c| match c {
         Control::Table(t) => Some(t),
         _ => None,
