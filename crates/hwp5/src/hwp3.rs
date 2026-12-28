@@ -671,8 +671,9 @@ impl<'a> Parser<'a> {
             common_data: Vec::new(),
             attr: 0,
             cell_spacing: 0,
-            // HWP 3.0 stores no table inner margins, so the table states Hangul's defaults
-            // rather than a zero the model would read back as a stated zero (#893).
+            // This reader does not parse any margins in the 84-byte table header, so the table
+            // states Hangul's defaults rather than a zero the model would read back as a stated
+            // zero (#893). Reading stored values waits for a genuine sample (#683).
             inner_margins: hwp_model::control::DEFAULT_CELL_MARGINS,
             border_fill: BorderFillId(0),
             table_tail: Vec::new(),
@@ -824,7 +825,10 @@ fn grid_cells(entries: &[u8], content: Vec<Vec<Paragraph>>) -> Result<Vec<Cell>>
             row_span: (end_row - row) as u16,
             width: HwpUnit(width as i32 * 4),
             height: HwpUnit(height as i32 * 4),
-            margins: [0; 4],
+            // The values the table states above. This reader's choice, not a measured HWP 3.0
+            // value (#683): line caches use a cell's stored numbers, so zeros here would lay the
+            // text out over the full cell width.
+            margins: hwp_model::control::DEFAULT_CELL_MARGINS,
             border_fill: BorderFillId(0),
             header_tail: Vec::new(),
             paragraphs,

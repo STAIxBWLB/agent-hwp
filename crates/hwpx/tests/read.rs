@@ -623,6 +623,65 @@ fn margin_sentinel_is_preserved_on_read() {
     assert_eq!(table.cells[0].margins, [u16::MAX, 510, u16::MAX, 141]);
 }
 
+/// Margins read from a one-cell table whose own margin elements are given as XML.
+fn margins_read(in_margin: &str, tc_attrs: &str, cell_margin: &str) -> ([u16; 4], [u16; 4]) {
+    let xml = format!(
+        r##"<?xml version="1.0"?>
+<hs:sec xmlns:hs="http://www.hancom.co.kr/hwpml/2011/section" xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph">
+  <hp:p paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0"><hp:tbl rowCnt="1" colCnt="1">
+    <hp:tr><hp:tc {tc_attrs}>
+      <hp:subList><hp:p><hp:run><hp:t>x</hp:t></hp:run></hp:p></hp:subList>
+      <hp:cellAddr colAddr="0" rowAddr="0"/>{cell_margin}
+    </hp:tc></hp:tr>{in_margin}
+  </hp:tbl></hp:run></hp:p>
+</hs:sec>"##
+    );
+    let (section, warnings) = hwpx::read::section::parse_section(&xml).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let Some(Control::Table(table)) = section.paragraphs[0].controls.first() else {
+        panic!("table control");
+    };
+    (table.inner_margins, table.cells[0].margins)
+}
+
+/// Hangul 12.30.0 reads an absent hp:inMargin as 510/510/141/141, whatever the cells store, and a
+/// stated zero as zero (rule 07, #914).
+#[test]
+fn an_absent_table_margin_reads_as_the_hangul_default() {
+    let own = r#"<hp:cellMargin left="1200" right="800" top="300" bottom="400"/>"#;
+    let zero = r#"<hp:inMargin left="0" right="0" top="0" bottom="0"/>"#;
+    let cell = [1200, 800, 300, 400];
+    assert_eq!(margins_read("", "", own), ([510, 510, 141, 141], cell));
+    assert_eq!(margins_read(zero, "", own), ([0; 4], cell));
+}
+
+#[test]
+fn a_missing_or_unusable_table_margin_side_keeps_its_default() {
+    for (stated, expected) in [
+        ("<hp:inMargin/>", [510, 510, 141, 141]),
+        (r#"<hp:inMargin left="0" bottom="7"/>"#, [0, 510, 141, 7]),
+        (
+            r#"<hp:inMargin left="x" right="65536" top="-1" bottom="4294967295"/>"#,
+            [510, 510, 141, u16::MAX],
+        ),
+    ] {
+        assert_eq!(margins_read(stated, "", "").0, expected, "{stated}");
+    }
+}
+
+/// A cell without hp:cellMargin takes the table's margins, also when hp:inMargin follows it. An
+/// own-margin flag keeps the cell's numbers.
+#[test]
+fn a_cell_without_margins_takes_the_table_margins() {
+    let stated = r#"<hp:inMargin left="100" right="200" top="30" bottom="40"/>"#;
+    let unflagged = r#"hasMargin="0""#;
+    assert_eq!(margins_read(stated, unflagged, "").1, [100, 200, 30, 40]);
+    assert_eq!(margins_read("", unflagged, "").1, [510, 510, 141, 141]);
+    assert_eq!(margins_read(stated, r#"hasMargin="1""#, "").1, [0; 4]);
+    let zero = r#"<hp:cellMargin left="0" right="0" top="0" bottom="0"/>"#;
+    assert_eq!(margins_read(stated, unflagged, zero).1, [0; 4]);
+}
+
 /// 정품 형식: `<hp:t>` **안**에 중첩된 `<hp:tab width leader type/>`(mixed content)를
 /// InlineCtrl(9)로 읽고, 앞/뒤 텍스트와의 WCHAR 순서가 보존돼야 한다. 정품 한글이 목차
 /// 문단을 이 형식(`<hp:t>. 개요<hp:tab width leader type/> 1</hp:t>`)으로 저장한다.

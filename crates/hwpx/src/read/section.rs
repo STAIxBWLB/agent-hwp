@@ -1284,8 +1284,8 @@ fn parse_table(
         rows: attr_u16(start, "rowCnt").unwrap_or(0),
         cols: attr_u16(start, "colCnt").unwrap_or(0),
         cell_spacing: attr_u16(start, "cellSpacing").unwrap_or(0),
-        // hp:inMargin in the loop below replaces these. An absent element states Hangul's
-        // defaults, never a zero, so a zero the model reports is a stated zero (#893).
+        // hp:inMargin in the loop below replaces these. Hangul 12.30.0 reads an absent element as
+        // these defaults, not as a zero and not as the cells' margins (rule 07, #914).
         inner_margins: hwp_model::control::DEFAULT_CELL_MARGINS,
         row_cell_counts: Vec::new(),
         border_fill: hwp_model::BorderFillId(attr_u16(start, "borderFillIDRef").unwrap_or(0)),
@@ -1308,12 +1308,17 @@ fn parse_table(
             .unwrap_or(hwp_model::TextWrap::TopAndBottom),
         ..Default::default()
     };
+    // Cells that take the table's margins; hp:inMargin may follow them, so they wait for the end.
+    let mut inheriting = Vec::new();
 
     loop {
         match next_event(reader)? {
             Event::Start(e) => match e.local_name().as_ref().as_bytes() {
                 b"tc" => {
-                    let cell = parse_cell(reader, &e, warnings)?;
+                    let (cell, states_margins) = parse_cell(reader, &e, warnings)?;
+                    if !states_margins && !cell.has_own_margin() {
+                        inheriting.push(table.cells.len());
+                    }
                     table.cells.push(cell);
                 }
                 b"caption" => {
@@ -1328,12 +1333,12 @@ fn parse_table(
             // This table's self-closing inner margins, ordered left/right/top/bottom. parse_cell
             // separately consumes nested tables inside tc, so only the current table reaches this loop.
             Event::Empty(e) if e.local_name().as_ref().as_bytes() == b"inMargin" => {
-                table.inner_margins = [
-                    attr_margin_u16(&e, "left"),
-                    attr_margin_u16(&e, "right"),
-                    attr_margin_u16(&e, "top"),
-                    attr_margin_u16(&e, "bottom"),
-                ];
+                // A missing or unusable side is not a stated zero, so it keeps its default.
+                for (side, name) in ["left", "right", "top", "bottom"].into_iter().enumerate() {
+                    if let Some(value) = attr_margin(&e, name) {
+                        table.inner_margins[side] = value;
+                    }
+                }
             }
             // Placement: hp:pos (treat-as-character, positioning reference, offsets), hp:sz (bounding
             // width/height, more accurate than summing merged cells), and hp:outMargin (outer margins).
@@ -1367,6 +1372,11 @@ fn parse_table(
         }
     }
     table.placement = Some(placement);
+    // Hangul lays an unflagged cell out with the table's margins (rule 07, #914), and line caches
+    // use a cell's stored numbers. So a cell that stores none gets the table's.
+    for index in inheriting {
+        table.cells[index].margins = table.inner_margins;
+    }
     // Reconstruct cell counts per row with the same semantics as hwp5. A row may hold at most
     // u16::MAX cells; a checked count refuses the table instead of panicking (debug) or wrapping
     // (release), so the stored count is never a lie (#901).
@@ -1444,21 +1454,26 @@ fn parse_caption(
 /// 32-bit default sentinel. `4294967295` means "use the enclosing table
 /// default"; the IR uses `u16::MAX` for that sentinel so HWP5 identity data is
 /// not normalized by the renderer. Ordinary margins remain the existing u16
-/// values.
-fn attr_margin_u16(e: &BytesStart<'_>, name: &str) -> u16 {
-    match attr_u32(e, name) {
-        Some(u32::MAX) => u16::MAX,
-        Some(value) => u16::try_from(value).unwrap_or(0),
-        None => 0,
+/// values. A missing or unusable attribute is `None`.
+fn attr_margin(e: &BytesStart<'_>, name: &str) -> Option<u16> {
+    match attr_u32(e, name)? {
+        u32::MAX => Some(u16::MAX),
+        value => u16::try_from(value).ok(),
     }
 }
 
-/// One hp:tc cell.
+/// [`attr_margin`] for the elements whose missing sides read as zero.
+fn attr_margin_u16(e: &BytesStart<'_>, name: &str) -> u16 {
+    attr_margin(e, name).unwrap_or(0)
+}
+
+/// One hp:tc cell, and whether it has an hp:cellMargin.
 fn parse_cell(
     reader: &mut XmlReader<'_>,
     start: &BytesStart<'_>,
     warnings: &mut Vec<String>,
-) -> Result<Cell> {
+) -> Result<(Cell, bool)> {
+    let mut states_margins = false;
     let mut cell = Cell {
         // Heading cells set bit18 for repeated table header rows (genuine measurement). vertAlign adds
         // bits5-6 later in subList.
@@ -1495,6 +1510,7 @@ fn parse_cell(
                     cell.height = HwpUnit(attr_i32(&e, "height").unwrap_or(0));
                 }
                 b"cellMargin" => {
+                    states_margins = true;
                     cell.margins = [
                         attr_margin_u16(&e, "left"),
                         attr_margin_u16(&e, "right"),
@@ -1525,7 +1541,7 @@ fn parse_cell(
             _ => {}
         }
     }
-    Ok(cell)
+    Ok((cell, states_margins))
 }
 
 fn default_picture() -> hwp_model::Picture {

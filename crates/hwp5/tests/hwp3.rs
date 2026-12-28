@@ -254,6 +254,25 @@ fn synthesized_empty_cell_has_a_character_shape_and_inline_placement() {
     assert_eq!((placement.vert_rel_to, placement.horz_rel_to), (2, 3));
 }
 
+/// The reader parses no margins, so the table and its cells state Hangul's defaults (#914).
+#[test]
+fn a_table_and_its_cells_state_the_default_margins() {
+    let read = hwp5::hwp3::read_bytes(&rich_document()).unwrap();
+    let table = read.document.sections[0]
+        .paragraphs
+        .iter()
+        .flat_map(|p| &p.controls)
+        .find_map(|c| match c {
+            Control::Table(table) => Some(table),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(table.inner_margins, [510, 510, 141, 141]);
+    for cell in &table.cells {
+        assert_eq!(cell.margins, [510, 510, 141, 141]);
+    }
+}
+
 /// An undecodable summary character (title here) is a substitution like a body one, so the
 /// reader reports it instead of silently writing U+FFFD into the metadata.
 #[test]
