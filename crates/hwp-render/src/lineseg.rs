@@ -235,7 +235,7 @@ fn section_body_height(section: &Section) -> i32 {
     section
         .section_def()
         .and_then(|d| d.page.as_ref())
-        .map_or(75686, |pg| body_box(pg, pg.height.0).height_hu)
+        .map_or(75686, |pg| body_box(pg, pg.paper().1).height_hu)
         .max(1)
 }
 
@@ -751,20 +751,15 @@ impl ColumnPage {
         lines: &[LineSeg],
         opened: bool,
         mut previous: Option<i32>,
-        body: i32,
         table_height: Option<i32>,
     ) {
         for (i, line) in lines.iter().enumerate() {
+            // In one column a second zero follows a line that filled the page.
             if line.flags & 1 != 0 {
                 self.next_page();
             } else if (line.flags & 2 != 0 && !(opened && i == 0))
                 || previous.is_some_and(|v| {
-                    line.v_pos < v
-                        || (line.v_pos == v
-                            && (self.count > 1
-                                || (v == 0
-                                    && self.top > 0
-                                    && self.bottom.saturating_add(line.line_height) > body)))
+                    line.v_pos < v || (line.v_pos == v && (self.count > 1 || v == 0))
                 })
             {
                 self.next_column();
@@ -866,9 +861,7 @@ fn synthesize_linesegs_inner(
             let width = section
                 .section_def()
                 .and_then(|d| d.page.as_ref())
-                .map_or(42520, |pg| {
-                    pg.width.0 - pg.margin_left.0 - pg.margin_right.0
-                });
+                .map_or(42520, |pg| pg.body_width());
             let body = ListBody {
                 width,
                 measured: has_measured_body(&snap.sections[si]),
@@ -911,16 +904,12 @@ fn synthesize_linesegs_inner(
         let page = snap.sections[si]
             .section_def()
             .and_then(|d| d.page.as_ref());
-        let body_width = page.map_or(42520, |pg| {
-            pg.width
-                .0
-                .saturating_sub(pg.margin_left.0)
-                .saturating_sub(pg.margin_right.0)
-        });
-        // B13: the measured paragraph geometry is for a portrait, single-column body with
-        // zero gutter. Keep other page geometries on their existing path.
+        let body_width = page.map_or(42520, |pg| pg.body_width());
+        // B13: the measured paragraph geometry is for a single-column body. A binding gutter and
+        // a rotated page keep the rounding (#881, rule 07 "Page body: orientation and gutter").
         let measured_body = has_measured_body(&snap.sections[si]);
-        let measured_body_width = measured_body.then(|| body_width.div_euclid(4) * 4);
+        let measured_body_width =
+            single_column(&snap.sections[si]).then(|| body_width.div_euclid(4) * 4);
         // Body height excludes the top/bottom margins and, as of #423, the header/footer bands:
         // the same box `layout_document_pages` draws in. Genuine multipage caches are
         // page-relative: body vertpos resets on every page, and its maximum 59668 is below body
@@ -999,13 +988,7 @@ fn synthesize_linesegs_inner(
             let mut replay = |page: &mut ColumnPage, current: &Paragraph| {
                 let height =
                     region_table_height(&snap, current, body_width, content_h, store, warnings);
-                page.replay(
-                    &current.line_segs,
-                    opened,
-                    replay_previous,
-                    content_h,
-                    height,
-                );
+                page.replay(&current.line_segs, opened, replay_previous, height);
             };
             if keep_body_suffix && unchanged {
                 let original = source
@@ -1405,14 +1388,18 @@ pub(crate) fn has_measured_body(section: &hwp_model::Section) -> bool {
         .section_def()
         .and_then(|d| d.page.as_ref())
         .is_some_and(|pg| pg.attr & 1 == 0 && pg.gutter.0 == 0)
-        && !section
-            .paragraphs
-            .iter()
-            .flat_map(|p| &p.controls)
-            .any(|control| {
-                matches!(control, Control::Generic(g)
-                    if g.column_def.as_ref().is_some_and(|columns| columns.count != 1))
-            })
+        && single_column(section)
+}
+
+fn single_column(section: &hwp_model::Section) -> bool {
+    !section
+        .paragraphs
+        .iter()
+        .flat_map(|p| &p.controls)
+        .any(|control| {
+            matches!(control, Control::Generic(g)
+                if g.column_def.as_ref().is_some_and(|columns| columns.count != 1))
+        })
 }
 
 /// The section body a nested list belongs to.

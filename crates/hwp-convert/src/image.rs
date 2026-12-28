@@ -93,7 +93,7 @@ fn content_width(doc: &Document) -> i32 {
         .first()
         .and_then(|s| s.section_def())
         .and_then(|sd| sd.page)
-        .map(|p| (p.width.0 - p.margin_left.0 - p.margin_right.0).max(1))
+        .map(|p| p.body_width().max(1))
         .unwrap_or(DEFAULT_CONTENT_WIDTH)
 }
 

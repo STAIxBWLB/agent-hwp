@@ -1115,8 +1115,12 @@ pub(crate) fn body_column_definition(para: &Paragraph) -> Option<&hwp_model::Col
 /// First paragraph whose controls prevent column flow. Compose uses this
 /// same check to avoid silently rendering a multi-column section at full
 /// width. Fields retain their display text. V2 attaches visuals after v1
-/// validation, so check their dimensions against the current column too.
-pub fn unsupported_column_paragraph(section: &Section) -> Option<usize> {
+/// validation, so check their dimensions against the current column too:
+/// a visual that is only too wide comes with the usable width in HWPUNIT.
+pub fn unsupported_column_paragraph(section: &Section) -> Option<(usize, Option<i32>)> {
+    /// Hangul rounds a column down to 4 HWPUNIT, and each millimetre length of a spec is
+    /// rounded on its own, so an exact fit may exceed the column by a few units.
+    const ROUNDING: i32 = 4;
     let paras = &section.paragraphs;
     if !paras
         .iter()
@@ -1127,22 +1131,17 @@ pub fn unsupported_column_paragraph(section: &Section) -> Option<usize> {
     let body = section
         .section_def()
         .and_then(|d| d.page.as_ref())
-        .map_or(42520, |p| {
-            p.width
-                .0
-                .saturating_sub(p.margin_left.0)
-                .saturating_sub(p.margin_right.0)
-        });
+        .map_or(42520, |p| p.body_width());
     let mut width = body;
-    paras.iter().enumerate().position(|(i, para)| {
+    paras.iter().enumerate().find_map(|(i, para)| {
         if let Some(def) = body_column_definition(para) {
             let count = i32::from(def.count.max(1));
             width = body.saturating_sub(def.gap.saturating_mul(count - 1)) / count;
         }
         if let Some((w, _)) = crate::lineseg::column_visual(para) {
-            return w > width;
+            return (w > width.saturating_add(ROUNDING)).then_some((i, Some(width)));
         }
-        !para.controls.iter().all(|control| match control {
+        let supported = para.controls.iter().all(|control| match control {
             Control::SectionDef(_) => true,
             Control::Generic(g) => {
                 g.column_def.is_some()
@@ -1158,7 +1157,8 @@ pub fn unsupported_column_paragraph(section: &Section) -> Option<usize> {
                     && para.line_segs.len() <= 1
             }
             Control::Picture(_) => false,
-        })
+        });
+        (!supported).then_some((i, None))
     })
 }
 
@@ -1842,21 +1842,15 @@ fn layout_document_pages(
             });
         // Landscape (PAGE_DEF attr bit0): rotate the paper 90 degrees by swapping width and height.
         // Previously, ignoring orientation rendered landscape files as portrait and clipped right columns.
-        let landscape = page_def.attr & 1 != 0;
-        let (paper_w_hu, paper_h_hu) = if landscape {
-            (page_def.height.0, page_def.width.0)
-        } else {
-            (page_def.width.0, page_def.height.0)
-        };
+        let (paper_w_hu, paper_h_hu) = page_def.paper();
         let (w, h) = (paper_w_hu as f32 / 100.0, paper_h_hu as f32 / 100.0);
         // The body box comes from the same margin sums the line cache paginates on
         // (`lineseg::body_box`), so a synthesized line the cache keeps inside its box is inside
         // the drawn body too (#423).
         let body_box = crate::lineseg::body_box(&page_def, paper_h_hu);
-        let body_left = page_def.margin_left.to_pt() as f32;
+        let body_left = page_def.body_left() as f32 / 100.0;
         let body_top = body_box.top_hu as f32 / 100.0;
-        let body_width =
-            (paper_w_hu - page_def.margin_left.0 - page_def.margin_right.0) as f32 / 100.0;
+        let body_width = page_def.body_width() as f32 / 100.0;
         // Bottom of the body area, used as the overflow boundary.
         let body_bottom = h - body_box.bottom_hu as f32 / 100.0;
 
@@ -2154,10 +2148,26 @@ fn layout_document_pages(
             } else {
                 0.0
             };
+            // Measure the table once per anchor, for both saved and cacheless lines. A table
+            // taller than the body has no height here and keeps the row split.
+            let region_object = flowing
+                .then(|| {
+                    crate::lineseg::region_table_height(
+                        doc,
+                        para,
+                        (body_width * 100.).round() as i32,
+                        body_box.height_hu,
+                        store,
+                        warnings,
+                    )
+                })
+                .flatten()
+                .or_else(|| visual.map(|(_, height)| height))
+                .map(|height| height as f32 / 100.);
             let needed = if para.line_segs.is_empty()
-                && let Some((_, height)) = visual
+                && let Some(height) = region_object
             {
-                needed.max(height as f32 / 100. + para_geometry(doc, para).spacing_top)
+                needed.max(height + para_geometry(doc, para).spacing_top)
             } else {
                 needed
             };
@@ -2335,21 +2345,6 @@ fn layout_document_pages(
             }
             let marker = body_marker(&mut list_state, doc, para);
 
-            // Measure the table once per anchor, for both saved and cacheless lines.
-            let region_object = if flowing {
-                crate::lineseg::region_table_height(
-                    doc,
-                    para,
-                    (body_width * 100.).round() as i32,
-                    body_box.height_hu,
-                    store,
-                    warnings,
-                )
-                .or_else(|| visual.map(|(_, height)| height))
-                .map(|height| height as f32 / 100.)
-            } else {
-                None
-            };
             // Top of this paragraph's first line, used as its table anchor.
             let mut para_top: Option<f32> = None;
             // Rules B20 and B23 (#633): the anchor this paragraph's floating objects resolve against
@@ -2920,15 +2915,10 @@ fn layout_document_pages(
                     equation_flow.gap_before(seg, seg.v_pos < prev_v_pos, i == 0, geom.spacing_top);
                 let suppress_reset = equation_flow.active && seg.flags & 0x3 == 0;
                 // A one-column return can fit just one line on the first
-                // page. A second zero then starts a page without a flag.
-                let return_wrap = flowing
-                    && col_count == 1
-                    && switch_top.is_some()
-                    && seg.v_pos == 0
-                    && content_bottom
-                        + geom.spacing_top
-                        + region_object.unwrap_or_else(|| measured.height(seg))
-                        > body_bottom;
+                // page. A second zero then starts a page without a flag. The cache
+                // decided that with the line and paragraph spacing, so do not measure
+                // the fit again.
+                let return_wrap = flowing && col_count == 1 && seg.v_pos == 0;
                 let (saved_boundary, saved_page_break) = if seg.flags & 0x3 != 0 {
                     (true, seg.flags & 0x1 != 0)
                 } else if (seg.v_pos < prev_v_pos
@@ -3105,10 +3095,10 @@ fn layout_document_pages(
                     inline_shape,
                     warnings,
                 );
-                // The next saved line already accounts for a terminal hard break. On the
-                // equation and column paths a second advance can draw past the bottom
+                // The next saved line already accounts for a terminal hard break. In
+                // flowing sections and on the equation and column paths a second advance can draw past the bottom
                 // before the next segment resets to the top of the following column.
-                if (col_count > 1 || equation_flow.active || measured.grows)
+                if (flowing || col_count > 1 || equation_flow.active || measured.grows)
                     && i + 1 < para.line_segs.len()
                     && matches!(items.last(), Some(InlineItem::LineBreak(_)))
                 {

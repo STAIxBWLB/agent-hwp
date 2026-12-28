@@ -1050,7 +1050,7 @@ fn measured_column_visual_lines() {
                 }
                 assert_eq!(
                     hwp_render::layout::unsupported_column_paragraph(&doc.sections[0]),
-                    Some(3)
+                    Some((3, None))
                 );
             }
         }
@@ -1191,4 +1191,374 @@ fn grown_native_anchor_reserves_space_for_both_columns() {
         failures.is_empty(),
         "line past body bottom (edited paragraph, column, bottom, body): {failures:?}"
     );
+}
+
+/// Rows of a rendered file as (page, body paragraph index, x0, y0, y1).
+fn paragraph_boxes(dir: &Path, file: &str) -> Vec<(usize, usize, f64, f64, f64)> {
+    let layout = layout_rows(dir, file);
+    let mut out = vec![];
+    for (page, p) in layout["pages"].as_array().unwrap().iter().enumerate() {
+        for row in p["rows"].as_array().unwrap() {
+            let id: Vec<_> = row["id"].as_str().unwrap().split('.').collect();
+            if row["kind"] == "para" && id.len() == 3 {
+                let at = |key: &str| row["box"][key].as_f64().unwrap();
+                out.push((
+                    page + 1,
+                    id[2].parse().unwrap(),
+                    at("x0"),
+                    at("y0"),
+                    at("y1"),
+                ));
+            }
+        }
+    }
+    out
+}
+
+fn synthesized(mut doc: Document) -> Document {
+    if doc.sections[0].paragraphs[0].line_segs.is_empty() {
+        hwp_render::lineseg::synthesize_linesegs(
+            &mut doc,
+            &mut hwp_render::FontStore::new_isolated(),
+            &mut Default::default(),
+        );
+    }
+    doc
+}
+
+/// #881: a full-width region that opens near the page bottom holds one line, and the next line
+/// is the first of the following page. Both are saved at `v_pos` 0 and only the advance of the
+/// line before (its height and spacing) tells the two apart.
+#[test]
+fn a_full_width_return_near_the_page_bottom_wraps_where_the_cache_does() {
+    use hwp_render::lineseg::{BodyFlow, NativeBodyCache, synthesize_native_linesegs_seeded};
+    let dir = workspace("return-wrap");
+    let mut wrapped = 0;
+    let mut errors = vec![];
+    for step in 0..4 {
+        let mut strip = table(1, 60, 1);
+        strip["rows"][0]["height_mm"] = json!(225. + 0.5 * f64::from(step));
+        let mut input = spec(json!([
+            para("Title"),
+            {"type":"columns","count":2,"gap_mm":8},
+            strip,
+            {"type":"break","kind":"column"},
+            para("Right"),
+            {"type":"columns","count":1},
+            para("E0"),
+            para("E1"),
+            para("E2"),
+            para("E3")
+        ]));
+        input["page"]["height_mm"] = json!(297);
+        let original = compose(&dir, &input, "return.hwp");
+        let paras = &original.sections[0].paragraphs;
+        let first = paras.len() - 4;
+        let saved: Vec<_> = paras[first..]
+            .iter()
+            .map(|p| p.line_segs[0].v_pos)
+            .collect();
+        if saved[0] != 0 || saved[1] != 0 {
+            continue;
+        }
+        wrapped += 1;
+        let pages: Vec<_> = paragraph_boxes(&dir, "return.hwp")
+            .into_iter()
+            .filter(|row| row.1 >= first)
+            .map(|row| row.0)
+            .collect();
+        if pages[0] + 1 != pages[1] || pages[1..] != [pages[1]; 3] {
+            errors.push(format!("{step} render: pages {pages:?}, saved {saved:?}"));
+        }
+        for edit in first + 2..paras.len() {
+            let mut doc = original.clone();
+            doc.sections[0].paragraphs[edit]
+                .chars
+                .insert(0, hwp_model::HwpChar::Text('A'));
+            let source = paras
+                .iter()
+                .enumerate()
+                .map(|(i, p)| NativeBodyCache {
+                    original: Some(p),
+                    unchanged: i != edit,
+                    floating_original: None,
+                    successor_v_pos: None,
+                })
+                .collect();
+            synthesize_native_linesegs_seeded(
+                &mut doc,
+                &mut hwp_render::FontStore::new_isolated(),
+                &mut Default::default(),
+                &BodyFlow {
+                    seeds: &[],
+                    preserve_nested: true,
+                },
+                &[source],
+            );
+            let edited: Vec<_> = doc.sections[0].paragraphs[first..]
+                .iter()
+                .map(|p| p.line_segs[0].v_pos)
+                .collect();
+            if edited != saved {
+                errors.push(format!(
+                    "{step} edit {edit}: {edited:?}, expected {saved:?}"
+                ));
+            }
+        }
+    }
+    assert!(wrapped > 0, "no height reaches the wrap");
+    assert!(errors.is_empty(), "{errors:#?}");
+}
+
+/// #881: a hard break in a full-width paragraph of a section with columns advances one line,
+/// not two, whether the lines come from a cache or not.
+#[test]
+fn a_full_width_hard_break_advances_one_line() {
+    let dir = workspace("full-width-break");
+    let two = json!({"type":"paragraph","runs":[
+        {"type":"text","text":"Mast"},{"type":"line_break"},{"type":"text","text":"Two"}
+    ]});
+    let input = spec(json!([
+        two, change(), para("Left"), {"type":"break","kind":"column"}, para("Right"),
+        {"type":"columns","count":1}, two, para("End")
+    ]));
+    for file in ["break.hwpx", "break.hwp"] {
+        let doc = compose(&dir, &input, file);
+        let boxes = paragraph_boxes(&dir, file);
+        // Paragraph 0 only carries the section definition.
+        for index in [1, 4] {
+            let rows: Vec<_> = boxes.iter().filter(|row| row.1 == index).collect();
+            let top = rows.iter().map(|r| r.3).fold(f64::MAX, f64::min);
+            let bottom = rows.iter().map(|r| r.4).fold(0., f64::max);
+            // Two 10 pt lines 16 pt apart: less than two and a half advances in total.
+            assert!(
+                (20. ..34.).contains(&(bottom - top)),
+                "{file} {index}: {rows:?}"
+            );
+        }
+        // The region opens one line advance lower than under a one-line title.
+        let mut single = input.clone();
+        single["sections"][0]["blocks"][0] = para("Mast");
+        let above = divider_origin(&compose(&dir, &single, &format!("one-{file}"))).unwrap();
+        let origin = divider_origin(&doc).unwrap();
+        assert!(
+            (origin - above - 16.).abs() < 0.02,
+            "{file}: {above} {origin}"
+        );
+    }
+}
+
+/// #881: the body of a rotated page or a page with a binding gutter. The line widths are what
+/// Hangul 12.30.0 saved for the same pages (rule 07, "Page body width").
+#[test]
+fn page_orientation_and_gutter_set_the_body_and_column_width() {
+    let dir = workspace("page-body");
+    for (orientation, gutter, one, two, paper, left) in [
+        ("portrait", 0, 48188, 22960, [59528, 84189], 20.),
+        ("portrait", 20, 42520, 20124, [59528, 84189], 40.),
+        ("landscape", 0, 72848, 35288, [59528, 84189], 20.),
+        ("landscape", 20, 67180, 32456, [59528, 84189], 40.),
+    ] {
+        for file in ["page.hwpx", "page.hwp", "plain.hwpx", "plain.hwp"] {
+            let case = format!("{orientation} {gutter} {file}");
+            let plain = file.starts_with("plain");
+            let mut input = if plain {
+                spec(json!([para("Head"), para("Body")]))
+            } else {
+                spec(
+                    json!([para("Head"), change(), para("Left"), {"type":"break","kind":"column"}, para("Right")]),
+                )
+            };
+            input["page"] = json!({"width_mm":210,"height_mm":297,"orientation":orientation,"gutter_mm":gutter});
+            let doc = synthesized(compose(&dir, &input, file));
+            let page = doc.sections[0].section_def().unwrap().page.unwrap();
+            // Hangul stores the portrait extent and marks the rotation with the attribute.
+            assert_eq!([page.width.0, page.height.0], paper, "{case}");
+            assert_eq!(page.attr & 1 == 1, orientation == "landscape", "{case}");
+            let widths: Vec<_> = doc.sections[0]
+                .paragraphs
+                .iter()
+                .map(|p| p.line_segs[0].seg_width)
+                .collect();
+            let want = if plain {
+                vec![one; 3]
+            } else {
+                vec![one, one, two, two]
+            };
+            assert_eq!(widths, want, "{case}");
+
+            // WordprocessingML stores the extent as drawn.
+            success(run(&dir, &["convert", file, "-o", &format!("{file}.docx")]));
+            let mut docx =
+                zip::ZipArchive::new(fs::File::open(dir.join(format!("{file}.docx"))).unwrap())
+                    .unwrap();
+            let body = std::io::read_to_string(docx.by_name("word/document.xml").unwrap()).unwrap();
+            let size = if orientation == "landscape" {
+                r#"<w:pgSz w:w="16837" w:h="11905" w:orient="landscape"/>"#
+            } else {
+                r#"<w:pgSz w:w="11905" w:h="16837"/>"#
+            };
+            assert!(body.contains(size), "{case}: {body}");
+
+            let layout = layout_rows(&dir, file);
+            let size = |key: &str| layout["pages"][0][key].as_f64().unwrap();
+            assert_eq!(
+                size("width_pt") > size("height_pt"),
+                orientation == "landscape",
+                "{case}"
+            );
+            let pt = |mm: f64| mm / 25.4 * 72.;
+            let boxes = paragraph_boxes(&dir, file);
+            assert!(
+                (boxes[0].2 - pt(left)).abs() < 1.5,
+                "{case}: the body starts at {left} mm: {boxes:?}"
+            );
+            if !plain {
+                let right = pt(left) + (f64::from(two) + 2268.) / 100.;
+                assert!(
+                    (boxes.last().unwrap().2 - right).abs() < 1.5,
+                    "{case}: the right column starts at {right}: {boxes:?}"
+                );
+            }
+        }
+    }
+}
+
+/// #881: a visual is checked against the width a column really has: without the gutter, along
+/// the rotated paper, and without rejecting an exact fit for a rounding difference of 1 HWPUNIT.
+#[test]
+fn column_visuals_are_checked_against_the_usable_width() {
+    let dir = workspace("usable-width");
+    image::RgbImage::new(14, 1)
+        .save(dir.join("band.png"))
+        .unwrap();
+    for (page, count, gap, fits, wide) in [
+        (json!({"width_mm":210,"height_mm":297}), 4, 6, 38., 38.5),
+        (
+            json!({"width_mm":210,"height_mm":297,"gutter_mm":20}),
+            2,
+            8,
+            71.,
+            76.,
+        ),
+        (
+            json!({"width_mm":210,"height_mm":297,"orientation":"landscape"}),
+            2,
+            8,
+            124.5,
+            125.5,
+        ),
+        (
+            json!({"width_mm":210,"height_mm":297,"orientation":"landscape","gutter_mm":20}),
+            2,
+            8,
+            114.5,
+            115.5,
+        ),
+    ] {
+        for v2 in [false, true] {
+            for file in ["fit.hwpx", "fit.hwp"] {
+                let build = |width: f64| {
+                    let object =
+                        json!({"type":"image","path":"band.png","width_mm":width,"height_mm":10});
+                    let mut input = spec(json!([
+                        para("Head"),
+                        {"type":"columns","count":count,"gap_mm":gap},
+                        if v2 { para("") } else { object }
+                    ]));
+                    input["page"] = page.clone();
+                    if v2 {
+                        input = json!({"version":"2.1","document":input,"visuals":[{
+                            "id":"visual","location":{"section":0,"paragraph":2},"alt":"Visual",
+                            "width_mm":width,"height_mm":10,
+                            "content":{"type":"image","path":"band.png"}}]});
+                    }
+                    input
+                };
+                compose(&dir, &build(fits), file);
+                refused(
+                    &dir,
+                    &build(wide),
+                    file,
+                    if v2 { "column layout" } else { "wide" },
+                );
+            }
+        }
+    }
+}
+
+/// #881 AC7: a table of contents and section strips insert objects that a section with columns
+/// does not place yet (#984), so compose refuses the combination by name.
+#[test]
+fn report_blocks_with_columns_are_refused_by_name() {
+    let dir = workspace("report-blocks");
+    let heading = json!({"type":"paragraph","style":"개요 2","runs":[{"type":"text","text":"H"}]});
+    let two = json!({"type":"columns","count":2,"gap_mm":8});
+    let mut leading = spec(json!([heading, para("Left")]));
+    leading["sections"][0]["columns"] = json!({"count":2,"gap_mm":8});
+    let later = spec(json!([heading, two, para("Left")]));
+    let mut second = spec(json!([heading]));
+    second["sections"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"blocks":[para("Head"), two, para("Left")]}));
+    let one = spec(json!([heading, {"type":"columns","count":1}, para("Body")]));
+    for block in ["toc", "section_strips"] {
+        let wrap = |document: &Value| {
+            let mut document = document.clone();
+            document["styles"] = json!({"개요 2":{},"본문":{}});
+            json!({"version":"2.0","document":document,"report_blocks":{block:true}})
+        };
+        for file in ["blocks.hwpx", "blocks.hwp"] {
+            for document in [&leading, &later, &second] {
+                refused(
+                    &dir,
+                    &wrap(document),
+                    file,
+                    &format!("$.report_blocks.{block}"),
+                );
+                refused(&dir, &wrap(document), file, "single-column");
+            }
+            compose(&dir, &wrap(&one), file);
+        }
+    }
+}
+
+/// #881: a table that does not fit below the left column's text but fits the empty right column
+/// goes there, as the synthesized cache of the `.hwp` file does, and not to the next page.
+#[test]
+fn a_table_too_tall_for_the_left_column_uses_the_right_one() {
+    let dir = workspace("table-column");
+    for file in ["table.hwp", "table.hwpx"] {
+        let mut right = Vec::new();
+        for lines in 14..=19 {
+            let mut blocks = vec![para("Title"), change()];
+            blocks.extend((0..lines).map(|i| para(&format!("L{i}"))));
+            blocks.extend([table(1, 40, 21), para("End")]);
+            compose(&dir, &spec(json!(blocks)), file);
+            let layout = layout_rows(&dir, file);
+            let pages = layout["pages"].as_array().unwrap();
+            assert_eq!(pages.len(), 1, "{file} after {lines} lines");
+            let rows = pages[0]["rows"].as_array().unwrap();
+            let at = |row: &Value, edge: &str| row["box"][edge].as_f64().unwrap();
+            let table = rows.iter().find(|row| row["kind"] == "table").unwrap();
+            // All the text before the table stays in the left column. The paragraph after a table
+            // on the left may already start the right one.
+            let index = |row: &Value| -> usize {
+                let id = row["id"].as_str().unwrap();
+                id.split('.').nth(2).unwrap().parse().unwrap()
+            };
+            assert!(
+                rows.iter()
+                    .filter(|row| index(row) < index(table))
+                    .all(|row| at(row, "x0") < 297.),
+                "{file} after {lines} lines"
+            );
+            right.push(at(table, "x0") > 297.);
+        }
+        // The two formats differ by the space above the full-width title, so the first table that
+        // moves is not the same one. Each moves within this range.
+        assert!(right.is_sorted(), "{file}: {right:?}");
+        assert_eq!((right[0], right[5]), (false, true), "{file}: {right:?}");
+    }
 }

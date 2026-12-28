@@ -328,7 +328,8 @@ ahwp new --from report.md -o report.hwpx --preset report --toc --section-strips 
   쪽 나눔은 글꼴에 따라 달라지므로 `--font-dir` 또는 `HWP_FONT_DIR`로 문서 글꼴을 지정한다.
   지정하지 않으면 대체 글꼴 경고가 나오고 한글과 쪽 나눔이 다를 수 있다.
 - DocumentSpec v2에서는 `"report_blocks": {"toc": true, "section_strips": true}`. 제목은 스타일
-  이름이 `개요 2` 또는 `개요 3`인 문단이다.
+  이름이 `개요 2` 또는 `개요 3`인 문단이다. 두 블록 모두 아직 다단 구역과 함께 쓸 수 없어
+  조합을 거부한다. 블록을 끄거나 모든 구역을 1단으로 둔다.
 - 제한: 목차는 첫 쪽 본문 영역(아래 여백과 꼬리말 여백 위)에 들어가야 한다(글자처럼 취급하는 표는
   쪽을 넘겨 나뉘지 않는다). 더 길면
   해결 방법과 함께 거부한다. 첫 구역의 제목만 목록에 넣는다. DocumentSpec의 `page_number.start`를 1이 아닌 값으로

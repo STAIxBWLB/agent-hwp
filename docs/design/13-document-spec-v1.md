@@ -174,12 +174,12 @@ publishing. Every violation is returned as a typed validation issue.
 
 ## Compatibility
 
-DocumentSpec 1.0 permits optional table formatting (#878), typography (#882) and pagination
-(#884) fields under the existing version. Styles and text runs can set
+DocumentSpec 1.0 permits optional table formatting (#878), typography (#882), pagination
+(#884) and column (#881) fields under the existing version. Styles and text runs can set
 `char_width_percent` and `letter_spacing_percent`. Styles can also set `indent_first_line_mm` and
 `tab_stops`. Paragraphs and styles can set `keep_with_next` and `keep_lines`. An explicit
 `false` overrides an inherited `true`. A table can override `placement` and an inline table
-can set `keep_with_next` on its host paragraph. Older readers can reject these additions.
+can set `keep_with_next` on its host paragraph. The `columns` block changes the column layout. Older readers can reject these additions.
 
 Other additions that v1 readers would reject require a new explicit schema version. Existing v1
 meanings stay the same. Future versions use separate Rust variants and schema files.

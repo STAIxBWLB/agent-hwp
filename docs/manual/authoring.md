@@ -365,7 +365,8 @@ ahwp new --from report.md -o report.hwpx --preset report --toc --section-strips 
   Pagination depends on fonts: give the document's fonts with `--font-dir` or `HWP_FONT_DIR`,
   otherwise a warning reports the substitutions and Hangul may break pages differently.
 - In DocumentSpec v2: `"report_blocks": {"toc": true, "section_strips": true}`. Headings are
-  paragraphs whose style is named `개요 2` or `개요 3`.
+  paragraphs whose style is named `개요 2` or `개요 3`. Neither works with a multi-column section
+  yet: compose refuses the pair, so turn the block off or keep every section in one column.
 - Limits: the TOC must fit in the first page's body area, above the bottom and footer margins
   (an inline table never splits); a longer one is refused
   with a next step. Only the first section's headings are listed. A DocumentSpec `page_number.start` other

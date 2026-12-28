@@ -24,6 +24,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   Grown rows and one-line captions above or below a table count toward its height.
   A full-width region can continue on the next page even when both lines start at zero.
   In a switched region, dividers stop after the last occupied column on each page.
+  A table of contents or section strips cannot be combined with columns yet; compose
+  says which one to turn off.
 - With `same_line_brackets`, `paper build` saves a separate caption record so venue lint can
   distinguish authored brackets from English translations. Use `--captions` for an anonymized
   copy. Lint warns when it has to infer an English caption from brackets (#825).

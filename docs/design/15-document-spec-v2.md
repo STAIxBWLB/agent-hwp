@@ -22,7 +22,8 @@ and other objects retain the existing measured layout rules and fallback. Neithe
 application stamp nor the source format establishes layout geometry.
 Retained native paragraphs replay their column definitions, breaks and saved line positions
 before an edited suffix is measured. Hyperlinks and click-here fields flow with their display
-text. Compose checks the controls again after inserting v2 visuals and section strips.
+text. Compose checks the controls again after inserting v2 visuals. It refuses a table of
+contents or section strips together with a multi-column section (#984).
 A standalone, sized inline picture or HWPX chart without a caption or outer margins
 uses its own height for the line and 85 percent of that height for the baseline.
 Hangul 12.30 saved the 60 by 30 mm picture and 70 by 40 mm chart in #881 at

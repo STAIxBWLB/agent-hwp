@@ -289,6 +289,7 @@ pub fn compile_spec_v2_with_fonts(
         spec.tables.placement,
     )?;
     validate_v2(spec, base_dir, &document)?;
+    refuse_report_blocks_in_columns(&spec.report_blocks, &document)?;
 
     let mut warnings = base_report.warnings;
     let mut chart_fonts = hwp_render::ChartFonts::new(font_files);
@@ -312,12 +313,15 @@ pub fn compile_spec_v2_with_fonts(
     }
     // Visual controls and section strips are inserted after the v1 body check.
     for section in &document.sections {
-        if let Some(index) = hwp_render::layout::unsupported_column_paragraph(section) {
+        if let Some((index, width)) = hwp_render::layout::unsupported_column_paragraph(section) {
             return Err(compile_error(
                 "$.visuals",
-                format!(
-                    "unsupported object in column layout at paragraph {index}. Use a standalone inline visual within the column width without a caption or margins, or move it to a single-column section"
-                ),
+                match width {
+                    Some(width) => document_spec::column_width_message(index, width),
+                    None => format!(
+                        "unsupported object in column layout at paragraph {index}. Use a standalone inline visual within the column width without a caption or margins, or move it to a single-column section"
+                    ),
+                },
             ));
         }
     }
@@ -541,6 +545,41 @@ impl<'a> AssetStore<'a> {
             canonical: sanitized.canonical,
         })
     }
+}
+
+/// The table of contents and the section strips insert tables that a section with columns does
+/// not place yet (#984). A definition anywhere in the section counts, not only the first.
+fn refuse_report_blocks_in_columns(
+    blocks: &ReportBlocksSpec,
+    document: &hwp_model::Document,
+) -> Result<(), ComposeError> {
+    let columns = document.sections.iter().position(|section| {
+        section
+            .paragraphs
+            .iter()
+            .flat_map(|p| &p.controls)
+            .any(|c| {
+                matches!(c, hwp_model::Control::Generic(g)
+                if g.column_def.as_ref().is_some_and(|def| def.count > 1))
+            })
+    });
+    let Some(section) = columns else {
+        return Ok(());
+    };
+    for (on, name) in [
+        (blocks.toc, "toc"),
+        (blocks.section_strips, "section_strips"),
+    ] {
+        if on {
+            return Err(compile_error(
+                format!("$.report_blocks.{name}"),
+                format!(
+                    "{name} cannot be combined with the multi-column layout of $.sections[{section}] yet. Turn {name} off or make every section single-column"
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn validate_v2(

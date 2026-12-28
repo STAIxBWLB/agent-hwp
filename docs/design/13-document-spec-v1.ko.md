@@ -168,12 +168,12 @@ Picture description 모델이 있어야 한다.
 
 ## 호환성
 
-DocumentSpec 1.0은 표 서식(#878), 글자 및 문단 서식(#882), 쪽 나눔(#884)을 선택 필드로 지원한다.
+DocumentSpec 1.0은 표 서식(#878), 글자 및 문단 서식(#882), 쪽 나눔(#884), 단(#881)을 선택 필드로 지원한다.
 스타일과 텍스트 런에는 `char_width_percent`와 `letter_spacing_percent`를 지정할 수 있다.
 스타일에는 `indent_first_line_mm`와 `tab_stops`도 지정할 수 있다.
 문단과 스타일에는 `keep_with_next`와 `keep_lines`를 지정할 수 있다. 상속한 `true`를 해제하려면
 `false`를 명시한다. 표마다 `placement`를 지정할 수 있고, 글자처럼 취급하는 표는
-`keep_with_next`를 표가 속한 문단에 적용한다. 이전 버전의 리더는 이 필드를 사용한 명세를 거부할 수 있다.
+`keep_with_next`를 표가 속한 문단에 적용한다. `columns` 블록은 단 구성을 바꾼다. 이전 버전의 리더는 이 필드를 사용한 명세를 거부할 수 있다.
 
 그 밖에 v1 리더가 거부할 필드를 추가할 때는 새 스키마 버전을 명시한다.
 기존 v1 필드의 의미는 유지한다. 이후 버전에는 별도 Rust variant와 스키마 파일을 쓴다.

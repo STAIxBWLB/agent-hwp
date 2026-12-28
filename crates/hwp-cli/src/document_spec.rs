@@ -4401,12 +4401,15 @@ impl<'a> Compiler<'a> {
             extras: Vec::new(),
         });
         for part in &output {
-            if let Some(index) = hwp_render::layout::unsupported_column_paragraph(part) {
+            if let Some((index, width)) = hwp_render::layout::unsupported_column_paragraph(part) {
                 return Err(ComposeError::Compile {
                     path: format!("$.sections[{section_index}].blocks"),
-                    message: format!(
-                        "unsupported object in column layout at paragraph {index}. Use text or a standalone inline table. Use a standalone inline image or chart within the column width, without a caption or outer margins. Move other objects to a single-column section"
-                    ),
+                    message: match width {
+                        Some(width) => column_width_message(index, width),
+                        None => format!(
+                            "unsupported object in column layout at paragraph {index}. Use text or a standalone inline table. Use a standalone inline image or chart within the column width, without a caption or outer margins. Move other objects to a single-column section"
+                        ),
+                    },
                 });
             }
         }
@@ -4826,15 +4829,19 @@ fn tab_leader_code(leader: TabLeader) -> u8 {
     }
 }
 
+/// The error for a visual that is wider than its column.
+pub(crate) fn column_width_message(paragraph: usize, width: i32) -> String {
+    format!(
+        "the visual at paragraph {paragraph} is wider than its {:.1} mm column layout. Reduce width_mm to fit or place the visual in a wider column",
+        (f64::from(width) * 25.4 / 720.).floor() / 10.
+    )
+}
+
 fn page_def(page: PageSpec) -> hwp_model::PageDef {
-    let mut width = mm_to_hwp(page.width_mm);
-    let mut height = mm_to_hwp(page.height_mm);
-    if page.orientation == PageOrientation::Landscape && width < height {
-        std::mem::swap(&mut width, &mut height);
-    }
-    if page.orientation == PageOrientation::Portrait && width > height {
-        std::mem::swap(&mut width, &mut height);
-    }
+    // The file keeps the portrait extent, and the attribute alone rotates the page
+    // (`PageDef::paper`). Hangul draws a swapped extent as a portrait page.
+    let width = mm_to_hwp(page.width_mm.min(page.height_mm));
+    let height = mm_to_hwp(page.width_mm.max(page.height_mm));
     hwp_model::PageDef {
         width: hwp_model::HwpUnit(width),
         height: hwp_model::HwpUnit(height),
