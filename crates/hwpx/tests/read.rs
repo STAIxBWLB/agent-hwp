@@ -623,16 +623,29 @@ fn margin_sentinel_is_preserved_on_read() {
     assert_eq!(table.cells[0].margins, [u16::MAX, 510, u16::MAX, 141]);
 }
 
-/// Margins read from a one-cell table whose own margin elements are given as XML.
+/// The table and cell margins read from a one-cell table whose own margin elements are given as XML.
+/// They must not depend on whether `hp:inMargin` comes before or after the rows.
 fn margins_read(in_margin: &str, tc_attrs: &str, cell_margin: &str) -> ([u16; 4], [u16; 4]) {
+    let before = margins_read_at(in_margin, "", tc_attrs, cell_margin);
+    let after = margins_read_at("", in_margin, tc_attrs, cell_margin);
+    assert_eq!(before, after, "{in_margin}");
+    after
+}
+
+fn margins_read_at(
+    before: &str,
+    after: &str,
+    tc_attrs: &str,
+    cell_margin: &str,
+) -> ([u16; 4], [u16; 4]) {
     let xml = format!(
         r##"<?xml version="1.0"?>
 <hs:sec xmlns:hs="http://www.hancom.co.kr/hwpml/2011/section" xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph">
   <hp:p paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0"><hp:tbl rowCnt="1" colCnt="1">
-    <hp:tr><hp:tc {tc_attrs}>
+    {before}<hp:tr><hp:tc {tc_attrs}>
       <hp:subList><hp:p><hp:run><hp:t>x</hp:t></hp:run></hp:p></hp:subList>
       <hp:cellAddr colAddr="0" rowAddr="0"/>{cell_margin}
-    </hp:tc></hp:tr>{in_margin}
+    </hp:tc></hp:tr>{after}
   </hp:tbl></hp:run></hp:p>
 </hs:sec>"##
     );
@@ -641,6 +654,7 @@ fn margins_read(in_margin: &str, tc_attrs: &str, cell_margin: &str) -> ([u16; 4]
     let Some(Control::Table(table)) = section.paragraphs[0].controls.first() else {
         panic!("table control");
     };
+    assert_eq!(table.cells.len(), 1, "{before}{after}");
     (table.inner_margins, table.cells[0].margins)
 }
 
