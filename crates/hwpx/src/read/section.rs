@@ -1313,6 +1313,18 @@ fn parse_table(
 
     loop {
         match next_event(reader)? {
+            // This table's inner margins, ordered left/right/top/bottom, as one tag or as a pair.
+            // parse_cell consumes nested tables inside tc, so only this table's reach this loop.
+            Event::Start(e) | Event::Empty(e)
+                if e.local_name().as_ref().as_bytes() == b"inMargin" =>
+            {
+                // A missing or unusable side is not a stated zero, so it keeps its default.
+                for (side, name) in ["left", "right", "top", "bottom"].into_iter().enumerate() {
+                    if let Some(value) = attr_margin(&e, name) {
+                        table.inner_margins[side] = value;
+                    }
+                }
+            }
             Event::Start(e) => match e.local_name().as_ref().as_bytes() {
                 b"tc" => {
                     let (cell, states_margins) = parse_cell(reader, &e, warnings)?;
@@ -1330,16 +1342,6 @@ fn parse_table(
                     skip_subtree(reader, &name)?;
                 }
             },
-            // This table's self-closing inner margins, ordered left/right/top/bottom. parse_cell
-            // separately consumes nested tables inside tc, so only the current table reaches this loop.
-            Event::Empty(e) if e.local_name().as_ref().as_bytes() == b"inMargin" => {
-                // A missing or unusable side is not a stated zero, so it keeps its default.
-                for (side, name) in ["left", "right", "top", "bottom"].into_iter().enumerate() {
-                    if let Some(value) = attr_margin(&e, name) {
-                        table.inner_margins[side] = value;
-                    }
-                }
-            }
             // Placement: hp:pos (treat-as-character, positioning reference, offsets), hp:sz (bounding
             // width/height, more accurate than summing merged cells), and hp:outMargin (outer margins).
             Event::Empty(e) if e.local_name().as_ref().as_bytes() == b"pos" => {
@@ -1374,8 +1376,9 @@ fn parse_table(
     table.placement = Some(placement);
     // Hangul lays an unflagged cell out with the table's margins (rule 07, #914), and line caches
     // use a cell's stored numbers. So a cell that stores none gets the table's.
+    let defaults = table.default_cell_margins();
     for index in inheriting {
-        table.cells[index].margins = table.inner_margins;
+        table.cells[index].margins = defaults;
     }
     // Reconstruct cell counts per row with the same semantics as hwp5. A row may hold at most
     // u16::MAX cells; a checked count refuses the table instead of panicking (debug) or wrapping

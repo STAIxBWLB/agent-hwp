@@ -1112,12 +1112,13 @@ impl ListCaches {
 }
 
 /// Native-cache rule (#540 G2, #576): only 0xffff inherits the same table margin side.
+/// `defaults` is [`Table::default_cell_margins`], so a 0xffff table side is already resolved (#914).
 /// Explicit zero stays zero. Horizontal inheritance is observed; vertical inheritance is
 /// inferred. Work on copied arrays so raw IR margins remain available for identity writes.
-fn native_cache_cell_margins(margins: [u16; 4], inner_margins: [u16; 4]) -> [u16; 4] {
+fn native_cache_cell_margins(margins: [u16; 4], defaults: [u16; 4]) -> [u16; 4] {
     std::array::from_fn(|side| {
         if margins[side] == u16::MAX {
-            inner_margins[side]
+            defaults[side]
         } else {
             margins[side]
         }
@@ -1290,9 +1291,15 @@ fn fill_nested(
                         warnings,
                     );
                 }
+                let defaults = t.default_cell_margins();
                 for cell in &mut t.cells {
-                    let margins = native_cache_cell_margins(cell.margins, t.inner_margins);
-                    let w = (cell.width.0 - i32::from(margins[0]) - i32::from(margins[1])).max(1);
+                    let margins = native_cache_cell_margins(cell.margins, defaults);
+                    // Saturating: a file can state any i32 as the width.
+                    let w = cell
+                        .width
+                        .0
+                        .saturating_sub(i32::from(margins[0]) + i32::from(margins[1]))
+                        .max(1);
                     fill_list(
                         &mut cell.paragraphs,
                         w,
@@ -1652,6 +1659,7 @@ fn table_rows_height(table: &Table, stored_floor: bool) -> i32 {
     let mut row_heights = vec![0i32; usize::from(table.rows)];
     // (end row, first row, needed height) of every merged cell.
     let mut merged = Vec::new();
+    let defaults = table.default_cell_margins();
     for cell in &table.cells {
         let r = usize::from(cell.row);
         if r >= row_heights.len() {
@@ -1662,7 +1670,7 @@ fn table_rows_height(table: &Table, stored_floor: bool) -> i32 {
         // v_pos + line_height is already the whole cell height. Summing paragraph heights
         // would count earlier paragraphs twice because their heights are included in later v_pos.
         let block = cell.paragraphs.last().map_or(0, para_line_block);
-        let margins = native_cache_cell_margins(cell.margins, table.inner_margins);
+        let margins = native_cache_cell_margins(cell.margins, defaults);
         let cell_h = i32::from(margins[2])
             .saturating_add(block)
             .saturating_add(i32::from(margins[3]));
@@ -2869,12 +2877,17 @@ mod tests {
     // Exercise the existing native-cache entry point so the pre-fix test compiles and
     // fails on geometry, not on a missing resolver API. No fonts or fixture files are used.
     fn native_test_width(margins: [u16; 4]) -> i32 {
+        native_test_width_in([510, 510, 141, 141], 5000, margins)
+    }
+
+    fn native_test_width_in(inner_margins: [u16; 4], width: i32, margins: [u16; 4]) -> i32 {
         let snap = hwp_convert::from_markdown("Cell\n");
         let mut cell = cell_with(&[0]);
+        cell.width = HwpUnit(width);
         cell.margins = margins;
         cell.paragraphs[0].line_segs.clear();
         let mut table = table_with(cell);
-        table.inner_margins = [510, 510, 141, 141];
+        table.inner_margins = inner_margins;
         let mut parent = Paragraph {
             controls: vec![Control::Table(table)],
             ..Default::default()
@@ -2917,6 +2930,32 @@ mod tests {
         assert_eq!(
             native_test_height([u16::MAX; 4]),
             141 + 1000 + 141 + TABLE_BLOCK_PADDING
+        );
+    }
+
+    /// A 0xffff table side is Hangul's default, for a cell that inherits it too (#893, #914).
+    #[test]
+    fn native_margin_sentinel_on_the_table_uses_the_default_side() {
+        let inherit = [u16::MAX; 4];
+        let left = [u16::MAX, 200, 0, 0];
+        assert_eq!(
+            native_test_width_in(left, 21260, inherit),
+            21260 - 510 - 200
+        );
+        let mut cell = cell_with(&[0]);
+        cell.margins = inherit;
+        let mut table = table_with(cell);
+        table.inner_margins = [0, 0, 100, u16::MAX];
+        assert_eq!(table_height(&table), 100 + 1000 + 141 + TABLE_BLOCK_PADDING);
+    }
+
+    #[test]
+    fn a_corrupt_negative_cell_width_does_not_overflow() {
+        let margins = [510, 510, 141, 141];
+        // The narrowest box: the same as for any other width that the margins use up.
+        assert_eq!(
+            native_test_width_in(margins, i32::MIN, margins),
+            native_test_width_in(margins, 0, margins)
         );
     }
 

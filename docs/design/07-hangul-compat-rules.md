@@ -749,8 +749,8 @@ line cache written for it is as wide as the text Hangul draws in an unflagged ce
 without `hp:cellMargin` was measured: this follows from the line widths below.
 A flagged cell without `hp:cellMargin` is not measured and still reads as zero.
 
-The HWP 3.0 reader parses no margins. Its tables and cells state the same defaults until a genuine
-sample shows the stored ones (#683).
+The HWP 3.0 reader parses no margins in a table header. Its tables and cells state the same
+defaults until a genuine sample shows the stored ones (#683).
 
 **Evidence.** Hangul 12.30.0 on macOS 27.2.1, HCR Batang, opened three `.hwpx` files without line
 caches whose cells are 21260 wide and have `hasMargin="0"`, and saved a copy of each:

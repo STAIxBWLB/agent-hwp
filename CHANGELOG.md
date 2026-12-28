@@ -66,9 +66,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - `convert --out-dir` with a password converts each protected input once. It converted and reported
   them twice before (#913).
 - `.hwp` output caches the lines of more table cells inside the table's margins, where Hangul draws
-  them (#914): cells converted from HWP 3.0, and HWPX cells without `hp:cellMargin`. Those lines
-  were as wide as the whole cell before. A side missing from `hp:inMargin` keeps Hangul's default
-  instead of reading as zero.
+  them (#914): cells converted from HWP 3.0, and HWPX cells without `hp:cellMargin` whose
+  own-margin setting (`hasMargin`) is off. Those lines were as wide as the whole cell before. A side
+  missing from `hp:inMargin` keeps Hangul's default instead of reading as zero, and an `hp:inMargin`
+  written as a start and an end tag is no longer skipped.
 - A table cell whose row span reaches past the last row no longer makes a `.hwp` that Hangul refuses
   (#913). Hangul opens such an `.hwpx`, but not the `.hwp` written from it. Writing `.hwp` now ends
   the span at the last row and warns. `validate` reports the span as an error in `.hwp` and as a
