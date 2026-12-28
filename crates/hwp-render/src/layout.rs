@@ -1141,14 +1141,40 @@ fn column_paragraphs(
 /// Avoid loading fonts for documents without a table caption in a multi-column section.
 pub fn has_column_captions(doc: &Document) -> bool {
     doc.sections.iter().any(|section| {
-        column_paragraphs(section).is_some_and(|mut paras| {
-            paras.any(|(_, para, _)| {
-                para.controls
+        column_paragraphs(section)
+            .is_some_and(|mut paras| paras.any(|(_, para, _)| captioned_tables(para)))
+    })
+}
+
+/// Whether a paragraph holds a table with a caption, in its cells included.
+fn captioned_tables(para: &Paragraph) -> bool {
+    para.controls.iter().any(|c| {
+        matches!(c, Control::Table(t) if t.caption.is_some()
+            || t.cells.iter().flat_map(|cell| &cell.paragraphs).any(captioned_tables))
+    })
+}
+
+/// Whether the caption of an inline table in `para`, or of one in its cells, takes more than one
+/// line. `width` is the width `para` has, in HWPUNIT.
+fn table_caption_wraps(
+    doc: &Document,
+    para: &Paragraph,
+    width: i32,
+    store: &mut FontStore,
+) -> bool {
+    crate::lineseg::inline_table_caption_wraps(doc, para, width, store)
+        || para.controls.iter().any(|c| {
+            let Control::Table(table) = c else {
+                return false;
+            };
+            table.cells.iter().any(|cell| {
+                let [left, right, ..] = table.cell_margins(cell);
+                let width = cell.width.0 - i32::from(left) - i32::from(right);
+                cell.paragraphs
                     .iter()
-                    .any(|c| matches!(c, Control::Table(t) if t.caption.is_some()))
+                    .any(|para| table_caption_wraps(doc, para, width.max(1), store))
             })
         })
-    })
 }
 
 /// The first table caption of a multi-column section that takes more than one line in its column,
@@ -1157,9 +1183,7 @@ pub fn has_column_captions(doc: &Document) -> bool {
 pub fn wrapped_column_caption(doc: &Document, store: &mut FontStore) -> Option<(usize, usize)> {
     doc.sections.iter().enumerate().find_map(|(si, section)| {
         column_paragraphs(section)?
-            .find(|&(_, para, width)| {
-                crate::lineseg::inline_table_caption_wraps(doc, para, width, store)
-            })
+            .find(|&(_, para, width)| table_caption_wraps(doc, para, width, store))
             .map(|(pi, ..)| (si, pi))
     })
 }
@@ -1168,17 +1192,15 @@ pub fn wrapped_column_caption(doc: &Document, store: &mut FontStore) -> Option<(
 /// same check to avoid silently rendering a multi-column section at full
 /// width. Fields retain their display text. V2 attaches visuals after v1
 /// validation, so check their dimensions against the current column too:
-/// a visual that is only too wide comes with the usable width in HWPUNIT.
-/// An exact fit may exceed the column by `rounding` HWPUNIT, because each length is rounded on its
-/// own: 1 for the millimetre lengths of a spec, 4 for a saved file, where Hangul rounds the column
-/// down to 4.
+/// the flag is set for a visual that is only too wide. `limit` gives the widest visual a paragraph
+/// takes, from its index and the width of its column in HWPUNIT.
 pub fn unsupported_column_paragraph(
     section: &Section,
-    rounding: i32,
-) -> Option<(usize, Option<i32>)> {
+    limit: impl Fn(usize, i32) -> i32,
+) -> Option<(usize, bool)> {
     column_paragraphs(section)?.find_map(|(i, para, width)| {
         if let Some((w, _)) = crate::lineseg::column_visual(para) {
-            return (w > width.saturating_add(rounding)).then_some((i, Some(width)));
+            return (w > limit(i, width)).then_some((i, true));
         }
         let supported = para.controls.iter().all(|control| match control {
             Control::SectionDef(_) => true,
@@ -1197,7 +1219,7 @@ pub fn unsupported_column_paragraph(
             }
             Control::Picture(_) => false,
         });
-        (!supported).then_some((i, None))
+        (!supported).then_some((i, false))
     })
 }
 
@@ -1208,7 +1230,11 @@ pub(crate) fn flowing_columns(section: &Section, body_width: f32) -> bool {
     let Some(first) = section.paragraphs.first() else {
         return false;
     };
-    if body_column_definition(first).is_none() || unsupported_column_paragraph(section, 4).is_some()
+    // An exact fit may exceed the column by 4 HWPUNIT: Hangul rounds the column of a saved file
+    // down to 4, and a spec rounds the paper, the margins and the gaps on their own (at most 3).
+    let limit = |_, width: i32| width.saturating_add(4);
+    if body_column_definition(first).is_none()
+        || unsupported_column_paragraph(section, limit).is_some()
     {
         return false;
     }

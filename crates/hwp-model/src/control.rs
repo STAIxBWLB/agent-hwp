@@ -236,8 +236,9 @@ impl PageDef {
         self.margin_left.0.saturating_add(self.left_gutter())
     }
 
-    /// Width between the side margins of the drawn page, without the left gutter: 42520 for A4
-    /// with 5669 margins and a 5669 gutter, 67180 for the same page in landscape.
+    /// Width between the side margins of the drawn page, without the left gutter: 42521 for A4
+    /// with 5669 margins and a 5669 gutter, 67182 for the same page in landscape. Hangul writes
+    /// this value to a header or footer list, and rounds it down to a multiple of 4 for a line.
     pub fn body_width(&self) -> i32 {
         self.paper()
             .0

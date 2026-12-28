@@ -25,8 +25,10 @@ before an edited suffix is measured. Hyperlinks and click-here fields flow with 
 text. Compose checks the controls again after inserting v2 visuals. It refuses a table of
 contents or section strips together with a multi-column section (#984). It also refuses line
 spacing below 100 percent and table captions of more than one line there, because the start of the
-next region counts neither (#881). Known limits: an inline picture as tall as the page body or
-taller (#994) and a page move right after the return to one column (#998).
+next region counts neither (#881). These refusals and the one for keep rules include blocks in table
+cells. Known limits: an inline picture as tall as the page body or taller (#994), a page move right
+after the return to one column (#998), and the paragraph after a nested table that grows its cell, a tall
+picture with space before it or trailing line breaks (#1000).
 A standalone, sized inline picture or HWPX chart without a caption or outer margins
 uses its own height for the line and 85 percent of that height for the baseline.
 Hangul 12.30 saved the 60 by 30 mm picture and 70 by 40 mm chart in #881 at

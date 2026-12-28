@@ -492,7 +492,9 @@ Hangul 12.30.0, macOS, saved these line widths for 59528 x 84189 paper with 5669
 
 In 88 of 93 single-column landscape sections of local genuine HWPX files with saved lines, the widest saved line equals the
 rotated body width rounded down to 4 HWPUNIT, including 27 whose raw width is not a multiple of 4.
-In the same files, 8 of 8 landscape headers store that width as `textWidth`. A header
+In the same files, 8 of 8 landscape headers store that width as `textWidth`. An HWP 5.0 header or footer
+list stores the raw width, not rounded: 45921 for a 59528 page with 4252 and 7087 side margins and a 2268
+gutter, and the exact difference in all 7 local genuine portrait files checked. A header
 after a 5669 gutter gets the same body: Hangul 12.30.0, macOS, laid out a header without saved lines at 42520
 on the portrait page above and at 67180 on the single-column landscape page (SHA-256 of the saved `.hwpx` files:
 `6e36d7b64a1fb8a0da4a12c6907b99fcbc2001692c96a22404a69e55e08c679a` and

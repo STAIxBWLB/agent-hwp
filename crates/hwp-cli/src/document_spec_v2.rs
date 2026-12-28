@@ -295,6 +295,7 @@ pub struct ComposeReportV2 {
 pub struct CompiledSpecV2 {
     pub document: hwp_model::Document,
     pub report: ComposeReportV2,
+    pub body_sources: document_spec::BodySources,
 }
 
 pub fn parse_spec_v2(input: &str, format: SpecInputFormat) -> Result<DocumentSpecV2, ComposeError> {
@@ -325,6 +326,7 @@ pub fn compile_spec_v2_with_fonts(
         mut document,
         report: base_report,
         body_tables,
+        body_sources,
     } = document_spec::compile_spec_with_placement(
         &spec.document,
         base_dir,
@@ -360,8 +362,8 @@ pub fn compile_spec_v2_with_fonts(
         hwp_convert::report_blocks::apply_section_strips(&mut document);
     }
     // Visual controls and section strips are inserted after the v1 body check.
-    for section in &document.sections {
-        if let Some((index, width)) = hwp_render::layout::unsupported_column_paragraph(section, 1) {
+    for (at, section) in document.sections.iter().enumerate() {
+        if let Some((index, width)) = body_sources.unsupported_column_paragraph(at, section) {
             return Err(compile_error(
                 "$.visuals",
                 match width {
@@ -381,6 +383,7 @@ pub fn compile_spec_v2_with_fonts(
     .into();
     Ok(CompiledSpecV2 {
         document,
+        body_sources,
         report: ComposeReportV2 {
             schema_version: spec.version,
             base_schema_version: document_spec::SpecVersion::V1,
@@ -595,22 +598,25 @@ impl<'a> AssetStore<'a> {
     }
 }
 
+/// Whether a section uses several columns anywhere.
+fn has_columns(section: &hwp_model::Section) -> bool {
+    section
+        .paragraphs
+        .iter()
+        .flat_map(|p| &p.controls)
+        .any(|c| {
+            matches!(c, hwp_model::Control::Generic(g)
+            if g.column_def.as_ref().is_some_and(|def| def.count > 1))
+        })
+}
+
 /// The table of contents and the section strips insert tables that a section with columns does
 /// not place yet (#984). A definition anywhere in the section counts, not only the first.
 fn refuse_report_blocks_in_columns(
     blocks: &ReportBlocksSpec,
     document: &hwp_model::Document,
 ) -> Result<(), ComposeError> {
-    let columns = document
-        .sections
-        .iter()
-        .flat_map(|section| &section.paragraphs)
-        .flat_map(|p| &p.controls)
-        .any(|c| {
-            matches!(c, hwp_model::Control::Generic(g)
-                if g.column_def.as_ref().is_some_and(|def| def.count > 1))
-        });
-    if !columns {
+    if !document.sections.iter().any(has_columns) {
         return Ok(());
     }
     for (on, name) in [
@@ -1456,9 +1462,9 @@ fn attach_picture(
             data: bytes,
         });
     }
-    // In a cell the width follows the conversion of the table columns, which the width check
-    // measured it against: a picture as wide as its column must not come out one unit wider.
-    let width = if location.cell.is_some() {
+    // In a cell or a text column the width follows the conversion the width check measured it
+    // with: a picture as wide as its column must not come out one unit wider.
+    let width = if location.cell.is_some() || has_columns(&document.sections[location.section]) {
         document_spec::mm_to_hwp(dimensions.width_mm)
     } else {
         mm_to_hwp(dimensions.width_mm)

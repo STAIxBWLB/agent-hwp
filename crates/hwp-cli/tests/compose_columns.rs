@@ -1110,8 +1110,9 @@ fn measured_column_visual_lines() {
                     }
                 }
                 assert_eq!(
-                    hwp_render::layout::unsupported_column_paragraph(&doc.sections[0], 4),
-                    Some((3, None))
+                    hwp_render::layout::unsupported_column_paragraph(&doc.sections[0], |_, w| w
+                        + 4),
+                    Some((3, false))
                 );
             }
         }
@@ -1659,12 +1660,23 @@ fn keep_rules_in_a_multi_column_section_are_refused_by_name() {
     };
     for file in ["keep.hwpx", "keep.hwp"] {
         for (block, rule) in &cases {
+            let mut outer = table(1, 60, 20);
+            outer["rows"][0]["cells"][0]["blocks"] = json!([para("Cell"), block]);
+            let cell = ".rows[0].cells[0].blocks[1]";
             for (input, path) in [
-                (wrap(json!([block, change(), para("Left")]), false), 0),
-                (wrap(json!([para("Head"), change(), block]), false), 2),
-                (wrap(json!([para("Left"), block]), true), 1),
+                (wrap(json!([block, change(), para("Left")]), false), "0]"),
+                (wrap(json!([para("Head"), change(), block]), false), "2]"),
+                (wrap(json!([para("Left"), block]), true), "1]"),
+                (
+                    wrap(json!([outer, change(), para("Left")]), false),
+                    &format!("0]{cell}"),
+                ),
+                (
+                    wrap(json!([para("Left"), outer]), true),
+                    &format!("1]{cell}"),
+                ),
             ] {
-                refused(&dir, &input, file, &format!("$.sections[0].blocks[{path}]"));
+                refused(&dir, &input, file, &format!("$.sections[0].blocks[{path}"));
                 refused(
                     &dir,
                     &input,
@@ -1736,14 +1748,35 @@ fn two_line_captions_and_tight_lines_in_a_multi_column_section_are_refused() {
     };
     for file in ["tight.hwpx", "tight.hwp"] {
         for (block, reason, remedy) in &cases {
-            for input in [
-                wrap(json!([block, change(), para("Left")]), false),
-                wrap(json!([para("Head"), change(), block]), false),
-                wrap(json!([para("Left"), block]), true),
-            ] {
-                refused(&dir, &input, file, reason);
-                refused(&dir, &input, file, remedy);
+            // The rule reaches a block in a table cell, which grows the row the same way.
+            let mut outer = table(1, 60, 20);
+            outer["rows"][0]["cells"][0]["blocks"] = json!([para("Cell"), block]);
+            let wrapped = *reason == "column_caption_wraps";
+            for (block, cell) in [(block, ""), (&outer, ".rows[0].cells[0].blocks[1]")] {
+                // The caption is measured in the layout, which knows the body block only.
+                let cell = if wrapped { "" } else { cell };
+                for (input, at) in [
+                    (wrap(json!([block, change(), para("Left")]), false), 0),
+                    (wrap(json!([para("Head"), change(), block]), false), 2),
+                    (wrap(json!([para("Left"), block]), true), 1),
+                    (
+                        wrap(
+                            json!([para("Head"), {"type":"break","kind":"section"}, change(), block]),
+                            false,
+                        ),
+                        3,
+                    ),
+                ] {
+                    let path = format!("$.sections[0].blocks[{at}]{cell}");
+                    for expected in [*reason, *remedy, path.as_str()] {
+                        refused(&dir, &input, file, expected);
+                    }
+                }
             }
+            // A header is laid out across the page.
+            let mut header = wrap(json!([para("Head"), change(), para("Left")]), false);
+            header["sections"][0]["header"] = json!({"default":[outer]});
+            compose(&dir, &header, file);
             // The layout check also covers a spec that wraps this one.
             let v2 = json!({"version":"2.1","document":
                 wrap(json!([para("Head"), change(), block]), false)});
@@ -1805,6 +1838,126 @@ fn a_visual_as_wide_as_its_column_fits() {
                 refused(&dir, &input, file, "column layout");
             }
         }
+    }
+}
+
+/// #881: a picture, a table and a 2.x visual take the same widths, up to one HWPUNIT over the
+/// column of the spec. The compiled column can be narrower, since the paper, the margins and the
+/// gaps are rounded on their own.
+#[test]
+fn every_visual_follows_one_width_limit() {
+    let dir = workspace("one-limit");
+    image::RgbImage::new(4, 4)
+        .save(dir.join("dot.png"))
+        .unwrap();
+    let page = |width: f64, height: f64, margin: f64, gutter: f64| json!({"width_mm":width,"height_mm":height,"margin_left_mm":margin,"margin_right_mm":margin,"gutter_mm":gutter});
+    let mut wide = page(300., 200., 20., 0.);
+    wide["orientation"] = json!("landscape");
+    for (index, (page, count, gap, column)) in [
+        (page(190., 297., 14., 10.), 2, 12., 70.),
+        (page(210., 297., 20., 0.), 3, 6.2, (170. - 12.4) / 3.),
+        (page(210., 297., 20., 0.), 4, 6.2, (170. - 18.6) / 4.),
+        (page(200., 280., 17.3, 7.1), 2, 5.3, (158.3 - 5.3) / 2.),
+        // The local conversion of the 2.x visuals gave some lengths over 119.7 mm one more.
+        (wide, 2, 3.52, 128.24),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let limit = (column / 25.4 * 7200_f64).round() + 1.;
+        for over in -2..=2 {
+            let width = (limit + f64::from(over)) * 25.4 / 7200.;
+            let content = json!({"type":"image","path":"dot.png"});
+            let mut image = content.clone();
+            image["width_mm"] = json!(width);
+            image["height_mm"] = json!(20);
+            let mut sized = table(1, 40, 20);
+            sized["columns"][0]["width_mm"] = json!(width);
+            for (kind, object) in [("image", image), ("table", sized), ("visual", para(""))] {
+                let mut input = spec(json!([
+                    para("Head"),
+                    {"type":"columns","count":count,"gap_mm":gap},
+                    object
+                ]));
+                input["page"] = page.clone();
+                if kind == "visual" {
+                    input = json!({"version":"2.1","document":input,"visuals":[{
+                        "id":"visual","location":{"section":0,"paragraph":2},"alt":"Visual",
+                        "width_mm":width,"height_mm":20,"content":content}]});
+                }
+                fs::write(dir.join("spec.json"), input.to_string()).unwrap();
+                // Only a 2.x visual is built differently for the two formats.
+                let files: &[&str] = match kind {
+                    "visual" => &["one.hwpx", "one.hwp"],
+                    _ => &["one.hwpx"],
+                };
+                for file in files {
+                    let out = run(&dir, &["compose", "spec.json", "-o", file, "--dry-run"]);
+                    let error = String::from_utf8_lossy(&out.stderr);
+                    let case = format!("page {index} {kind} {file} {over}: {error}");
+                    assert_eq!(out.status.success(), over <= 0, "{case}");
+                    assert!(over <= 0 || error.contains(" mm"), "{case}");
+                }
+            }
+        }
+    }
+}
+
+/// #881: the picture of a drawing shape also covers its outline, so it can be wider than the
+/// width of the shape. The column check measures the picture.
+#[test]
+fn a_shape_picture_wider_than_its_column_is_refused() {
+    let dir = workspace("shape-picture");
+    for (width, fits) in [(78, true), (81, false)] {
+        let input = json!({"version":"2.1",
+            "document":spec(json!([para("Head"), change(), para("")])),
+            "visuals":[{"id":"visual","location":{"section":0,"paragraph":2},"alt":"Visual",
+                "width_mm":width,"height_mm":20,
+                "policy":{"hwp":"force_visual_fallback","hwpx":"force_visual_fallback"},
+                "content":{"type":"shape","kind":"rect",
+                    "border":{"style":"solid","color":"#000000","width_mm":2.0}}}]});
+        for file in ["shape.hwpx", "shape.hwp"] {
+            if fits {
+                compose(&dir, &input, file);
+            } else {
+                refused(&dir, &input, file, "81.00 mm column layout");
+            }
+        }
+    }
+}
+
+/// #881: the header list of a `.hwp` states the width of the body on the drawn page, without the
+/// gutter. Hangul keeps the exact difference there, not the rounded line width.
+#[test]
+fn a_hwp_header_list_states_the_width_of_the_body() {
+    let dir = workspace("header-width");
+    image::RgbImage::new(4, 4)
+        .save(dir.join("dot.png"))
+        .unwrap();
+    for (orientation, width) in [("portrait", 42521), ("landscape", 67182)] {
+        // The writer states the width only for a document with a picture.
+        let image = json!({"type":"image","path":"dot.png","width_mm":10,"height_mm":10});
+        let mut input = spec(json!([para("Body"), image]));
+        input["page"] = json!({"width_mm":210,"height_mm":297,"orientation":orientation,
+            "margin_left_mm":20,"margin_right_mm":20,"gutter_mm":20});
+        input["sections"][0]["header"] = json!({"default":[para("Header")]});
+        let doc = compose(&dir, &input, "header.hwpx");
+        let path = dir.join("header.hwp");
+        hwp5::write_document(&doc, &path, &hwp5::WriteOptions::default()).unwrap();
+        let doc = hwp5::read_document(&path).unwrap().document;
+        let stated: Vec<_> = doc.sections[0]
+            .paragraphs
+            .iter()
+            .flat_map(|p| &p.controls)
+            .filter_map(|c| match c {
+                Control::Generic(g) if g.ctrl_id == *b"head" => {
+                    Some(&g.paragraph_lists[0].header_data)
+                }
+                _ => None,
+            })
+            .map(|data| i32::from_le_bytes(data[8..12].try_into().unwrap()))
+            .collect();
+        assert_eq!(stated, [width], "{orientation}");
     }
 }
 

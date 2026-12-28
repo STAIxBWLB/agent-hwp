@@ -2805,7 +2805,8 @@ fn synthesize_pictures(doc: &mut Document, warnings: &mut WriteReport) {
     let mut inst = InstanceIds::new(doc);
 
     // Fill empty HWPX-origin header/footer LIST_HEADER values from section PageDef dimensions:
-    // textWidth=body width (drawn paper minus side margins and gutter), textHeight=header/footer margin. The
+    // textWidth=body width (drawn paper minus side margins and gutter, unrounded as Hangul saves
+    // it: 45921 for 59528-4252-7087-2268), textHeight=header/footer margin. The
     // previous work_report-derived template (textHeight=2835, list_attr=0x40) gave the wrong header
     // height. Leave HWP5 header_data untouched when already populated.
     for section in &mut doc.sections {

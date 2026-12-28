@@ -212,6 +212,7 @@ fn compose_fonts(
 /// synthesis directories as the writer, and disclose uncertain font metrics.
 fn check_layout(
     document: &hwp_model::Document,
+    sources: &document_spec::BodySources,
     font_files: Option<&[std::path::PathBuf]>,
     warnings: &mut Vec<String>,
 ) -> anyhow::Result<()> {
@@ -260,7 +261,7 @@ fn check_layout(
         return Err(compose_error(document_spec::ComposeError::Validation {
             issues: vec![document_spec::SpecIssue {
                 code: "column_caption_wraps".into(),
-                path: format!("$.sections[{section}].paragraphs[{paragraph}]"),
+                path: sources.path(section, paragraph),
                 message: format!(
                     "다단 구역의 표 캡션이 단 너비에서 한 줄을 넘습니다. caption.text를 줄이거나 표를 더 넓은 단 또는 한 단 구역으로 옮기세요. {fallback}"
                 ),
@@ -306,7 +307,12 @@ fn execute_spec_v2_with_source(
     )
     .map_err(compose_error)?;
     let mut report = compiled.report;
-    check_layout(&compiled.document, font_files, &mut report.warnings)?;
+    check_layout(
+        &compiled.document,
+        &compiled.body_sources,
+        font_files,
+        &mut report.warnings,
+    )?;
     if dry_run {
         return Ok(report);
     }
@@ -496,7 +502,12 @@ pub(crate) fn execute_spec_with_source_and_fonts(
     )
     .map_err(compose_error)?;
     let mut report = compiled.report;
-    check_layout(&compiled.document, font_files, &mut report.warnings)?;
+    check_layout(
+        &compiled.document,
+        &compiled.body_sources,
+        font_files,
+        &mut report.warnings,
+    )?;
     if dry_run {
         return Ok(report);
     }

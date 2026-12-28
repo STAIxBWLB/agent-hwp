@@ -67,14 +67,17 @@ paragraph. HWP chart pictures still require the v2 fallback policy.
 Use a separate single-column section for floating objects and equations.
 Compose rejects unsupported objects anywhere they would disable column layout.
 It also rejects `keep_with_next` and `keep_lines` in a section that uses more than one column
-at any point, including a rule that comes from a style. Set the rule to `false` on the block, or
-keep the section in one column.
+at any point, including a rule that comes from a style or from a block in a table cell. Set the rule
+to `false` on the block, or keep the section in one column.
 Such a section also needs a `line_height_percent` of 100 or more and table captions that take
-one line in their column, so `caption_en` is rejected there. Compose measures the caption with the
+one line in their column, so `caption_en` is rejected there. Both rules cover blocks in table cells.
+Compose measures the caption with the
 fonts it has; set `HWP_FONT_DIR` to the document's fonts when it reports a fallback font.
 An inline picture as tall as the page body or taller can run past the page bottom in a column (#994).
 After a return to one column near the page bottom, a paragraph with space before it can fall on
 different pages in the `.hwp` and the `.hwpx` preview (#998).
+The paragraph after a cell grown by a nested table, after a tall inline picture with space before it, or
+after a paragraph that ends in line breaks can start at the wrong height (#1000).
 When only some line records survive or the layout includes unsupported floating objects,
 the renderer keeps its existing fallback and may show the body in one column.
 If you change the column count again without an explicit column break, Hangul may

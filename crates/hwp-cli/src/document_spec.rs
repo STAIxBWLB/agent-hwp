@@ -836,6 +836,54 @@ pub struct CompiledSpec {
     pub document: hwp_model::Document,
     pub report: ComposeReport,
     pub(crate) body_tables: Vec<BodyTable>,
+    pub body_sources: BodySources,
+}
+
+/// The spec block and the column behind each body paragraph, by section and paragraph index of the
+/// compiled document.
+#[derive(Default)]
+pub struct BodySources(Vec<Vec<BodySource>>);
+
+#[derive(Clone, Copy)]
+struct BodySource {
+    section: usize,
+    /// `None` for the paragraph that opens a section.
+    block: Option<usize>,
+    column_mm: f32,
+}
+
+impl BodySources {
+    /// The spec path of the block a body paragraph was compiled from.
+    pub fn path(&self, section: usize, paragraph: usize) -> String {
+        match self.0.get(section).and_then(|s| s.get(paragraph)) {
+            Some(BodySource {
+                section,
+                block: Some(block),
+                ..
+            }) => format!("$.sections[{section}].blocks[{block}]"),
+            Some(source) => format!("$.sections[{}]", source.section),
+            None => format!("$.sections[{section}]"),
+        }
+    }
+
+    /// The first paragraph the column layout does not support. A visual that is only too wide
+    /// comes with the width of its column in millimetres. The limit is the one [`is_wider`] uses,
+    /// so a spec gets the same answer before and after its visuals are attached.
+    pub(crate) fn unsupported_column_paragraph(
+        &self,
+        section: usize,
+        body: &hwp_model::Section,
+    ) -> Option<(usize, Option<f32>)> {
+        let column_mm = |paragraph: usize| {
+            let source = self.0.get(section)?.get(paragraph)?;
+            Some(source.column_mm)
+        };
+        let (paragraph, too_wide) =
+            hwp_render::layout::unsupported_column_paragraph(body, |paragraph, width| {
+                column_mm(paragraph).map_or(width, width_limit)
+            })?;
+        Some((paragraph, column_mm(paragraph).filter(|_| too_wide)))
+    }
 }
 
 /// Where a body table with an authored id was compiled: the section and paragraph index of its
@@ -3156,6 +3204,9 @@ pub(crate) struct BlockCompiler<'a> {
     counts: BlockCounts,
     chart_warnings: Vec<String>,
     cell_fills: Option<BTreeMap<CellFillKey, hwp_model::BorderFillId>>,
+    /// The spec section being compiled when it uses several columns anywhere. Its blocks, those in
+    /// table cells included, go through [`Self::column_refusal`].
+    columns_section: Option<usize>,
 }
 
 impl<'a> BlockCompiler<'a> {
@@ -3183,6 +3234,7 @@ impl<'a> BlockCompiler<'a> {
             counts: BlockCounts::default(),
             chart_warnings: Vec::new(),
             cell_fills: None,
+            columns_section: None,
         }
     }
 
@@ -3425,6 +3477,25 @@ impl<'a> BlockCompiler<'a> {
     }
 
     pub(crate) fn compile_block(
+        &mut self,
+        block: &BlockSpec,
+        path: &str,
+    ) -> Result<Vec<hwp_model::Paragraph>, ComposeError> {
+        let paragraphs = self.compile_block_content(block, path)?;
+        if let Some(section) = self.columns_section
+            && let Some((what, remedy)) = self.column_refusal(&paragraphs)
+        {
+            return Err(ComposeError::Compile {
+                path: path.into(),
+                message: format!(
+                    "{what} cannot be combined with the multi-column layout of $.sections[{section}] yet. {remedy}, or make the section single-column"
+                ),
+            });
+        }
+        Ok(paragraphs)
+    }
+
+    fn compile_block_content(
         &mut self,
         block: &BlockSpec,
         path: &str,
@@ -4318,6 +4389,7 @@ struct Compiler<'a> {
     blocks: BlockCompiler<'a>,
     report: ComposeReport,
     body_tables: Vec<BodyTable>,
+    body_sources: BodySources,
 }
 
 impl<'a> Compiler<'a> {
@@ -4360,6 +4432,7 @@ impl<'a> Compiler<'a> {
                 warnings: Vec::new(),
             },
             body_tables: Vec::new(),
+            body_sources: BodySources::default(),
         };
         compiler.blocks.compile_styles(&spec.styles)?;
         compiler.blocks.compile_lists(&spec.lists)?;
@@ -4385,6 +4458,7 @@ impl<'a> Compiler<'a> {
             document: self.blocks.into_document(),
             report: self.report,
             body_tables: self.body_tables,
+            body_sources: self.body_sources,
         })
     }
 
@@ -4396,6 +4470,17 @@ impl<'a> Compiler<'a> {
         let page = section.page.unwrap_or(self.spec.page);
         let mut output = Vec::new();
         let mut paragraphs = vec![self.compile_section_anchor(section, page, section_index)?];
+        let full_width_mm = writable_page_width(page);
+        let opening = BodySource {
+            section: section_index,
+            block: None,
+            column_mm: section
+                .columns
+                .as_ref()
+                .map_or(full_width_mm, |cols| cols.column_width_mm(full_width_mm)),
+        };
+        let mut column_mm = opening.column_mm;
+        let mut sources = vec![opening];
         let mut pending = None;
         let initial_multi = section.columns.as_ref().is_some_and(|cols| cols.count > 1);
         let mut multi = initial_multi;
@@ -4406,6 +4491,7 @@ impl<'a> Compiler<'a> {
                 .blocks
                 .iter()
                 .any(|block| matches!(block, BlockSpec::Columns(cols) if cols.count > 1));
+        self.blocks.columns_section = any_multi.then_some(section_index);
         for (block_index, block) in section.blocks.iter().enumerate() {
             // In the #881 save the right-hand content paragraph itself carries
             // bit 3. Keep the old standalone break for specs without columns.
@@ -4425,6 +4511,7 @@ impl<'a> Compiler<'a> {
             }
             if let BlockSpec::Columns(columns) = block {
                 multi = columns.count > 1;
+                column_mm = columns.column_width_mm(full_width_mm);
                 pending = Some(columns);
                 continue;
             }
@@ -4438,7 +4525,11 @@ impl<'a> Compiler<'a> {
                     paragraphs,
                     extras: Vec::new(),
                 });
+                self.body_sources
+                    .0
+                    .push(std::mem::replace(&mut sources, vec![opening]));
                 multi = initial_multi;
+                column_mm = opening.column_mm;
                 // Repeated headers and footers share the original source paths.
                 let reported = self.blocks.chart_warnings.len();
                 paragraphs = vec![self.compile_section_anchor(section, page, section_index)?];
@@ -4454,14 +4545,6 @@ impl<'a> Compiler<'a> {
                 });
             }
             let mut emitted = self.blocks.compile_block(block, &path)?;
-            if any_multi && let Some((what, remedy)) = self.blocks.column_refusal(&emitted) {
-                return Err(ComposeError::Compile {
-                    path,
-                    message: format!(
-                        "{what} cannot be combined with the multi-column layout of $.sections[{section_index}] yet. {remedy}, or make the section single-column"
-                    ),
-                });
-            }
             if std::mem::take(&mut column_break) {
                 emitted[0].header.break_type |= 0x08;
             }
@@ -4481,17 +4564,25 @@ impl<'a> Compiler<'a> {
                 hwp_convert::report_blocks::move_leading_definitions(&mut prefix, first);
                 first.header.break_type |= 0x02;
             }
+            let source = BodySource {
+                block: Some(block_index),
+                column_mm,
+                ..opening
+            };
+            sources.extend(emitted.iter().map(|_| source));
             paragraphs.extend(emitted);
         }
         output.push(hwp_model::Section {
             paragraphs,
             extras: Vec::new(),
         });
-        for part in &output {
-            if let Some((index, width)) = hwp_render::layout::unsupported_column_paragraph(part, 1)
-            {
+        self.body_sources.0.push(sources);
+        let first = self.blocks.document.sections.len();
+        for (offset, part) in output.iter().enumerate() {
+            let at = first + offset;
+            if let Some((index, width)) = self.body_sources.unsupported_column_paragraph(at, part) {
                 return Err(ComposeError::Compile {
-                    path: format!("$.sections[{section_index}].blocks"),
+                    path: self.body_sources.path(at, index),
                     message: match width {
                         Some(width) => column_width_message(index, width),
                         None => format!(
@@ -4603,6 +4694,8 @@ impl<'a> Compiler<'a> {
         ctrl_id: [u8; 4],
         path: &str,
     ) -> Result<(), ComposeError> {
+        // A header or footer is laid out across the page, not in the columns.
+        let columns_section = self.blocks.columns_section.take();
         for (apply, label, blocks) in [
             (0_u32, "default", &spec.default),
             (1_u32, "even", &spec.even),
@@ -4646,6 +4739,7 @@ impl<'a> Compiler<'a> {
                 }),
             )?;
         }
+        self.blocks.columns_section = columns_section;
         Ok(())
     }
 }
@@ -4920,14 +5014,18 @@ fn tab_leader_code(leader: TabLeader) -> u8 {
 /// Whether a length does not fit an available width. The file stores whole HWPUNIT, and equal
 /// lengths can differ in the last `f32` digit, which may put them on two sides of one rounding step.
 fn is_wider(length_mm: f32, available_mm: f32) -> bool {
-    !length_mm.is_finite() || mm_to_hwp(length_mm) > mm_to_hwp(available_mm).saturating_add(1)
+    !length_mm.is_finite() || mm_to_hwp(length_mm) > width_limit(available_mm)
+}
+
+/// The widest object, in HWPUNIT, that an available width takes.
+fn width_limit(available_mm: f32) -> i32 {
+    mm_to_hwp(available_mm).saturating_add(1)
 }
 
 /// The error for a visual that is wider than its column.
-pub(crate) fn column_width_message(paragraph: usize, width: i32) -> String {
+pub(crate) fn column_width_message(paragraph: usize, column_mm: f32) -> String {
     format!(
-        "the visual at paragraph {paragraph} is wider than its {:.1} mm column layout. Reduce width_mm to fit or place the visual in a wider column",
-        (f64::from(width) * 25.4 / 720.).floor() / 10.
+        "the visual at paragraph {paragraph} is wider than its {column_mm:.2} mm column layout. Reduce width_mm to fit or place the visual in a wider column"
     )
 }
 
