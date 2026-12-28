@@ -77,6 +77,12 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   a DocumentSpec table without `padding_mm`, a Markdown or HTML table, and an HWP 3.0 table keep
   the defaults they had. The fix holds for a body table, a table nested in a cell, a caption and a
   text box, in both formats, and an HWP 5.0 -> HWP 5.0 rewrite stays byte-identical.
+- A landscape section and a section with a left gutter keep the page body Hangul gives them (#881).
+  The preview draws the text after the gutter. Generated line caches, the header and footer boxes of an
+  `.hwp` written from `.hwpx`, and the largest width of an inserted image use the rotated width without
+  the gutter, and DOCX states the page as drawn. Some of these used the portrait width or ignored the
+  gutter before. Header and footer lines in such sections take the new width and otherwise keep the
+  rule they had.
 - `convert --out-dir` with a password converts each protected input once. It converted and reported
   them twice before (#913).
 - A table cell whose row span reaches past the last row no longer makes a `.hwp` that Hangul refuses
