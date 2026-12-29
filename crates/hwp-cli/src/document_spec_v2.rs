@@ -356,24 +356,11 @@ pub fn compile_spec_v2_with_fonts(
             &mut chart_fonts,
             &mut warnings,
         )?;
+        refuse_visual_in_columns(spec, &document, &body_sources, index, location)?;
         reports.push(report);
     }
     if spec.report_blocks.section_strips {
         hwp_convert::report_blocks::apply_section_strips(&mut document);
-    }
-    // Visual controls and section strips are inserted after the v1 body check.
-    for (at, section) in document.sections.iter().enumerate() {
-        if let Some((index, width)) = body_sources.unsupported_column_paragraph(at, section) {
-            return Err(compile_error(
-                "$.visuals",
-                match width {
-                    Some(width) => document_spec::column_width_message(index, width),
-                    None => format!(
-                        "unsupported object in column layout at paragraph {index}. Use a standalone inline visual within the column width without a caption or margins, or move it to a single-column section"
-                    ),
-                },
-            ));
-        }
     }
     document.meta.source_format = "document-spec-v2".to_string();
     document.meta.source_version = match spec.version {
@@ -633,6 +620,59 @@ fn refuse_report_blocks_in_columns(
         }
     }
     Ok(())
+}
+
+/// The column checks of the 1.0 body for a visual just attached, which the body did not hold yet.
+/// The document passed them before, so a refusal is about this visual.
+fn refuse_visual_in_columns(
+    spec: &DocumentSpecV2,
+    document: &hwp_model::Document,
+    sources: &document_spec::BodySources,
+    index: usize,
+    location: ResolvedLocation,
+) -> Result<(), ComposeError> {
+    let Some(from) = sources
+        .spec_section(location.section, location.paragraph)
+        .filter(|&from| spec.document.sections[from].multi_column())
+    else {
+        return Ok(());
+    };
+    let section = &document.sections[location.section];
+    let id = &spec.visuals[index].id;
+    let path = format!("$.visuals[{index}]");
+    if let Some((cell, paragraph)) = location.cell {
+        let refusal = section.paragraphs[location.paragraph]
+            .controls
+            .iter()
+            .find_map(|control| match control {
+                hwp_model::Control::Table(table) => Some(table),
+                _ => None,
+            })
+            .and_then(|table| {
+                document_spec::cell_object_refusal(&table.cells[cell].paragraphs[paragraph])
+            });
+        if let Some(refusal) = refusal {
+            let message = document_spec::column_refusal_message(from, refusal);
+            return Err(compile_error(
+                format!("{path}.location.cell"),
+                format!("visual {id:?}: {message}"),
+            ));
+        }
+    }
+    let Some((paragraph, width)) = sources.unsupported_column_paragraph(location.section, section)
+    else {
+        return Ok(());
+    };
+    let reason = match width {
+        Some(width) => document_spec::column_width_message(paragraph, width),
+        None => format!(
+            "unsupported object in column layout at paragraph {paragraph}. Use a standalone inline visual within the column width without a caption or margins, or move it to a single-column section"
+        ),
+    };
+    Err(compile_error(
+        path,
+        format!("visual {id:?} in $.sections[{from}]: {reason}"),
+    ))
 }
 
 fn validate_v2(

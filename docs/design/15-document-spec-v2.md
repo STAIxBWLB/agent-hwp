@@ -28,11 +28,13 @@ spacing below 100 percent there, because the start of the next region does not c
 table and image captions, because their width and lines are not measured (#1004), and tab
 characters in the text, because the place a tab reaches is not measured and the leader of a stop past
 the line would cross the next column (#1006). These refusals and the one for keep rules include blocks in table
-cells. Known limits: an inline picture as tall as the page body or taller (#994), a page move right
+cells. In a cell of such a section it also refuses a table, a chart, an equation, and an image that shares
+its paragraph with text or another object, whether the block or a 2.1 visual puts it there: the row height
+leaves them out, so the next region would start inside the table (#1000). Known limits: an inline picture as tall as the page body or taller (#994), a page move right
 after the return to one column (#998), the start of a region after paragraphs with line spacing other
 than 160 percent in the `.hwpx` preview (#1005), and the position of text, tables and pictures at the end of a
-column or page in a multi-column section, with the paragraph after a nested table that grows its cell, a
-tall picture with space before it or trailing line breaks (#1000). In `.hwp`, the first saved line of a
+column or page in a multi-column section, with the paragraph after a tall picture with space before
+it or trailing line breaks (#1000). In `.hwp`, the first saved line of a
 list leaves out the marker width (#1008) and saved line starts after adjacent fields are too early (#1009),
 so such lines can pass the edge of the column; one column has both defects too. With no gap, the layout JSON
 can join the parts of a paragraph in two columns into one row (#1010).
@@ -170,7 +172,8 @@ carriage return, and fit 65,535 UTF-16 code units. Text-box content has the same
 Version 2 supports `inline` placement only. Multiple objects at one paragraph location retain visual
 array order through paragraph control order; inline z-order is canonically zero in both HWP and HWPX.
 `location.paragraph` counts the paragraphs of the compiled section. Paragraph 0 holds the section
-settings, so the first block of a section is paragraph 1.
+settings, so the first block of a section is paragraph 1. A `columns` block and a column break have no
+paragraph of their own: they belong to the paragraph of the content after them. A page break has one.
 
 ## Images in table cells in 2.1
 

@@ -190,7 +190,8 @@ pub(crate) fn region_table_height(
 /// therefore keeps its stored object height as a minimum, a fallback and not a measured rule.
 pub(crate) fn uncached_inline_table_height(table: &Table) -> Option<i32> {
     let (stored, top, bottom) = inline_table_object_extent(table)?;
-    let floor = if holds_unmeasured_object(table) {
+    let mut texts = table.cells.iter().flat_map(|c| &c.paragraphs);
+    let floor = if texts.any(|para| unmeasured_cell_object(para).is_some()) {
         stored
     } else {
         0
@@ -216,17 +217,18 @@ pub(crate) fn uncached_inline_table_height(table: &Table) -> Option<i32> {
     )
 }
 
-/// Whether a cell holds an object whose height its synthesized lines do not include: a nested
-/// table, a shape, an equation, or a picture other than the one [`inline_picture_line_height`]
-/// measures.
-fn holds_unmeasured_object(table: &Table) -> bool {
-    table.cells.iter().flat_map(|c| &c.paragraphs).any(|para| {
-        para.controls.iter().any(|control| match control {
-            Control::Table(_) => true,
-            Control::Picture(_) => inline_picture_line_height(para).is_none(),
-            Control::Generic(g) => matches!(&g.ctrl_id, b"gso " | b"eqed"),
-            Control::SectionDef(_) => false,
-        })
+/// The first object of a cell paragraph whose height its synthesized lines do not include: a
+/// nested table, a chart, an equation, a drawing of a `.hwp`, or a picture other than the one
+/// [`inline_picture_line_height`] measures. Compose refuses such an object in a section with
+/// several columns, where the next region would start inside the table (#881, #1000).
+pub fn unmeasured_cell_object(para: &Paragraph) -> Option<&Control> {
+    para.controls.iter().find(|control| match control {
+        Control::Table(_) => true,
+        Control::Picture(_) => inline_picture_line_height(para).is_none(),
+        // ponytail: a chart of an `.hwpx` has its own id, and so do its shapes, which this does not
+        // see. Compose puts no shape in a cell; add the shape ids with the row heights of #1000.
+        Control::Generic(g) => g.chart.is_some() || matches!(&g.ctrl_id, b"gso " | b"eqed"),
+        Control::SectionDef(_) => false,
     })
 }
 

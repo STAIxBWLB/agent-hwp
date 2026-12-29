@@ -2000,7 +2000,7 @@ fn a_cell_image_wider_than_its_cell_is_refused_in_a_multi_column_section() {
         // The usable width of a 40 mm cell leaves out the 1.8 mm margins of its sides.
         compose(
             &dir,
-            &spec(json!([para("Head"), change(), holder(36.0), nested(36.0)])),
+            &spec(json!([para("Head"), change(), holder(36.0)])),
             file,
         );
     }
@@ -2008,6 +2008,183 @@ fn a_cell_image_wider_than_its_cell_is_refused_in_a_multi_column_section() {
     let mut header = spec(json!([para("Head"), change(), para("Left")]));
     header["sections"][0]["header"] = json!({"default":[holder(60.0)]});
     compose(&dir, &header, "cell.hwpx");
+}
+
+/// #881 AC11: the row height leaves these objects out, so the next region would start inside the
+/// table (#1000). Compose refuses them by name in a cell at any depth.
+#[test]
+fn unmeasured_cell_objects_are_refused_in_a_multi_column_section() {
+    let dir = workspace("cell-objects");
+    image::RgbImage::new(4, 4)
+        .save(dir.join("dot.png"))
+        .unwrap();
+    let text = || json!({"type":"text","text":"Mixed"});
+    let image = || json!({"type":"image","path":"dot.png","width_mm":20,"height_mm":45});
+    let equation = json!({"type":"equation","script":"a over b","width_mm":20,"height_mm":45});
+    let runs = |runs: Value| json!({"type":"paragraph","runs":runs});
+    let chart = json!({"type":"chart","width_mm":30,"height_mm":45,"data":{"kind":"bar",
+        "categories":["A"],"series":[{"name":"S","values":[1]}]}});
+    let within = |width: u32, block: &Value| {
+        let mut outer = table(1, width, 10);
+        outer["rows"][0]["cells"][0]["blocks"] = json!([para("Cell"), block]);
+        outer
+    };
+    let shared = "an image that shares a table cell paragraph with text or another object";
+    let own = "Give each image in the cell a paragraph of its own";
+    let formula = "an equation in a table cell";
+    let single = "Move it to a single-column section";
+    let cases = [
+        (
+            table(1, 30, 45),
+            "a table inside a table cell",
+            "Move it out of the cell",
+        ),
+        (chart, "a chart or drawing in a table cell", "Move it out"),
+        (equation.clone(), formula, single),
+        (runs(json!([text(), equation])), formula, single),
+        (runs(json!([text(), image()])), shared, own),
+        (runs(json!([image(), image()])), shared, own),
+    ];
+    for file in ["cell.hwpx", "cell.hwp"] {
+        for (object, what, remedy) in &cases {
+            // No `.hwp` holds a chart, with or without columns.
+            if object["type"] == "chart" && file == "cell.hwp" {
+                continue;
+            }
+            let once = within(60, object);
+            let twice = within(70, &once);
+            let inner = ".rows[0].cells[0].blocks[1]";
+            let deep = format!("{inner}{inner}");
+            for (block, cell) in [(&once, inner), (&twice, deep.as_str())] {
+                // Columns for the whole section, after the block and before it.
+                for (blocks, columns, at) in [
+                    (json!([para("Head"), block]), true, 1),
+                    (json!([block, change(), para("Left")]), false, 0),
+                    (json!([para("Head"), change(), block]), false, 2),
+                ] {
+                    let mut input = spec(blocks);
+                    if columns {
+                        input["sections"][0]["columns"] = json!({"count":2,"gap_mm":8});
+                    }
+                    let message = format!("{what} cannot be combined with the multi-column layout");
+                    let path = format!("\"$.sections[0].blocks[{at}]{cell}\"");
+                    for expected in [message.as_str(), remedy, path.as_str()] {
+                        refused(&dir, &input, file, expected);
+                    }
+                }
+            }
+            // One column takes the same content, and so does a header, which is laid out across
+            // the page. HWP output with a picture there fails its own check without columns (#880).
+            compose(&dir, &spec(json!([para("Head"), twice])), file);
+            if file == "cell.hwpx" || *what != shared {
+                let mut header = spec(json!([para("Head"), change(), para("Left")]));
+                header["sections"][0]["header"] = json!({"default":[once]});
+                compose(&dir, &header, file);
+            }
+        }
+        // The height of an image alone in its paragraph is measured.
+        let alone = within(60, &image());
+        compose(&dir, &spec(json!([alone, change(), alone])), file);
+    }
+}
+
+/// #881 AC11: the same rule covers an image that spec 2.1 places in a cell paragraph.
+#[test]
+fn a_cell_visual_beside_text_is_refused_in_a_multi_column_section() {
+    let dir = workspace("cell-visual");
+    image::RgbImage::new(4, 4)
+        .save(dir.join("dot.png"))
+        .unwrap();
+    let page = |text: &str, columns: bool| {
+        let mut photos = table(1, 60, 10);
+        photos["id"] = json!("photos");
+        photos["rows"][0]["cells"][0]["blocks"] = json!([para(text)]);
+        let mut blocks = vec![para("Head"), photos];
+        if columns {
+            blocks.extend([change(), para("Left")]);
+        }
+        let visual = |id: &str, location: Value| {
+            json!({"id":id,"location":location,"alt":"Dot","width_mm":30,"height_mm":45,
+                "content":{"type":"image","path":"dot.png"}})
+        };
+        blocks.push(para(""));
+        let last = blocks.len() - usize::from(columns);
+        json!({"version":"2.1","document":spec(json!(blocks)),"visuals":[
+            visual("body", json!({"section":0,"paragraph":last})),
+            visual("photo", json!({"section":0,
+                "cell":{"table":"photos","row":0,"column":0,"paragraph":0}}))]})
+    };
+    for file in ["visual.hwpx", "visual.hwp"] {
+        for expected in [
+            "visual \\\"photo\\\": an image that shares a table cell paragraph",
+            "multi-column layout of $.sections[0]",
+            "Give each image in the cell a paragraph of its own",
+            "\"$.visuals[1].location.cell\"",
+        ] {
+            refused(&dir, &page("Mixed", true), file, expected);
+        }
+        compose(&dir, &page("Mixed", false), file);
+        compose(&dir, &page("", true), file);
+    }
+}
+
+/// #881: a refused visual is named by its index, its id and its section.
+#[test]
+fn a_visual_wider_than_its_column_is_named() {
+    let dir = workspace("visual-name");
+    image::RgbImage::new(4, 4)
+        .save(dir.join("dot.png"))
+        .unwrap();
+    let visual = |id: &str, section: usize, width: u32| {
+        json!({"id":id,"location":{"section":section,"paragraph":2},"alt":"Dot",
+            "width_mm":width,"height_mm":20,"content":{"type":"image","path":"dot.png"}})
+    };
+    let mut document = spec(json!([para("Head"), para("")]));
+    document["sections"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"blocks":[para("Head"), para("")],"columns":{"count":2,"gap_mm":8}}));
+    let input = json!({"version":"2.1","document":document,
+        "visuals":[visual("whole", 0, 120), visual("chart", 1, 120)]});
+    for file in ["name.hwpx", "name.hwp"] {
+        for expected in [
+            "\"$.visuals[1]\"",
+            "visual \\\"chart\\\" in $.sections[1]",
+            "column layout",
+        ] {
+            refused(&dir, &input, file, expected);
+        }
+    }
+}
+
+/// #881: a `columns` block changes the body only. The shared block schema also admits it in cells,
+/// headers and footers, where content after it must not hide it.
+#[test]
+fn a_columns_block_outside_the_body_is_refused() {
+    let dir = workspace("columns-context");
+    let blocks = json!([change(), para("After")]);
+    let mut cell = table(1, 60, 10);
+    cell["rows"][0]["cells"][0]["blocks"] = blocks.clone();
+    let mut cases = vec![(spec(json!([cell])), "blocks[0].rows[0].cells[0].blocks[0]")];
+    for (part, path) in [
+        ("header", "header.default[0]"),
+        ("footer", "footer.default[0]"),
+    ] {
+        let mut input = spec(json!([para("Body")]));
+        input["sections"][0][part] = json!({"default":blocks});
+        cases.push((input, path));
+    }
+    for file in ["context.hwpx", "context.hwp"] {
+        for (input, path) in &cases {
+            for expected in [
+                "unsupported_context",
+                "place column changes in the section body",
+                path,
+            ] {
+                refused(&dir, input, file, expected);
+            }
+        }
+    }
 }
 
 /// #881: the width an image can take in a cell is the one the writer saves, whatever the rounding

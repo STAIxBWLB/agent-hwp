@@ -276,7 +276,7 @@ pub struct SectionSpec {
 
 impl SectionSpec {
     /// Any region counts: the layout and the line cache place kept groups for the section.
-    fn multi_column(&self) -> bool {
+    pub(crate) fn multi_column(&self) -> bool {
         self.columns.as_ref().is_some_and(|cols| cols.count > 1)
             || self
                 .blocks
@@ -877,6 +877,11 @@ impl BodySources {
         }
     }
 
+    /// The spec section a compiled paragraph comes from.
+    pub(crate) fn spec_section(&self, section: usize, paragraph: usize) -> Option<usize> {
+        Some(self.0.get(section)?.get(paragraph)?.section)
+    }
+
     /// The first paragraph the column layout does not support. A visual that is only too wide
     /// comes with the width of its column in millimetres. The limit is the one [`is_wider`] uses,
     /// so a spec gets the same answer before and after its visuals are attached.
@@ -895,6 +900,41 @@ impl BodySources {
             })?;
         Some((paragraph, column_mm(paragraph).filter(|_| too_wide)))
     }
+}
+
+/// What a section with several columns refuses, and what to do about it.
+type ColumnRefusal = (&'static str, &'static str);
+
+pub(crate) fn column_refusal_message(section: usize, (what, remedy): ColumnRefusal) -> String {
+    format!(
+        "{what} cannot be combined with the multi-column layout of $.sections[{section}] yet. {remedy}, or make the section single-column"
+    )
+}
+
+/// An object in a table cell that the row height does not count, so the next region would start
+/// inside the table (#1000). An image alone in its paragraph is counted.
+pub(crate) fn cell_object_refusal(paragraph: &hwp_model::Paragraph) -> Option<ColumnRefusal> {
+    use hwp_model::Control;
+    Some(
+        match hwp_render::lineseg::unmeasured_cell_object(paragraph)? {
+            Control::Table(_) => (
+                "a table inside a table cell",
+                "Move it out of the cell, for example into merged cells of the outer table",
+            ),
+            Control::Picture(_) => (
+                "an image that shares a table cell paragraph with text or another object",
+                "Give each image in the cell a paragraph of its own",
+            ),
+            Control::Generic(control) if &control.ctrl_id == b"eqed" => (
+                "an equation in a table cell",
+                "Move it to a single-column section",
+            ),
+            _ => (
+                "a chart or drawing in a table cell",
+                "Move it out of the table",
+            ),
+        },
+    )
 }
 
 /// Where a body table with an authored id was compiled: the section and paragraph index of its
@@ -3226,6 +3266,8 @@ pub(crate) struct BlockCompiler<'a> {
     /// The spec section being compiled when it uses several columns anywhere. Its blocks, those in
     /// table cells included, go through [`Self::column_refusal`].
     columns_section: Option<usize>,
+    /// The block being compiled is in a table cell.
+    in_cell: bool,
 }
 
 impl<'a> BlockCompiler<'a> {
@@ -3254,6 +3296,7 @@ impl<'a> BlockCompiler<'a> {
             chart_warnings: Vec::new(),
             cell_fills: None,
             columns_section: None,
+            in_cell: false,
         }
     }
 
@@ -3502,13 +3545,11 @@ impl<'a> BlockCompiler<'a> {
     ) -> Result<Vec<hwp_model::Paragraph>, ComposeError> {
         let paragraphs = self.compile_block_content(block, path)?;
         if let Some(section) = self.columns_section
-            && let Some((what, remedy)) = self.column_refusal(&paragraphs)
+            && let Some(refusal) = self.column_refusal(&paragraphs)
         {
             return Err(ComposeError::Compile {
                 path: path.into(),
-                message: format!(
-                    "{what} cannot be combined with the multi-column layout of $.sections[{section}] yet. {remedy}, or make the section single-column"
-                ),
+                message: column_refusal_message(section, refusal),
             });
         }
         Ok(paragraphs)
@@ -4073,9 +4114,11 @@ impl<'a> BlockCompiler<'a> {
         path: &str,
     ) -> Result<Vec<hwp_model::Paragraph>, ComposeError> {
         let mut paragraphs = Vec::new();
+        let outer = std::mem::replace(&mut self.in_cell, true);
         for (index, block) in cell.blocks.iter().enumerate() {
             paragraphs.extend(self.compile_block(block, &format!("{path}.blocks[{index}]"))?);
         }
+        self.in_cell = outer;
         if paragraphs.is_empty() {
             paragraphs.push(self.empty_paragraph());
         }
@@ -4086,11 +4129,9 @@ impl<'a> BlockCompiler<'a> {
     /// what to do about it. A keep rule cannot follow a column change. A line closer than its own
     /// height ends below the space it takes, so the next region would start over it (#881). The
     /// width and the lines of a caption are not measured (#1004), nor is the place a tab reaches
-    /// (#1006): the leader of a stop past the line would cross the next column.
-    fn column_refusal(
-        &self,
-        paragraphs: &[hwp_model::Paragraph],
-    ) -> Option<(&'static str, &'static str)> {
+    /// (#1006): the leader of a stop past the line would cross the next column. In a table cell the
+    /// height of some objects is not measured either ([`cell_object_refusal`]).
+    fn column_refusal(&self, paragraphs: &[hwp_model::Paragraph]) -> Option<ColumnRefusal> {
         let shapes = &self.document.header.para_shapes;
         paragraphs.iter().find_map(|paragraph| {
             let captioned = paragraph.controls.iter().any(|control| match control {
@@ -4133,6 +4174,8 @@ impl<'a> BlockCompiler<'a> {
                     "a tab character",
                     "Remove the tab from the text of this block, for example by using a table",
                 ))
+            } else if self.in_cell {
+                cell_object_refusal(paragraph)
             } else {
                 None
             }

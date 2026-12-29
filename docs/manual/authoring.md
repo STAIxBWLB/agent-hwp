@@ -77,6 +77,10 @@ section in one column.
 It also takes no tab character in its text, because a leader that runs past the line would cross the
 next column (#1006). Use a table for aligned entries, or keep the section in one column.
 All of these rules cover blocks in table cells.
+In a table cell of such a section, compose also refuses a table, a chart, an equation, and an image that
+shares its paragraph with text or another object, because the row height leaves them out and the next region
+would start inside the table (#1000). Move the object out of the cell, give each image a paragraph of its
+own, or keep the section in one column.
 A `columns` block is allowed only among the body blocks of a section. Table cells, headers, footers and
 the `insert_blocks` operation of `edit` refuse it.
 In a `.hwp`, the first line of a list paragraph leaves out the width of the marker (#1008), and the lines
@@ -92,8 +96,8 @@ spacing. With a spacing other than 160 percent, the next region and its divider 
 or lower than in the `.hwp` preview (#1005). The files keep the spacing you set.
 Text, tables and pictures near the end of a column or page in a section that uses more than one column
 can be placed wrong, or differently in the `.hwp` and the `.hwpx` preview: text can run past the page
-bottom. The paragraph after a cell grown by a nested table, after a tall inline picture with space
-before it, or after a paragraph that ends in line breaks can start at the wrong height (#1000). Check those pages in Hangul.
+bottom. The paragraph after a tall inline picture with space before it, or after a paragraph that ends
+in line breaks, can start at the wrong height (#1000). Check those pages in Hangul.
 When only some line records survive or the layout includes unsupported floating objects,
 the renderer keeps its existing fallback and may show the body in one column.
 If you change the column count again without an explicit column break, Hangul may
