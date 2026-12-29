@@ -25,16 +25,20 @@ before an edited suffix is measured. Hyperlinks and click-here fields flow with 
 text. Compose checks the controls again after inserting v2 visuals. It refuses a table of
 contents or section strips together with a multi-column section (#984). It also refuses line
 spacing below 100 percent there, because the start of the next region does not count it (#881), and
-table and image captions, because their width and lines are not measured (#1004), and a paragraph
-with a tab whose style has a stop past its column or cell, because the leader would cross the next
-column (#1006). These refusals and the one for keep rules include blocks in table
+table and image captions, because their width and lines are not measured (#1004), and tab
+characters in the text, because the place a tab reaches is not measured and the leader of a stop past
+the line would cross the next column (#1006). These refusals and the one for keep rules include blocks in table
 cells. Known limits: an inline picture as tall as the page body or taller (#994), a page move right
 after the return to one column (#998), the start of a region after paragraphs with line spacing other
 than 160 percent in the `.hwpx` preview (#1005), and the position of text, tables and pictures at the end of a
 column or page in a multi-column section, with the paragraph after a nested table that grows its cell, a
-tall picture with space before it or trailing line breaks (#1000).
+tall picture with space before it or trailing line breaks (#1000). In `.hwp`, the first saved line of a
+list leaves out the marker width (#1008) and saved line starts after adjacent fields are too early (#1009),
+so such lines can pass the edge of the column; one column has both defects too. With no gap, the layout JSON
+can join the parts of a paragraph in two columns into one row (#1010).
 A standalone, sized inline picture or HWPX chart without a caption or outer margins
-uses its own height for the line and 85 percent of that height for the baseline.
+that is taller than the text line of its paragraph uses its own height for the line and
+85 percent of that height for the baseline. A smaller one keeps the text line.
 Hangul 12.30 saved the 60 by 30 mm picture and 70 by 40 mm chart in #881 at
 1900 HWPUNIT with heights 8504 and 11339, baseline offsets 7228 and 9638 and
 line spacing 600. The next lines start at 11304 and 14139. Saved widths round

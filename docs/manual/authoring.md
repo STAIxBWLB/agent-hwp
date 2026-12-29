@@ -74,10 +74,16 @@ to `false` on the block, or keep the section in one column.
 Such a section also needs a `line_height_percent` of 100 or more and takes no `caption` on a table
 or an image (#1004). Put the caption text in a paragraph above or below the block, or keep the
 section in one column.
-It also takes no paragraph with a tab whose style has a tab stop past the right edge of the column or
-table cell, because the leader would cross the next column. The paragraph margin, the indent and a
-list marker count toward the stop. Set a smaller `position_mm`, or remove the tab (#1006).
-All three rules cover blocks in table cells.
+It also takes no tab character in its text, because a leader that runs past the line would cross the
+next column (#1006). Use a table for aligned entries, or keep the section in one column.
+All of these rules cover blocks in table cells.
+A `columns` block is allowed only among the body blocks of a section. Table cells, headers, footers and
+the `insert_blocks` operation of `edit` refuse it.
+In a `.hwp`, the first line of a list paragraph leaves out the width of the marker (#1008), and the lines
+after two adjacent fields start too early (#1009). In both cases a line can run past the edge of its
+column. The same happens at the right margin in one column.
+With `gap_mm` 0, `render --layout-json` can report the parts of one paragraph in two columns as one row
+(#1010). The drawn page is right.
 An inline picture as tall as the page body or taller can run past the page bottom in a column (#994).
 After a return to one column near the page bottom, a paragraph with space before it can fall on
 different pages in the `.hwp` and the `.hwpx` preview (#998).

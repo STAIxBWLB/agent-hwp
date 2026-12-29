@@ -3223,18 +3223,9 @@ pub(crate) struct BlockCompiler<'a> {
     counts: BlockCounts,
     chart_warnings: Vec<String>,
     cell_fills: Option<BTreeMap<CellFillKey, hwp_model::BorderFillId>>,
-    /// Set while compiling a section that uses several columns anywhere. Its blocks, those in
+    /// The spec section being compiled when it uses several columns anywhere. Its blocks, those in
     /// table cells included, go through [`Self::column_refusal`].
-    columns: Option<ColumnScope>,
-}
-
-/// Where the blocks of a section with several columns are compiled.
-#[derive(Clone, Copy)]
-struct ColumnScope {
-    /// The index of the spec section.
-    section: usize,
-    /// The width of the current column, or the writable width of the current cell, in HWPUNIT.
-    width: i32,
+    columns_section: Option<usize>,
 }
 
 impl<'a> BlockCompiler<'a> {
@@ -3262,7 +3253,7 @@ impl<'a> BlockCompiler<'a> {
             counts: BlockCounts::default(),
             chart_warnings: Vec::new(),
             cell_fills: None,
-            columns: None,
+            columns_section: None,
         }
     }
 
@@ -3510,8 +3501,8 @@ impl<'a> BlockCompiler<'a> {
         path: &str,
     ) -> Result<Vec<hwp_model::Paragraph>, ComposeError> {
         let paragraphs = self.compile_block_content(block, path)?;
-        if let Some(ColumnScope { section, width }) = self.columns
-            && let Some((what, remedy)) = self.column_refusal(&paragraphs, width)
+        if let Some(section) = self.columns_section
+            && let Some((what, remedy)) = self.column_refusal(&paragraphs)
         {
             return Err(ComposeError::Compile {
                 path: path.into(),
@@ -4094,12 +4085,11 @@ impl<'a> BlockCompiler<'a> {
     /// What a section with several columns cannot place yet, set on the block or in its style, and
     /// what to do about it. A keep rule cannot follow a column change. A line closer than its own
     /// height ends below the space it takes, so the next region would start over it (#881). The
-    /// width and the lines of a caption are not measured (#1004), nor is a tab stop past `width`
-    /// (#1006), whose leader would cross the next column.
+    /// width and the lines of a caption are not measured (#1004), nor is the place a tab reaches
+    /// (#1006): the leader of a stop past the line would cross the next column.
     fn column_refusal(
         &self,
         paragraphs: &[hwp_model::Paragraph],
-        width: i32,
     ) -> Option<(&'static str, &'static str)> {
         let shapes = &self.document.header.para_shapes;
         paragraphs.iter().find_map(|paragraph| {
@@ -4135,72 +4125,18 @@ impl<'a> BlockCompiler<'a> {
                     "a caption",
                     "Remove caption from this block and put its text in a paragraph next to it",
                 ))
-            } else if self.tab_stop_past(paragraph, shape, width) {
+            } else if paragraph.chars.iter().any(|c| {
+                matches!(c, hwp_model::HwpChar::InlineCtrl { code, .. }
+                    if *code == hwp_model::ctrl_char::TAB)
+            }) {
                 Some((
-                    "a tab stop past the right edge of its column or table cell",
-                    "Set a smaller position_mm in the tab_stops of this block's style, or remove the tab from the text",
+                    "a tab character",
+                    "Remove the tab from the text of this block, for example by using a table",
                 ))
             } else {
                 None
             }
         })
-    }
-
-    /// Whether a paragraph with a tab character has a stop past `width`. The layout counts a stop
-    /// from the start of the line, so the left margin, the first-line or hanging indent and a list
-    /// marker move it to the right.
-    // ponytail: refuses more than the layout needs. Every stop of the style counts, because the
-    // ones a tab reaches depend on the font, and a list marker counts 1 em per template character.
-    // Measure the line when a stop near the edge must fit.
-    fn tab_stop_past(
-        &self,
-        paragraph: &hwp_model::Paragraph,
-        shape: &hwp_model::ParaShape,
-        width: i32,
-    ) -> bool {
-        let header = &self.document.header;
-        let tabbed = paragraph.chars.iter().any(|c| {
-            matches!(c, hwp_model::HwpChar::InlineCtrl { code, .. }
-                if *code == hwp_model::ctrl_char::TAB)
-        });
-        let last = header
-            .tab_stops
-            .get(usize::from(shape.tab_def_id))
-            .and_then(|tabs| tabs.items.iter().map(|stop| stop.pos).max());
-        let (true, Some(last)) = (tabbed, last) else {
-            return false;
-        };
-        let definition = usize::from(shape.numbering_id);
-        let marker = match shape.head_type() {
-            2 => header
-                .numbering_levels
-                .get(definition)
-                .and_then(|levels| levels.get(usize::from(shape.head_level() - 1)))
-                .map_or(0, |level| level.template.chars().count()),
-            3 => 1,
-            _ => 0,
-        };
-        let marker = if marker == 0 {
-            0
-        } else {
-            let size = paragraph
-                .char_shape_runs
-                .iter()
-                .filter_map(|(_, id)| header.char_shapes.get(usize::from(id.0)))
-                .map(|shape| shape.base_size)
-                .max()
-                .unwrap_or(0);
-            // The layout leaves 0.3 em after the marker.
-            i32::try_from(marker * 10 + 3)
-                .map_or(i32::MAX, |tenths| size.saturating_mul(tenths) / 10)
-        };
-        // A hanging indent moves the following lines, a positive one the first line.
-        let start = (shape.indent / 2).abs().max(marker);
-        // Each length was rounded on its own.
-        let right = (shape.margin_left / 2)
-            .saturating_add(start)
-            .saturating_add(last);
-        right > width.saturating_add(3)
     }
 
     // Apply overrides after style and list resolution. A shared shape must never be
@@ -4304,16 +4240,10 @@ impl<'a> BlockCompiler<'a> {
                 for occupied_row in &mut occupied[row_index..row_end] {
                     occupied_row[cursor..col_end].fill(true);
                 }
-                let outer = self.columns;
-                if let Some(scope) = &mut self.columns {
-                    let [left, right, ..] = cell.margins(row, defaults);
-                    scope.width = writable_cell_width(&columns[cursor..col_end], left, right);
-                }
                 let paragraphs = self.cell_paragraphs(
                     cell,
                     &format!("{path}.rows[{row_index}].cells[{cell_index}]"),
                 )?;
-                self.columns = outer;
                 let width = columns_width(&columns[cursor..col_end]);
                 let paragraph_count = i32::try_from(paragraphs.len()).unwrap_or(i32::MAX);
                 paint.push(CellPaint::resolve([
@@ -4588,10 +4518,7 @@ impl<'a> Compiler<'a> {
         let initial_multi = section.columns.as_ref().is_some_and(|cols| cols.count > 1);
         let mut multi = initial_multi;
         let mut column_break = false;
-        self.blocks.columns = section.multi_column().then_some(ColumnScope {
-            section: section_index,
-            width: mm_to_hwp(column_mm),
-        });
+        self.blocks.columns_section = section.multi_column().then_some(section_index);
         for (block_index, block) in section.blocks.iter().enumerate() {
             // In the #881 save the right-hand content paragraph itself carries
             // bit 3. Keep the old standalone break for specs without columns.
@@ -4643,9 +4570,6 @@ impl<'a> Compiler<'a> {
                     section: self.blocks.document.sections.len() + output.len(),
                     paragraph: paragraphs.len(),
                 });
-            }
-            if let Some(scope) = &mut self.blocks.columns {
-                scope.width = mm_to_hwp(column_mm);
             }
             let mut emitted = self.blocks.compile_block(block, &path)?;
             if std::mem::take(&mut column_break) {
@@ -4798,7 +4722,7 @@ impl<'a> Compiler<'a> {
         path: &str,
     ) -> Result<(), ComposeError> {
         // A header or footer is laid out across the page, not in the columns.
-        let columns = self.blocks.columns.take();
+        let columns_section = self.blocks.columns_section.take();
         for (apply, label, blocks) in [
             (0_u32, "default", &spec.default),
             (1_u32, "even", &spec.even),
@@ -4842,7 +4766,7 @@ impl<'a> Compiler<'a> {
                 }),
             )?;
         }
-        self.blocks.columns = columns;
+        self.blocks.columns_section = columns_section;
         Ok(())
     }
 }

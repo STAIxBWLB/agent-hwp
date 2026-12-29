@@ -1880,108 +1880,71 @@ fn captions_and_tight_lines_in_a_multi_column_section_are_refused() {
     }
 }
 
-/// #881: the leader of a tab stop past the edge of its column is drawn over the next column, so
-/// compose refuses the stop where a line can reach it.
+/// #881: compose does not know which stop a tab reaches, and the leader of one past the line is
+/// drawn over the next column. A section with several columns refuses every tab in its text.
 #[test]
-fn tab_stops_past_a_column_or_cell_are_refused() {
-    let dir = workspace("tab-stops");
+fn tabs_are_refused_in_a_multi_column_section() {
+    let dir = workspace("tabs");
     let tabbed = |style: &str| {
         let mut block = para("Name\tPage");
         block["style"] = json!(style);
         block
     };
     let input = |blocks: Value, columns: bool| {
-        let stops = |mm: f64| json!([{"position_mm":mm,"align":"right","leader":"solid"}]);
         let mut input = spec(blocks);
         input["styles"] = json!({
-            "Edge":{"tab_stops":stops(81.0)},
-            "Past":{"tab_stops":stops(81.2)},
-            "Child":{"based_on":"Past"},
-            "Fits":{"tab_stops":stops(76.0),"margin_left_mm":5},
-            "Margin":{"tab_stops":stops(76.2),"margin_left_mm":5},
-            "First":{"tab_stops":stops(76.2),"indent_first_line_mm":5},
-            "Hanging":{"tab_stops":stops(76.2),"indent_first_line_mm":-5},
-            "Cell":{"tab_stops":stops(56.0)},
-            "PastCell":{"tab_stops":stops(60.0)}
+            "Plain":{},
+            "Stops":{"tab_stops":[{"position_mm":40,"align":"right","leader":"solid"}]}
         });
-        input["lists"] = json!({"dots":{"kind":"bullet","levels":[{"marker":"•"}]}});
         if columns {
             input["sections"][0]["columns"] = json!({"count":2,"gap_mm":8});
         }
         input
     };
-    let in_cell = |block: Value| {
-        let mut outer = table(1, 60, 20);
+    let in_cell = |width: u32, block: Value| {
+        let mut outer = table(1, width, 20);
         outer["rows"][0]["cells"][0]["blocks"] = json!([para("Cell"), block]);
         outer
     };
-    let mut listed = tabbed("Edge");
-    listed["list"] = json!({"name":"dots","level":0});
+    let field = json!({"type":"field","name":"total","value":"Name\tPage"});
     let mut untabbed = para("Name");
-    untabbed["style"] = json!("Past");
+    untabbed["style"] = json!("Stops");
     for file in ["tabs.hwpx", "tabs.hwp"] {
         for (block, cell) in [
-            (tabbed("Past"), ""),
-            (tabbed("Child"), ""),
-            (tabbed("Margin"), ""),
-            (tabbed("First"), ""),
-            (tabbed("Hanging"), ""),
-            (listed.clone(), ""),
-            (in_cell(tabbed("PastCell")), ".rows[0].cells[0].blocks[1]"),
+            (para("Name\tPage"), ""),
+            (tabbed("Plain"), ""),
+            (tabbed("Stops"), ""),
+            (field.clone(), ""),
+            (in_cell(60, tabbed("Stops")), ".rows[0].cells[0].blocks[1]"),
+            (
+                in_cell(60, in_cell(40, para("Name\tPage"))),
+                ".rows[0].cells[0].blocks[1].rows[0].cells[0].blocks[1]",
+            ),
         ] {
-            for expected in [
-                "a tab stop past the right edge of its column or table cell",
-                "Set a smaller position_mm",
-                &format!("$.sections[0].blocks[1]{cell}"),
+            // Columns for the whole section, after the block and before it.
+            for (blocks, columns, at) in [
+                (json!([para("Head"), block]), true, 1),
+                (json!([block, change(), para("Left")]), false, 0),
+                (json!([para("Head"), change(), block]), false, 2),
             ] {
-                refused(
-                    &dir,
-                    &input(json!([para("Head"), block]), true),
-                    file,
-                    expected,
-                );
+                for expected in [
+                    "a tab character cannot be combined",
+                    "Remove the tab from the text of this block",
+                    &format!("$.sections[0].blocks[{at}]{cell}"),
+                ] {
+                    refused(&dir, &input(blocks.clone(), columns), file, expected);
+                }
             }
         }
-        // The width is that of the region the block is in, and of the cell inside a table.
-        for blocks in [
-            json!([para("Head"), change(), tabbed("Past")]),
-            json!([
-                para("Head"),
-                change(),
-                in_cell(para("Left")),
-                tabbed("Past")
-            ]),
-        ] {
-            refused(&dir, &input(blocks, false), file, "a tab stop past");
-        }
-        let accepted = json!([
-            tabbed("Past"),
-            change(),
-            tabbed("Edge"),
-            tabbed("Fits"),
-            untabbed,
-            in_cell(tabbed("Cell"))
-        ]);
-        let mut accepted = input(accepted, false);
-        // A header is laid out across the page, and other sections keep their stops.
-        accepted["sections"][0]["header"] = json!({"default":[tabbed("Past")]});
+        // Stops without a tab in the text, a header, which is laid out across the page, and
+        // sections in one column keep composing.
+        let mut accepted = input(json!([untabbed, in_cell(60, untabbed.clone())]), true);
+        accepted["sections"][0]["header"] = json!({"default":[tabbed("Stops")]});
         accepted["sections"]
             .as_array_mut()
             .unwrap()
-            .push(json!({"blocks":[tabbed("Past"), in_cell(tabbed("PastCell"))]}));
+            .push(json!({"blocks":[tabbed("Stops"), in_cell(60, tabbed("Stops")), field]}));
         compose(&dir, &accepted, file);
-        // Right-aligned text ends at its stop, so no accepted line reaches the gap.
-        let layout = layout_rows(&dir, file);
-        let edge = (20.0 + 81.0) * 72.0 / 25.4;
-        let ends: Vec<_> = layout["pages"][0]["rows"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|r| r["kind"] == "para")
-            .map(|r| r["box"]["x1"].as_f64().unwrap())
-            .collect();
-        assert!(ends.len() >= 5, "{file}: {ends:?}");
-        assert!(ends.iter().all(|x| *x <= edge + 1.0), "{file}: {ends:?}");
     }
 }
 

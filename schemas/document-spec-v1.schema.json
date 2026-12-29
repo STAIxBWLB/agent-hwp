@@ -539,7 +539,7 @@
       }
     },
     "blockColumns": {
-      "description": "Place this change immediately before body content.",
+      "description": "Place this change immediately before body content. It is allowed only among the blocks of a section, not in table cells, headers, footers or the insert_blocks edit operation.",
       "type": "object",
       "additionalProperties": false,
       "required": ["type", "count"],
