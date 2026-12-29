@@ -179,38 +179,6 @@ pub(crate) fn region_table_height(
     uncached_inline_table_line_height(anchor, height)
 }
 
-/// The number of lines a table caption takes where the table has `width`, or `None` when no font
-/// can shape its text. [`uncached_inline_table_height`] measures a caption of one line only.
-pub(crate) fn caption_lines(
-    doc: &Document,
-    caption: &hwp_model::Caption,
-    width: i32,
-    store: &mut FontStore,
-) -> Option<usize> {
-    let mut paragraphs = caption.paragraphs.clone();
-    let mut issues = RenderIssueAccumulator::new();
-    fill_list(
-        &mut paragraphs,
-        caption_width(caption.width, width),
-        CacheArea::Nested,
-        ListCaches::KeepMeasured,
-        ListBody {
-            width,
-            measured: false,
-        },
-        doc,
-        store,
-        &mut issues,
-    );
-    // Text without a font leaves one empty line, which says nothing about its width.
-    let shaped = !issues
-        .finish()
-        .issues
-        .iter()
-        .any(|issue| issue.code == crate::issues::RenderIssueCode::ShapingFailed);
-    shaped.then(|| paragraphs.iter().map(|p| p.line_segs.len()).sum())
-}
-
 /// The height an inline table without a saved line takes in its line (#954): the sum of its rows,
 /// each as tall as its stored cells or its text, the cell spacing counted once per row plus one,
 /// the table's own outer top and bottom margins, and a one-line caption above or below with its

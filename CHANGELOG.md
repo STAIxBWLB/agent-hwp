@@ -19,9 +19,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   Hyperlinks and fields keep the column layout. A standalone inline picture or
   HWPX chart in a column raises its line to the object height. Compose rejects unsupported controls that
   would disable column flow. In a multi-column section it also rejects `keep_with_next`, `keep_lines`,
-  line spacing below 100 percent and a table caption that takes more than one line (`caption_en`, a
-  line break, or text wider than the column) or that no font can measure, in table cells too, and a
-  floating table at any depth.
+  line spacing below 100 percent and a caption on a table or an image, in table cells too, and a
+  floating table at any depth. Captions there are planned in #1004.
   The renderer and HWP line cache start the next region below the lowest
   line of text or inline table in the preceding columns, including after conversion.
   Grown rows and one-line captions above or below a table count toward its height.

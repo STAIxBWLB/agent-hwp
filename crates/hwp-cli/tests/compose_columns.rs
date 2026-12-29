@@ -804,12 +804,20 @@ fn grown_and_captioned_tables_clear_the_next_region() {
         let mut block = table(1, 140, 10);
         if grown {
             block["rows"][0]["cells"][0]["blocks"] = json!(vec![para("Line"); 7]);
-        } else {
-            block["caption"] = json!({"text":"Caption"});
         }
         let input = spec(json!([block, change(), para("Left")]));
-        let cached = compose(&dir, &input, "extent.hwp");
-        let plain = compose(&dir, &input, "extent.hwpx");
+        // Compose refuses a caption here, but other files have one, so take the captioned table of
+        // a one-column document.
+        block["caption"] = json!({"text":"Caption"});
+        let captioned = spec(json!([block]));
+        let [cached, plain] = ["extent.hwp", "extent.hwpx"].map(|file| {
+            let mut doc = compose(&dir, &input, file);
+            if !grown {
+                let donor = compose(&dir, &captioned, file);
+                doc.sections[0].paragraphs[1] = donor.sections[0].paragraphs[1].clone();
+            }
+            doc
+        });
         let anchor = &cached.sections[0].paragraphs[1];
         let table = anchor
             .controls
@@ -1031,7 +1039,6 @@ fn column_objects_without_flow_geometry_are_diagnosed() {
     for file in ["unsupported.hwpx", "unsupported.hwp"] {
         for object in [
             json!({"type":"equation","script":"x"}),
-            json!({"type":"image","path":"band.png","width_mm":30,"height_mm":10,"caption":{"text":"Caption"}}),
             json!({"type":"image","path":"band.png","width_mm":30,"height_mm":10,"placement":"floating"}),
             json!({"type":"paragraph","runs":[{"type":"text","text":"Mixed"},{"type":"image","path":"band.png","width_mm":30,"height_mm":10}]}),
         ] {
@@ -1702,37 +1709,38 @@ fn keep_rules_in_a_multi_column_section_are_refused_by_name() {
     }
 }
 
-/// #881: the next region would start over a second caption line and over a line closer than its own
-/// height, so compose refuses both by name wherever the section turns multi-column.
+/// #881: the next region would start over a line closer than its own height, and a caption is not
+/// measured, so compose refuses both by name wherever the section turns multi-column.
 #[test]
-fn two_line_captions_and_tight_lines_in_a_multi_column_section_are_refused() {
+fn captions_and_tight_lines_in_a_multi_column_section_are_refused() {
     let dir = workspace("tight-lines");
-    let captioned = |caption: Value| {
-        let mut block = table(1, 40, 10);
+    image::RgbImage::new(14, 1)
+        .save(dir.join("band.png"))
+        .unwrap();
+    let caption = |mut block: Value, caption: Value| {
         block["caption"] = caption;
-        block
+        (
+            block,
+            "a caption cannot be combined with the multi-column layout",
+            "Remove caption from this block",
+        )
     };
+    let image = || json!({"type":"image","path":"band.png","width_mm":30,"height_mm":10});
+    let english = json!({"text":"표 1","caption_en":"Table 1"});
     let styled = |style: &str| {
         let mut block = para("Styled");
         block["style"] = json!(style);
         block
     };
-    let long = "Caption ".repeat(25);
     let cases = [
-        (
-            captioned(json!({"text":"표 1","caption_en":"Table 1"})),
-            "caption_en cannot be combined with the multi-column layout",
-            "Remove caption_en",
-        ),
+        caption(table(1, 40, 10), json!({"text":"표 1"})),
+        caption(table(1, 40, 10), english.clone()),
+        caption(image(), json!({"text":"그림 1"})),
+        caption(image(), english),
         (
             styled("Child"),
             "line_height_percent below 100 cannot be combined with the multi-column layout",
             "Set line_height_percent to 100 or more",
-        ),
-        (
-            captioned(json!({"text":long.trim()})),
-            "column_caption_wraps",
-            "caption.text를 줄이거나",
         ),
     ];
     let wrap = |blocks: Value, leading: bool| {
@@ -1770,10 +1778,13 @@ fn two_line_captions_and_tight_lines_in_a_multi_column_section_are_refused() {
                     }
                 }
             }
-            // A header is laid out across the page.
-            let mut header = wrap(json!([para("Head"), change(), para("Left")]), false);
-            header["sections"][0]["header"] = json!({"default":[outer]});
-            compose(&dir, &header, file);
+            // A header is laid out across the page. HWP output with a picture there fails its own
+            // check without columns too (#880).
+            if file == "tight.hwpx" || block["type"] != "image" {
+                let mut header = wrap(json!([para("Head"), change(), para("Left")]), false);
+                header["sections"][0]["header"] = json!({"default":[outer]});
+                compose(&dir, &header, file);
+            }
             // The layout check also covers a spec that wraps this one.
             let v2 = json!({"version":"2.1","document":
                 wrap(json!([para("Head"), change(), block]), false)});
@@ -1786,49 +1797,11 @@ fn two_line_captions_and_tight_lines_in_a_multi_column_section_are_refused() {
                 .push(json!({"blocks":[block, para("End")]}));
             compose(&dir, &other, file);
         }
-        let short = captioned(json!({"text":"표 1"}));
         compose(
             &dir,
-            &wrap(json!([styled("Full"), change(), short]), false),
+            &wrap(json!([styled("Full"), change(), para("Left")]), false),
             file,
         );
-    }
-}
-
-/// #881: the refusal names the table whose caption wraps, not another captioned table around it,
-/// beside it or before it in the body.
-#[test]
-fn a_wrapped_caption_names_its_own_table() {
-    let dir = workspace("caption-path");
-    let long = "Caption ".repeat(25);
-    let captioned = |width: u32, text: &str| {
-        let mut block = table(1, width, 10);
-        block["caption"] = json!({"text":text});
-        block
-    };
-    let outer = |caption: &str, first: &str, second: &str| {
-        let mut block = table(2, 39, 20);
-        block["caption"] = json!({"text":caption});
-        for (cell, text) in [first, second].into_iter().enumerate() {
-            block["rows"][0]["cells"][cell]["blocks"] = json!([para("Cell"), captioned(30, text)]);
-        }
-        block
-    };
-    for file in ["path.hwpx", "path.hwp"] {
-        for (block, cell) in [
-            (outer("A", long.trim(), "C"), ".rows[0].cells[0].blocks[1]"),
-            (outer("A", "B", long.trim()), ".rows[0].cells[1].blocks[1]"),
-            (outer(long.trim(), "B", "C"), ""),
-        ] {
-            let input = spec(json!([
-                captioned(40, "Before"),
-                change(),
-                outer("A", "B", "C"),
-                block
-            ]));
-            let path = format!("\"$.sections[0].blocks[3]{cell}\"");
-            refused(&dir, &input, file, &path);
-        }
     }
 }
 
@@ -1961,70 +1934,21 @@ fn an_image_in_a_merged_cell_follows_the_saved_cell_width() {
     }
 }
 
-/// #881: a line break or another control character in a caption has no place in its one line. The
-/// refusal names the caption text before the document is written, in a dry run too.
+/// #881: a column width far below zero is reported, and the padding taken from it does not overflow.
 #[test]
-fn a_caption_with_a_line_break_is_refused_in_a_multi_column_section() {
-    let dir = workspace("caption-break");
-    for file in ["break.hwpx", "break.hwp"] {
-        for text in [
-            "A\nB",
-            "A\r\nB",
-            "A\tB",
-            "A\u{b}B",
-            "A\u{85}B",
-            "A\u{2028}B",
-            "A\u{2029}B",
-        ] {
-            let mut block = table(1, 40, 10);
-            block["caption"] = json!({"text":text});
-            let mut outer = table(1, 60, 20);
-            outer["rows"][0]["cells"][0]["blocks"] = json!([para("Cell"), block]);
-            for (block, cell) in [(&block, ""), (&outer, ".rows[0].cells[0].blocks[1]")] {
-                for (blocks, at) in [
-                    (json!([para("Head"), change(), block]), 2),
-                    (json!([block, change(), para("Left")]), 0),
-                ] {
-                    let path = format!("$.sections[0].blocks[{at}]{cell}.caption.text");
-                    for expected in ["Remove line breaks", path.as_str()] {
-                        refused(&dir, &spec(blocks.clone()), file, expected);
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// #881: a picture beside a captioned table in one cell paragraph does not hide the caption.
-#[test]
-fn a_wrapped_caption_beside_a_cell_picture_is_refused() {
-    let dir = workspace("caption-picture");
-    image::RgbImage::new(4, 4)
-        .save(dir.join("dot.png"))
-        .unwrap();
-    let long = "Caption ".repeat(25);
-    let page = |caption: &str| {
-        let mut inner = table(1, 30, 10);
-        inner["caption"] = json!({"text":caption});
-        let mut outer = table(1, 60, 30);
-        outer["id"] = json!("outer");
-        outer["rows"][0]["cells"][0]["blocks"] = json!([inner]);
-        json!({"version":"2.1","document":spec(json!([para("Head"), change(), outer])),
-            "visuals":[{"id":"dot","alt":"Dot","width_mm":5,"height_mm":5,
-                "location":{"section":0,"cell":{"table":"outer","row":0,"column":0,"paragraph":0}},
-                "content":{"type":"image","path":"dot.png"}}]})
-    };
-    for file in ["beside.hwpx", "beside.hwp"] {
-        // A character no font has still takes a measured width.
-        for short in ["Short", "\u{e123}\u{10fffd}"] {
-            compose(&dir, &page(short), file);
-        }
-        for expected in [
-            "column_caption_wraps",
-            ".blocks[2].rows[0].cells[0].blocks[0]",
-        ] {
-            refused(&dir, &page(long.trim()), file, expected);
-        }
+fn an_out_of_range_column_width_in_a_padded_table_is_refused() {
+    let dir = workspace("negative-width");
+    for file in ["negative.hwpx", "negative.hwp"] {
+        let mut block = table(1, 40, 10);
+        block["columns"][0]["width_mm"] = json!(-1e12);
+        block["rows"][0]["cells"][0]["padding_mm"] = json!(1);
+        let input = spec(json!([para("Head"), change(), block]));
+        refused(
+            &dir,
+            &input,
+            file,
+            "$.sections[0].blocks[2].columns[0].width_mm",
+        );
     }
 }
 

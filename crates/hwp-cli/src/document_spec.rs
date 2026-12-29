@@ -851,10 +851,9 @@ pub struct CompiledSpec {
 }
 
 /// The spec block and the column behind each body paragraph, by section and paragraph index of the
-/// compiled document. Also the spec paths of the captioned tables in multi-column sections, in the
-/// order they were compiled: the tables in the cells of a table come before it.
+/// compiled document.
 #[derive(Default)]
-pub struct BodySources(Vec<Vec<BodySource>>, Vec<String>);
+pub struct BodySources(Vec<Vec<BodySource>>);
 
 #[derive(Clone, Copy)]
 struct BodySource {
@@ -876,13 +875,6 @@ impl BodySources {
             Some(source) => format!("$.sections[{}]", source.section),
             None => format!("$.sections[{section}]"),
         }
-    }
-
-    /// The spec path of the table a [`hwp_render::layout::WrappedCaption`] belongs to.
-    pub fn caption_path(&self, caption: hwp_render::layout::WrappedCaption) -> String {
-        let block = self.path(caption.section, caption.paragraph);
-        let mut tables = self.1.iter().filter(|path| path.starts_with(&block));
-        tables.nth(caption.table).cloned().unwrap_or(block)
     }
 
     /// The first paragraph the column layout does not support. A visual that is only too wide
@@ -2846,14 +2838,6 @@ impl Validator<'_> {
                 format!("caption text exceeds {MAX_SHORT_TEXT_CHARS} characters"),
             );
         }
-        let breaks = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
-        if self.in_columns && caption.text.contains(breaks) {
-            self.issue(
-                "invalid_text",
-                format!("{path}.text"),
-                "a caption in a multi-column section takes one line. Remove line breaks, tabs and other control characters from the caption text",
-            );
-        }
         if let Some(english) = &caption.caption_en
             && (english.trim().is_empty() || english.chars().count() > MAX_SHORT_TEXT_CHARS)
         {
@@ -3242,8 +3226,6 @@ pub(crate) struct BlockCompiler<'a> {
     /// The spec section being compiled when it uses several columns anywhere. Its blocks, those in
     /// table cells included, go through [`Self::column_refusal`].
     columns_section: Option<usize>,
-    /// Where the captioned tables of such a section were authored, for [`BodySources`].
-    caption_paths: Vec<String>,
 }
 
 impl<'a> BlockCompiler<'a> {
@@ -3272,7 +3254,6 @@ impl<'a> BlockCompiler<'a> {
             chart_warnings: Vec::new(),
             cell_fills: None,
             columns_section: None,
-            caption_paths: Vec::new(),
         }
     }
 
@@ -3558,9 +3539,6 @@ impl<'a> BlockCompiler<'a> {
                 {
                     table.caption =
                         Some(document_spec_caption(caption, hwp_model::CaptionSide::Top));
-                    if self.columns_section.is_some() {
-                        self.caption_paths.push(path.into());
-                    }
                 }
                 Ok(vec![paragraph])
             }
@@ -4106,17 +4084,18 @@ impl<'a> BlockCompiler<'a> {
 
     /// What a section with several columns cannot place yet, set on the block or in its style, and
     /// what to do about it. A keep rule cannot follow a column change. A line closer than its own
-    /// height ends below the space it takes, and a second caption line is not measured, so the
-    /// next region would start over either of them (#881).
+    /// height ends below the space it takes, so the next region would start over it (#881). The
+    /// width and the lines of a caption are not measured (#1004).
     fn column_refusal(
         &self,
         paragraphs: &[hwp_model::Paragraph],
     ) -> Option<(&'static str, &'static str)> {
         let shapes = &self.document.header.para_shapes;
         paragraphs.iter().find_map(|paragraph| {
-            let bilingual = paragraph.controls.iter().any(|control| {
-                matches!(control, hwp_model::Control::Table(table)
-                    if table.caption.as_ref().is_some_and(|c| c.paragraphs.len() > 1))
+            let captioned = paragraph.controls.iter().any(|control| match control {
+                hwp_model::Control::Table(table) => table.caption.is_some(),
+                hwp_model::Control::Picture(picture) => picture.caption.is_some(),
+                _ => false,
             });
             let floating = paragraph.controls.iter().any(|control| {
                 matches!(control, hwp_model::Control::Table(table)
@@ -4140,11 +4119,13 @@ impl<'a> BlockCompiler<'a> {
                     "line_height_percent below 100",
                     "Set line_height_percent to 100 or more in the style of this block",
                 ))
-            } else {
-                bilingual.then_some((
-                    "caption_en",
-                    "Remove caption_en or put both languages in caption.text on one line",
+            } else if captioned {
+                Some((
+                    "a caption",
+                    "Remove caption from this block and put its text in a paragraph next to it",
                 ))
+            } else {
+                None
             }
         })
     }
@@ -4614,7 +4595,6 @@ impl<'a> Compiler<'a> {
             extras: Vec::new(),
         });
         self.body_sources.0.push(sources);
-        self.body_sources.1.append(&mut self.blocks.caption_paths);
         let first = self.blocks.document.sections.len();
         for (offset, part) in output.iter().enumerate() {
             let at = first + offset;
@@ -5066,7 +5046,9 @@ fn columns_width(span: &[TableColumnSpec]) -> i32 {
 /// The width between the left and right padding of a cell, in HWPUNIT, negative when the padding
 /// is wider.
 fn writable_cell_width(span: &[TableColumnSpec], left: u16, right: u16) -> i32 {
-    columns_width(span) - i32::from(left) - i32::from(right)
+    columns_width(span)
+        .saturating_sub(i32::from(left))
+        .saturating_sub(i32::from(right))
 }
 
 /// The widest object, in HWPUNIT, that an available width takes.

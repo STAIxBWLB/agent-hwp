@@ -212,7 +212,6 @@ fn compose_fonts(
 /// synthesis directories as the writer, and disclose uncertain font metrics.
 fn check_layout(
     document: &hwp_model::Document,
-    sources: &document_spec::BodySources,
     font_files: Option<&[std::path::PathBuf]>,
     warnings: &mut Vec<String>,
 ) -> anyhow::Result<()> {
@@ -244,12 +243,10 @@ fn check_layout(
             }
         }
     }
-    let keeps = hwp_render::layout::has_body_keeps(document);
-    if !keeps && !hwp_render::layout::has_column_captions(document) {
+    if !hwp_render::layout::has_body_keeps(document) {
         return Ok(());
     }
     let mut store = compose_fonts(font_files)?;
-    let wrapped = hwp_render::layout::wrapped_column_caption(document, &mut store);
     let overflow = hwp_render::layout::oversized_keep_group(document, &mut store);
     let fonts = store.issues.finish().font_coverage();
     let fallback = if !fonts.substitution_free() {
@@ -257,37 +254,6 @@ fn check_layout(
     } else {
         ""
     };
-    if let Some(caption) = wrapped {
-        let (code, message) = if caption.measured {
-            (
-                "column_caption_wraps",
-                format!(
-                    "다단 구역의 표 캡션이 단 너비에서 한 줄을 넘습니다. caption.text를 줄이거나 표를 더 넓은 단 또는 한 단 구역으로 옮기세요. {fallback}"
-                ),
-            )
-        } else {
-            // A caller that supplies the fonts does not read HWP_FONT_DIR.
-            let remedy = if font_files.is_some() {
-                "문서가 쓰는 글꼴 파일을 글꼴 목록에 더하세요."
-            } else {
-                "HWP_FONT_DIR에 글꼴 폴더를 지정하거나 글꼴을 설치한 뒤 다시 실행하세요."
-            };
-            (
-                "column_caption_unmeasured",
-                format!(
-                    "글꼴을 찾지 못해 다단 구역의 표 캡션이 한 줄에 들어가는지 확인할 수 없습니다. {remedy}"
-                ),
-            )
-        };
-        return Err(compose_error(document_spec::ComposeError::Validation {
-            issues: vec![document_spec::SpecIssue {
-                code: code.into(),
-                path: sources.caption_path(caption),
-                message,
-                measured_tenths_mm: None,
-            }],
-        }));
-    }
     if let Some((section, paragraph)) = overflow {
         return Err(compose_error(document_spec::ComposeError::Validation {
             issues: vec![document_spec::SpecIssue {
@@ -301,12 +267,7 @@ fn check_layout(
         }));
     }
     if !fallback.is_empty() {
-        let check = if keeps {
-            "keep_layout"
-        } else {
-            "column_caption"
-        };
-        warnings.push(format!("{check}: {fallback}"));
+        warnings.push(format!("keep_layout: {fallback}"));
     }
     Ok(())
 }
@@ -326,12 +287,7 @@ fn execute_spec_v2_with_source(
     )
     .map_err(compose_error)?;
     let mut report = compiled.report;
-    check_layout(
-        &compiled.document,
-        &compiled.body_sources,
-        font_files,
-        &mut report.warnings,
-    )?;
+    check_layout(&compiled.document, font_files, &mut report.warnings)?;
     if dry_run {
         return Ok(report);
     }
@@ -521,12 +477,7 @@ pub(crate) fn execute_spec_with_source_and_fonts(
     )
     .map_err(compose_error)?;
     let mut report = compiled.report;
-    check_layout(
-        &compiled.document,
-        &compiled.body_sources,
-        font_files,
-        &mut report.warnings,
-    )?;
+    check_layout(&compiled.document, font_files, &mut report.warnings)?;
     if dry_run {
         return Ok(report);
     }
@@ -609,62 +560,6 @@ fn compose_error(error: document_spec::ComposeError) -> anyhow::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Without a font, a caption shapes to one empty line whatever its text, so a multi-column
-    /// section refuses it instead of taking it as one line (#881).
-    #[test]
-    fn a_column_caption_without_a_font_is_refused_as_unmeasured() {
-        let input = |count: u32, text: &str| {
-            let cell = serde_json::json!({"type":"paragraph","runs":[{"type":"text","text":"1"}]});
-            serde_json::json!({"version":"1.0","sections":[{"columns":{"count":count},"blocks":[
-                {"type":"table","columns":[{"width_mm":40}],"caption":{"text":text},
-                 "rows":[{"cells":[{"blocks":[cell]}]}]}
-            ]}]})
-            .to_string()
-        };
-        let long = "Caption ".repeat(25);
-        for extension in ["hwpx", "hwp"] {
-            let output = std::env::temp_dir().join(format!(
-                "ahwp-caption-font-{}.{extension}",
-                std::process::id()
-            ));
-            let run = |input: &str, dry_run: bool| {
-                let result = execute_text_with_source_and_fonts(
-                    input,
-                    SpecInputFormat::Json,
-                    Path::new("."),
-                    &output,
-                    dry_run,
-                    false,
-                    None,
-                    Some(&[]),
-                    &[],
-                );
-                let written = output.exists();
-                let _ = std::fs::remove_file(&output);
-                (
-                    result.map(|_| ()).map_err(|error| format!("{error:#}")),
-                    written,
-                )
-            };
-            for dry_run in [true, false] {
-                for text in ["Table 1", long.trim()] {
-                    let (result, written) = run(&input(2, text), dry_run);
-                    let error = result.unwrap_err();
-                    for expected in [
-                        "column_caption_unmeasured",
-                        "$.sections[0].blocks[0]",
-                        "글꼴 목록에 더하세요",
-                    ] {
-                        assert!(error.contains(expected), "{expected}: {error}");
-                    }
-                    assert!(!written);
-                }
-            }
-            // One column does not depend on the number of caption lines.
-            run(&input(1, "Table 1"), true).0.unwrap();
-        }
-    }
 
     #[test]
     fn tab_placement_budget_stop_reaches_hwpx_report() {
