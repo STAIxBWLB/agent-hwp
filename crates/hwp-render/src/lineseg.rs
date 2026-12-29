@@ -178,14 +178,17 @@ pub(crate) fn uncached_inline_table_height(table: &Table) -> Option<i32> {
 
 /// Whether a cell holds an object whose height its synthesized lines do not include: a nested
 /// table, a shape, an equation, or a picture other than the one [`inline_picture_line_height`]
-/// measures.
+/// measures. Cells the renderer leaves out ([`in_columns`]) do not count.
 fn holds_unmeasured_object(table: &Table) -> bool {
-    table.cells.iter().flat_map(|c| &c.paragraphs).any(|para| {
-        para.controls.iter().any(|control| match control {
-            Control::Table(_) => true,
-            Control::Picture(_) => inline_picture_line_height(para).is_none(),
-            Control::Generic(g) => matches!(&g.ctrl_id, b"gso " | b"eqed"),
-            Control::SectionDef(_) => false,
+    let mut cells = table.cells.iter().filter(|cell| in_columns(table, cell));
+    cells.any(|cell| {
+        cell.paragraphs.iter().any(|para| {
+            para.controls.iter().any(|control| match control {
+                Control::Table(_) => true,
+                Control::Picture(_) => inline_picture_line_height(para).is_none(),
+                Control::Generic(g) => matches!(&g.ctrl_id, b"gso " | b"eqed"),
+                Control::SectionDef(_) => false,
+            })
         })
     })
 }
@@ -1649,10 +1652,33 @@ pub(crate) fn table_height(table: &Table) -> i32 {
     table_rows_height(table, false).saturating_add(TABLE_BLOCK_PADDING)
 }
 
+/// Whether the text of `cell` ends in a forced line break. The preview measures the empty line
+/// after it and the synthesized lines do not. Tells it from the characters alone, so a file and
+/// its converted copy agree: a control after the break does not count as text.
+fn ends_in_line_break(cell: &hwp_model::Cell) -> bool {
+    let chars = cell.paragraphs.last().map_or(&[][..], |para| &para.chars);
+    chars
+        .iter()
+        .rev()
+        .find_map(|c| match c {
+            HwpChar::Text(_) => Some(false),
+            HwpChar::CharCtrl(hwp_model::ctrl_char::PARA_BREAK) => None,
+            HwpChar::CharCtrl(code) => Some(*code == hwp_model::ctrl_char::LINE_BREAK),
+            HwpChar::InlineCtrl { code, .. } if *code == hwp_model::ctrl_char::TAB => Some(false),
+            _ => None,
+        })
+        .unwrap_or(false)
+}
+
 /// Rows that only the stored heights of merged cells size: no single-row cell starts there, and a
 /// merged cell with a stored height covers them. Hangul starts such a row at 0 and lets the merged
 /// cells grow it by their end row (#1011). Cells outside the table's columns do not count.
-pub(crate) fn merged_only_rows(table: &Table) -> Vec<bool> {
+///
+/// None in a table with a cell that the preview and the synthesized lines measure differently
+/// ([`holds_unmeasured_object`], [`ends_in_line_break`]). Its rows keep the fallback height, which
+/// `ahwp compose` relies on too when it stores the heights of merged cells.
+// ponytail: remove the content condition when both measurements agree on such a cell (#1013).
+pub fn merged_only_rows(table: &Table) -> Vec<bool> {
     let mut rows = vec![false; usize::from(table.rows)];
     let cells = || table.cells.iter().filter(|cell| in_columns(table, cell));
     for cell in cells().filter(|cell| cell.row_span > 1) {
@@ -1667,6 +1693,9 @@ pub(crate) fn merged_only_rows(table: &Table) -> Vec<bool> {
         if let Some(row) = rows.get_mut(usize::from(cell.row)) {
             *row = false;
         }
+    }
+    if rows.contains(&true) && (holds_unmeasured_object(table) || cells().any(ends_in_line_break)) {
+        rows.fill(false);
     }
     rows
 }

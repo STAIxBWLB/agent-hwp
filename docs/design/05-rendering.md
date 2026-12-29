@@ -148,7 +148,9 @@ After the paragraph, `layout_para_objects` places tables, images, text boxes, sh
    `row_span==1`. A row where no such cell starts, but which a merged cell with a stored height covers,
    starts at 0 and takes the height the merged cells leave it (rule 07,
    [#1011](https://github.com/STAIxBWLB/agent-hwp/issues/1011)). Any other covered row without a
-   stored height starts at the average of the known rows.
+   stored height starts at the average of the known rows, and so does every such row of a table with
+   content that the synthesis measures differently
+   ([#1013](https://github.com/STAIxBWLB/agent-hwp/issues/1013)).
 2. `derive_col_widths` derives unknown columns from merged cells (smallest merge first), falls back to
    an average, then scales by `table_true_width` (the maximum of the per-row cell width sums). When
    the real table width exceeds the available width it shrinks proportionally to fit.
@@ -597,8 +599,9 @@ table height      = Σ rowH + merged-cell deficits + 566
 `v_pos` runs on through a cell, so the last line's bottom covers the whole cell and paragraph heights
 are not summed. A row with no `row_span==1` cell falls back to `141+1000+141`, except in the height of
 an inline table without a saved line: there a row that a merged cell with a stored height covers
-starts at 0, as in the renderer
-([#1011](https://github.com/STAIxBWLB/agent-hwp/issues/1011)). After that, merged
+starts at 0, as in the renderer and with the same content limit
+([#1011](https://github.com/STAIxBWLB/agent-hwp/issues/1011),
+[#1013](https://github.com/STAIxBWLB/agent-hwp/issues/1013)). After that, merged
 cells (`row_span>1`) are taken by their end row: when a cell's need exceeds the rows it covers, the
 difference goes to its last covered row (rule 07, #912). `table_height` does not use the stored
 `cell.height`, unlike the renderer's `measure_table_rows`

@@ -113,7 +113,9 @@ independently. The v1 additions are optional. Older readers reject the new field
 them when targeting those readers. Specs without the fields keep their existing bytes, except a
 table with a row where every cell is merged: a merged cell over that row now stores at least the sum
 of its rows (#1011). Such a row has no minimum of its own; its `height_mm` counts toward the merged
-cells, and a neighbouring row that its text makes taller can use it up.
+cells, and a neighbouring row that its text makes taller can use it up. Tables whose cells hold more
+than text and pictures alone in their paragraph, or text that ends in a line break, keep their
+existing bytes (#1013).
 
 - `fill` is a solid `#RRGGBB` or `none` to clear inherited shading. `vertical_align` takes
   `top`, `middle` or `bottom`. Both `padding_mm` and `outer_margin_mm` take a scalar or four

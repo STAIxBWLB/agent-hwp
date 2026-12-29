@@ -3,6 +3,9 @@
 //!
 //! The expected borders were read from Hangul 12.30.0 on the composed `.hwpx` files at 10.2 px/mm.
 //! Hangul lays these files out itself: they carry no saved lines.
+//!
+//! A table with content that the preview and the saved lines measure differently is left out
+//! (#1013).
 
 use std::process::Command;
 
@@ -34,8 +37,14 @@ fn paragraph(text: &str) -> Value {
     json!({"type": "paragraph", "runs": [{"type": "text", "text": text}]})
 }
 
-/// A table with these row heights in mm, 0 for a row that states none; each column is its cells' row spans from the top.
-fn table(heights: &[u32], columns: &[&[usize]]) -> Value {
+/// A paragraph that ends in a forced line break.
+fn broken() -> Value {
+    json!({"type": "paragraph", "runs": [{"type": "text", "text": "cell"}, {"type": "line_break"}]})
+}
+
+/// A table with these row heights in mm, 0 for a row that states none; each column is its cells'
+/// row spans from the top. The first cell holds `first`, the others a word.
+fn table(heights: &[u32], columns: &[&[usize]], first: Value) -> Value {
     let mut rows: Vec<Vec<Value>> = vec![Vec::new(); heights.len()];
     for spans in columns {
         let mut row = 0;
@@ -44,8 +53,10 @@ fn table(heights: &[u32], columns: &[&[usize]]) -> Value {
             row += span;
         }
     }
+    rows[0][0]["blocks"] = json!([first]);
     json!({
         "type": "table",
+        "id": "t",
         "columns": vec![json!({"width_mm": 40}); columns.len()],
         "rows": heights
             .iter()
@@ -63,32 +74,51 @@ fn rows_only_merged_cells_size_are_drawn_where_hangul_draws_them() {
     let dir = TempPath::new("ahwp-merged-only-rows", "dir");
     std::fs::create_dir_all(&dir).unwrap();
     let path = |name: &str| dir.join(name).to_str().unwrap().to_owned();
-    for (heights, columns, borders) in [
+    for (name, first, heights, columns, borders) in [
         (
+            "three",
+            paragraph("cell"),
             &[20, 2, 20][..],
             &[&[2, 1][..], &[1, 2]][..],
             &[20.0, 22.0, 42.0][..],
         ),
         (
+            "five",
+            paragraph("cell"),
             &[15, 2, 3, 1, 15],
             &[&[2, 3], &[1, 3, 1], &[3, 2]],
             &[15.0, 17.0, 20.0, 21.0, 36.0],
         ),
         // Not from Hangul: rows that state no height are 1700 HWPUNIT each, and a merged cell has
         // to store the sum of its rows for the middle one to keep its share.
-        (&[0; 3], &[&[2, 1], &[1, 2]], &[6.0, 12.0, 18.0]),
+        (
+            "unstated",
+            paragraph("cell"),
+            &[0; 3],
+            &[&[2, 1], &[1, 2]],
+            &[6.0, 12.0, 18.0],
+        ),
+        // Not from Hangul, which draws 20, 22, 42: a cell that ends in a forced line break leaves
+        // the middle row at the average of the others (#1013). Both formats have to tell so.
+        (
+            "break",
+            broken(),
+            &[20, 2, 20],
+            &[&[2, 1], &[1, 2]],
+            &[20.0, 40.0, 60.0],
+        ),
     ] {
         let spec = json!({
             "version": "1.0",
             "sections": [{"blocks": [
                 paragraph("before"),
-                table(heights, columns),
+                table(heights, columns, first),
                 paragraph("after"),
             ]}],
         });
         std::fs::write(path("spec.json"), spec.to_string()).unwrap();
         for format in ["hwpx", "hwp"] {
-            let name = format!("{}-rows-{}.{format}", heights.len(), heights[0]);
+            let name = format!("{name}.{format}");
             let (doc, layout) = (path(&name), path(&format!("{name}.json")));
             run(&["compose", &path("spec.json"), "-o", &doc]);
             let svg = path(&format!("{name}.svg"));
@@ -129,11 +159,87 @@ fn rows_only_merged_cells_size_are_drawn_where_hangul_draws_them() {
                     "{name}: drawn {drawn:?}, Hangul {borders:?}"
                 );
             }
+            if name == "break.hwp" {
+                // The saved line counts one text line for the averaged row, as before #1011 (#1013).
+                continue;
+            }
             let &(after_page, after) = of_kind("para").last().expect("paragraphs");
             assert!(
                 after_page > page || edge(after, "y0") - top >= drawn[drawn.len() - 1],
                 "{name}: the next paragraph starts inside the table"
             );
+        }
+    }
+}
+
+/// The stored heights of merged cells size the rows only in tables that take part in #1011. In
+/// the others a merged cell keeps the height of its own text, also when a DocumentSpec 2.1 visual
+/// changes the content after the table is built.
+#[test]
+fn compose_stores_the_rows_of_a_merged_cell_only_where_they_size_rows() {
+    let dir = TempPath::new("ahwp-merged-cell-heights", "dir");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_owned();
+    let photo = include_bytes!("../../../examples/document-spec-v2/photo.png");
+    std::fs::write(path("photo.png"), photo).unwrap();
+    let image = json!({"type": "image", "path": "photo.png"});
+    let nested = json!({
+        "type": "table",
+        "columns": [{"width_mm": 20}],
+        "rows": [{"cells": [{"blocks": [paragraph("in")]}]}],
+    });
+    for (name, first, visual, height) in [
+        ("text", paragraph("cell"), None, 3400),
+        ("break", broken(), None, 1700),
+        ("table", nested, None, 1700),
+        ("image", paragraph(""), Some(&image), 3400),
+        ("image-text", paragraph("cell"), Some(&image), 1700),
+    ] {
+        let document = json!({
+            "version": "1.0",
+            "sections": [{"blocks": [table(&[0; 3], &[&[2, 1], &[1, 2]], first)]}],
+        });
+        let visuals: Vec<_> = visual
+            .iter()
+            .map(|content| {
+                json!({
+                    "id": "v",
+                    "location": {
+                        "section": 0,
+                        "cell": {"table": "t", "row": 0, "column": 0, "paragraph": 0},
+                    },
+                    "alt": "a photo",
+                    "width_mm": 6,
+                    "height_mm": 6,
+                    "content": content,
+                })
+            })
+            .collect();
+        let spec = json!({"version": "2.1", "document": document, "visuals": visuals});
+        std::fs::write(path("spec.json"), spec.to_string()).unwrap();
+        for format in ["hwpx", "hwp"] {
+            let doc = path(&format!("{name}.{format}"));
+            run(&["compose", &path("spec.json"), "-o", &doc]);
+            let out = Command::new(env!("CARGO_BIN_EXE_ahwp"))
+                .args(["cat", &doc, "--format", "json"])
+                .output()
+                .unwrap();
+            let read: Value = serde_json::from_slice(&out.stdout).unwrap();
+            let controls = read["sections"][0]["paragraphs"][1]["controls"].as_array();
+            let table = controls
+                .unwrap()
+                .iter()
+                .find_map(|control| control.get("Table"))
+                .expect("the table");
+            let heights: Vec<_> = table["cells"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|cell| (cell["row_span"].clone(), cell["height"].clone()))
+                .collect();
+            let expected = [(2, height), (1, 1700), (2, height), (1, 1700)]
+                .map(|(span, height)| (json!(span), json!(height)));
+            assert_eq!(heights, expected, "{name}.{format}");
         }
     }
 }

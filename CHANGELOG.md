@@ -59,7 +59,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   out too tall and could overlap the text after it. The line that `ahwp` writes for an inline table
   without a saved line now uses the same row height instead of one line of text. When the rows
   state no `height_mm`, `ahwp compose` now stores at least the height of all its rows on a merged cell
-  that covers such a row; it stored one row's height per paragraph before.
+  that covers such a row; it stored one row's height per paragraph before. All of this applies to
+  tables whose cells hold text or a picture alone in its paragraph. A table with a nested table, an
+  equation, a shape, a chart, another picture, or text that ends in a line break keeps the row
+  heights it had (#1013).
   A cell that starts outside the table's columns, which the preview does not draw, no longer sizes a
   row.
 - DocumentSpec v2 errors about an asset path, crop, text box text or text box color name the field where
