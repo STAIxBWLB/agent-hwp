@@ -1651,14 +1651,11 @@ pub(crate) fn table_height(table: &Table) -> i32 {
 
 /// Rows that only the stored heights of merged cells size: no single-row cell starts there, and a
 /// merged cell with a stored height covers them. Hangul starts such a row at 0 and lets the merged
-/// cells grow it by their end row (#1011). A merged cell outside the table's columns is not drawn,
-/// so it sizes nothing.
+/// cells grow it by their end row (#1011). Cells outside the table's columns do not count.
 pub(crate) fn merged_only_rows(table: &Table) -> Vec<bool> {
     let mut rows = vec![false; usize::from(table.rows)];
-    for cell in &table.cells {
-        if cell.row_span <= 1 || cell.col >= table.cols.max(1) {
-            continue;
-        }
+    let cells = || table.cells.iter().filter(|cell| in_columns(table, cell));
+    for cell in cells().filter(|cell| cell.row_span > 1) {
         let end = (usize::from(cell.row) + usize::from(cell.row_span)).min(rows.len());
         if let Some(covered) = rows.get_mut(usize::from(cell.row)..end)
             && cell.height.0 > 0
@@ -1666,7 +1663,7 @@ pub(crate) fn merged_only_rows(table: &Table) -> Vec<bool> {
             covered.fill(true);
         }
     }
-    for cell in table.cells.iter().filter(|cell| cell.row_span <= 1) {
+    for cell in cells().filter(|cell| cell.row_span <= 1) {
         if let Some(row) = rows.get_mut(usize::from(cell.row)) {
             *row = false;
         }
@@ -1674,9 +1671,16 @@ pub(crate) fn merged_only_rows(table: &Table) -> Vec<bool> {
     rows
 }
 
+/// Whether the renderer draws `cell`: one that starts outside the table's columns is left out, so
+/// it sizes no row either.
+fn in_columns(table: &Table, cell: &hwp_model::Cell) -> bool {
+    cell.col < table.cols.max(1)
+}
+
 /// The sum of the row heights of [`table_height`], without the padding. With `stored_floor` a row
 /// is at least as tall as the stored height of its single-row cells, a merged cell needs at
-/// least its own stored height (#954), and [`merged_only_rows`] start at 0 (#1011).
+/// least its own stored height (#954), [`merged_only_rows`] start at 0 (#1011), and cells the
+/// renderer leaves out ([`in_columns`]) size nothing.
 fn table_rows_height(table: &Table, stored_floor: bool) -> i32 {
     // Maximum cell height per row (rowH), indexed by Cell.row.
     let mut row_heights = vec![0i32; usize::from(table.rows)];
@@ -1684,7 +1688,7 @@ fn table_rows_height(table: &Table, stored_floor: bool) -> i32 {
     let mut merged = Vec::new();
     for cell in &table.cells {
         let r = usize::from(cell.row);
-        if r >= row_heights.len() {
+        if r >= row_heights.len() || (stored_floor && !in_columns(table, cell)) {
             continue;
         }
         // The cell line block is that of its last paragraph alone. fill_nested accumulates

@@ -3939,6 +3939,11 @@ impl<'a> BlockCompiler<'a> {
             .iter()
             .map(|r| r.height_mm.map_or(1700, mm_to_hwp))
             .collect();
+        // Rows where every cell is merged take their height from the merged cells (#1011).
+        let merged_only: Vec<_> = rows
+            .iter()
+            .map(|r| r.cells.iter().all(|cell| cell.row_span > 1))
+            .collect();
         let repeat = rows.first().is_some_and(|r| r.header == Some(true));
         let column_widths = columns
             .iter()
@@ -3970,16 +3975,17 @@ impl<'a> BlockCompiler<'a> {
                     row.cell_defaults.as_ref(),
                     Some(&cell.format),
                 ]));
-                // A merged cell stores the height of its whole span: a row that only merged cells
-                // cover gets its height from them (#1011).
                 let spanned: i32 = heights[row_index..row_end].iter().sum();
+                let text = 1700_i32.saturating_mul(paragraph_count.max(1));
                 let height = if rows[row_index..row_end]
                     .iter()
                     .any(|r| r.height_mm.is_some())
                 {
                     spanned
+                } else if merged_only[row_index..row_end].contains(&true) {
+                    spanned.max(text)
                 } else {
-                    spanned.max(1700_i32.saturating_mul(paragraph_count.max(1)))
+                    text
                 };
                 let margins = cell.margins(row, defaults);
                 let mut list_attr = cell.list_attr(row, defaults);
