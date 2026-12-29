@@ -1155,36 +1155,55 @@ fn captioned_tables(para: &Paragraph) -> bool {
 }
 
 /// Whether the caption of an inline table in `para`, or of one in its cells, takes more than one
-/// line. `width` is the width `para` has, in HWPUNIT.
+/// line. `width` is the width `para` has, in HWPUNIT. `before` counts the captioned tables that
+/// come before the one found, those in the cells of a table before the table itself.
 fn table_caption_wraps(
     doc: &Document,
     para: &Paragraph,
     width: i32,
     store: &mut FontStore,
+    before: &mut usize,
 ) -> bool {
-    crate::lineseg::inline_table_caption_wraps(doc, para, width, store)
-        || para.controls.iter().any(|c| {
-            let Control::Table(table) = c else {
-                return false;
-            };
-            table.cells.iter().any(|cell| {
-                let [left, right, ..] = table.cell_margins(cell);
-                let width = cell.width.0 - i32::from(left) - i32::from(right);
-                cell.paragraphs
-                    .iter()
-                    .any(|para| table_caption_wraps(doc, para, width.max(1), store))
-            })
-        })
+    para.controls.iter().any(|c| {
+        let Control::Table(table) = c else {
+            return false;
+        };
+        table.cells.iter().any(|cell| {
+            let [left, right, ..] = table.cell_margins(cell);
+            let width = cell.width.0 - i32::from(left) - i32::from(right);
+            cell.paragraphs
+                .iter()
+                .any(|para| table_caption_wraps(doc, para, width.max(1), store, before))
+        }) || {
+            let wraps = crate::lineseg::inline_table_caption_wraps(doc, para, width, store);
+            *before += usize::from(!wraps && table.caption.is_some());
+            wraps
+        }
+    })
 }
 
-/// The first table caption of a multi-column section that takes more than one line in its column,
-/// as section and paragraph. The region after the table counts one caption line only, so compose
-/// refuses the rest (#881).
-pub fn wrapped_column_caption(doc: &Document, store: &mut FontStore) -> Option<(usize, usize)> {
+/// A table caption of a multi-column section that takes more than one line: its section and body
+/// paragraph, and the number of captioned tables in that paragraph before it, those in the cells
+/// of a table before the table itself.
+#[derive(Debug, Clone, Copy)]
+pub struct WrappedCaption {
+    pub section: usize,
+    pub paragraph: usize,
+    pub table: usize,
+}
+
+/// The first table caption of a multi-column section that takes more than one line in its column.
+/// The region after the table counts one caption line only, so compose refuses the rest (#881).
+pub fn wrapped_column_caption(doc: &Document, store: &mut FontStore) -> Option<WrappedCaption> {
     doc.sections.iter().enumerate().find_map(|(si, section)| {
-        column_paragraphs(section)?
-            .find(|&(_, para, width)| table_caption_wraps(doc, para, width, store))
-            .map(|(pi, ..)| (si, pi))
+        column_paragraphs(section)?.find_map(|(pi, para, width)| {
+            let mut table = 0;
+            table_caption_wraps(doc, para, width, store, &mut table).then_some(WrappedCaption {
+                section: si,
+                paragraph: pi,
+                table,
+            })
+        })
     })
 }
 

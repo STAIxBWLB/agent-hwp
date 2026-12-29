@@ -257,11 +257,11 @@ fn check_layout(
     } else {
         ""
     };
-    if let Some((section, paragraph)) = wrapped {
+    if let Some(caption) = wrapped {
         return Err(compose_error(document_spec::ComposeError::Validation {
             issues: vec![document_spec::SpecIssue {
                 code: "column_caption_wraps".into(),
-                path: sources.path(section, paragraph),
+                path: sources.caption_path(caption),
                 message: format!(
                     "다단 구역의 표 캡션이 단 너비에서 한 줄을 넘습니다. caption.text를 줄이거나 표를 더 넓은 단 또는 한 단 구역으로 옮기세요. {fallback}"
                 ),

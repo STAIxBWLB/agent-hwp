@@ -55,7 +55,8 @@ and leave the gap at zero. Follow each `columns` block with body content.
 
 Use `{"type":"break","kind":"column"}` to start the next column. To return to
 full width below the longer column, insert `{"type":"columns","count":1}`.
-Compose checks tables, images and charts against the current column width.
+Compose checks tables, images and charts against the current column width, and an image or chart in
+a table cell against the width of its cell less the cell margins.
 In the [newsletter](../../examples/document-spec-v1/newsletter.json), a 170 mm
 body with an 8 mm gap leaves 81 mm per column. The 78 mm collection table fits
 on the right. The 168 mm calendar fits after the switch back to one column.
@@ -64,7 +65,8 @@ Text, hyperlinks, fields and standalone inline tables can flow through columns.
 Give an inline picture or HWPX chart its own paragraph and size it to fit the
 column. Leave off captions and outer margins. For a v2 visual, target an empty
 paragraph. HWP chart pictures still require the v2 fallback policy.
-Use a separate single-column section for floating objects and equations.
+Use a separate single-column section for floating objects and equations. A floating table is
+rejected in a table cell too; set its `placement` to `inline`.
 Compose rejects unsupported objects anywhere they would disable column layout.
 It also rejects `keep_with_next` and `keep_lines` in a section that uses more than one column
 at any point, including a rule that comes from a style or from a block in a table cell. Set the rule
@@ -76,8 +78,11 @@ fonts it has; set `HWP_FONT_DIR` to the document's fonts when it reports a fallb
 An inline picture as tall as the page body or taller can run past the page bottom in a column (#994).
 After a return to one column near the page bottom, a paragraph with space before it can fall on
 different pages in the `.hwp` and the `.hwpx` preview (#998).
-The paragraph after a cell grown by a nested table, after a tall inline picture with space before it, or
-after a paragraph that ends in line breaks can start at the wrong height (#1000).
+Text, tables and pictures near the end of a column or page in a section that uses more than one column
+can be placed wrong, or differently in the `.hwp` and the `.hwpx` preview: text can run past the page
+bottom, and a captioned table can move to the next page while the next column is empty. The paragraph
+after a cell grown by a nested table, after a tall inline picture with space before it, or after a
+paragraph that ends in line breaks can start at the wrong height (#1000). Check those pages in Hangul.
 When only some line records survive or the layout includes unsupported floating objects,
 the renderer keeps its existing fallback and may show the body in one column.
 If you change the column count again without an explicit column break, Hangul may

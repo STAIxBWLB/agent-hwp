@@ -1751,10 +1751,7 @@ fn two_line_captions_and_tight_lines_in_a_multi_column_section_are_refused() {
             // The rule reaches a block in a table cell, which grows the row the same way.
             let mut outer = table(1, 60, 20);
             outer["rows"][0]["cells"][0]["blocks"] = json!([para("Cell"), block]);
-            let wrapped = *reason == "column_caption_wraps";
             for (block, cell) in [(block, ""), (&outer, ".rows[0].cells[0].blocks[1]")] {
-                // The caption is measured in the layout, which knows the body block only.
-                let cell = if wrapped { "" } else { cell };
                 for (input, at) in [
                     (wrap(json!([block, change(), para("Left")]), false), 0),
                     (wrap(json!([para("Head"), change(), block]), false), 2),
@@ -1795,6 +1792,133 @@ fn two_line_captions_and_tight_lines_in_a_multi_column_section_are_refused() {
             &wrap(json!([styled("Full"), change(), short]), false),
             file,
         );
+    }
+}
+
+/// #881: the refusal names the table whose caption wraps, not another captioned table around it,
+/// beside it or before it in the body.
+#[test]
+fn a_wrapped_caption_names_its_own_table() {
+    let dir = workspace("caption-path");
+    let long = "Caption ".repeat(25);
+    let captioned = |width: u32, text: &str| {
+        let mut block = table(1, width, 10);
+        block["caption"] = json!({"text":text});
+        block
+    };
+    let outer = |caption: &str, first: &str, second: &str| {
+        let mut block = table(2, 39, 20);
+        block["caption"] = json!({"text":caption});
+        for (cell, text) in [first, second].into_iter().enumerate() {
+            block["rows"][0]["cells"][cell]["blocks"] = json!([para("Cell"), captioned(30, text)]);
+        }
+        block
+    };
+    for file in ["path.hwpx", "path.hwp"] {
+        for (block, cell) in [
+            (outer("A", long.trim(), "C"), ".rows[0].cells[0].blocks[1]"),
+            (outer("A", "B", long.trim()), ".rows[0].cells[1].blocks[1]"),
+            (outer(long.trim(), "B", "C"), ""),
+        ] {
+            let input = spec(json!([
+                captioned(40, "Before"),
+                change(),
+                outer("A", "B", "C"),
+                block
+            ]));
+            let path = format!("\"$.sections[0].blocks[3]{cell}\"");
+            refused(&dir, &input, file, &path);
+        }
+    }
+}
+
+/// #881: an image wider than its table cell reaches the text of the next column. A section in one
+/// column and a header take it as before.
+#[test]
+fn a_cell_image_wider_than_its_cell_is_refused_in_a_multi_column_section() {
+    let dir = workspace("cell-image");
+    image::RgbImage::new(6, 1)
+        .save(dir.join("band.png"))
+        .unwrap();
+    // Without a row height or cell formatting, only the column layout checks the cell width.
+    let plain = |n: usize, width: u32| {
+        let mut block = table(n, width, 15);
+        block["rows"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("height_mm");
+        block
+    };
+    let holder = |width: f32| {
+        let mut block = plain(2, 40);
+        block["rows"][0]["cells"][1]["blocks"] =
+            json!([{"type":"image","path":"band.png","width_mm":width,"height_mm":10}]);
+        block
+    };
+    let nested = |width: f32| {
+        let mut block = plain(1, 80);
+        let mut inner = plain(1, 40);
+        inner["rows"][0]["cells"][0]["blocks"] =
+            holder(width)["rows"][0]["cells"][1]["blocks"].clone();
+        block["rows"][0]["cells"][0]["blocks"] = json!([inner]);
+        block
+    };
+    for file in ["cell.hwpx", "cell.hwp"] {
+        for (block, cell) in [
+            (holder(60.0), ".rows[0].cells[1].blocks[0]"),
+            (
+                nested(60.0),
+                ".rows[0].cells[0].blocks[0].rows[0].cells[0].blocks[0]",
+            ),
+        ] {
+            for (blocks, at) in [
+                (json!([para("Head"), change(), block]), 2),
+                (json!([block, change(), para("Left")]), 0),
+            ] {
+                let path = format!("$.sections[0].blocks[{at}]{cell}.width_mm");
+                refused(&dir, &spec(blocks.clone()), file, "column width 36.40 mm");
+                refused(&dir, &spec(blocks), file, &path);
+            }
+            compose(&dir, &spec(json!([para("Head"), block])), file);
+        }
+        // The usable width of a 40 mm cell leaves out the 1.8 mm margins of its sides.
+        compose(
+            &dir,
+            &spec(json!([para("Head"), change(), holder(36.0), nested(36.0)])),
+            file,
+        );
+    }
+    // A header is laid out across the page.
+    let mut header = spec(json!([para("Head"), change(), para("Left")]));
+    header["sections"][0]["header"] = json!({"default":[holder(60.0)]});
+    compose(&dir, &header, "cell.hwpx");
+}
+
+/// #881: a floating table in a cell turns the column layout off just as one in the body does.
+#[test]
+fn a_floating_table_is_refused_at_any_depth_of_a_multi_column_section() {
+    let dir = workspace("floating-cell");
+    let mut floating = table(1, 40, 10);
+    floating["placement"] = json!("floating");
+    let mut outer = table(1, 60, 20);
+    outer["rows"][0]["cells"][0]["blocks"] = json!([para("Cell"), floating]);
+    for file in ["float.hwpx", "float.hwp"] {
+        for (block, cell) in [(&floating, ""), (&outer, ".rows[0].cells[0].blocks[1]")] {
+            for (blocks, at) in [
+                (json!([para("Head"), change(), block]), 2),
+                (json!([block, change(), para("Left")]), 0),
+            ] {
+                let input = spec(blocks);
+                for expected in [
+                    "a floating table cannot be combined with the multi-column layout",
+                    "Set placement to inline",
+                    &format!("\"$.sections[0].blocks[{at}]{cell}\""),
+                ] {
+                    refused(&dir, &input, file, expected);
+                }
+            }
+            compose(&dir, &spec(json!([para("Head"), block])), file);
+        }
     }
 }
 

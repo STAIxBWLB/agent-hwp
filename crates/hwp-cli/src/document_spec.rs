@@ -274,6 +274,17 @@ pub struct SectionSpec {
     pub blocks: Vec<BlockSpec>,
 }
 
+impl SectionSpec {
+    /// Any region counts: the layout and the line cache place kept groups for the section.
+    fn multi_column(&self) -> bool {
+        self.columns.as_ref().is_some_and(|cols| cols.count > 1)
+            || self
+                .blocks
+                .iter()
+                .any(|block| matches!(block, BlockSpec::Columns(cols) if cols.count > 1))
+    }
+}
+
 /// An equal-width newspaper region. A block replaces the whole setting.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -840,9 +851,10 @@ pub struct CompiledSpec {
 }
 
 /// The spec block and the column behind each body paragraph, by section and paragraph index of the
-/// compiled document.
+/// compiled document. Also the spec paths of the captioned tables in multi-column sections, in the
+/// order they were compiled: the tables in the cells of a table come before it.
 #[derive(Default)]
-pub struct BodySources(Vec<Vec<BodySource>>);
+pub struct BodySources(Vec<Vec<BodySource>>, Vec<String>);
 
 #[derive(Clone, Copy)]
 struct BodySource {
@@ -864,6 +876,13 @@ impl BodySources {
             Some(source) => format!("$.sections[{}]", source.section),
             None => format!("$.sections[{section}]"),
         }
+    }
+
+    /// The spec path of the table a [`hwp_render::layout::WrappedCaption`] belongs to.
+    pub fn caption_path(&self, caption: hwp_render::layout::WrappedCaption) -> String {
+        let block = self.path(caption.section, caption.paragraph);
+        let mut tables = self.1.iter().filter(|path| path.starts_with(&block));
+        tables.nth(caption.table).cloned().unwrap_or(block)
     }
 
     /// The first paragraph the column layout does not support. A visual that is only too wide
@@ -1368,6 +1387,7 @@ fn validate_with(
         cells: 0,
         text_chars: 0,
         body_width_override: body_width_mm,
+        in_columns: false,
         styles_checked,
     };
     validator.validate();
@@ -1388,6 +1408,8 @@ struct Validator<'a> {
     cells: usize,
     text_chars: usize,
     body_width_override: Option<f32>,
+    /// The blocks belong to the body of a section with several columns anywhere.
+    in_columns: bool,
     styles_checked: bool,
 }
 
@@ -1559,6 +1581,7 @@ impl Validator<'_> {
             if let Some(footer) = &section.footer {
                 self.validate_header_footer(footer, &format!("{path}.footer"), 0, body_width_mm);
             }
+            self.in_columns = section.multi_column();
             self.validate_blocks(
                 &section.blocks,
                 &format!("{path}.blocks"),
@@ -1566,6 +1589,7 @@ impl Validator<'_> {
                 Some(section),
                 body_width_mm,
             );
+            self.in_columns = false;
         }
         if self.blocks > MAX_BLOCKS {
             self.issue(
@@ -2751,8 +2775,9 @@ impl Validator<'_> {
                             (cell_path.clone(), "inherited default")
                         }
                     })
-                } else if self.body_width_override.is_some() {
-                    // Preserve the original insertion threshold for specs without formatting.
+                } else if self.body_width_override.is_some() || self.in_columns {
+                    // Preserve the original insertion threshold for specs without formatting. In
+                    // columns, a wider object would reach the text of the next one (#881).
                     let span_mm: f32 = span.iter().map(|c| c.width_mm).sum();
                     let margin = i32::from(hwp_model::control::DEFAULT_CELL_MARGINS[0]);
                     (span_mm - 2.0 * hwpunit_to_mm_f32(margin)).max(0.0)
@@ -3207,6 +3232,8 @@ pub(crate) struct BlockCompiler<'a> {
     /// The spec section being compiled when it uses several columns anywhere. Its blocks, those in
     /// table cells included, go through [`Self::column_refusal`].
     columns_section: Option<usize>,
+    /// Where the captioned tables of such a section were authored, for [`BodySources`].
+    caption_paths: Vec<String>,
 }
 
 impl<'a> BlockCompiler<'a> {
@@ -3235,6 +3262,7 @@ impl<'a> BlockCompiler<'a> {
             chart_warnings: Vec::new(),
             cell_fills: None,
             columns_section: None,
+            caption_paths: Vec::new(),
         }
     }
 
@@ -3520,6 +3548,9 @@ impl<'a> BlockCompiler<'a> {
                 {
                     table.caption =
                         Some(document_spec_caption(caption, hwp_model::CaptionSide::Top));
+                    if self.columns_section.is_some() {
+                        self.caption_paths.push(path.into());
+                    }
                 }
                 Ok(vec![paragraph])
             }
@@ -4077,8 +4108,14 @@ impl<'a> BlockCompiler<'a> {
                 matches!(control, hwp_model::Control::Table(table)
                     if table.caption.as_ref().is_some_and(|c| c.paragraphs.len() > 1))
             });
+            let floating = paragraph.controls.iter().any(|control| {
+                matches!(control, hwp_model::Control::Table(table)
+                    if table.placement.as_ref().is_some_and(|p| !p.treat_as_char))
+            });
             let shape = shapes.get(usize::from(paragraph.para_shape.0))?;
-            if shape.keep_with_next() {
+            if floating {
+                Some(("a floating table", "Set placement to inline on this table"))
+            } else if shape.keep_with_next() {
                 Some((
                     "keep_with_next",
                     "Set keep_with_next to false on this block or in its style",
@@ -4485,13 +4522,7 @@ impl<'a> Compiler<'a> {
         let initial_multi = section.columns.as_ref().is_some_and(|cols| cols.count > 1);
         let mut multi = initial_multi;
         let mut column_break = false;
-        // Any region counts: the layout and the line cache place kept groups for the section.
-        let any_multi = initial_multi
-            || section
-                .blocks
-                .iter()
-                .any(|block| matches!(block, BlockSpec::Columns(cols) if cols.count > 1));
-        self.blocks.columns_section = any_multi.then_some(section_index);
+        self.blocks.columns_section = section.multi_column().then_some(section_index);
         for (block_index, block) in section.blocks.iter().enumerate() {
             // In the #881 save the right-hand content paragraph itself carries
             // bit 3. Keep the old standalone break for specs without columns.
@@ -4577,6 +4608,7 @@ impl<'a> Compiler<'a> {
             extras: Vec::new(),
         });
         self.body_sources.0.push(sources);
+        self.body_sources.1.append(&mut self.blocks.caption_paths);
         let first = self.blocks.document.sections.len();
         for (offset, part) in output.iter().enumerate() {
             let at = first + offset;
