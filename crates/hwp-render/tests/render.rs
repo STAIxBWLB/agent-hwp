@@ -3770,6 +3770,7 @@ fn row_spanning_header_repeats_as_one_block() {
         })
         .expect("table");
     table.cells[0].row_span = 2;
+    table.cells[0].height.0 *= 2; // A merged cell stores the height of its whole span.
     table.cells.remove(1);
     table.row_cell_counts[1] = 0;
 
@@ -3908,6 +3909,7 @@ fn 표_쪽분할_병합셀은_절단하지_않음() {
         .find(|c| c.row == fit1 - 1)
         .expect("행 존재");
     cell.row_span = 3;
+    cell.height.0 *= 3; // A merged cell stores the height of its whole span.
     let (list, _report) = 표_레이아웃(&doc);
     assert!(list.pages.len() >= 2);
     let span_rect = (0..list.pages.len())
