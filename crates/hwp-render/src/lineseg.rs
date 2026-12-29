@@ -1662,9 +1662,10 @@ pub(crate) fn table_height(table: &Table) -> i32 {
     table_rows_height(table, false).saturating_add(TABLE_BLOCK_PADDING)
 }
 
-/// Whether the text of `cell` ends in a forced line break. The preview measures the empty line
-/// after it and the synthesized lines do not. Tells it from the characters alone, so a file and
-/// its converted copy agree: a control after the break does not count as text.
+/// Whether the text of `cell` ends in a forced line break. The synthesized lines count the empty
+/// line after it and the preview of a cell without saved lines does not. Tells it from the
+/// characters alone, so a file and its converted copy agree: a control after the break does not
+/// count as text, and neither does a field without a value (#1013).
 fn ends_in_line_break(cell: &hwp_model::Cell) -> bool {
     let chars = cell.paragraphs.last().map_or(&[][..], |para| &para.chars);
     chars

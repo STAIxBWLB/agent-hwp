@@ -554,6 +554,10 @@ line break. In a table with any of them, every row without a single-row cell kee
 height in the preview, in the synthesized line and in the cell heights that `compose` stores. This is
 a limit of ahwp, not something Hangul does (#1013).
 
+The two also measure some text differently, in every table: lines closer than their height (line
+spacing below 100 percent) and lines that mix font sizes. The rule applies to such tables, and the
+synthesized line can still come out shorter than the drawn table (#987).
+
 **T4 line fill and pagination (#643).**
 
 The 16-entry report was regenerated as HWP and cacheless HWPX with HCR Batang and HCR Dotum. Both ahwp and Hancom rendered 10 lines in each of the 48 body paragraphs of 40 sentences, with all 480 normalized body lines matching in order. Both Hancom exports have 562 nonempty PDF extraction rows by the historical count, 20 pages including the TOC, and all 16 TOC entries on their listed pages. macOS Hancom Office opened both formats and both HWPX cache probes without repair or tamper warnings. Save As preserved all nine attributes of the 480 injected HWPX body segments. An 11-line control preserved all 528 text offsets and rendered line texts, while Hancom recomputed the vertical position of 508 segments and paginated to 22 pages (ahwp rendered 21). In 11 deduplicated local Hancom HWPX packages, all 1,515 saved segments had all nine attributes. All 974 arrays had strictly increasing text offsets starting at zero. The probe establishes cache consumption for body paragraphs on this sample.
