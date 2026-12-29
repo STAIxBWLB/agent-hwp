@@ -145,7 +145,10 @@ After the paragraph, `layout_para_objects` places tables, images, text boxes, sh
 ### 1.5 Table layout (`layout_table`)
 
 1. **Grid geometry**: column widths come from cells with `col_span==1` and row heights from cells with
-   `row_span==1`.
+   `row_span==1`. A row where no such cell starts, but which a merged cell with a stored height covers,
+   starts at 0 and takes the height the merged cells leave it (rule 07,
+   [#1011](https://github.com/STAIxBWLB/agent-hwp/issues/1011)). Any other covered row without a
+   stored height starts at the average of the known rows.
 2. `derive_col_widths` derives unknown columns from merged cells (smallest merge first), falls back to
    an average, then scales by `table_true_width` (the maximum of the per-row cell width sums). When
    the real table width exceeds the available width it shrinks proportionally to fit.
@@ -169,7 +172,9 @@ After the paragraph, `layout_para_objects` places tables, images, text boxes, sh
    previous paragraph (`para_shift`), so the whole cell stays inside one row. Measured content beyond
    that floor (a nested object, our own wrapping) still does not grow the row and is reported. For
    `row_span>1`, any shortfall against the spanned sum is added to the last spanned row — again only
-   when the spanned rows carry no stored height or the cache floor exceeds it.
+   when the spanned rows carry no stored height or the cache floor exceeds it. The stored height of a
+   merged cell counts in the same pass where the cell covers a row that only merged cells size
+   (#1011); over other rows it is not used (#987).
 4. Cumulative offsets `col_x = prefix_sums(col_w, x)` and `row_prefix = prefix_sums(row_h, 0)` (per
    fragment a base y is added, so the same prefix serves every page fragment).
 5. Per cell: **a background Rect**, then **the content** (margins plus the vertical alignment `voff`
@@ -588,7 +593,10 @@ table height      = Σ rowH + merged-cell deficits + 566
 ```
 
 `v_pos` runs on through a cell, so the last line's bottom covers the whole cell and paragraph heights
-are not summed. A row with no `row_span==1` cell falls back to `141+1000+141`. After that, merged
+are not summed. A row with no `row_span==1` cell falls back to `141+1000+141`, except in the height of
+an inline table without a saved line: there a row that a merged cell with a stored height covers
+starts at 0, as in the renderer
+([#1011](https://github.com/STAIxBWLB/agent-hwp/issues/1011)). After that, merged
 cells (`row_span>1`) are taken by their end row: when a cell's need exceeds the rows it covers, the
 difference goes to its last covered row (rule 07, #912). The stored `cell.height` is not used here,
 unlike in the renderer's `measure_table_rows`

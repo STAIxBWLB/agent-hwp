@@ -1649,9 +1649,30 @@ pub(crate) fn table_height(table: &Table) -> i32 {
     table_rows_height(table, false).saturating_add(TABLE_BLOCK_PADDING)
 }
 
+/// Rows that only the stored heights of merged cells size: no single-row cell starts there, and a
+/// merged cell with a stored height covers them. Hangul starts such a row at 0 and lets the merged
+/// cells grow it by their end row (#1011).
+pub(crate) fn merged_only_rows(table: &Table) -> Vec<bool> {
+    let mut rows = vec![false; usize::from(table.rows)];
+    for cell in table.cells.iter().filter(|cell| cell.row_span > 1) {
+        let end = (usize::from(cell.row) + usize::from(cell.row_span)).min(rows.len());
+        if let Some(covered) = rows.get_mut(usize::from(cell.row)..end)
+            && cell.height.0 > 0
+        {
+            covered.fill(true);
+        }
+    }
+    for cell in table.cells.iter().filter(|cell| cell.row_span <= 1) {
+        if let Some(row) = rows.get_mut(usize::from(cell.row)) {
+            *row = false;
+        }
+    }
+    rows
+}
+
 /// The sum of the row heights of [`table_height`], without the padding. With `stored_floor` a row
-/// is at least as tall as the stored height of its single-row cells, and a merged cell needs at
-/// least its own stored height (#954).
+/// is at least as tall as the stored height of its single-row cells, a merged cell needs at
+/// least its own stored height (#954), and [`merged_only_rows`] start at 0 (#1011).
 fn table_rows_height(table: &Table, stored_floor: bool) -> i32 {
     // Maximum cell height per row (rowH), indexed by Cell.row.
     let mut row_heights = vec![0i32; usize::from(table.rows)];
@@ -1682,12 +1703,21 @@ fn table_rows_height(table: &Table, stored_floor: bool) -> i32 {
     }
     merged.sort_unstable();
     let mut merged = merged.into_iter().peekable();
-    // Rows containing only row_span>1 cells have zero height; use one fallback line to prevent overlap.
+    let merged_only = if stored_floor {
+        merged_only_rows(table)
+    } else {
+        Vec::new()
+    };
+    // Any other row without a height gets one fallback line to prevent overlap.
     let fallback = 141 + 1000 + 141; // Top margin + one line (lh) + bottom margin, using genuine defaults.
     // `tops[r]` is where row r starts; the last entry is the height of all rows.
     let mut tops = vec![0i32];
     for (row, &height) in row_heights.iter().enumerate() {
-        let height = if height > 0 { height } else { fallback };
+        let height = if height > 0 || merged_only.get(row) == Some(&true) {
+            height
+        } else {
+            fallback
+        };
         let mut bottom = tops[row].saturating_add(height);
         while let Some((_, first, needed)) = merged.next_if(|&(end, ..)| end == row + 1) {
             bottom = bottom.max(tops[first].saturating_add(needed));
