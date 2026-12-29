@@ -569,8 +569,8 @@ fn parse_sec_pr(reader: &mut XmlReader<'_>) -> Result<SectionDef> {
                         has_page = true;
                         page.width = HwpUnit(attr_i32(e, "width").unwrap_or(0));
                         page.height = HwpUnit(attr_i32(e, "height").unwrap_or(0));
-                        // OWPML landscape="NARROWLY" means portrait; "WIDELY" means landscape and sets
-                        // bit0.
+                        // OWPML landscape="NARROWLY" means landscape and sets bit 0; "WIDELY" means
+                        // portrait.
                         if attr(e, "landscape").as_deref() == Some("NARROWLY") {
                             page.attr |= 1;
                         }

@@ -184,7 +184,7 @@ arm** of each parser function (the exhaustive match-arm comparison is at the end
 | `fieldBegin` | (type → id) / 3 | type, name, the Command child | `Generic` plus CTRL_DATA (0x0057); `type="MEMO"` is kept raw with its `subList` body and re-emitted verbatim ([07](07-hangul-compat-rules.md) L2); `type="CROSSREF"` writes `editable="0"`, the constant `fieldid="628650598"` and the eight parameters Hancom writes (`Fiexde`, `Prop`, `Command`, `RefPath`, `RefType`, `RefContentType`, `RefHyperLink`, `RefOpenType`), #831 | semantic | :516 |
 | `fieldEnd` | - / 4 | (LIFO matching) | `InlineCtrl(4)` with the reversed ctrl_id | semantic | :550 |
 | `bookmark` | `bokm` / 22 | name | `Generic` plus the name in CTRL_DATA | semantic | :562 |
-| `colPr` | `cold` / 2 | type, layout, colCount, sameSz, sameGap | `Generic{column_def}` | partial (colSz and colLine uncollected) | :586 → `parse_col_pr` :377 |
+| `colPr` | `cold` / 2 | type, layout, colCount, sameSz, sameGap | `Generic{column_def}` | partial (`colLine` read, `colSz` uncollected) | `parse_col_pr` |
 | `header` | `head` / 16 | applyPageType, id plus subList | `Generic` plus an 8B payload | semantic | :587 → `head_foot_data` :399 |
 | `footer` | `foot` / 16 | applyPageType, id plus subList | `Generic` plus an 8B payload | semantic | :588 |
 | `footNote` | `fn  ` / 17 | (subList) | `Generic` | partial (no payload) | :589 |
@@ -398,7 +398,7 @@ approximation, so it is **lost in an hwpx → hwpx round-trip**.
 | charPr `emboss`/`engrave` | attr bit13/14 | ✅ emitted only when set | **resolved (2026-07-15)** | `:266`, `:271` ↔ likewise |
 | charPr `supscript`/`subscript` | attr bit15/16 | ✅ emitted only when set | **resolved (2026-07-15)** | `:234`, `:239` ↔ likewise |
 | `hh:underline shape` | type, **shape** and color interpreted (new IR `underline_shape`) | ✅ driven by `underline_shape` (0 = SOLID) | **resolved (2026-07-15)** | `:204` ↔ likewise |
-| colPr `colSz`/`colLine` (per-column widths and separators) | uncollected (equal width assumed) | emits the values but has no per-column width | unequal columns and separators lost | `parse_col_pr :377` ↔ `write_col_ctrl :473` |
+| colPr `colSz` (per-column widths) | uncollected (equal width assumed) | emits no per-column width | unequal columns lost; the separator (`colLine`) is read and written | `parse_col_pr` ↔ `write_col_ctrl` |
 | `hc:gradation angle`, center, step | angle plus centerX/Y and step (IR `GradientSpec`) | ✅ IR-driven for HWPX round-trip (`gr.angle_deg`, `gr.center_x`, `gr.center_y`, `gr.step`) | **round-trip resolved (2026-08-19, GE-α6)**: PR #115 emits the parsed center and step; checked in Hancom in the Phase 1 round (FIDL-01, linear fade in both the reference and our conversion). Render remains open: `shape_draw.rs:62-66` passes only radial, angle and stops to the display gradient, so centerX/Y and step have no rendering effect. Scope note: the gradation `type` is not part of this row and stays approximated (every non-LINEAR value collapses to RADIAL) | `parse_gradation` ↔ `write_shape_element` |
 | `hp:pagePr landscape` | attr bit0 | re-emitted by default_sec_pr | preserved (along with the other secPr constants) | `:340` ↔ `:453` |
 | numbering `paraHead` format | template, start and numFormat collected | ✅ driven by `numbering_levels` (falling back to the old constant) | **resolved (2026-07-15)**, which also fixed itemCnt being flattened for multiple numbering definitions | `:333` ↔ `write_numberings` |
@@ -515,5 +515,5 @@ compose/dutmal, master pages (hm master-page) and edit history (hhs). For textar
   autoSpacing (`:510`).
 
 **Interpreted by read but lost by write (category (b)):** the shadow, outline, emboss, engrave,
-supscript and subscript of charPr, underline shape, colPr per-column widths and separators, gradient
+supscript and subscript of charPr, underline shape, colPr per-column widths, gradient
 center and step, numbering formats, and tab definitions.

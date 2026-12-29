@@ -236,6 +236,64 @@ fn check_newsletter(dir: &Path, file: &str, long: bool) {
     let x = |b: &Value, k: &str| b[k].as_f64().unwrap();
     let mid = 105.0 * 72.0 / 25.4;
     let half_gap = 4.0 * 72.0 / 25.4;
+    // The id of a body paragraph row is `<hash>.<section>.<paragraph>`. Each named paragraph is
+    // drawn once, whole, inside its own column and above the table that follows it.
+    let line = |text: &str| {
+        let index = doc.sections[0]
+            .paragraphs
+            .iter()
+            .position(|p| p.own_text() == text)
+            .unwrap();
+        let rows: Vec<_> = layout["pages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|page| {
+                page["rows"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|r| {
+                        let id: Vec<_> = r["id"].as_str().unwrap().split('.').collect();
+                        id[1..] == ["0", index.to_string().as_str()]
+                    })
+                    .map(move |r| (page["page"].as_u64().unwrap(), r))
+            })
+            .collect();
+        let [(page, row)] = rows[..] else {
+            panic!("{file} {text}: {rows:?}")
+        };
+        // A column definition before the text takes 8 characters.
+        let at = |k: &str| row["source_chars"][k].as_u64().unwrap() as usize;
+        assert_eq!(at("end") - at("start"), text.len(), "{file} {text}: {row}");
+        (page, &row["box"])
+    };
+    let [masthead, left_text, right_text, closing] =
+        ["Masthead", "Left", "Right", "Closing"].map(line);
+    let margin = 20.0 * 72.0 / 25.4;
+    for ((_, b), from, to) in [
+        (left_text, margin, mid - half_gap),
+        (right_text, mid + half_gap, 2.0 * mid - margin),
+    ] {
+        assert!(
+            (x(b, "x0") - from).abs() < 1.0 && x(b, "x1") <= to + 1.0,
+            "{file}: {b}"
+        );
+    }
+    for (before, after) in [
+        (masthead, (p, kpi)),
+        ((p, kpi), left_text),
+        (left_text, (l, left)),
+        ((p, kpi), right_text),
+        (right_text, (r, right)),
+        ((c, cal), closing),
+    ] {
+        assert!(
+            before.0 < after.0
+                || before.0 == after.0 && x(before.1, "y1") <= x(after.1, "y0") + 1.0,
+            "{file}: {before:?} {after:?}"
+        );
+    }
     assert!(
         x(kpi, "x1") > mid
             && x(left, "x1") <= mid - half_gap + 1.0
@@ -443,6 +501,23 @@ fn section_counts_and_explicit_limits() {
         ] {
             input["sections"][0]["columns"] = value;
             refused(&dir, &input, file, key);
+        }
+        // The dedicated diagnostic, not the unknown-field error, which names the key as well.
+        let widths = json!({"count":2,"widths_mm":[40,110]});
+        let mut section = spec(json!([para("A")]));
+        section["sections"][0]["columns"] = widths.clone();
+        let mut block = widths;
+        block["type"] = json!("columns");
+        for (input, path) in [
+            (section, "$.sections[0].columns.widths_mm"),
+            (
+                spec(json!([para("A"), block])),
+                "$.sections[0].blocks[1].widths_mm",
+            ),
+        ] {
+            for expected in ["unsupported_column_widths", path] {
+                refused(&dir, &input, file, expected);
+            }
         }
     }
 }
@@ -1802,6 +1877,111 @@ fn captions_and_tight_lines_in_a_multi_column_section_are_refused() {
             &wrap(json!([styled("Full"), change(), para("Left")]), false),
             file,
         );
+    }
+}
+
+/// #881: the leader of a tab stop past the edge of its column is drawn over the next column, so
+/// compose refuses the stop where a line can reach it.
+#[test]
+fn tab_stops_past_a_column_or_cell_are_refused() {
+    let dir = workspace("tab-stops");
+    let tabbed = |style: &str| {
+        let mut block = para("Name\tPage");
+        block["style"] = json!(style);
+        block
+    };
+    let input = |blocks: Value, columns: bool| {
+        let stops = |mm: f64| json!([{"position_mm":mm,"align":"right","leader":"solid"}]);
+        let mut input = spec(blocks);
+        input["styles"] = json!({
+            "Edge":{"tab_stops":stops(81.0)},
+            "Past":{"tab_stops":stops(81.2)},
+            "Child":{"based_on":"Past"},
+            "Fits":{"tab_stops":stops(76.0),"margin_left_mm":5},
+            "Margin":{"tab_stops":stops(76.2),"margin_left_mm":5},
+            "First":{"tab_stops":stops(76.2),"indent_first_line_mm":5},
+            "Hanging":{"tab_stops":stops(76.2),"indent_first_line_mm":-5},
+            "Cell":{"tab_stops":stops(56.0)},
+            "PastCell":{"tab_stops":stops(60.0)}
+        });
+        input["lists"] = json!({"dots":{"kind":"bullet","levels":[{"marker":"•"}]}});
+        if columns {
+            input["sections"][0]["columns"] = json!({"count":2,"gap_mm":8});
+        }
+        input
+    };
+    let in_cell = |block: Value| {
+        let mut outer = table(1, 60, 20);
+        outer["rows"][0]["cells"][0]["blocks"] = json!([para("Cell"), block]);
+        outer
+    };
+    let mut listed = tabbed("Edge");
+    listed["list"] = json!({"name":"dots","level":0});
+    let mut untabbed = para("Name");
+    untabbed["style"] = json!("Past");
+    for file in ["tabs.hwpx", "tabs.hwp"] {
+        for (block, cell) in [
+            (tabbed("Past"), ""),
+            (tabbed("Child"), ""),
+            (tabbed("Margin"), ""),
+            (tabbed("First"), ""),
+            (tabbed("Hanging"), ""),
+            (listed.clone(), ""),
+            (in_cell(tabbed("PastCell")), ".rows[0].cells[0].blocks[1]"),
+        ] {
+            for expected in [
+                "a tab stop past the right edge of its column or table cell",
+                "Set a smaller position_mm",
+                &format!("$.sections[0].blocks[1]{cell}"),
+            ] {
+                refused(
+                    &dir,
+                    &input(json!([para("Head"), block]), true),
+                    file,
+                    expected,
+                );
+            }
+        }
+        // The width is that of the region the block is in, and of the cell inside a table.
+        for blocks in [
+            json!([para("Head"), change(), tabbed("Past")]),
+            json!([
+                para("Head"),
+                change(),
+                in_cell(para("Left")),
+                tabbed("Past")
+            ]),
+        ] {
+            refused(&dir, &input(blocks, false), file, "a tab stop past");
+        }
+        let accepted = json!([
+            tabbed("Past"),
+            change(),
+            tabbed("Edge"),
+            tabbed("Fits"),
+            untabbed,
+            in_cell(tabbed("Cell"))
+        ]);
+        let mut accepted = input(accepted, false);
+        // A header is laid out across the page, and other sections keep their stops.
+        accepted["sections"][0]["header"] = json!({"default":[tabbed("Past")]});
+        accepted["sections"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"blocks":[tabbed("Past"), in_cell(tabbed("PastCell"))]}));
+        compose(&dir, &accepted, file);
+        // Right-aligned text ends at its stop, so no accepted line reaches the gap.
+        let layout = layout_rows(&dir, file);
+        let edge = (20.0 + 81.0) * 72.0 / 25.4;
+        let ends: Vec<_> = layout["pages"][0]["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["kind"] == "para")
+            .map(|r| r["box"]["x1"].as_f64().unwrap())
+            .collect();
+        assert!(ends.len() >= 5, "{file}: {ends:?}");
+        assert!(ends.iter().all(|x| *x <= edge + 1.0), "{file}: {ends:?}");
     }
 }
 

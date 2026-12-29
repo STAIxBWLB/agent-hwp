@@ -73,10 +73,17 @@ at any point, including a rule that comes from a style or from a block in a tabl
 to `false` on the block, or keep the section in one column.
 Such a section also needs a `line_height_percent` of 100 or more and takes no `caption` on a table
 or an image (#1004). Put the caption text in a paragraph above or below the block, or keep the
-section in one column. Both rules cover blocks in table cells.
+section in one column.
+It also takes no paragraph with a tab whose style has a tab stop past the right edge of the column or
+table cell, because the leader would cross the next column. The paragraph margin, the indent and a
+list marker count toward the stop. Set a smaller `position_mm`, or remove the tab (#1006).
+All three rules cover blocks in table cells.
 An inline picture as tall as the page body or taller can run past the page bottom in a column (#994).
 After a return to one column near the page bottom, a paragraph with space before it can fall on
 different pages in the `.hwp` and the `.hwpx` preview (#998).
+The `.hwpx` preview moves every one-line paragraph down by the same distance, whatever its line
+spacing. With a spacing other than 160 percent, the next region and its divider therefore start higher
+or lower than in the `.hwp` preview (#1005). The files keep the spacing you set.
 Text, tables and pictures near the end of a column or page in a section that uses more than one column
 can be placed wrong, or differently in the `.hwp` and the `.hwpx` preview: text can run past the page
 bottom. The paragraph after a cell grown by a nested table, after a tall inline picture with space

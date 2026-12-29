@@ -25,9 +25,12 @@ before an edited suffix is measured. Hyperlinks and click-here fields flow with 
 text. Compose checks the controls again after inserting v2 visuals. It refuses a table of
 contents or section strips together with a multi-column section (#984). It also refuses line
 spacing below 100 percent there, because the start of the next region does not count it (#881), and
-table and image captions, because their width and lines are not measured (#1004). These refusals and the one for keep rules include blocks in table
+table and image captions, because their width and lines are not measured (#1004), and a paragraph
+with a tab whose style has a stop past its column or cell, because the leader would cross the next
+column (#1006). These refusals and the one for keep rules include blocks in table
 cells. Known limits: an inline picture as tall as the page body or taller (#994), a page move right
-after the return to one column (#998), and the position of text, tables and pictures at the end of a
+after the return to one column (#998), the start of a region after paragraphs with line spacing other
+than 160 percent in the `.hwpx` preview (#1005), and the position of text, tables and pictures at the end of a
 column or page in a multi-column section, with the paragraph after a nested table that grows its cell, a
 tall picture with space before it or trailing line breaks (#1000).
 A standalone, sized inline picture or HWPX chart without a caption or outer margins
