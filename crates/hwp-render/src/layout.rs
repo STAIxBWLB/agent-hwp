@@ -15687,6 +15687,12 @@ mod merged_cell_growth_tests {
                 true,
             ),
             (
+                "chart",
+                vec![object(*b"chrt")],
+                vec![generic(*b"chrt")],
+                true,
+            ),
+            (
                 "break",
                 vec![text.clone(), line_break.clone()],
                 vec![],

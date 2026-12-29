@@ -193,6 +193,16 @@ fn holds_unmeasured_object(table: &Table) -> bool {
     })
 }
 
+/// Whether a cell paragraph holds an object other than the picture [`inline_picture_line_height`]
+/// measures. The object character stands for all of them: tables, charts, equations, shapes and
+/// form fields have no common control id.
+fn has_unmeasured_object(para: &Paragraph) -> bool {
+    para.chars.iter().any(|c| {
+        matches!(c, hwp_model::HwpChar::ExtCtrl { code, .. }
+            if *code == hwp_model::ctrl_char::OBJECT)
+    }) && inline_picture_line_height(para).is_none()
+}
+
 /// The body height of a section's pages in HWPUNIT, at least 1.
 fn section_body_height(section: &Section) -> i32 {
     section
@@ -1675,7 +1685,7 @@ fn ends_in_line_break(cell: &hwp_model::Cell) -> bool {
 /// cells grow it by their end row (#1011). Cells outside the table's columns do not count.
 ///
 /// None in a table with a cell that the preview and the synthesized lines measure differently
-/// ([`holds_unmeasured_object`], [`ends_in_line_break`]). Its rows keep the fallback height, which
+/// ([`has_unmeasured_object`], [`ends_in_line_break`]). Its rows keep the fallback height, which
 /// `ahwp compose` relies on too when it stores the heights of merged cells.
 // ponytail: remove the content condition when both measurements agree on such a cell (#1013).
 pub fn merged_only_rows(table: &Table) -> Vec<bool> {
@@ -1694,7 +1704,10 @@ pub fn merged_only_rows(table: &Table) -> Vec<bool> {
             *row = false;
         }
     }
-    if rows.contains(&true) && (holds_unmeasured_object(table) || cells().any(ends_in_line_break)) {
+    let measured_differently = |cell: &hwp_model::Cell| {
+        ends_in_line_break(cell) || cell.paragraphs.iter().any(has_unmeasured_object)
+    };
+    if rows.contains(&true) && cells().any(measured_differently) {
         rows.fill(false);
     }
     rows

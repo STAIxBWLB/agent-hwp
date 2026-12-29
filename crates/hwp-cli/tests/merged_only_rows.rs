@@ -188,10 +188,17 @@ fn compose_stores_the_rows_of_a_merged_cell_only_where_they_size_rows() {
         "columns": [{"width_mm": 20}],
         "rows": [{"cells": [{"blocks": [paragraph("in")]}]}],
     });
+    let chart = json!({
+        "type": "chart",
+        "width_mm": 20,
+        "height_mm": 30,
+        "data": {"kind": "bar", "categories": ["A"], "series": [{"name": "S", "values": [1]}]},
+    });
     for (name, first, visual, height) in [
         ("text", paragraph("cell"), None, 3400),
         ("break", broken(), None, 1700),
         ("table", nested, None, 1700),
+        ("chart", chart, None, 1700),
         ("image", paragraph(""), Some(&image), 3400),
         ("image-text", paragraph("cell"), Some(&image), 1700),
     ] {
@@ -218,6 +225,10 @@ fn compose_stores_the_rows_of_a_merged_cell_only_where_they_size_rows() {
         let spec = json!({"version": "2.1", "document": document, "visuals": visuals});
         std::fs::write(path("spec.json"), spec.to_string()).unwrap();
         for format in ["hwpx", "hwp"] {
+            // No `.hwp` holds a chart.
+            if (name, format) == ("chart", "hwp") {
+                continue;
+            }
             let doc = path(&format!("{name}.{format}"));
             run(&["compose", &path("spec.json"), "-o", &doc]);
             let out = Command::new(env!("CARGO_BIN_EXE_ahwp"))
