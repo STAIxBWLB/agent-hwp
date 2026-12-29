@@ -23,6 +23,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   too, and a floating table at any depth. Captions there are planned
   in #1004. A table cell there takes no nested table, chart, equation or floating image, and no image
   that shares its paragraph with text or another object, because the row height leaves them out (#1000).
+  In a table with a row where every cell is merged, it takes no line break at the end of a cell (#1013).
+  No cell there takes text larger than the first character of its paragraph (#987).
   The renderer and HWP line cache start the next region below the lowest
   line of text or inline table in the preceding columns, including after conversion.
   Grown rows and one-line captions above or below a table count toward its height.
@@ -73,6 +75,18 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- Draw a table row that no single-row cell sizes at the height its merged cells leave it, as Hangul
+  does (#1011). The preview gave such a row the average height of the other rows, so the table came
+  out too tall and could overlap the text after it. The line that `ahwp` writes for an inline table
+  without a saved line now uses the same row height instead of one line of text. When the rows
+  state no `height_mm`, `ahwp compose` now stores at least the height of all its rows on a merged cell
+  that covers such a row; it stored one row's height per paragraph before. All of this applies to
+  tables whose cells hold text or a picture alone in its paragraph. A table with a nested table, an
+  equation, a shape, a chart, another picture, or text that ends in a line break keeps the row
+  heights it had (#1013). With line spacing below 100 percent or mixed font sizes in a line, the
+  line written to `.hwp` can still be shorter than the drawn table (#987).
+  A cell that starts outside the table's columns, which the preview does not draw, no longer sizes a
+  row.
 - DocumentSpec v2 errors about an asset path, crop, text box text or text box color name the field where
   it is in the spec, such as `$.visuals[0].content.path`. The path left out `content` before (#887).
 - A table that states all four inner margins as zero reads back as zero (#893). An all-zero

@@ -325,7 +325,7 @@ pub fn compile_spec_v2_with_fonts(
     let CompiledSpec {
         mut document,
         report: base_report,
-        body_tables,
+        mut body_tables,
         body_sources,
     } = document_spec::compile_spec_with_placement(
         &spec.document,
@@ -360,6 +360,15 @@ pub fn compile_spec_v2_with_fonts(
         )?;
         refuse_visual_in_columns(spec, &document, &columned, &body_sources, index, location)?;
         reports.push(report);
+    }
+    // A visual in a cell can rule out the heights the base table was compiled with.
+    for anchor in &mut body_tables {
+        let paragraph = &mut document.sections[anchor.section].paragraphs[anchor.paragraph];
+        for control in &mut paragraph.controls {
+            if let hwp_model::Control::Table(table) = control {
+                document_spec::restore_raised_cells(table, &mut anchor.raised_cells);
+            }
+        }
     }
     if spec.report_blocks.section_strips {
         hwp_convert::report_blocks::apply_section_strips(&mut document);

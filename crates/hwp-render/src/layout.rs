@@ -5300,7 +5300,9 @@ fn measure_caption_height(
 }
 
 /// A table's starting grid: column widths, stored row heights (unknown ones averaged, uncovered
-/// rows zero), which rows carry a stored height, and whether any row is uncovered. Rule B18
+/// rows zero), which rows carry a stored height, and whether any row is uncovered. Rows only
+/// merged cells size start at zero: `measure_table_rows` gives them the merged cells' heights
+/// (#1011), unless a cell holds content the synthesis measures differently (#1013). Rule B18
 /// (#670): Hancom draws an inline table at its stored width even past the column (probe
 /// `issue-670/inline-table-wide.hwpx` row H: a 505 pt grid drawn 505.3 pt wide in a 425.2 pt
 /// column), so only floating tables are clamped to the available width.
@@ -5320,7 +5322,7 @@ fn table_grid(table: &Table, avail_width: f32) -> (Vec<f32>, Vec<f32>, Vec<bool>
     let mut row_stored = vec![false; rows];
     for cell in &table.cells {
         let (c, r) = (cell.col as usize, cell.row as usize);
-        if cell.row_span == 1 && r < rows {
+        if cell.row_span == 1 && c < cols && r < rows {
             row_h[r] = row_h[r].max(cell.height.to_pt() as f32);
             row_stored[r] = true;
         }
@@ -5330,6 +5332,14 @@ fn table_grid(table: &Table, avail_width: f32) -> (Vec<f32>, Vec<f32>, Vec<bool>
         }
     }
     fill_unknown(&mut row_h, 18.0);
+    for (height, merged_only) in row_h
+        .iter_mut()
+        .zip(crate::lineseg::merged_only_rows(table))
+    {
+        if merged_only {
+            *height = 0.0;
+        }
+    }
     let uncovered = row_covered.iter().any(|covered| !covered);
     if uncovered {
         for (height, covered) in row_h.iter_mut().zip(&row_covered) {
@@ -7807,6 +7817,14 @@ fn measure_table_rows(
 ) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
     let cols = col_w.len();
     let rows = row_h.len();
+    let merged_only = crate::lineseg::merged_only_rows(table);
+    // Merged cells pass every difference in the other rows on to a merged-only row, so there the
+    // rows are summed exactly, as `lineseg::table_rows_height` does.
+    let growth_tolerance = if merged_only.contains(&true) {
+        0.0
+    } else {
+        CELL_CONTENT_OVERFLOW_EPSILON_PT
+    };
     let mut overflow = Vec::new();
     // Measurement pass: grow rows to measured content height. Stored cell.height reflects Hangul's
     // line wrapping; extra shaped/synthesized lines could otherwise overlap the next row.
@@ -7885,6 +7903,15 @@ fn measure_table_rows(
         let needed = content_h + mt + mb;
         let span = (cell.row_span as usize).max(1);
         let end = (r + span).min(rows);
+        // The stored height of a merged cell counts where it covers a row nothing else sizes
+        // (#1011). Such a row carries no stored height, so the cell is measured below even when it
+        // has saved lines: they leave out edited paragraphs.
+        // ponytail: over rows that all have their own height it is left out (#987).
+        let own = if merged_only.get(r..end).is_some_and(|m| m.contains(&true)) {
+            cell.height.to_pt() as f32
+        } else {
+            0.0
+        };
         // Cached cells' stored row heights are Hangul's final geometry. Do not grow them for larger
         // measurements: that shifts all following rows away from the genuine grid.
         // In one measured case an object enlarged a cell by 190pt and moved an entire next-page fragment.
@@ -7913,7 +7940,7 @@ fn measure_table_rows(
             if needed > floor + CELL_CONTENT_OVERFLOW_EPSILON_PT {
                 overflow.push(needed - floor);
             }
-            if floor <= stored + CELL_CONTENT_OVERFLOW_EPSILON_PT {
+            if floor <= stored + growth_tolerance {
                 continue;
             }
             if span == 1 {
@@ -7926,7 +7953,7 @@ fn measure_table_rows(
         if span == 1 {
             row_h[r] = row_h[r].max(needed);
         } else {
-            spanned.push((r, span, needed));
+            spanned.push((r, span, needed.max(own)));
         }
     }
     // For row_span>1, add any deficit in the spanned rows' total height to the final row. Take the
@@ -15802,6 +15829,385 @@ mod merged_cell_growth_tests {
                 "{merged:?}: rendered {rendered} pt, synthesized {synthesized}"
             );
         }
+    }
+
+    /// Cells of a table Hangul saved or drew: (first row, row span, stored height).
+    type Shape<'a> = &'a [(u16, u16, i32)];
+
+    /// Rows of 20, 2 and 20 mm; no cell starts and ends in the middle one.
+    const STAGGERED: Shape = &[(0, 2, 6236), (2, 1, 5669), (0, 1, 5669), (1, 2, 6236)];
+
+    /// `shape` as an inline table. A cell with a text entry (its index, last line `v_pos`) holds a
+    /// saved line, the others nothing. The rows' bottoms as drawn, and the synthesized height.
+    fn drawn_and_synthesized(rows: u16, shape: Shape, text: &[(usize, i32)]) -> (Vec<i32>, i32) {
+        let table = inline_table(rows, shape, text);
+        let synthesized = crate::lineseg::uncached_inline_table_height(&table).expect("inline");
+        (drawn(&table), synthesized)
+    }
+
+    fn inline_table(rows: u16, shape: Shape, text: &[(usize, i32)]) -> Table {
+        let lines: Vec<_> = shape.iter().map(|&(row, span, _)| (row, span, 0)).collect();
+        let mut table = table(rows, &lines);
+        table.placement = Some(hwp_model::GsoPlacement {
+            treat_as_char: true,
+            ..Default::default()
+        });
+        table.inner_margins = [141, 141, 140, 140];
+        for (index, (cell, &(_, _, height))) in table.cells.iter_mut().zip(shape).enumerate() {
+            cell.height = HwpUnit(height);
+            cell.margins = table.inner_margins;
+            match text.iter().find(|&&(at, _)| at == index) {
+                Some(&(_, v_pos)) => cell.paragraphs[0].line_segs[0].v_pos = v_pos,
+                None => cell.paragraphs.clear(),
+            }
+        }
+        table
+    }
+
+    /// The rows' bottoms as the renderer draws them.
+    fn drawn(table: &Table) -> Vec<i32> {
+        drawn_with(&mut FontStore::new(), table)
+    }
+
+    fn drawn_with(store: &mut FontStore, table: &Table) -> Vec<i32> {
+        // The heights are remembered by address, and another table may have had this one's.
+        store.measured_cells.clear();
+        let doc = hwp_convert::from_markdown("Body\n");
+        let page = PageList {
+            width_pt: 595.0,
+            height_pt: 842.0,
+            items: Vec::new(),
+        };
+        let (col_w, row_h, row_stored, _) = table_grid(table, 400.0);
+        let (row_h, _, _) = measure_table_rows(
+            &doc,
+            store,
+            &page,
+            table,
+            &col_w,
+            &row_stored,
+            row_h,
+            false,
+            &[],
+            &[],
+            None,
+        );
+        prefix_sums(&row_h, 0.0)[1..]
+            .iter()
+            .map(|bottom| (bottom * 100.0).round() as i32)
+            .collect()
+    }
+
+    /// #1011: a row that no single-row cell sizes gets the height the merged cells leave it, not
+    /// the average of the other rows. The first two are Hangul 12.30.0's drawn borders, the last
+    /// two the object heights in tables it saved (issue-610 of the local corpus).
+    #[test]
+    fn rows_only_merged_cells_size_follow_their_stored_heights() {
+        let chained: Shape = &[
+            (0, 2, 4819),
+            (2, 3, 5385),
+            (0, 1, 4252),
+            (1, 3, 1700),
+            (4, 1, 4252),
+            (0, 3, 5669),
+            (3, 2, 4535),
+        ];
+        let saved_27: Shape = &[
+            (0, 1, 3715),
+            (1, 1, 1582),
+            (2, 1, 3037),
+            (3, 1, 3037),
+            (4, 1, 3902),
+            (5, 1, 3230),
+            (6, 1, 13224),
+            (7, 1, 6398),
+            (8, 1, 2450),
+            (24, 1, 1483),
+            (25, 1, 3366),
+            (26, 1, 3964),
+            (8, 2, 3429),
+            (9, 2, 2549),
+            (9, 3, 2550),
+            (10, 3, 3429),
+            (11, 3, 2549),
+            (12, 3, 2549),
+            (13, 5, 3429),
+            (14, 2, 2549),
+            (15, 2, 2549),
+            (16, 3, 2450),
+            (17, 3, 2450),
+            (18, 3, 3429),
+            (19, 3, 2549),
+            (20, 3, 2549),
+            (21, 3, 3428),
+            (21, 4, 4911),
+            (22, 3, 3531),
+            (23, 2, 3530),
+        ];
+        // The last row's text ends at 15400, below its stored 7876.
+        let saved_12: Shape = &[
+            (11, 1, 7876),
+            (0, 1, 1280),
+            (2, 1, 2056),
+            (3, 1, 1490),
+            (4, 1, 1280),
+            (5, 1, 8611),
+            (6, 1, 1490),
+            (7, 1, 1280),
+            (8, 1, 8230),
+            (9, 1, 1490),
+            (10, 1, 1280),
+            (0, 2, 1889),
+            (1, 2, 2738),
+        ];
+        let lines_everywhere = |shape: Shape| (0..shape.len()).map(|i| (i, 0)).collect::<Vec<_>>();
+        for (rows, shape, last, height) in [
+            (3, STAGGERED, 0, 11905),
+            (5, chained, 0, 10204),
+            (27, saved_27, 0, 64082),
+            (12, saved_12, 14400, 44849),
+        ] {
+            let mut lines = lines_everywhere(shape);
+            lines[0].1 = last;
+            for text in [&lines[..1], &lines[..]] {
+                let (bottoms, synthesized) = drawn_and_synthesized(rows, shape, text);
+                assert_eq!(bottoms.last(), Some(&height), "{rows} rows: {bottoms:?}");
+                assert_eq!(synthesized, height, "{rows} rows");
+            }
+        }
+        let bottoms = |rows, shape| drawn_and_synthesized(rows, shape, &[]).0;
+        assert_eq!(bottoms(3, STAGGERED), [5669, 6236, 11905]);
+        assert_eq!(bottoms(5, chained), [4252, 4819, 5669, 5952, 10204]);
+    }
+
+    /// Text that needs more than the stored heights grows the rows once, in the order of the
+    /// synthesis (#1011): a row its own text grew already serves the merged cells over it.
+    #[test]
+    fn text_grows_rows_only_merged_cells_size_as_the_synthesis_does() {
+        for (text, expected) in [
+            // The lower merged cell needs 7000 + 1000 + 280.
+            ([(3, 7000)], [5669, 6236, 13949]),
+            // The first row needs 9000 + 1000 + 280, more than the upper merged cell stores.
+            ([(2, 9000)], [10280, 10280, 16516]),
+        ] {
+            let (bottoms, synthesized) = drawn_and_synthesized(3, STAGGERED, &text);
+            assert_eq!(bottoms, expected, "{text:?}");
+            assert_eq!(synthesized, expected[2], "{text:?}");
+        }
+    }
+
+    /// An edit clears the saved lines of the paragraph it changes. A merged cell over a
+    /// merged-only row still makes room for that paragraph (#1011).
+    #[test]
+    fn a_partly_cached_merged_cell_makes_room_for_its_edited_paragraph() {
+        let mut table = inline_table(3, STAGGERED, &[(3, 7000)]);
+        assert_eq!(drawn(&table), [5669, 6236, 13949]);
+        table.cells[3].paragraphs.push(Paragraph {
+            chars: "edited".chars().map(hwp_model::HwpChar::Text).collect(),
+            ..Default::default()
+        });
+        let bottoms = drawn(&table);
+        assert!(bottoms[2] >= 13949 + 1000, "{bottoms:?}");
+    }
+
+    /// The drawing and the synthesis measure some cell contents differently. A table with one of
+    /// them keeps the rows it had before #1011 in both: the drawn row that only merged cells
+    /// cover is the average of the others. The same content outside the columns, or a break that
+    /// text follows, does not count.
+    #[test]
+    fn content_the_synthesis_does_not_measure_keeps_the_fallback_rows() {
+        let object = |ctrl_id: [u8; 4]| hwp_model::HwpChar::ExtCtrl {
+            code: 11,
+            ctrl_id,
+            payload: vec![0; 12],
+            ctrl_index: Some(0),
+        };
+        let generic = |ctrl_id| {
+            Control::Generic(hwp_model::GenericControl {
+                ctrl_id,
+                data: Vec::new(),
+                paragraph_lists: Vec::new(),
+                extras: Vec::new(),
+                raw_children: Vec::new(),
+                gso_shapes: Vec::new(),
+                equation: None,
+                column_def: None,
+                caption: None,
+                hwpx_raw_xml: None,
+                chart: None,
+                container_box: None,
+            })
+        };
+        let nested = Control::Table(inline_table(1, &[(0, 1, 8504)], &[]));
+        let text = hwp_model::HwpChar::Text('a');
+        let line_break = hwp_model::HwpChar::CharCtrl(hwp_model::ctrl_char::LINE_BREAK);
+        let para_break = hwp_model::HwpChar::CharCtrl(hwp_model::ctrl_char::PARA_BREAK);
+        let field_end = hwp_model::HwpChar::InlineCtrl {
+            code: hwp_model::ctrl_char::FIELD_END,
+            payload: vec![0; 12],
+        };
+        for (name, chars, controls, fallback) in [
+            ("table", vec![object(*b"tbl ")], vec![nested], true),
+            (
+                "shape",
+                vec![object(*b"gso ")],
+                vec![generic(*b"gso ")],
+                true,
+            ),
+            (
+                "equation",
+                vec![object(*b"eqed")],
+                vec![generic(*b"eqed")],
+                true,
+            ),
+            (
+                "chart",
+                vec![object(*b"chrt")],
+                vec![generic(*b"chrt")],
+                true,
+            ),
+            (
+                "break",
+                vec![text.clone(), line_break.clone()],
+                vec![],
+                true,
+            ),
+            (
+                "break before the marks a file adds",
+                vec![text.clone(), line_break.clone(), field_end, para_break],
+                vec![],
+                true,
+            ),
+            ("break before text", vec![line_break, text], vec![], false),
+        ] {
+            let mut table = inline_table(3, STAGGERED, &[(0, 0)]);
+            table.cells[0].paragraphs[0].chars = chars;
+            table.cells[0].paragraphs[0].controls = controls;
+            let mut outside = table.clone();
+            let rows = if fallback {
+                [5669, 11338, 17007]
+            } else {
+                [5669, 6236, 11905]
+            };
+            assert_eq!(drawn(&table), rows, "{name}");
+            let synthesized = crate::lineseg::uncached_inline_table_height(&table);
+            assert_eq!(
+                synthesized,
+                Some(if fallback { 12620 } else { 11905 }),
+                "{name}"
+            );
+
+            let mut moved = outside.cells[0].clone();
+            outside.cells[0].paragraphs[0].chars.clear();
+            outside.cells[0].paragraphs[0].controls.clear();
+            moved.col = outside.cols;
+            outside.cells.push(moved);
+            assert_eq!(drawn(&outside), [5669, 6236, 11905], "{name} outside");
+            let synthesized = crate::lineseg::uncached_inline_table_height(&outside);
+            assert_eq!(synthesized, Some(11905), "{name} outside");
+        }
+    }
+
+    /// Every table of 3 rows and up to 4 cells with a row that only merged cells size: the cell
+    /// order changes neither the drawn rows nor the synthesized height, and both agree (#1011).
+    /// The needs pass the stored height by 1.01, 1.61 and 0.11 pt: with the 1 pt tolerance of rows
+    /// that all have their own height, the second would count only when it comes before the first.
+    #[test]
+    fn rows_only_merged_cells_size_do_not_depend_on_the_cell_order() {
+        const SPANS: [(u16, u16); 6] = [(0, 1), (1, 1), (2, 1), (0, 2), (1, 2), (0, 3)];
+        const LAST_LINES: [i32; 3] = [4490, 4550, 4400];
+        let mut store = FontStore::new_isolated();
+        let mut tables = 0;
+        // Each digit in base 6 is one cell, so every order of the same cells comes up.
+        for cells in 2..=4u32 {
+            for code in 0..6u32.pow(cells) {
+                let kinds: Vec<_> = (0..cells)
+                    .map(|at| (code / 6u32.pow(at) % 6) as usize)
+                    .collect();
+                if !kinds.is_sorted() {
+                    continue;
+                }
+                let shape: Vec<_> = kinds
+                    .iter()
+                    .map(|&kind| (SPANS[kind].0, SPANS[kind].1, 5669))
+                    .collect();
+                let text: Vec<_> = (0..shape.len())
+                    .map(|at| (at, LAST_LINES[at % 3]))
+                    .collect();
+                let mut table = inline_table(3, &shape, &text);
+                // A row no cell covers is drawn at 0 and synthesized as a line of text.
+                let covered = |row| {
+                    let mut spans = shape.iter();
+                    spans.any(|&(first, span, _)| (first..first + span).contains(&row))
+                };
+                if !(0..3).all(covered) || !crate::lineseg::merged_only_rows(&table).contains(&true)
+                {
+                    continue;
+                }
+                tables += 1;
+                let mut expected = None;
+                for order in 0..24usize {
+                    // The factorial digits of `order` pick one permutation each.
+                    let mut left = table.cells.clone();
+                    left.sort_by_key(|cell| cell.col);
+                    let mut digits = order;
+                    let mut ordered = Vec::new();
+                    while !left.is_empty() {
+                        ordered.push(left.remove(digits % left.len()));
+                        digits /= left.len() + 1;
+                    }
+                    table.cells = ordered;
+                    let bottoms = drawn_with(&mut store, &table);
+                    let synthesized = crate::lineseg::uncached_inline_table_height(&table);
+                    assert_eq!(synthesized, bottoms.last().copied(), "{shape:?} {order}");
+                    let expected = expected.get_or_insert_with(|| bottoms.clone());
+                    assert_eq!(&bottoms, expected, "{shape:?} {order}");
+                }
+            }
+        }
+        assert!(tables > 50, "setup: {tables} tables");
+    }
+
+    /// A cell that starts outside the columns is not drawn, so it sizes no row in the drawn grid
+    /// or in the synthesis, and does not give a merged-only row a height of its own (#1011).
+    #[test]
+    fn a_cell_outside_the_columns_sizes_no_row() {
+        for (row, row_span) in [(0, 1), (1, 1), (0, 2), (1, 2)] {
+            let mut table = inline_table(3, STAGGERED, &[]);
+            let mut outside = table.cells[0].clone();
+            (outside.col, outside.row, outside.row_span) = (table.cols, row, row_span);
+            outside.height = HwpUnit(20000);
+            table.cells.push(outside);
+            assert_eq!(drawn(&table), [5669, 6236, 11905], "{row} {row_span}");
+            let synthesized = crate::lineseg::uncached_inline_table_height(&table);
+            assert_eq!(synthesized, Some(11905), "{row} {row_span}");
+        }
+    }
+
+    /// A row is sized by merged cells only when no other cell starts there and one of them stores
+    /// a height. Spans and rows past the grid come from untrusted files.
+    #[test]
+    fn only_rows_without_another_height_take_the_merged_cells_heights() {
+        let merged_only = |rows, shape: &[(u16, u16, i32)]| {
+            let lines: Vec<_> = shape.iter().map(|&(row, span, _)| (row, span, 0)).collect();
+            let mut table = table(rows, &lines);
+            for (cell, &(_, _, height)) in table.cells.iter_mut().zip(shape) {
+                cell.height = HwpUnit(height);
+            }
+            crate::lineseg::merged_only_rows(&table)
+        };
+        assert_eq!(merged_only(3, STAGGERED), [false, true, false]);
+        assert_eq!(merged_only(2, &[(0, 2, 0)]), [false, false]);
+        assert_eq!(merged_only(2, &[(0, 1, 0), (0, 2, 900)]), [false, true]);
+        assert_eq!(
+            merged_only(3, &[(1, u16::MAX, 900), (9, 2, 900), (9, 1, 900)]),
+            [false, true, true]
+        );
+        // A merged cell outside the columns is not drawn, so its rows keep their fallback height.
+        let mut table = inline_table(3, STAGGERED, &[]);
+        table.cells[0].col = table.cols;
+        table.cells[3].col = u16::MAX;
+        assert_eq!(crate::lineseg::merged_only_rows(&table), [false; 3]);
     }
 }
 

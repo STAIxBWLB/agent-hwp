@@ -148,6 +148,9 @@ fn styled_header_round_trips_and_legacy_grid_is_byte_stable() {
             fs::read(dir.join(old)).unwrap() == fs::read(dir.join(defaults)).unwrap(),
             "explicit default formatting changed legacy {ext} bytes"
         );
+        // One line of text, not the sum of the rows: a single-row cell sizes each of them.
+        let doc = compose(&dir, &spec, &format!("label.{ext}"));
+        assert_eq!(tables(&doc)[0]["cells"][0]["height"], 1700, "{ext}");
     }
     let table = &mut spec["sections"][0]["blocks"][0];
     table["rows"] = json!([

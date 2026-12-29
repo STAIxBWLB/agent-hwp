@@ -81,6 +81,11 @@ In a table cell of such a section, compose also refuses a table, a chart, an equ
 and an image that shares its paragraph with text or another object, because the row height leaves them out and the next region
 would start inside the table (#1000). Move the object out of the cell, give each image inline placement and a
 paragraph of its own, or keep the section in one column.
+Compose also refuses a line break at the end of a cell there when the table has a row where every cell is merged
+(`row_span` above 1), because the saved line of such a table can be lower than its rows (#1013). Remove the line break or
+give each row a cell with `row_span` 1.
+A cell there also takes no text larger than the first character of its paragraph, such as 24 pt after 10 pt, because the
+saved line of the table counts the first size only (#987). Put the larger text first or in a paragraph of its own.
 A `columns` block is allowed only among the body blocks of a section. Table cells, headers, footers and
 the `insert_blocks` operation of `edit` refuse it.
 In a `.hwp`, the first line of a list paragraph leaves out the width of the marker (#1008), and the lines
@@ -98,6 +103,8 @@ Text, tables and pictures near the end of a column or page in a section that use
 can be placed wrong, or differently in the `.hwp` and the `.hwpx` preview: text can run past the page
 bottom. The paragraph after a tall inline picture with space before it, or after a paragraph that ends
 in line breaks, can start at the wrong height (#1000). Check those pages in Hangul.
+In a `.hwp`, text that wraps in a table cell less than about 5 mm wide inside its padding can make the
+next paragraph start inside the table, in one column too (#1013). Make such a cell wider.
 When only some line records survive or the layout includes unsupported floating objects,
 the renderer keeps its existing fallback and may show the body in one column.
 If you change the column count again without an explicit column break, Hangul may
@@ -216,7 +223,10 @@ Use a paragraph style with `align: right` for amounts.
   [schema](../../schemas/document-spec-v1.schema.json). For a shared edge, the most specific
   declaration wins. Equal priorities use the first cell in row order. A merged edge shares that
   decision with all shorter edges along it.
-- Set a row's minimum `height_mm` and mark consecutive leading rows with `header: true`.
+- Set a row's minimum `height_mm` and mark consecutive leading rows with `header: true`. A row where
+  every cell is merged has no minimum of its own: its `height_mm` counts toward the merged cells, so
+  text that makes a neighbouring row taller can use it up. Give the row a cell with `row_span` 1 to
+  keep its minimum.
   Keep spans inside the header group and start at least one cell on each row. For a long table,
   set `placement: floating` on the table. It can break between rows and repeat the designated
   header rows on each page. Inline tables stay together.

@@ -2093,6 +2093,104 @@ fn unmeasured_cell_objects_are_refused_in_a_multi_column_section() {
     }
 }
 
+/// #881 AC11: the synthesized line of a table can be lower than its grid when only merged cells
+/// cover a row and a cell ends in a line break (#1013). Compose refuses the two together.
+#[test]
+fn a_cell_line_break_beside_merged_rows_is_refused_in_a_multi_column_section() {
+    let dir = workspace("cell-line-break");
+    let ends = |runs: Value| json!([{"type":"paragraph","runs":runs}]);
+    let text = json!({"type":"text","text":"Cell"});
+    let line = json!({"type":"line_break"});
+    let broken = ends(json!([text, line]));
+    let inside = ends(json!([text, line, text]));
+    let cell = |span: u32, blocks: &Value| json!({"row_span":span,"blocks":blocks});
+    // The middle row holds the start of a merged cell and the end of another, and nothing else.
+    let staggered = |blocks: &Value| {
+        let plain = json!([para("Cell")]);
+        json!({"type":"table","placement":"inline","columns":[{"width_mm":30},{"width_mm":30}],
+            "rows":[{"height_mm":10,"cells":[cell(2, blocks), cell(1, &plain)]},
+                {"height_mm":10,"cells":[cell(2, &plain)]},
+                {"height_mm":10,"cells":[cell(1, &plain)]}]})
+    };
+    // The same cell and break, with a cell of its own in every row.
+    let mut own_rows = staggered(&broken);
+    own_rows["rows"][1]["cells"][0]["row_span"] = json!(1);
+    own_rows["rows"][2]["cells"] = json!([cell(1, &broken), cell(1, &broken)]);
+    let what = "a line break at the end of a cell in a table with a row where every cell is merged";
+    for file in ["break.hwpx", "break.hwp"] {
+        let block = staggered(&broken);
+        for (blocks, columns, at) in [
+            (json!([para("Head"), block]), true, 1),
+            (json!([block, change(), para("Left")]), false, 0),
+            (json!([para("Head"), change(), block]), false, 2),
+        ] {
+            let mut input = spec(blocks);
+            if columns {
+                input["sections"][0]["columns"] = json!({"count":2,"gap_mm":8});
+            }
+            let message = format!("{what} cannot be combined with the multi-column layout");
+            let path = format!("\"$.sections[0].blocks[{at}]\"");
+            let remedy = "Remove the line break, or give each row a cell with row_span 1";
+            for expected in [message.as_str(), remedy, path.as_str()] {
+                refused(&dir, &input, file, expected);
+            }
+        }
+        // One column and a header take the table, and columns take each half of the pair.
+        compose(&dir, &spec(json!([para("Head"), block])), file);
+        let mut header = spec(json!([para("Head"), change(), para("Left")]));
+        header["sections"][0]["header"] = json!({"default":[block]});
+        compose(&dir, &header, file);
+        for table in [&staggered(&inside), &own_rows] {
+            compose(&dir, &spec(json!([table, change(), table])), file);
+        }
+    }
+}
+
+/// #881 AC12: the saved line of a table counts the first character size of a cell paragraph only
+/// (#987), so larger text after it would let the next region start inside the table.
+#[test]
+fn larger_text_later_in_a_cell_paragraph_is_refused_in_a_multi_column_section() {
+    let dir = workspace("cell-mixed-sizes");
+    let run = |text: &str, size: f64| json!({"type":"text","text":text,"font_size_pt":size});
+    let paragraph = |runs: Value| json!({"type":"paragraph","runs":runs});
+    let grown = paragraph(json!([run("small ", 10.0), run("large", 24.0)]));
+    let after_break = paragraph(json!([run("a", 10.0), {"type":"line_break"}, run("b", 12.0)]));
+    let sorted = paragraph(json!([run("large ", 24.0), run("small", 10.0)]));
+    let alone = paragraph(json!([run("large", 24.0)]));
+    let holding = |blocks: Value| {
+        let mut table = table(1, 60, 10);
+        table["rows"][0]["cells"][0]["blocks"] = blocks;
+        table
+    };
+    let what = "text larger than the first character of its paragraph in a table cell";
+    for file in ["mixed.hwpx", "mixed.hwp"] {
+        for first in [&grown, &after_break] {
+            let block = holding(json!([para("Cell"), first]));
+            for (blocks, columns, at) in [
+                (json!([para("Head"), block]), true, 1),
+                (json!([block, change(), para("Left")]), false, 0),
+                (json!([para("Head"), change(), block]), false, 2),
+            ] {
+                let mut input = spec(blocks);
+                if columns {
+                    input["sections"][0]["columns"] = json!({"count":2,"gap_mm":8});
+                }
+                let message = format!("{what} cannot be combined with the multi-column layout");
+                let path = format!("\"$.sections[0].blocks[{at}].rows[0].cells[0].blocks[1]\"");
+                let remedy = "Put the larger text first or in a paragraph of its own";
+                for expected in [message.as_str(), remedy, path.as_str()] {
+                    refused(&dir, &input, file, expected);
+                }
+            }
+            // One column takes the cell.
+            compose(&dir, &spec(json!([para("Head"), block])), file);
+        }
+        // Both remedies compose, and so does the paragraph outside a table.
+        let kept = holding(json!([sorted, para("Cell"), alone]));
+        compose(&dir, &spec(json!([grown, kept, change(), kept])), file);
+    }
+}
+
 /// #881 AC11: the same rule covers an image that spec 2.1 places in a cell paragraph.
 #[test]
 fn a_cell_visual_beside_text_is_refused_in_a_multi_column_section() {

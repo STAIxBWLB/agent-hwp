@@ -30,11 +30,15 @@ characters in the text, because the place a tab reaches is not measured and the 
 the line would cross the next column (#1006). These refusals and the one for keep rules include blocks in table
 cells. In a cell of such a section it also refuses a table, a chart, an equation, a floating image, and an
 image that shares its paragraph with text or another object, whether the block or a 2.1 visual puts it there: the row height
-leaves them out, so the next region would start inside the table (#1000). Known limits: an inline picture as tall as the page body or taller (#994), a page move right
+leaves them out, so the next region would start inside the table (#1000). A line break at the end of a cell is refused too when
+only merged cells cover a row of the table: the synthesized line of such a table can be lower than its grid
+(#1013). In any cell there, text larger than the first character of its paragraph is refused as well, because the
+synthesized line counts the first size only (#987). Known limits: an inline picture as tall as the page body or taller (#994), a page move right
 after the return to one column (#998), the start of a region after paragraphs with line spacing other
 than 160 percent in the `.hwpx` preview (#1005), and the position of text, tables and pictures at the end of a
 column or page in a multi-column section, with the paragraph after a tall picture with space before
-it or trailing line breaks (#1000). In `.hwp`, the first saved line of a
+it or trailing line breaks (#1000), and in `.hwp` the paragraph after a table with wrapped text in a cell
+narrower than 1440 HWPUNIT, in one column too (#1013). In `.hwp`, the first saved line of a
 list leaves out the marker width (#1008) and saved line starts after adjacent fields are too early (#1009),
 so such lines can pass the edge of the column; one column has both defects too. With no gap, the layout JSON
 can join the parts of a paragraph in two columns into one row (#1010).

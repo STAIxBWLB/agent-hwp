@@ -117,7 +117,12 @@ Tables accept `align` (`left`, `center`, `right`), `outer_margin_mm` and `cell_d
 Rows accept a minimum `height_mm`, `header` and `cell_defaults`. A cell overrides the row,
 which overrides the table. Each formatting property, including each border side, resolves
 independently. The v1 additions are optional. Older readers reject the new fields, so omit
-them when targeting those readers. Specs without the fields keep their existing bytes.
+them when targeting those readers. Specs without the fields keep their existing bytes, except a
+table with a row where every cell is merged: a merged cell over that row now stores at least the sum
+of its rows (#1011). Such a row has no minimum of its own; its `height_mm` counts toward the merged
+cells, and a neighbouring row that its text makes taller can use it up. Tables whose cells hold more
+than text and pictures alone in their paragraph, or text that ends in a line break, keep their
+existing bytes (#1013).
 
 - `fill` is a solid `#RRGGBB` or `none` to clear inherited shading. `vertical_align` takes
   `top`, `middle` or `bottom`. Both `padding_mm` and `outer_margin_mm` take a scalar or four

@@ -961,6 +961,23 @@ pub(crate) struct BodyTable {
     pub(crate) id: String,
     pub(crate) section: usize,
     pub(crate) paragraph: usize,
+    /// See [`BlockCompiler::raised_cells`].
+    pub(crate) raised_cells: RaisedCells,
+}
+
+/// Merged cells stored taller than their own text so that they size rows only merged cells cover
+/// (#1011): the cell index and the height of its text.
+pub(crate) type RaisedCells = Vec<(usize, hwp_model::HwpUnit)>;
+
+/// Gives the `raised` cells the height of their own text again when the content of the table keeps
+/// the renderer from sizing such rows from merged cells.
+pub(crate) fn restore_raised_cells(table: &mut hwp_model::Table, raised: &mut RaisedCells) {
+    if hwp_render::lineseg::merged_only_rows(table).contains(&true) {
+        return;
+    }
+    for (cell, height) in raised.drain(..) {
+        table.cells[cell].height = height;
+    }
 }
 
 pub fn parse_spec(input: &str, format: SpecInputFormat) -> Result<DocumentSpec, ComposeError> {
@@ -3286,6 +3303,8 @@ pub(crate) struct BlockCompiler<'a> {
     columns_section: Option<usize>,
     /// The block being compiled is in a table cell.
     in_cell: bool,
+    /// The raised cells of the table compiled last, for a caller that adds content to its cells.
+    raised_cells: RaisedCells,
 }
 
 impl<'a> BlockCompiler<'a> {
@@ -3315,6 +3334,7 @@ impl<'a> BlockCompiler<'a> {
             cell_fills: None,
             columns_section: None,
             in_cell: false,
+            raised_cells: Vec::new(),
         }
     }
 
@@ -4148,7 +4168,9 @@ impl<'a> BlockCompiler<'a> {
     /// height ends below the space it takes, so the next region would start over it (#881). The
     /// width and the lines of a caption are not measured (#1004), nor is the place a tab reaches
     /// (#1006): the leader of a stop past the line would cross the next column. In a table cell the
-    /// height of some objects is not measured either ([`cell_object_refusal`]).
+    /// height of some objects is not measured either ([`cell_object_refusal`]), nor is text larger than
+    /// the first character of its paragraph (#987), nor a line break at the end of a cell when only
+    /// merged cells cover a row of the table (#1013).
     fn column_refusal(&self, paragraphs: &[hwp_model::Paragraph]) -> Option<ColumnRefusal> {
         let shapes = &self.document.header.para_shapes;
         paragraphs.iter().find_map(|paragraph| {
@@ -4161,9 +4183,18 @@ impl<'a> BlockCompiler<'a> {
                 matches!(control, hwp_model::Control::Table(table)
                     if table.placement.as_ref().is_some_and(|p| !p.treat_as_char))
             });
+            let line_break = paragraph.controls.iter().any(|control| {
+                matches!(control, hwp_model::Control::Table(table)
+                    if hwp_render::lineseg::line_break_beside_merged_rows(table))
+            });
             let shape = shapes.get(usize::from(paragraph.para_shape.0))?;
             if floating {
                 Some(("a floating table", "Set placement to inline on this table"))
+            } else if line_break {
+                Some((
+                    "a line break at the end of a cell in a table with a row where every cell is merged",
+                    "Remove the line break, or give each row a cell with row_span 1",
+                ))
             } else if shape.keep_with_next() {
                 Some((
                     "keep_with_next",
@@ -4193,7 +4224,12 @@ impl<'a> BlockCompiler<'a> {
                     "Remove the tab from the text of this block, for example by using a table",
                 ))
             } else if self.in_cell {
-                cell_object_refusal(paragraph)
+                cell_object_refusal(paragraph).or_else(|| {
+                    hwp_render::lineseg::outgrows_first_size(&self.document, paragraph).then_some((
+                        "text larger than the first character of its paragraph in a table cell",
+                        "Put the larger text first or in a paragraph of its own",
+                    ))
+                })
             } else {
                 None
             }
@@ -4285,9 +4321,16 @@ impl<'a> BlockCompiler<'a> {
             .iter()
             .map(|r| r.height_mm.map_or(1700, mm_to_hwp))
             .collect();
+        // Rows where every cell is merged take their height from the merged cells (#1011), unless
+        // the content of the table rules it out; see `restore_raised_cells`.
+        let merged_only: Vec<_> = rows
+            .iter()
+            .map(|r| r.cells.iter().all(|cell| cell.row_span > 1))
+            .collect();
         let repeat = rows.first().is_some_and(|r| r.header == Some(true));
         let mut occupied = vec![vec![false; columns.len()]; rows.len()];
         let mut cells = Vec::new();
+        let mut raised = RaisedCells::new();
         let mut row_cell_counts = Vec::with_capacity(rows.len());
         for (row_index, row) in rows.iter().enumerate() {
             let mut cursor = 0usize;
@@ -4312,13 +4355,18 @@ impl<'a> BlockCompiler<'a> {
                     row.cell_defaults.as_ref(),
                     Some(&cell.format),
                 ]));
+                let spanned: i32 = heights[row_index..row_end].iter().sum();
+                let text = 1700_i32.saturating_mul(paragraph_count.max(1));
                 let height = if rows[row_index..row_end]
                     .iter()
                     .any(|r| r.height_mm.is_some())
                 {
-                    heights[row_index..row_end].iter().sum()
+                    spanned
+                } else if merged_only[row_index..row_end].contains(&true) {
+                    raised.push((cells.len(), hwp_model::HwpUnit(text)));
+                    spanned.max(text)
                 } else {
-                    1700_i32.saturating_mul(paragraph_count.max(1))
+                    text
                 };
                 let margins = cell.margins(row, defaults);
                 let mut list_attr = cell.list_attr(row, defaults);
@@ -4384,6 +4432,8 @@ impl<'a> BlockCompiler<'a> {
             caption: None,
             extras: Vec::new(),
         };
+        restore_raised_cells(&mut table, &mut raised);
+        self.raised_cells = raised;
         hwp_convert::edit::apply_table_placement(&mut table, placement.canonical());
         let mut paragraph = self.table_anchor(align.as_deref())?;
         // #884: the Hangul-saved pair puts bit 17 on the host, never on its cells.
@@ -4625,14 +4675,15 @@ impl<'a> Compiler<'a> {
                 continue;
             }
             let path = format!("$.sections[{section_index}].blocks[{block_index}]");
+            let mut emitted = self.blocks.compile_block(block, &path)?;
             if let BlockSpec::Table { id: Some(id), .. } = block {
                 self.body_tables.push(BodyTable {
                     id: id.clone(),
                     section: self.blocks.document.sections.len() + output.len(),
                     paragraph: paragraphs.len(),
+                    raised_cells: std::mem::take(&mut self.blocks.raised_cells),
                 });
             }
-            let mut emitted = self.blocks.compile_block(block, &path)?;
             if std::mem::take(&mut column_break) {
                 emitted[0].header.break_type |= 0x08;
             }
