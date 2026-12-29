@@ -900,6 +900,20 @@ impl BodySources {
             })?;
         Some((paragraph, column_mm(paragraph).filter(|_| too_wide)))
     }
+
+    /// The same check for one paragraph of a compiled section that has several columns: the
+    /// refusal, with the column width for a visual that is only too wide.
+    pub(crate) fn column_paragraph_refusal(
+        &self,
+        section: usize,
+        paragraph: usize,
+        body: &hwp_model::Paragraph,
+    ) -> Option<Option<f32>> {
+        let column_mm = self.0[section][paragraph].column_mm;
+        let too_wide =
+            hwp_render::layout::column_paragraph_refusal(paragraph, body, width_limit(column_mm))?;
+        Some(too_wide.then_some(column_mm))
+    }
 }
 
 /// What a section with several columns refuses, and what to do about it.
@@ -920,6 +934,10 @@ pub(crate) fn cell_object_refusal(paragraph: &hwp_model::Paragraph) -> Option<Co
             Control::Table(_) => (
                 "a table inside a table cell",
                 "Move it out of the cell, for example into merged cells of the outer table",
+            ),
+            Control::Picture(picture) if !picture.treat_as_char => (
+                "a floating image in a table cell",
+                "Set placement to inline on this image and give it a paragraph of its own",
             ),
             Control::Picture(_) => (
                 "an image that shares a table cell paragraph with text or another object",

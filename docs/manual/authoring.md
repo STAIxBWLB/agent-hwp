@@ -77,10 +77,10 @@ section in one column.
 It also takes no tab character in its text, because a leader that runs past the line would cross the
 next column (#1006). Use a table for aligned entries, or keep the section in one column.
 All of these rules cover blocks in table cells.
-In a table cell of such a section, compose also refuses a table, a chart, an equation, and an image that
-shares its paragraph with text or another object, because the row height leaves them out and the next region
-would start inside the table (#1000). Move the object out of the cell, give each image a paragraph of its
-own, or keep the section in one column.
+In a table cell of such a section, compose also refuses a table, a chart, an equation, a floating image,
+and an image that shares its paragraph with text or another object, because the row height leaves them out and the next region
+would start inside the table (#1000). Move the object out of the cell, give each image inline placement and a
+paragraph of its own, or keep the section in one column.
 A `columns` block is allowed only among the body blocks of a section. Table cells, headers, footers and
 the `insert_blocks` operation of `edit` refuse it.
 In a `.hwp`, the first line of a list paragraph leaves out the width of the marker (#1008), and the lines

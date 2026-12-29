@@ -2031,6 +2031,10 @@ fn unmeasured_cell_objects_are_refused_in_a_multi_column_section() {
     };
     let shared = "an image that shares a table cell paragraph with text or another object";
     let own = "Give each image in the cell a paragraph of its own";
+    let mut floating = image();
+    floating["placement"] = json!("floating");
+    let afloat = "a floating image in a table cell";
+    let inline = "Set placement to inline on this image";
     let formula = "an equation in a table cell";
     let single = "Move it to a single-column section";
     let cases = [
@@ -2044,6 +2048,7 @@ fn unmeasured_cell_objects_are_refused_in_a_multi_column_section() {
         (runs(json!([text(), equation])), formula, single),
         (runs(json!([text(), image()])), shared, own),
         (runs(json!([image(), image()])), shared, own),
+        (floating, afloat, inline),
     ];
     for file in ["cell.hwpx", "cell.hwp"] {
         for (object, what, remedy) in &cases {
@@ -2076,7 +2081,7 @@ fn unmeasured_cell_objects_are_refused_in_a_multi_column_section() {
             // One column takes the same content, and so does a header, which is laid out across
             // the page. HWP output with a picture there fails its own check without columns (#880).
             compose(&dir, &spec(json!([para("Head"), twice])), file);
-            if file == "cell.hwpx" || *what != shared {
+            if file == "cell.hwpx" || ![shared, afloat].contains(what) {
                 let mut header = spec(json!([para("Head"), change(), para("Left")]));
                 header["sections"][0]["header"] = json!({"default":[once]});
                 compose(&dir, &header, file);

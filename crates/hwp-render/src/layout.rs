@@ -1148,29 +1148,34 @@ pub fn unsupported_column_paragraph(
     section: &Section,
     limit: impl Fn(usize, i32) -> i32,
 ) -> Option<(usize, bool)> {
-    column_paragraphs(section)?.find_map(|(i, para, width)| {
-        if let Some((w, _)) = crate::lineseg::column_visual(para) {
-            return (w > limit(i, width)).then_some((i, true));
+    column_paragraphs(section)?
+        .find_map(|(i, para, width)| Some((i, column_paragraph_refusal(i, para, limit(i, width))?)))
+}
+
+/// Why one paragraph of a section with several columns is not supported, as in
+/// [`unsupported_column_paragraph`]: `true` for a visual that is only wider than `limit`.
+pub fn column_paragraph_refusal(index: usize, para: &Paragraph, limit: i32) -> Option<bool> {
+    if let Some((width, _)) = crate::lineseg::column_visual(para) {
+        return (width > limit).then_some(true);
+    }
+    let supported = para.controls.iter().all(|control| match control {
+        Control::SectionDef(_) => true,
+        Control::Generic(g) => {
+            g.column_def.is_some()
+                || (index == 0 && g.ctrl_id == *b"cold" && g.data.is_empty())
+                || matches!(
+                    &g.ctrl_id,
+                    b"head" | b"foot" | b"pgnp" | b"nwno" | b"%hlk" | b"%clk"
+                )
         }
-        let supported = para.controls.iter().all(|control| match control {
-            Control::SectionDef(_) => true,
-            Control::Generic(g) => {
-                g.column_def.is_some()
-                    || (i == 0 && g.ctrl_id == *b"cold" && g.data.is_empty())
-                    || matches!(
-                        &g.ctrl_id,
-                        b"head" | b"foot" | b"pgnp" | b"nwno" | b"%hlk" | b"%clk"
-                    )
-            }
-            Control::Table(_) => {
-                mid_page_switch_object(control)
-                    && crate::lineseg::inline_table_line_height(para).is_some()
-                    && para.line_segs.len() <= 1
-            }
-            Control::Picture(_) => false,
-        });
-        (!supported).then_some((i, false))
-    })
+        Control::Table(_) => {
+            mid_page_switch_object(control)
+                && crate::lineseg::inline_table_line_height(para).is_some()
+                && para.line_segs.len() <= 1
+        }
+        Control::Picture(_) => false,
+    });
+    (!supported).then_some(false)
 }
 
 /// The #881 Hangul saves cover text, inline tables and standalone inline

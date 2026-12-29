@@ -344,6 +344,8 @@ pub fn compile_spec_v2_with_fonts(
     let mut chart_fonts = hwp_render::ChartFonts::new(font_files);
     let mut reports = Vec::with_capacity(spec.visuals.len());
     let mut assets = AssetStore::new(base_dir, roots);
+    // No visual adds a column definition, so this holds for every visual below.
+    let columned: Vec<bool> = document.sections.iter().map(has_columns).collect();
     for (index, (visual, location)) in spec.visuals.iter().zip(locations).enumerate() {
         let report = compile_visual(
             &mut document,
@@ -356,7 +358,7 @@ pub fn compile_spec_v2_with_fonts(
             &mut chart_fonts,
             &mut warnings,
         )?;
-        refuse_visual_in_columns(spec, &document, &body_sources, index, location)?;
+        refuse_visual_in_columns(spec, &document, &columned, &body_sources, index, location)?;
         reports.push(report);
     }
     if spec.report_blocks.section_strips {
@@ -623,10 +625,12 @@ fn refuse_report_blocks_in_columns(
 }
 
 /// The column checks of the 1.0 body for a visual just attached, which the body did not hold yet.
-/// The document passed them before, so a refusal is about this visual.
+/// The document passed them before, so only the paragraph of this visual is checked. `columned`
+/// tells which compiled sections have several columns.
 fn refuse_visual_in_columns(
     spec: &DocumentSpecV2,
     document: &hwp_model::Document,
+    columned: &[bool],
     sources: &document_spec::BodySources,
     index: usize,
     location: ResolvedLocation,
@@ -659,8 +663,15 @@ fn refuse_visual_in_columns(
             ));
         }
     }
-    let Some((paragraph, width)) = sources.unsupported_column_paragraph(location.section, section)
-    else {
+    let paragraph = location.paragraph;
+    if !columned[location.section] {
+        return Ok(());
+    }
+    let Some(width) = sources.column_paragraph_refusal(
+        location.section,
+        paragraph,
+        &section.paragraphs[paragraph],
+    ) else {
         return Ok(());
     };
     let reason = match width {

@@ -21,8 +21,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   would disable column flow. In a multi-column section it also rejects `keep_with_next`, `keep_lines`,
   line spacing below 100 percent, a caption on a table or an image and a tab character, in table cells
   too, and a floating table at any depth. Captions there are planned
-  in #1004. A table cell there takes no nested table, chart or equation, and no image that shares its
-  paragraph with text or another object, because the row height leaves them out (#1000).
+  in #1004. A table cell there takes no nested table, chart, equation or floating image, and no image
+  that shares its paragraph with text or another object, because the row height leaves them out (#1000).
   The renderer and HWP line cache start the next region below the lowest
   line of text or inline table in the preceding columns, including after conversion.
   Grown rows and one-line captions above or below a table count toward its height.

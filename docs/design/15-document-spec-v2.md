@@ -28,8 +28,8 @@ spacing below 100 percent there, because the start of the next region does not c
 table and image captions, because their width and lines are not measured (#1004), and tab
 characters in the text, because the place a tab reaches is not measured and the leader of a stop past
 the line would cross the next column (#1006). These refusals and the one for keep rules include blocks in table
-cells. In a cell of such a section it also refuses a table, a chart, an equation, and an image that shares
-its paragraph with text or another object, whether the block or a 2.1 visual puts it there: the row height
+cells. In a cell of such a section it also refuses a table, a chart, an equation, a floating image, and an
+image that shares its paragraph with text or another object, whether the block or a 2.1 visual puts it there: the row height
 leaves them out, so the next region would start inside the table (#1000). Known limits: an inline picture as tall as the page body or taller (#994), a page move right
 after the return to one column (#998), the start of a region after paragraphs with line spacing other
 than 160 percent in the `.hwpx` preview (#1005), and the position of text, tables and pictures at the end of a
@@ -172,8 +172,11 @@ carriage return, and fit 65,535 UTF-16 code units. Text-box content has the same
 Version 2 supports `inline` placement only. Multiple objects at one paragraph location retain visual
 array order through paragraph control order; inline z-order is canonically zero in both HWP and HWPX.
 `location.paragraph` counts the paragraphs of the compiled section. Paragraph 0 holds the section
-settings, so the first block of a section is paragraph 1. A `columns` block and a column break have no
-paragraph of their own: they belong to the paragraph of the content after them. A page break has one.
+settings, so the first block of a section is paragraph 1. A `columns` block has no paragraph of its
+own: it belongs to the paragraph of the content after it. The same holds for a column break where the
+section has several columns and a content block follows directly. Any other column break takes a
+paragraph: one before another break or a `columns` block, one at the end of the section, and one where
+the section has a single column. A page break always takes one.
 
 ## Images in table cells in 2.1
 
