@@ -1651,10 +1651,14 @@ pub(crate) fn table_height(table: &Table) -> i32 {
 
 /// Rows that only the stored heights of merged cells size: no single-row cell starts there, and a
 /// merged cell with a stored height covers them. Hangul starts such a row at 0 and lets the merged
-/// cells grow it by their end row (#1011).
+/// cells grow it by their end row (#1011). A merged cell outside the table's columns is not drawn,
+/// so it sizes nothing.
 pub(crate) fn merged_only_rows(table: &Table) -> Vec<bool> {
     let mut rows = vec![false; usize::from(table.rows)];
-    for cell in table.cells.iter().filter(|cell| cell.row_span > 1) {
+    for cell in &table.cells {
+        if cell.row_span <= 1 || cell.col >= table.cols.max(1) {
+            continue;
+        }
         let end = (usize::from(cell.row) + usize::from(cell.row_span)).min(rows.len());
         if let Some(covered) = rows.get_mut(usize::from(cell.row)..end)
             && cell.height.0 > 0

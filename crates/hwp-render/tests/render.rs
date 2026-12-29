@@ -3903,20 +3903,23 @@ fn 표_쪽분할_병합셀은_절단하지_않음() {
         })
         .expect("표 컨트롤");
     // Span three rows across the natural split point.
+    let first = fit1 - 1;
     let cell = table
         .cells
         .iter_mut()
-        .find(|c| c.row == fit1 - 1)
+        .find(|c| c.row == first)
         .expect("행 존재");
     cell.row_span = 3;
     cell.height.0 *= 3; // A merged cell stores the height of its whole span.
+    table.cells.retain(|c| c.row <= first || c.row >= first + 3);
+    table.row_cell_counts[usize::from(first) + 1..usize::from(first) + 3].fill(0);
     let (list, _report) = 표_레이아웃(&doc);
     assert!(list.pages.len() >= 2);
-    let span_rect = (0..list.pages.len())
+    let span_rects = (0..list.pages.len())
         .flat_map(|page| 채움_사각형(&list, page))
-        .find(|(_, h, _)| (*h - 300.0).abs() < 0.6)
-        .expect("the complete three-row span must be emitted once");
-    assert!((span_rect.1 - 300.0).abs() < 0.6);
+        .filter(|(_, h, _)| (*h - 300.0).abs() < 0.6)
+        .count();
+    assert_eq!(span_rects, 1, "the complete three-row span is drawn once");
     for pi in 0..list.pages.len() {
         for &(y, h, _) in &채움_사각형(&list, pi) {
             assert!(

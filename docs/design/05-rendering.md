@@ -598,9 +598,10 @@ an inline table without a saved line: there a row that a merged cell with a stor
 starts at 0, as in the renderer
 ([#1011](https://github.com/STAIxBWLB/agent-hwp/issues/1011)). After that, merged
 cells (`row_span>1`) are taken by their end row: when a cell's need exceeds the rows it covers, the
-difference goes to its last covered row (rule 07, #912). The stored `cell.height` is not used here,
-unlike in the renderer's `measure_table_rows`
-([#954](https://github.com/STAIxBWLB/agent-hwp/issues/954)).
+difference goes to its last covered row (rule 07, #912). `table_height` does not use the stored
+`cell.height`, unlike the renderer's `measure_table_rows`
+([#954](https://github.com/STAIxBWLB/agent-hwp/issues/954)). The height of an inline table without a
+saved line does: each cell needs the larger of its stored height and its text.
 
 ---
 

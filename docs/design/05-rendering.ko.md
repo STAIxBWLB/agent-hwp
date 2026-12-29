@@ -234,7 +234,7 @@ v_pos += line_advance
 rowH          = row_span==1 셀들의 필요 높이 중 최댓값
 표 높이       = Σ rowH + 병합 셀 부족분 + 566
 ```
-`v_pos`는 셀 안에서 계속 이어지므로 마지막 줄의 하단이 셀 전체를 포함하고, 문단 높이를 더하지 않는다. `row_span==1` 셀이 없는 행은 폴백 `141+1000+141`을 쓴다. 다만 저장된 줄이 없는 인라인 표의 높이에서는, 높이가 저장된 병합 셀이 걸친 그런 행을 렌더러와 같이 0에서 시작한다([#1011](https://github.com/STAIxBWLB/agent-hwp/issues/1011)). 그다음 병합 셀(`row_span>1`)을 끝나는 행 순서로 처리해, 필요 높이가 걸친 행의 합보다 크면 차이를 마지막으로 걸친 행에 더한다(07 규칙, #912). 렌더러의 `measure_table_rows`와 달리 저장된 `cell.height`는 여기서 쓰지 않는다([#954](https://github.com/STAIxBWLB/agent-hwp/issues/954)).
+`v_pos`는 셀 안에서 계속 이어지므로 마지막 줄의 하단이 셀 전체를 포함하고, 문단 높이를 더하지 않는다. `row_span==1` 셀이 없는 행은 폴백 `141+1000+141`을 쓴다. 다만 저장된 줄이 없는 인라인 표의 높이에서는, 높이가 저장된 병합 셀이 걸친 그런 행을 렌더러와 같이 0에서 시작한다([#1011](https://github.com/STAIxBWLB/agent-hwp/issues/1011)). 그다음 병합 셀(`row_span>1`)을 끝나는 행 순서로 처리해, 필요 높이가 걸친 행의 합보다 크면 차이를 마지막으로 걸친 행에 더한다(07 규칙, #912). `table_height`는 렌더러의 `measure_table_rows`와 달리 저장된 `cell.height`를 쓰지 않는다([#954](https://github.com/STAIxBWLB/agent-hwp/issues/954)). 저장된 줄이 없는 인라인 표의 높이에서는 쓴다: 셀마다 저장된 높이와 글 높이 중 큰 쪽이 필요 높이가 된다.
 
 ---
 

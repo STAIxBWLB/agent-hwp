@@ -3970,13 +3970,16 @@ impl<'a> BlockCompiler<'a> {
                     row.cell_defaults.as_ref(),
                     Some(&cell.format),
                 ]));
+                // A merged cell stores the height of its whole span: a row that only merged cells
+                // cover gets its height from them (#1011).
+                let spanned: i32 = heights[row_index..row_end].iter().sum();
                 let height = if rows[row_index..row_end]
                     .iter()
                     .any(|r| r.height_mm.is_some())
                 {
-                    heights[row_index..row_end].iter().sum()
+                    spanned
                 } else {
-                    1700_i32.saturating_mul(paragraph_count.max(1))
+                    spanned.max(1700_i32.saturating_mul(paragraph_count.max(1)))
                 };
                 let margins = cell.margins(row, defaults);
                 let mut list_attr = cell.list_attr(row, defaults);
