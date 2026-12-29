@@ -15657,11 +15657,12 @@ mod merged_cell_growth_tests {
 
     /// Every table of 3 rows and up to 4 cells with a row that only merged cells size: the cell
     /// order changes neither the drawn rows nor the synthesized height, and both agree (#1011).
-    /// The needs lie less than 1 pt apart, within the tolerance of rows with a stored height.
+    /// The needs pass the stored height by 1.01, 1.61 and 0.11 pt: with the 1 pt tolerance of rows
+    /// that all have their own height, the second would count only when it comes before the first.
     #[test]
     fn rows_only_merged_cells_size_do_not_depend_on_the_cell_order() {
         const SPANS: [(u16, u16); 6] = [(0, 1), (1, 1), (2, 1), (0, 2), (1, 2), (0, 3)];
-        const LAST_LINES: [i32; 3] = [4400, 4450, 4490];
+        const LAST_LINES: [i32; 3] = [4490, 4550, 4400];
         let mut store = FontStore::new_isolated();
         let mut tables = 0;
         // Each digit in base 6 is one cell, so every order of the same cells comes up.
