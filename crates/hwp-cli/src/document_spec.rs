@@ -807,6 +807,23 @@ pub(crate) struct BodyTable {
     pub(crate) id: String,
     pub(crate) section: usize,
     pub(crate) paragraph: usize,
+    /// See [`BlockCompiler::raised_cells`].
+    pub(crate) raised_cells: RaisedCells,
+}
+
+/// Merged cells stored taller than their own text so that they size rows only merged cells cover
+/// (#1011): the cell index and the height of its text.
+pub(crate) type RaisedCells = Vec<(usize, hwp_model::HwpUnit)>;
+
+/// Gives the `raised` cells the height of their own text again when the content of the table keeps
+/// the renderer from sizing such rows from merged cells.
+pub(crate) fn restore_raised_cells(table: &mut hwp_model::Table, raised: &mut RaisedCells) {
+    if hwp_render::lineseg::merged_only_rows(table).contains(&true) {
+        return;
+    }
+    for (cell, height) in raised.drain(..) {
+        table.cells[cell].height = height;
+    }
 }
 
 pub fn parse_spec(input: &str, format: SpecInputFormat) -> Result<DocumentSpec, ComposeError> {
@@ -3019,6 +3036,8 @@ pub(crate) struct BlockCompiler<'a> {
     counts: BlockCounts,
     chart_warnings: Vec<String>,
     cell_fills: Option<BTreeMap<CellFillKey, hwp_model::BorderFillId>>,
+    /// The raised cells of the table compiled last, for a caller that adds content to its cells.
+    raised_cells: RaisedCells,
 }
 
 impl<'a> BlockCompiler<'a> {
@@ -3046,6 +3065,7 @@ impl<'a> BlockCompiler<'a> {
             counts: BlockCounts::default(),
             chart_warnings: Vec::new(),
             cell_fills: None,
+            raised_cells: Vec::new(),
         }
     }
 
@@ -3939,6 +3959,12 @@ impl<'a> BlockCompiler<'a> {
             .iter()
             .map(|r| r.height_mm.map_or(1700, mm_to_hwp))
             .collect();
+        // Rows where every cell is merged take their height from the merged cells (#1011), unless
+        // the content of the table rules it out; see `restore_raised_cells`.
+        let merged_only: Vec<_> = rows
+            .iter()
+            .map(|r| r.cells.iter().all(|cell| cell.row_span > 1))
+            .collect();
         let repeat = rows.first().is_some_and(|r| r.header == Some(true));
         let column_widths = columns
             .iter()
@@ -3946,6 +3972,7 @@ impl<'a> BlockCompiler<'a> {
             .collect::<Vec<_>>();
         let mut occupied = vec![vec![false; columns.len()]; rows.len()];
         let mut cells = Vec::new();
+        let mut raised = RaisedCells::new();
         let mut row_cell_counts = Vec::with_capacity(rows.len());
         for (row_index, row) in rows.iter().enumerate() {
             let mut cursor = 0usize;
@@ -3970,13 +3997,18 @@ impl<'a> BlockCompiler<'a> {
                     row.cell_defaults.as_ref(),
                     Some(&cell.format),
                 ]));
+                let spanned: i32 = heights[row_index..row_end].iter().sum();
+                let text = 1700_i32.saturating_mul(paragraph_count.max(1));
                 let height = if rows[row_index..row_end]
                     .iter()
                     .any(|r| r.height_mm.is_some())
                 {
-                    heights[row_index..row_end].iter().sum()
+                    spanned
+                } else if merged_only[row_index..row_end].contains(&true) {
+                    raised.push((cells.len(), hwp_model::HwpUnit(text)));
+                    spanned.max(text)
                 } else {
-                    1700_i32.saturating_mul(paragraph_count.max(1))
+                    text
                 };
                 let margins = cell.margins(row, defaults);
                 let mut list_attr = cell.list_attr(row, defaults);
@@ -4042,6 +4074,8 @@ impl<'a> BlockCompiler<'a> {
             caption: None,
             extras: Vec::new(),
         };
+        restore_raised_cells(&mut table, &mut raised);
+        self.raised_cells = raised;
         hwp_convert::edit::apply_table_placement(&mut table, placement.canonical());
         let mut paragraph = self.table_anchor(align.as_deref())?;
         // #884: the Hangul-saved pair puts bit 17 on the host, never on its cells.
@@ -4237,14 +4271,16 @@ impl<'a> Compiler<'a> {
                 continue;
             }
             let path = format!("$.sections[{section_index}].blocks[{block_index}]");
+            let compiled = self.blocks.compile_block(block, &path)?;
             if let BlockSpec::Table { id: Some(id), .. } = block {
                 self.body_tables.push(BodyTable {
                     id: id.clone(),
                     section: self.blocks.document.sections.len() + output.len(),
                     paragraph: paragraphs.len(),
+                    raised_cells: std::mem::take(&mut self.blocks.raised_cells),
                 });
             }
-            paragraphs.extend(self.blocks.compile_block(block, &path)?);
+            paragraphs.extend(compiled);
         }
         output.push(hwp_model::Section {
             paragraphs,

@@ -499,7 +499,8 @@ When Hangul lays out a paragraph that holds only an inline table and has no save
 
 - A row is as tall as the largest stored height of its single-row cells or as its text needs,
   whichever is more. A merged cell that stores or needs more than its rows give raises them by the
-  difference; one that stores less changes nothing.
+  difference; one that stores less changes nothing. A row where every cell is merged has no height of
+  its own; the next section gives it.
 - The object height is the sum of the rows plus the cell spacing, counted once per row plus one. The
   stored object height is ignored, whether it is smaller or larger.
 - The line height is the object height plus the table's own top and bottom outer margins. A one-line
@@ -526,6 +527,36 @@ include the height of an object there, so a table with a nested table, shape, eq
 picture in a cell keeps its stored object height as a minimum. Captions with several lines or at the
 side, nested tables and tables taller than the page are unmeasured. Those captions add nothing, and
 a table taller than the body keeps its stored object height.
+
+**Rows that only merged cells size (#1011)**
+
+A row where no single-row cell starts has no stored height of its own. Hangul starts it at 0 and
+takes the merged cells by their end row: a merged cell that stores or needs more than its rows give
+adds the difference to its last row. The row can end up lower than one line of text.
+
+| Rows in mm; `-` where no single-row cell starts | Merged cells (first row, rows: mm) | Row borders in Hangul, mm | Object |
+| --- | --- | --- | ---: |
+| 20, -, 20 | (1, 2: 22), (2, 2: 22) | 20.0, 22.0, 41.9 | 11905 |
+| 15, -, -, -, 15 | (1, 2: 17), (3, 3: 19), (2, 3: 6), (1, 3: 20), (4, 2: 16) | 15, 17, 20, 21, 36 | 10204 |
+
+The borders were read by screen (+-0.2 mm) from cacheless HWPX files that ahwp composed and Hangul
+12.30.0 for Mac laid out; the object is the sum of the rows by this rule. Two tables in files Hangul
+saved agree with the same arithmetic: one of 27 rows, 15 of them without a single-row cell, stores
+the object height 64082, and one of 12 rows stores 44849. The renderer (`measure_table_rows`) and the
+synthesis of an inline table without a saved line follow the rule. Two choices of ahwp are not
+measured: a row that no merged cell with a stored height covers keeps its fallback height, and the
+renderer does not use the stored height of a merged cell whose rows all have their own (#987).
+
+ahwp applies the rule only to tables whose cells hold text or a picture alone in its paragraph. The
+renderer and the synthesized line measure other content differently: a nested table, an equation, a
+shape, a chart, a picture with a caption or beside other content, and text that ends in a forced
+line break. In a table with any of them, every row without a single-row cell keeps its fallback
+height in the preview, in the synthesized line and in the cell heights that `compose` stores. This is
+a limit of ahwp, not something Hangul does (#1013).
+
+The two also measure some text differently, in every table: lines closer than their height (line
+spacing below 100 percent) and lines that mix font sizes. The rule applies to such tables, and the
+synthesized line can still come out shorter than the drawn table (#987).
 
 **T4 line fill and pagination (#643).**
 

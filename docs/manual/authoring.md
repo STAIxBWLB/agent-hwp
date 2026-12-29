@@ -139,7 +139,10 @@ Use a paragraph style with `align: right` for amounts.
   [schema](../../schemas/document-spec-v1.schema.json). For a shared edge, the most specific
   declaration wins. Equal priorities use the first cell in row order. A merged edge shares that
   decision with all shorter edges along it.
-- Set a row's minimum `height_mm` and mark consecutive leading rows with `header: true`.
+- Set a row's minimum `height_mm` and mark consecutive leading rows with `header: true`. A row where
+  every cell is merged has no minimum of its own: its `height_mm` counts toward the merged cells, so
+  text that makes a neighbouring row taller can use it up. Give the row a cell with `row_span` 1 to
+  keep its minimum.
   Keep spans inside the header group and start at least one cell on each row. For a long table,
   set `placement: floating` on the table. It can break between rows and repeat the designated
   header rows on each page. Inline tables stay together.

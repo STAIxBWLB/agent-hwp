@@ -178,16 +178,29 @@ pub(crate) fn uncached_inline_table_height(table: &Table) -> Option<i32> {
 
 /// Whether a cell holds an object whose height its synthesized lines do not include: a nested
 /// table, a shape, an equation, or a picture other than the one [`inline_picture_line_height`]
-/// measures.
+/// measures. Cells the renderer leaves out ([`in_columns`]) do not count.
 fn holds_unmeasured_object(table: &Table) -> bool {
-    table.cells.iter().flat_map(|c| &c.paragraphs).any(|para| {
-        para.controls.iter().any(|control| match control {
-            Control::Table(_) => true,
-            Control::Picture(_) => inline_picture_line_height(para).is_none(),
-            Control::Generic(g) => matches!(&g.ctrl_id, b"gso " | b"eqed"),
-            Control::SectionDef(_) => false,
+    let mut cells = table.cells.iter().filter(|cell| in_columns(table, cell));
+    cells.any(|cell| {
+        cell.paragraphs.iter().any(|para| {
+            para.controls.iter().any(|control| match control {
+                Control::Table(_) => true,
+                Control::Picture(_) => inline_picture_line_height(para).is_none(),
+                Control::Generic(g) => matches!(&g.ctrl_id, b"gso " | b"eqed"),
+                Control::SectionDef(_) => false,
+            })
         })
     })
+}
+
+/// Whether a cell paragraph holds an object other than the picture [`inline_picture_line_height`]
+/// measures. The object character stands for all of them: tables, charts, equations, shapes and
+/// form fields have no common control id.
+fn has_unmeasured_object(para: &Paragraph) -> bool {
+    para.chars.iter().any(|c| {
+        matches!(c, hwp_model::HwpChar::ExtCtrl { code, .. }
+            if *code == hwp_model::ctrl_char::OBJECT)
+    }) && inline_picture_line_height(para).is_none()
 }
 
 /// The body height of a section's pages in HWPUNIT, at least 1.
@@ -1649,9 +1662,68 @@ pub(crate) fn table_height(table: &Table) -> i32 {
     table_rows_height(table, false).saturating_add(TABLE_BLOCK_PADDING)
 }
 
+/// Whether the text of `cell` ends in a forced line break. The synthesized lines count the empty
+/// line after it and the preview of a cell without saved lines does not. Tells it from the
+/// characters alone, so a file and its converted copy agree: a control after the break does not
+/// count as text, and neither does a field without a value (#1013).
+fn ends_in_line_break(cell: &hwp_model::Cell) -> bool {
+    let chars = cell.paragraphs.last().map_or(&[][..], |para| &para.chars);
+    chars
+        .iter()
+        .rev()
+        .find_map(|c| match c {
+            HwpChar::Text(_) => Some(false),
+            HwpChar::CharCtrl(hwp_model::ctrl_char::PARA_BREAK) => None,
+            HwpChar::CharCtrl(code) => Some(*code == hwp_model::ctrl_char::LINE_BREAK),
+            HwpChar::InlineCtrl { code, .. } if *code == hwp_model::ctrl_char::TAB => Some(false),
+            _ => None,
+        })
+        .unwrap_or(false)
+}
+
+/// Rows that only the stored heights of merged cells size: no single-row cell starts there, and a
+/// merged cell with a stored height covers them. Hangul starts such a row at 0 and lets the merged
+/// cells grow it by their end row (#1011). Cells outside the table's columns do not count.
+///
+/// None in a table with a cell that the preview and the synthesized lines measure differently
+/// ([`has_unmeasured_object`], [`ends_in_line_break`]). Its rows keep the fallback height, which
+/// `ahwp compose` relies on too when it stores the heights of merged cells.
+// ponytail: remove the content condition when both measurements agree on such a cell (#1013).
+pub fn merged_only_rows(table: &Table) -> Vec<bool> {
+    let mut rows = vec![false; usize::from(table.rows)];
+    let cells = || table.cells.iter().filter(|cell| in_columns(table, cell));
+    for cell in cells().filter(|cell| cell.row_span > 1) {
+        let end = (usize::from(cell.row) + usize::from(cell.row_span)).min(rows.len());
+        if let Some(covered) = rows.get_mut(usize::from(cell.row)..end)
+            && cell.height.0 > 0
+        {
+            covered.fill(true);
+        }
+    }
+    for cell in cells().filter(|cell| cell.row_span <= 1) {
+        if let Some(row) = rows.get_mut(usize::from(cell.row)) {
+            *row = false;
+        }
+    }
+    let measured_differently = |cell: &hwp_model::Cell| {
+        ends_in_line_break(cell) || cell.paragraphs.iter().any(has_unmeasured_object)
+    };
+    if rows.contains(&true) && cells().any(measured_differently) {
+        rows.fill(false);
+    }
+    rows
+}
+
+/// Whether the renderer draws `cell`: one that starts outside the table's columns is left out, so
+/// it sizes no row either.
+fn in_columns(table: &Table, cell: &hwp_model::Cell) -> bool {
+    cell.col < table.cols.max(1)
+}
+
 /// The sum of the row heights of [`table_height`], without the padding. With `stored_floor` a row
-/// is at least as tall as the stored height of its single-row cells, and a merged cell needs at
-/// least its own stored height (#954).
+/// is at least as tall as the stored height of its single-row cells, a merged cell needs at
+/// least its own stored height (#954), [`merged_only_rows`] start at 0 (#1011), and cells the
+/// renderer leaves out ([`in_columns`]) size nothing.
 fn table_rows_height(table: &Table, stored_floor: bool) -> i32 {
     // Maximum cell height per row (rowH), indexed by Cell.row.
     let mut row_heights = vec![0i32; usize::from(table.rows)];
@@ -1659,7 +1731,7 @@ fn table_rows_height(table: &Table, stored_floor: bool) -> i32 {
     let mut merged = Vec::new();
     for cell in &table.cells {
         let r = usize::from(cell.row);
-        if r >= row_heights.len() {
+        if r >= row_heights.len() || (stored_floor && !in_columns(table, cell)) {
             continue;
         }
         // The cell line block is that of its last paragraph alone. fill_nested accumulates
@@ -1682,12 +1754,21 @@ fn table_rows_height(table: &Table, stored_floor: bool) -> i32 {
     }
     merged.sort_unstable();
     let mut merged = merged.into_iter().peekable();
-    // Rows containing only row_span>1 cells have zero height; use one fallback line to prevent overlap.
+    let merged_only = if stored_floor {
+        merged_only_rows(table)
+    } else {
+        Vec::new()
+    };
+    // Any other row without a height gets one fallback line to prevent overlap.
     let fallback = 141 + 1000 + 141; // Top margin + one line (lh) + bottom margin, using genuine defaults.
     // `tops[r]` is where row r starts; the last entry is the height of all rows.
     let mut tops = vec![0i32];
     for (row, &height) in row_heights.iter().enumerate() {
-        let height = if height > 0 { height } else { fallback };
+        let height = if height > 0 || merged_only.get(row) == Some(&true) {
+            height
+        } else {
+            fallback
+        };
         let mut bottom = tops[row].saturating_add(height);
         while let Some((_, first, needed)) = merged.next_if(|&(end, ..)| end == row + 1) {
             bottom = bottom.max(tops[first].saturating_add(needed));
