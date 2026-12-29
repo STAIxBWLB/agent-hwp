@@ -19,8 +19,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   Hyperlinks and fields keep the column layout. A standalone inline picture or
   HWPX chart in a column raises its line to the object height. Compose rejects unsupported controls that
   would disable column flow. In a multi-column section it also rejects `keep_with_next`, `keep_lines`,
-  line spacing below 100 percent and a table caption that takes more than one line (`caption_en`, or
-  text wider than the column), in table cells too, and a floating table at any depth.
+  line spacing below 100 percent and a table caption that takes more than one line (`caption_en`, a
+  line break, or text wider than the column) or that no font can measure, in table cells too, and a
+  floating table at any depth.
   The renderer and HWP line cache start the next region below the lowest
   line of text or inline table in the preceding columns, including after conversion.
   Grown rows and one-line captions above or below a table count toward its height.
@@ -83,10 +84,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - A saved line that ends in a hard break counts once above a mid-page change to two columns (#881).
   The preview moved the lines after such a break, and the columns below them, too far down.
 - A landscape section and a section with a left gutter keep the page body Hangul gives them (#881).
-  The preview draws the text after the gutter. Generated line caches, the header and footer boxes of an
-  `.hwp` written from a `.hwpx` with embedded binary data (#995 covers the rest), and the largest width
-  of an inserted image use the rotated width without the gutter, and DOCX states the page as drawn. Some of these used the portrait width or ignored the
-  gutter before. Header and footer lines in such sections take the new width and otherwise keep the
+  The preview draws the text after the gutter. Generated line caches and the header and footer boxes
+  of an `.hwp` written from a `.hwpx` with embedded binary data (#995 covers the rest) use the rotated
+  width without the gutter, and DOCX states the page as drawn. Some of these used the portrait width
+  or ignored the gutter before. Header and footer lines in such sections take the new width and otherwise keep the
   rule they had.
 - `convert --out-dir` with a password converts each protected input once. It converted and reported
   them twice before (#913).

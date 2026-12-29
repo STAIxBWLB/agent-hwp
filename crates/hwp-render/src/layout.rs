@@ -1154,54 +1154,65 @@ fn captioned_tables(para: &Paragraph) -> bool {
     })
 }
 
-/// Whether the caption of an inline table in `para`, or of one in its cells, takes more than one
-/// line. `width` is the width `para` has, in HWPUNIT. `before` counts the captioned tables that
-/// come before the one found, those in the cells of a table before the table itself.
-fn table_caption_wraps(
+/// The first caption of a table in `para`, or of one in its cells, that is not measured as one
+/// line, and whether it was measured at all. `width` is the width `para` has, in HWPUNIT. `before`
+/// counts the captioned tables that come before the one found, those in the cells of a table
+/// before the table itself.
+fn caption_beyond_one_line(
     doc: &Document,
     para: &Paragraph,
     width: i32,
     store: &mut FontStore,
     before: &mut usize,
-) -> bool {
-    para.controls.iter().any(|c| {
+) -> Option<bool> {
+    para.controls.iter().find_map(|c| {
         let Control::Table(table) = c else {
-            return false;
+            return None;
         };
-        table.cells.iter().any(|cell| {
+        let nested = table.cells.iter().find_map(|cell| {
             let [left, right, ..] = table.cell_margins(cell);
             let width = cell.width.0 - i32::from(left) - i32::from(right);
             cell.paragraphs
                 .iter()
-                .any(|para| table_caption_wraps(doc, para, width.max(1), store, before))
-        }) || {
-            let wraps = crate::lineseg::inline_table_caption_wraps(doc, para, width, store);
-            *before += usize::from(!wraps && table.caption.is_some());
-            wraps
+                .find_map(|para| caption_beyond_one_line(doc, para, width.max(1), store, before))
+        });
+        if nested.is_some() {
+            return nested;
         }
+        let lines = crate::lineseg::caption_lines(doc, table.caption.as_ref()?, width, store);
+        if lines.is_some_and(|lines| lines <= 1) {
+            *before += 1;
+            return None;
+        }
+        Some(lines.is_some())
     })
 }
 
-/// A table caption of a multi-column section that takes more than one line: its section and body
-/// paragraph, and the number of captioned tables in that paragraph before it, those in the cells
-/// of a table before the table itself.
+/// A table caption of a multi-column section that is not known to take one line: its section and
+/// body paragraph, and the number of captioned tables in that paragraph before it, those in the
+/// cells of a table before the table itself.
 #[derive(Debug, Clone, Copy)]
 pub struct WrappedCaption {
     pub section: usize,
     pub paragraph: usize,
     pub table: usize,
+    /// False when no font could shape the caption, so its number of lines is unknown.
+    pub measured: bool,
 }
 
-/// The first table caption of a multi-column section that takes more than one line in its column.
-/// The region after the table counts one caption line only, so compose refuses the rest (#881).
+/// The first table caption of a multi-column section that takes more than one line in its column,
+/// or that cannot be measured. The region after the table counts one caption line only, so compose
+/// refuses both (#881).
 pub fn wrapped_column_caption(doc: &Document, store: &mut FontStore) -> Option<WrappedCaption> {
     doc.sections.iter().enumerate().find_map(|(si, section)| {
         column_paragraphs(section)?.find_map(|(pi, para, width)| {
             let mut table = 0;
-            table_caption_wraps(doc, para, width, store, &mut table).then_some(WrappedCaption {
+            let measured = caption_beyond_one_line(doc, para, width, store, &mut table)?;
+            Some(WrappedCaption {
                 section: si,
                 paragraph: pi,
                 table,
+                measured,
             })
         })
     })

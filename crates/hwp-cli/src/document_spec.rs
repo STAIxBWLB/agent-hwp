@@ -2524,9 +2524,7 @@ impl Validator<'_> {
         right: u16,
         source: impl FnOnce() -> (String, &'static str),
     ) -> f32 {
-        // Round each column and each margin separately, just as the writer does.
-        let width: i64 = span.iter().map(|c| i64::from(mm_to_hwp(c.width_mm))).sum();
-        let usable = width - i64::from(left) - i64::from(right);
+        let usable = writable_cell_width(span, left, right);
         if usable <= 0 {
             let (path, source) = source();
             let left_mm = hwpunit_to_mm_f32(i32::from(left));
@@ -2537,7 +2535,7 @@ impl Validator<'_> {
                 format!("{source} padding (left {left_mm:.3} mm, right {right_mm:.3} mm) leaves no writable width. Please widen the column or set a smaller padding_mm"),
             );
         }
-        hwpunit_to_mm_f32(usable.clamp(0, i64::from(i32::MAX)) as i32)
+        hwpunit_to_mm_f32(usable)
     }
 
     fn validate_table_rows(&mut self, rows: &[TableRowSpec], headers: usize, path: &str) {
@@ -2775,9 +2773,13 @@ impl Validator<'_> {
                             (cell_path.clone(), "inherited default")
                         }
                     })
-                } else if self.body_width_override.is_some() || self.in_columns {
-                    // Preserve the original insertion threshold for specs without formatting. In
-                    // columns, a wider object would reach the text of the next one (#881).
+                } else if self.in_columns {
+                    // A wider object would reach the text of the next column (#881). Unlike a
+                    // formatted cell, one without any writable width is not refused by itself.
+                    let [left, right, ..] = cell.margins(row, cell_defaults.as_deref());
+                    hwpunit_to_mm_f32(writable_cell_width(span, left, right).max(0))
+                } else if self.body_width_override.is_some() {
+                    // Preserve the original insertion threshold for specs without formatting.
                     let span_mm: f32 = span.iter().map(|c| c.width_mm).sum();
                     let margin = i32::from(hwp_model::control::DEFAULT_CELL_MARGINS[0]);
                     (span_mm - 2.0 * hwpunit_to_mm_f32(margin)).max(0.0)
@@ -2842,6 +2844,14 @@ impl Validator<'_> {
                 "range",
                 format!("{path}.text"),
                 format!("caption text exceeds {MAX_SHORT_TEXT_CHARS} characters"),
+            );
+        }
+        let breaks = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
+        if self.in_columns && caption.text.contains(breaks) {
+            self.issue(
+                "invalid_text",
+                format!("{path}.text"),
+                "a caption in a multi-column section takes one line. Remove line breaks, tabs and other control characters from the caption text",
             );
         }
         if let Some(english) = &caption.caption_en
@@ -4225,10 +4235,6 @@ impl<'a> BlockCompiler<'a> {
             .map(|r| r.height_mm.map_or(1700, mm_to_hwp))
             .collect();
         let repeat = rows.first().is_some_and(|r| r.header == Some(true));
-        let column_widths = columns
-            .iter()
-            .map(|column| mm_to_hwp(column.width_mm))
-            .collect::<Vec<_>>();
         let mut occupied = vec![vec![false; columns.len()]; rows.len()];
         let mut cells = Vec::new();
         let mut row_cell_counts = Vec::with_capacity(rows.len());
@@ -4248,7 +4254,7 @@ impl<'a> BlockCompiler<'a> {
                     cell,
                     &format!("{path}.rows[{row_index}].cells[{cell_index}]"),
                 )?;
-                let width = column_widths[cursor..col_end].iter().sum();
+                let width = columns_width(&columns[cursor..col_end]);
                 let paragraph_count = i32::try_from(paragraphs.len()).unwrap_or(i32::MAX);
                 paint.push(CellPaint::resolve([
                     defaults,
@@ -4307,7 +4313,7 @@ impl<'a> BlockCompiler<'a> {
                 vert_offset: 0,
                 horz_offset: 0,
                 z_order: 0,
-                width: column_widths.iter().sum(),
+                width: columns_width(columns),
                 height: heights.iter().sum(),
                 out_margins: outer_margin_mm.map_or([0; 4], TableMargins::units),
                 text_wrap: hwp_model::TextWrap::TopAndBottom,
@@ -5047,6 +5053,20 @@ fn tab_leader_code(leader: TabLeader) -> u8 {
 /// lengths can differ in the last `f32` digit, which may put them on two sides of one rounding step.
 fn is_wider(length_mm: f32, available_mm: f32) -> bool {
     !length_mm.is_finite() || mm_to_hwp(length_mm) > width_limit(available_mm)
+}
+
+/// The width the file stores for a cell or table over these columns, in HWPUNIT. Each column is
+/// rounded by itself, so the sum can differ from the rounded sum of the lengths.
+fn columns_width(span: &[TableColumnSpec]) -> i32 {
+    span.iter()
+        .map(|column| mm_to_hwp(column.width_mm))
+        .fold(0, i32::saturating_add)
+}
+
+/// The width between the left and right padding of a cell, in HWPUNIT, negative when the padding
+/// is wider.
+fn writable_cell_width(span: &[TableColumnSpec], left: u16, right: u16) -> i32 {
+    columns_width(span) - i32::from(left) - i32::from(right)
 }
 
 /// The widest object, in HWPUNIT, that an available width takes.

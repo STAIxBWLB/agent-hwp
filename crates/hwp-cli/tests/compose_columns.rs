@@ -1894,6 +1894,140 @@ fn a_cell_image_wider_than_its_cell_is_refused_in_a_multi_column_section() {
     compose(&dir, &header, "cell.hwpx");
 }
 
+/// #881: the width an image can take in a cell is the one the writer saves, whatever the rounding
+/// of the merged columns adds up to, wherever the span starts and whether or not the row states a
+/// height.
+#[test]
+fn an_image_in_a_merged_cell_follows_the_saved_cell_width() {
+    let dir = workspace("merged-cell");
+    image::RgbImage::new(6, 1)
+        .save(dir.join("band.png"))
+        .unwrap();
+    // The cell spans `n` columns after `before` others, and two rows when there are others.
+    let page = |(before, n): (usize, usize), width: f64, units: Option<i32>, height: bool| {
+        let rows = if before == 0 { 1 } else { 2 };
+        let mut cell = json!({"col_span":n,"row_span":rows,"blocks":[para("Cell")]});
+        if let Some(units) = units {
+            let mm = f64::from(units) * 25.4 / 7200.0;
+            cell["blocks"] =
+                json!([{"type":"image","path":"band.png","width_mm":mm,"height_mm":10}]);
+        }
+        let mut cells = vec![json!({"blocks":[para("Left")]}); before];
+        let mut table_rows = vec![json!({"cells":cells}); rows];
+        cells.push(cell);
+        table_rows[0]["cells"] = json!(cells);
+        if height {
+            for row in &mut table_rows {
+                row["height_mm"] = json!(20);
+            }
+        }
+        let block = json!({"type":"table","placement":"inline",
+            "columns":vec![json!({"width_mm":width}); before + n],"rows":table_rows});
+        spec(json!([para("Head"), change(), block]))
+    };
+    for file in ["merged.hwpx", "merged.hwp"] {
+        for (span, width) in [
+            ((0, 1), 40.0),
+            ((0, 3), 13.33),
+            ((0, 8), 10.0),
+            ((0, 16), 5.0),
+            ((0, 13), 6.13),
+            ((1, 7), 10.0),
+            ((2, 13), 5.0),
+        ] {
+            let saved = compose(&dir, &page(span, width, None, false), file);
+            let usable = saved.sections[0]
+                .paragraphs
+                .iter()
+                .flat_map(|p| &p.controls)
+                .find_map(|c| match c {
+                    Control::Table(table) => {
+                        let cell = &table.cells[span.0];
+                        assert_eq!(usize::from(cell.col_span), span.1);
+                        let [left, right, ..] = table.cell_margins(cell);
+                        Some(cell.width.0 - i32::from(left) - i32::from(right))
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            for height in [false, true] {
+                // The width checks of spec 1.0 allow one HWPUNIT more.
+                compose(&dir, &page(span, width, Some(usable + 1), height), file);
+                let input = page(span, width, Some(usable + 2), height);
+                let path = format!(".rows[0].cells[{}].blocks[0].width_mm", span.0);
+                refused(&dir, &input, file, &path);
+            }
+        }
+    }
+}
+
+/// #881: a line break or another control character in a caption has no place in its one line. The
+/// refusal names the caption text before the document is written, in a dry run too.
+#[test]
+fn a_caption_with_a_line_break_is_refused_in_a_multi_column_section() {
+    let dir = workspace("caption-break");
+    for file in ["break.hwpx", "break.hwp"] {
+        for text in [
+            "A\nB",
+            "A\r\nB",
+            "A\tB",
+            "A\u{b}B",
+            "A\u{85}B",
+            "A\u{2028}B",
+            "A\u{2029}B",
+        ] {
+            let mut block = table(1, 40, 10);
+            block["caption"] = json!({"text":text});
+            let mut outer = table(1, 60, 20);
+            outer["rows"][0]["cells"][0]["blocks"] = json!([para("Cell"), block]);
+            for (block, cell) in [(&block, ""), (&outer, ".rows[0].cells[0].blocks[1]")] {
+                for (blocks, at) in [
+                    (json!([para("Head"), change(), block]), 2),
+                    (json!([block, change(), para("Left")]), 0),
+                ] {
+                    let path = format!("$.sections[0].blocks[{at}]{cell}.caption.text");
+                    for expected in ["Remove line breaks", path.as_str()] {
+                        refused(&dir, &spec(blocks.clone()), file, expected);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// #881: a picture beside a captioned table in one cell paragraph does not hide the caption.
+#[test]
+fn a_wrapped_caption_beside_a_cell_picture_is_refused() {
+    let dir = workspace("caption-picture");
+    image::RgbImage::new(4, 4)
+        .save(dir.join("dot.png"))
+        .unwrap();
+    let long = "Caption ".repeat(25);
+    let page = |caption: &str| {
+        let mut inner = table(1, 30, 10);
+        inner["caption"] = json!({"text":caption});
+        let mut outer = table(1, 60, 30);
+        outer["id"] = json!("outer");
+        outer["rows"][0]["cells"][0]["blocks"] = json!([inner]);
+        json!({"version":"2.1","document":spec(json!([para("Head"), change(), outer])),
+            "visuals":[{"id":"dot","alt":"Dot","width_mm":5,"height_mm":5,
+                "location":{"section":0,"cell":{"table":"outer","row":0,"column":0,"paragraph":0}},
+                "content":{"type":"image","path":"dot.png"}}]})
+    };
+    for file in ["beside.hwpx", "beside.hwp"] {
+        // A character no font has still takes a measured width.
+        for short in ["Short", "\u{e123}\u{10fffd}"] {
+            compose(&dir, &page(short), file);
+        }
+        for expected in [
+            "column_caption_wraps",
+            ".blocks[2].rows[0].cells[0].blocks[0]",
+        ] {
+            refused(&dir, &page(long.trim()), file, expected);
+        }
+    }
+}
+
 /// #881: a floating table in a cell turns the column layout off just as one in the body does.
 #[test]
 fn a_floating_table_is_refused_at_any_depth_of_a_multi_column_section() {

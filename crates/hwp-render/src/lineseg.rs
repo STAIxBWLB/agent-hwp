@@ -179,19 +179,16 @@ pub(crate) fn region_table_height(
     uncached_inline_table_line_height(anchor, height)
 }
 
-/// Whether the caption of the inline table in `para` takes more than one line `width` wide.
-/// [`uncached_inline_table_height`] does not measure such a caption.
-pub(crate) fn inline_table_caption_wraps(
+/// The number of lines a table caption takes where the table has `width`, or `None` when no font
+/// can shape its text. [`uncached_inline_table_height`] measures a caption of one line only.
+pub(crate) fn caption_lines(
     doc: &Document,
-    para: &Paragraph,
+    caption: &hwp_model::Caption,
     width: i32,
     store: &mut FontStore,
-) -> bool {
-    let Some(caption) = inline_table_anchor(para).and_then(|(table, _)| table.caption.as_ref())
-    else {
-        return false;
-    };
+) -> Option<usize> {
     let mut paragraphs = caption.paragraphs.clone();
+    let mut issues = RenderIssueAccumulator::new();
     fill_list(
         &mut paragraphs,
         caption_width(caption.width, width),
@@ -203,9 +200,15 @@ pub(crate) fn inline_table_caption_wraps(
         },
         doc,
         store,
-        &mut RenderIssueAccumulator::new(),
+        &mut issues,
     );
-    paragraphs.iter().map(|p| p.line_segs.len()).sum::<usize>() > 1
+    // Text without a font leaves one empty line, which says nothing about its width.
+    let shaped = !issues
+        .finish()
+        .issues
+        .iter()
+        .any(|issue| issue.code == crate::issues::RenderIssueCode::ShapingFailed);
+    shaped.then(|| paragraphs.iter().map(|p| p.line_segs.len()).sum())
 }
 
 /// The height an inline table without a saved line takes in its line (#954): the sum of its rows,
