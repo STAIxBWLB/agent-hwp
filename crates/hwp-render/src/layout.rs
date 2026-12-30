@@ -3191,7 +3191,12 @@ fn layout_document_pages(
                 if i == 0
                     && let Some(m) = &marker
                 {
-                    let size = items_max_size(&items).unwrap_or(line_height_pt.max(8.0));
+                    // Without text the line can be as tall as a picture, so the marker takes the
+                    // paragraph's own size.
+                    let size = items_max_size(&items).unwrap_or_else(|| {
+                        let own = crate::lineseg::paragraph_metrics(doc, para).height;
+                        (own as f32 / 100.0).max(8.0)
+                    });
                     marker_advance = render_list_marker(
                         &mut page,
                         store,
@@ -11374,6 +11379,46 @@ mod cached_equation_flow_tests {
             1,
             "heading must move with the grown equation row"
         );
+    }
+
+    /// #881: a numbered paragraph that holds only a picture has a saved line as tall as the
+    /// picture. Its marker keeps the size of the paragraph.
+    #[test]
+    fn a_marker_without_text_keeps_the_paragraph_size_on_a_tall_line() {
+        let mut doc = hwp_convert::from_markdown("1. A");
+        let mut fonts = crate::fonts::tests::isolated_layout_font(&mut doc);
+        let shapes = &doc.header.para_shapes;
+        let at = doc.sections[0]
+            .paragraphs
+            .iter()
+            .position(|para| shapes[para.para_shape.0 as usize].head_type() == 2)
+            .expect("a numbered paragraph");
+        doc.sections[0].paragraphs[at]
+            .chars
+            .retain(|c| !matches!(c, HwpChar::Text(_)));
+        let own = crate::lineseg::paragraph_metrics(&doc, &doc.sections[0].paragraphs[at]).height;
+        let mut marker = |line_height: i32| {
+            doc.sections[0].paragraphs[at].line_segs = vec![hwp_model::LineSeg {
+                line_height,
+                text_height: line_height,
+                baseline_gap: line_height * 85 / 100,
+                ..keep_saved_line(0, 42520, 0)
+            }];
+            let mut warnings = RenderIssueAccumulator::new();
+            let sizes: Vec<f32> = layout_document(&doc, &mut fonts, &mut warnings)
+                .pages
+                .iter()
+                .flat_map(|page| &page.items)
+                .filter_map(|item| match item {
+                    Item::Glyphs { run, .. } => Some(run.size_pt),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(sizes.len(), 1, "only the marker is drawn");
+            sizes[0]
+        };
+        assert_eq!(marker(own), own as f32 / 100.0);
+        assert_eq!(marker(8504), own as f32 / 100.0);
     }
 
     #[test]

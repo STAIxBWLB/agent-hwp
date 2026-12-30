@@ -2191,6 +2191,56 @@ fn larger_text_later_in_a_cell_paragraph_is_refused_in_a_multi_column_section() 
     }
 }
 
+/// #881 AC12: a field or link that opens a cell paragraph has the size of its own text from its
+/// start, so it is no larger text after a smaller first character.
+#[test]
+fn a_leading_field_in_a_cell_sets_the_size_of_its_line() {
+    let dir = workspace("cell-leading-field");
+    let field = json!({"type":"field","name":"who","value":"Name"});
+    let styled = |mut value: Value, style: &str| {
+        value["style"] = json!(style);
+        value
+    };
+    let paragraph = |runs: Value| json!({"type":"paragraph","runs":runs});
+    let link = json!({"type":"hyperlink","text":"Link","url":"https://example.org/"});
+    let text = json!({"type":"text","text":" x"});
+    let large = json!({"type":"text","text":" x","font_size_pt":24});
+    let page = |blocks: Value| {
+        let mut table = table(1, 60, 10);
+        table["rows"][0]["cells"][0]["blocks"] = blocks;
+        let mut input = spec(json!([para("Head"), table, change(), para("Left")]));
+        input["styles"] = json!({"big":{"font_size_pt":24},"small":{"font_size_pt":7}});
+        input
+    };
+    for file in ["field.hwpx", "field.hwp"] {
+        for (block, size) in [
+            (styled(field.clone(), "big"), 2400),
+            (paragraph(json!([styled(field.clone(), "big"), text])), 2400),
+            // A link takes the size of the default text.
+            (styled(paragraph(json!([link, text])), "small"), 1000),
+        ] {
+            let doc = compose(&dir, &page(json!([block])), file);
+            let cells = doc.sections[0].paragraphs.iter().flat_map(|p| &p.controls);
+            let table = cells
+                .filter_map(|c| match c {
+                    Control::Table(table) => Some(table),
+                    _ => None,
+                })
+                .next()
+                .unwrap();
+            let held = &table.cells[0].paragraphs[0];
+            let (at, shape) = held.char_shape_runs[0];
+            let base = doc.header.char_shapes[usize::from(shape.0)].base_size;
+            assert_eq!((at, base), (0, size), "{file}: {block}");
+        }
+        // Text that really grows after the field is still refused.
+        for runs in [json!([field, large]), json!([link, large])] {
+            let input = page(json!([paragraph(runs)]));
+            refused(&dir, &input, file, "text larger than the first character");
+        }
+    }
+}
+
 /// #881 AC11: the same rule covers an image that spec 2.1 places in a cell paragraph.
 #[test]
 fn a_cell_visual_beside_text_is_refused_in_a_multi_column_section() {

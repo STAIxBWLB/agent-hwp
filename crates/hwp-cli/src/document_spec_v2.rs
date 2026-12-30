@@ -346,19 +346,29 @@ pub fn compile_spec_v2_with_fonts(
     let mut assets = AssetStore::new(base_dir, roots);
     // No visual adds a column definition, so this holds for every visual below.
     let columned: Vec<bool> = document.sections.iter().map(has_columns).collect();
+    let sources = &spec.document.sections;
+    let spec_columned: Vec<bool> = sources.iter().map(|s| s.multi_column()).collect();
     for (index, (visual, location)) in spec.visuals.iter().zip(locations).enumerate() {
         let report = compile_visual(
             &mut document,
             &spec.document.styles,
             visual,
             location,
+            columned[location.section],
             index,
             target,
             &mut assets,
             &mut chart_fonts,
             &mut warnings,
         )?;
-        refuse_visual_in_columns(spec, &document, &columned, &body_sources, index, location)?;
+        refuse_visual_in_columns(
+            spec,
+            &document,
+            (&columned, &spec_columned),
+            &body_sources,
+            index,
+            location,
+        )?;
         reports.push(report);
     }
     // A visual in a cell can rule out the heights the base table was compiled with.
@@ -635,18 +645,18 @@ fn refuse_report_blocks_in_columns(
 
 /// The column checks of the 1.0 body for a visual just attached, which the body did not hold yet.
 /// The document passed them before, so only the paragraph of this visual is checked. `columned`
-/// tells which compiled sections have several columns.
+/// tells which compiled sections, and which sections of the spec, have several columns.
 fn refuse_visual_in_columns(
     spec: &DocumentSpecV2,
     document: &hwp_model::Document,
-    columned: &[bool],
+    (columned, spec_columned): (&[bool], &[bool]),
     sources: &document_spec::BodySources,
     index: usize,
     location: ResolvedLocation,
 ) -> Result<(), ComposeError> {
     let Some(from) = sources
         .spec_section(location.section, location.paragraph)
-        .filter(|&from| spec.document.sections[from].multi_column())
+        .filter(|&from| spec_columned[from])
     else {
         return Ok(());
     };
@@ -1123,6 +1133,7 @@ fn compile_visual(
     styles: &BTreeMap<String, document_spec::StyleSpec>,
     visual: &VisualSpec,
     location: ResolvedLocation,
+    columned: bool,
     index: usize,
     target: TargetFormat,
     assets: &mut AssetStore<'_>,
@@ -1227,6 +1238,7 @@ fn compile_visual(
                     document,
                     visual,
                     location,
+                    columned,
                     bytes.as_ref().to_vec(),
                     &description,
                     dimensions,
@@ -1305,6 +1317,7 @@ fn compile_visual(
             document,
             visual,
             location,
+            columned,
             media,
             &description,
             dimensions,
@@ -1500,10 +1513,12 @@ fn transform_image(
     hwp_convert::svg::encode_png(image.to_rgba8()).map_err(|e| compile_error("$.visuals", e))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn attach_picture(
     document: &mut hwp_model::Document,
     visual: &VisualSpec,
     location: ResolvedLocation,
+    columned: bool,
     bytes: Vec<u8>,
     description: &str,
     dimensions: VisualDimensions,
@@ -1524,7 +1539,7 @@ fn attach_picture(
     }
     // In a cell or a text column the width follows the conversion the width check measured it
     // with: a picture as wide as its column must not come out one unit wider.
-    let width = if location.cell.is_some() || has_columns(&document.sections[location.section]) {
+    let width = if location.cell.is_some() || columned {
         document_spec::mm_to_hwp(dimensions.width_mm)
     } else {
         mm_to_hwp(dimensions.width_mm)

@@ -75,6 +75,12 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- Compose starts a field or hyperlink with the character size of its own text (#881). The start took
+  the size of the text before it or of the paragraph style, so a field or link that opened a
+  paragraph could save its line with the wrong height.
+- Draw the list marker of a paragraph without text, such as one that holds only a picture, at the
+  size of the paragraph (#881). The preview took the height of the saved line, so the number beside a
+  30 mm picture came out 30 mm tall.
 - Draw a table row that no single-row cell sizes at the height its merged cells leave it, as Hangul
   does (#1011). The preview gave such a row the average height of the other rows, so the table came
   out too tall and could overlap the text after it. The line that `ahwp` writes for an inline table

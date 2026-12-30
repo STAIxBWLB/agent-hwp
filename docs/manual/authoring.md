@@ -50,6 +50,8 @@ block before the first paragraph of the two-column body.
 Choose `count` from 1 to 4. The gap defaults to 0 mm and accepts up to 115 mm
 as long as the gaps leave space for text. Omit `divider` for no line. A divider
 requires `solid`, a standard HWP line width in millimeters and a `#RRGGBB` color.
+Where the column count changes, the preview ends the divider at the last column that holds text.
+In a section with one column setting from start to end it draws the divider to the bottom of the body.
 Compose rejects per-column widths (`widths_mm`). For one column, omit the divider
 and leave the gap at zero. Follow each `columns` block with body content.
 
@@ -105,6 +107,8 @@ bottom. The paragraph after a tall inline picture with space before it, or after
 in line breaks, can start at the wrong height (#1000). Check those pages in Hangul.
 In a `.hwp`, text that wraps in a table cell less than about 5 mm wide inside its padding can make the
 next paragraph start inside the table, in one column too (#1013). Make such a cell wider.
+The preview draws an inline picture that opens a list paragraph over the number or bullet, in one
+column too (#1015). Put the picture in a paragraph without a list.
 When only some line records survive or the layout includes unsupported floating objects,
 the renderer keeps its existing fallback and may show the body in one column.
 If you change the column count again without an explicit column break, Hangul may

@@ -3758,9 +3758,9 @@ impl<'a> BlockCompiler<'a> {
                 RunSpec::Hyperlink { text, url } => {
                     let (start, end, control) = hwp_convert::field::hyperlink_field_parts(url);
                     let shape = hwp_convert::field::hyperlink_char_shape(&mut self.document);
+                    set_run_shape(&mut paragraph, shape);
                     paragraph.chars.push(start);
                     paragraph.controls.push(control);
-                    set_run_shape(&mut paragraph, shape);
                     append_text(&mut paragraph, text);
                     paragraph.chars.push(end);
                     self.counts.fields += 1;
@@ -5285,6 +5285,9 @@ fn append_field(
     shape: hwp_model::CharShapeId,
 ) -> Result<(), ComposeError> {
     let ctrl_id = *b"%clk";
+    // Hangul gives the field start the size of the value after it. A start in another size would
+    // set the saved height of a line that begins with the field.
+    set_run_shape(paragraph, shape);
     let raw_children = vec![hwp_model::OpaqueRecord {
         tag: 0x0057,
         data: hwp_convert::field::make_field_ctrl_data(name),
@@ -5308,7 +5311,6 @@ fn append_field(
             container_box: None,
         }),
     )?;
-    set_run_shape(paragraph, shape);
     append_text(paragraph, value);
     paragraph.chars.push(hwp_model::HwpChar::InlineCtrl {
         code: hwp_model::ctrl_char::FIELD_END,
