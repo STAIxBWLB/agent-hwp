@@ -2128,8 +2128,30 @@ fn layout_document_pages(
                 equation_flow = CachedEquationFlow::default();
                 has_flow_in_current_band = false;
             }
-            let column_break =
-                (kept || flowing) && has_flow_in_current_band && para.header.break_type & 0x08 != 0;
+            // Lines saved across the whole body were not laid out for these columns: `ahwp convert`
+            // writes such lines, and so does a later one-column part of the section. They keep
+            // the body's origin and width, and only a page boundary moves them (#935).
+            let body_wide = unequal_columns.as_ref().is_some_and(|columns| {
+                let widest = columns.iter().fold(0.0_f32, |widest, c| widest.max(c.1));
+                let right = para_geometry(doc, para).right;
+                para.line_segs.iter().any(|seg| {
+                    (seg.col_start as f32 + seg.seg_width as f32) / 100.0 + right > widest + 0.05
+                })
+            });
+            // Hangul can save the first line after an explicit column break without a boundary
+            // flag and no higher than the line before it, when that column holds one line. So
+            // the break itself opens the next column, or the next page after the last column. A
+            // saved page flag on that line still decides alone.
+            let placed_break = unequal_columns.is_some()
+                && !body_wide
+                && para.header.break_type & 0x08 != 0
+                && para
+                    .line_segs
+                    .first()
+                    .is_some_and(|seg| seg.flags & 0x1 == 0);
+            let column_break = (kept || flowing || placed_break)
+                && has_flow_in_current_band
+                && para.header.break_type & 0x08 != 0;
             let explicit_page =
                 para.header.break_type & 0x04 != 0 || (column_break && col_count == 1);
             let switch_here = column_switch.filter(|&(index, _)| index == para_index);
@@ -2215,13 +2237,13 @@ fn layout_document_pages(
                 && needed <= body_bottom - body_top + 0.001
                 && group_top + needed > body_bottom)
                 .then_some(needed);
-            let advance_column = switched_columns
+            let advance_column = (switched_columns || placed_break)
                 && col_band + 1 < col_count
                 && moving_group.is_none_or(|needed| {
                     needed <= body_bottom - band_origin_on(switch_top, pages.len())
                 });
             let body_overflow = moving_group.is_some()
-                || (switched_columns && column_break && !explicit_page)
+                || ((switched_columns || placed_break) && column_break && !explicit_page)
                 || (content_bottom > body_bottom
                     && paras_on_page > 0
                     && (!switched_columns || (para.line_segs.is_empty() && !explicit_page)));
@@ -2957,18 +2979,9 @@ fn layout_document_pages(
                 // decided that with the line and paragraph spacing, so do not measure
                 // the fit again.
                 let return_wrap = flowing && col_count == 1 && seg.v_pos == 0;
-                // Hangul can save the first line after an explicit column break without a boundary
-                // flag. Its v_pos does not have to be above the line before it: a one-line column
-                // and the next column both start at 0. After a page break, or a break handled
-                // before the lines, the band is still empty and the break is not taken twice.
-                let opens_column = i == 0
-                    && col_count > 1
-                    && has_flow_in_current_band
-                    && para.header.break_type & 0x08 != 0;
                 let (saved_boundary, saved_page_break) = if seg.flags & 0x3 != 0 {
-                    (true, seg.flags & 0x1 != 0)
-                } else if opens_column {
-                    (true, (col_band + 1).is_multiple_of(col_count))
+                    let page_start = seg.flags & 0x1 != 0;
+                    (page_start || !body_wide, page_start)
                 } else if (seg.v_pos < prev_v_pos
                     // #787 probe g: in a switched body a line saved at the v_pos of the line
                     // before it opens the next column (both column tops sit at v_pos 150 when
@@ -2977,7 +2990,10 @@ fn layout_document_pages(
                     && !suppress_reset
                 {
                     let band = col_band + 1;
-                    (true, col_count == 1 || band.is_multiple_of(col_count))
+                    (
+                        true,
+                        col_count == 1 || body_wide || band.is_multiple_of(col_count),
+                    )
                 } else {
                     (false, false)
                 };
@@ -3194,6 +3210,7 @@ fn layout_document_pages(
 
                 // Current column's x offset (col_start is column-relative and zero). Zero for a single column.
                 let (col_x, line_col_width) = match &unequal_columns {
+                    Some(_) if body_wide => (0.0, body_width),
                     Some(columns) => columns[col_band % col_count],
                     None => (
                         (col_band % col_count) as f32 * (col_width + col_gap),
