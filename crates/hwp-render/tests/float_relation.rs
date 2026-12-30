@@ -1538,6 +1538,7 @@ fn column_def(count: u16) -> Control {
             same_width: true,
             gap: 2268,
             widths: Vec::new(),
+            gaps: Vec::new(),
             divider: None,
         }),
         ..list_control(*b"cold", Vec::new())

@@ -415,6 +415,7 @@ fn push_column_def(doc: &mut hwp_model::Document, index: usize, count: u16, gap:
             same_width: true,
             gap,
             widths: Vec::new(),
+            gaps: Vec::new(),
             divider: None,
         }),
         caption: None,

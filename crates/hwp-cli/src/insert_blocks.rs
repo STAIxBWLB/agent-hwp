@@ -162,8 +162,9 @@ fn hwpunit_to_mm(units: i64) -> f32 {
 /// (`hwp_convert::structure::insert_paragraphs_at` splices at the paragraph's own index), so it
 /// flows under the definition preceding the target: the target's own is excluded. The column
 /// width is split the way `hwp-render` splits it (equal columns share the body width less the
-/// gaps). Columns of unequal width list their own widths; which of them a block lands in is not
-/// known here, so the narrowest is the safe measure.
+/// gaps). Columns of unequal width state their own ([`hwp_model::ColumnDef::placed_columns`]);
+/// which of them a block lands in is not known here, so the narrowest is the safe measure. A width
+/// list that does not describe the columns is split equally, as `hwp-render` does.
 ///
 /// Every number here comes from the document, so the arithmetic is widened to i64 and a
 /// negative gap, which has no meaning, yields `None`. A width of zero or less (gaps wider than
@@ -189,10 +190,10 @@ fn column_width_hwp(
     if count == 1 {
         return Some(body);
     }
-    if !def.same_width
-        && let Some(narrowest) = def.widths.iter().copied().filter(|w| *w > 0).min()
+    if let Ok(body) = i32::try_from(body)
+        && let Some(columns) = def.placed_columns(body)
     {
-        return Some(i64::from(narrowest));
+        return columns.iter().map(|(_, width)| i64::from(*width)).min();
     }
     if def.gap < 0 {
         return None;
@@ -1016,6 +1017,7 @@ mod tests {
                 same_width: true,
                 gap: 2835,
                 widths: Vec::new(),
+                gaps: Vec::new(),
                 divider: None,
             }),
             caption: None,
@@ -1411,6 +1413,7 @@ mod tests {
     #[test]
     fn hostile_column_geometry_is_refused_not_overflowed() {
         let column = |count: u16, gap: i32, same_width: bool, widths: Vec<i32>| {
+            let gaps = vec![0; widths.len()];
             let mut doc = hwp_convert::from_markdown("first\n\nsecond\n");
             doc.sections[0].paragraphs[1]
                 .controls
@@ -1429,6 +1432,7 @@ mod tests {
                         same_width,
                         gap,
                         widths,
+                        gaps,
                         divider: None,
                     }),
                     caption: None,
@@ -1457,9 +1461,19 @@ mod tests {
             let error = result.expect_err(label);
             assert!(error.contains(UNKNOWN_WIDTH), "{label}: {error}");
         }
-        // Valid and degenerate layouts keep working: a stated width list, a zero count that
-        // means one column, and a single column with a nonsensical gap that is never used.
-        assert!(column(2, 2835, false, vec![i32::MIN, 20000, 30000]).unwrap() > 50.0);
+        // Valid and degenerate layouts keep working: stated widths give the narrowest column
+        // (a proportion of the body, not a length), a list that does not describe the columns is
+        // split equally, a zero count means one column, and a single column never uses its gap.
+        let body = column(1, 0, true, Vec::new()).unwrap();
+        let quarter = column(2, 0, false, vec![24576, 8192]).unwrap();
+        assert!(
+            (quarter - body / 4.0).abs() < 0.1,
+            "{quarter} of a {body} mm body"
+        );
+        let equal = column(2, 2835, true, Vec::new()).unwrap();
+        for list in [vec![i32::MIN, 20000, 30000], vec![i32::MIN, 20000]] {
+            assert_eq!(column(2, 2835, false, list).unwrap(), equal);
+        }
         assert!(column(0, i32::MIN, true, Vec::new()).unwrap() > 150.0);
         assert!(column(1, -5, true, Vec::new()).unwrap() > 150.0);
     }
