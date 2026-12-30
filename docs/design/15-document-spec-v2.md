@@ -219,9 +219,10 @@ not know, such as `tight`, fails as `parse_error`, and the message lists the kno
 - A visual at `paper` or `page` needs a paragraph without a table, an inline object or a visual anchored
   to the paragraph, otherwise it fails with `unsupported_placement` at `placement.anchor`. The overlap of
   the two is not known before layout, and `ahwp render` would move the visual into the text.
-- A visual cannot stand at or after a column break in its section, nor at a heading that
-  `report_blocks.section_strips` replaces. Both fail with `unsupported_placement` at `placement`. A page
-  break is allowed.
+- A visual cannot stand at or after a column break in its section, at a heading that
+  `report_blocks.section_strips` replaces, or with `report_blocks.toc` at paragraph 0 of section 0, the
+  empty paragraph that the table of contents removes. These fail with `unsupported_placement` at
+  `placement`. A page break is allowed.
 - When the paragraph of a `paper` or `page` visual crosses a page or moves whole to the next page,
   `ahwp render` draws the visual in the text and moves what follows (#1027). The file holds the stated
   place. A short paragraph right after a page break, such as a cover title, avoids this.

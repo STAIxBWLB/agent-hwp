@@ -69,7 +69,8 @@ pub struct FloatingPlacement {
     pub wrap: PlacementWrap,
     /// Among visuals with the same wrap, the higher number is painted later.
     #[serde(default)]
-    pub z_order: u32,
+    /// Wide, so that a value past `i32::MAX` gets the range error of this field.
+    pub z_order: u64,
     /// Distance kept to the text on all four sides.
     #[serde(default)]
     pub outer_margin_mm: f32,
@@ -462,6 +463,8 @@ pub(super) fn validate_overlap(
 /// - The renderer stops placing pictures from their anchor at a column break, for the rest of the
 ///   section (`admits_body_anchor`).
 /// - A section strip replaces its heading and leaves out one that holds a picture.
+/// - A table of contents drops the empty paragraph that holds the definitions of the document. With
+///   a picture in it the paragraph stays, and the body starts one line lower.
 /// - A visual placed from the paper or the page shares its paragraph with visuals of that kind
 ///   only. The renderer lays it out as a text line when a table, a picture in the text or an object
 ///   anchored to the paragraph follows it (`mixed_after_b20`), and whether it overlaps an object
@@ -469,7 +472,7 @@ pub(super) fn validate_overlap(
 pub(super) fn validate_anchor_paragraphs(
     anchored: &[(usize, &VisualSpec, (usize, usize))],
     document: &hwp_model::Document,
-    section_strips: bool,
+    report_blocks: &super::ReportBlocksSpec,
     issues: &mut Vec<SpecIssue>,
 ) {
     let anchor = |visual: &VisualSpec| match visual.placement {
@@ -505,7 +508,13 @@ pub(super) fn validate_anchor_paragraphs(
                      Name a paragraph before the break, or use a page break"
                 },
             )
-        } else if section_strips
+        } else if report_blocks.toc && *at == (0, 0) {
+            (
+                "placement",
+                "report_blocks.toc removes the empty paragraph 0 of section 0, so a floating visual \
+                 cannot be anchored to it. Name the first paragraph with text, or turn toc off",
+            )
+        } else if report_blocks.section_strips
             && hwp_convert::report_blocks::section_strip_heading(document, paragraph).is_some()
         {
             (

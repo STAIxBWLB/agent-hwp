@@ -1535,13 +1535,12 @@ fn body_marker(
 /// Whether an uncached paragraph is laid out as an empty line.
 ///
 /// A paragraph that holds only pictures in front of or behind the text is as tall as an empty one
-/// (#880). Two kinds keep the text wrap. A listed one draws its marker there: it takes its number
+/// (#880). Three kinds keep the text wrap. A listed one draws its marker there: it takes its number
 /// as the same paragraph with a saved line cache does, while an empty uncached one takes none. One
-/// whose pictures have no measured `anchor` starts them at the line, so the line has to fit the
-/// page, and only the wrap moves it to the next one.
-fn lays_out_empty(para: &Paragraph, marker: Option<&str>, anchored: bool) -> bool {
-    para.chars.is_empty()
-        || (anchored && marker.is_none() && crate::gso::only_floating_pictures(para))
+/// whose line does not `fit` the rest of the page moves to the next one, which only the wrap does.
+/// One whose pictures have no measured anchor starts them at the line: `fits` is false for it too.
+fn lays_out_empty(para: &Paragraph, marker: Option<&str>, fits: bool) -> bool {
+    para.chars.is_empty() || (fits && marker.is_none() && crate::gso::only_floating_pictures(para))
 }
 
 fn keep_flags(doc: &Document, para: &Paragraph) -> (bool, bool) {
@@ -1759,6 +1758,7 @@ fn kept_extent(
         })
         .flatten();
     let after = if continues { geom.spacing_bottom } else { 0.0 };
+    // A group that does not fit moves to a page where this line does.
     let empty = lays_out_empty(para, marker, anchors_allowed);
     let text_end = if empty {
         top + crate::lineseg::paragraph_metrics(doc, para).advance as f32 / 100.0
@@ -2458,18 +2458,19 @@ fn layout_document_pages(
                 // Set when the greedy wrap itself crossed a page boundary (#282).
                 let mut equation_extra = 0.0;
                 let mut reflow_shift = None;
-                if lays_out_empty(para, marker.as_deref(), single_column) {
+                let metrics = crate::lineseg::paragraph_metrics(doc, para);
+                let line_top = content_bottom + geom.spacing_top;
+                let fits = single_column && line_top + metrics.height as f32 / 100.0 <= body_bottom;
+                if lays_out_empty(para, marker.as_deref(), fits) {
                     // Design row P14: the line top the flow gives this empty paragraph, before
                     // it advances past it.
-                    b20_anchor = b20_anchor_at(content_bottom + geom.spacing_top, col_band);
+                    b20_anchor = b20_anchor_at(line_top, col_band);
                     // The anchor recorded above already carries this paragraph's space-before, so
                     // the flow has to consume that position, not skip past it, and the paragraph
                     // then owns the one line synthesis writes for it (its own line advance) (#422).
                     // Space-after is left out on purpose: nothing here establishes that an empty
                     // paragraph's gap moves a following anchor, and the raw-vs-half spacing unit
                     // question belongs to #415.
-                    let metrics = crate::lineseg::paragraph_metrics(doc, para);
-                    let line_top = content_bottom + geom.spacing_top;
                     if !para.chars.is_empty() {
                         // Its fill and borders cover the line and its spacing, as they do for
                         // text without a line cache.
@@ -10959,12 +10960,12 @@ mod cached_equation_flow_tests {
         })
     }
 
-    /// #880: a paragraph that holds only a floating picture is as tall as an empty one while the
-    /// picture has a measured anchor. Past a column break it has none and starts at the line, so
-    /// the line has to fit the page: 8 pt are left for a line of 10 pt.
+    /// #880: a paragraph that holds only a floating picture is as tall as an empty one, but its
+    /// line has to fit the page: 8 pt are left for a line of 10 pt. Past a column break the
+    /// picture has no measured anchor and starts at the line.
     #[test]
-    fn a_picture_paragraph_without_an_anchor_moves_to_the_next_page() {
-        for flags in [0, 1 << 17] {
+    fn a_picture_paragraph_that_does_not_fit_moves_to_the_next_page() {
+        for (flags, column_break) in [(0, false), (0, true), (1 << 17, false), (1 << 17, true)] {
             let mut doc = keep_boundary(10000, 66, flags, 0);
             let picture = floating_picture(&mut doc);
             keep_anchor(&mut doc, 11, picture);
@@ -10972,7 +10973,9 @@ mod cached_equation_flow_tests {
                 chars: vec![HwpChar::Text('A')],
                 ..Default::default()
             });
-            doc.sections[0].paragraphs[0].header.break_type |= 0x08;
+            if column_break {
+                doc.sections[0].paragraphs[0].header.break_type |= 0x08;
+            }
             let mut fonts = crate::fonts::tests::isolated_layout_font(&mut doc);
             let list = layout_document(&doc, &mut fonts, &mut RenderIssueAccumulator::new());
             let drawn: Vec<_> = list
@@ -10985,7 +10988,11 @@ mod cached_equation_flow_tests {
                     _ => None,
                 })
                 .collect();
-            assert_eq!(drawn, [(1, true)], "keep flags {flags:#x}");
+            assert_eq!(
+                drawn,
+                [(1, true)],
+                "keep flags {flags:#x}, column break {column_break}"
+            );
         }
     }
 

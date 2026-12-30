@@ -19,7 +19,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   same paragraph that overlap without consent and any other combination are refused. Shapes, groups and charts float as pictures
   only, and a text box does not float. A visual at the paper or page needs a paragraph without a
   table, an inline object or a visual anchored to the paragraph. No visual floats at or after a column
-  break, or at a heading that `section_strips` replaces. Table
+  break, at a heading that `section_strips` replaces, or at the empty first paragraph that `toc`
+  removes. Table
   cells, headers, footers and sections with several columns take inline visuals only, and
   `ahwp render` does not lay text out around a `square` or `top_and_bottom` picture yet.
 

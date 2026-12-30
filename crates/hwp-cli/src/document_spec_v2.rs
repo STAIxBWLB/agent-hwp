@@ -860,12 +860,7 @@ fn validate_v2(
         }
     }
     placement::validate_overlap(&placed, &mut issues);
-    placement::validate_anchor_paragraphs(
-        &anchored,
-        document,
-        spec.report_blocks.section_strips,
-        &mut issues,
-    );
+    placement::validate_anchor_paragraphs(&anchored, document, &spec.report_blocks, &mut issues);
     if total_raster_pixels > MAX_TOTAL_RASTER_PIXELS {
         issues.push(issue(
             "limit_exceeded",
@@ -1603,7 +1598,10 @@ fn attach_picture(
         // same rather than inventing an unstable stacking order.
         z_order: match visual.placement {
             VisualPlacement::Inline => 0,
-            VisualPlacement::Floating(floating) => floating.z_order,
+            // Validation keeps it within `i32::MAX`.
+            VisualPlacement::Floating(floating) => {
+                u32::try_from(floating.z_order).unwrap_or(u32::MAX)
+            }
         },
         vert_offset: location.offset.1,
         horz_offset: location.offset.0,

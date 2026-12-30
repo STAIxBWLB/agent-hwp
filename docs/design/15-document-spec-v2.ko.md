@@ -195,7 +195,8 @@ UTF-16 코드 단위 65,535 안에 들어가야 한다. 글상자 내용도 같�
   `placement.anchor`에 `unsupported_placement`를 낸다. 둘이 겹치는지 배치 전에는 알 수 없고, `ahwp render`가
   개체를 본문 흐름으로 옮겨 그리기 때문이다.
 - 구역 안에서 단 나누기가 있는 문단과 그 뒤 문단, `report_blocks.section_strips`가 바꾸는 제목에는 띄울 수
-  없다. 둘 다 `placement`에 `unsupported_placement`를 낸다. 쪽 나누기는 써도 된다.
+  없다. `report_blocks.toc`를 켜면 목차가 지우는 빈 문단(구역 0의 문단 0)에도 띄울 수 없다. 모두
+  `placement`에 `unsupported_placement`를 낸다. 쪽 나누기는 써도 된다.
 - `paper`나 `page` 기준 개체의 문단이 다음 쪽에 걸치거나 통째로 넘어가면 `ahwp render`는 개체를 본문 흐름에
   그리고 뒤 내용을 민다(#1027). 파일에는 지정한 자리가 저장된다. 표지 제목처럼 쪽 나누기 바로 뒤의 짧은 문단에
   두면 이런 일이 없다.

@@ -776,6 +776,50 @@ fn a_floating_picture_after_a_column_break_is_refused() {
     }
 }
 
+#[test]
+fn an_order_past_the_largest_one_names_the_field_and_the_maximum() {
+    let dir = workspace("order-range");
+    for order in [2_147_483_648_u64, 4_294_967_296] {
+        let mut floating = placement("paper", "behind_text", 0.0, 0.0);
+        floating["z_order"] = json!(order);
+        let message = refused(
+            &dir,
+            &spec(vec![image("photo", floating)]),
+            "invalid_placement",
+            "$.visuals[0].placement.z_order",
+        );
+        assert!(message.contains("2147483647"), "{order}: {message}");
+    }
+}
+
+/// `toc` drops the empty first paragraph, so a picture there would move the start of the body.
+#[test]
+fn a_floating_picture_in_the_paragraph_a_toc_removes_is_refused() {
+    let dir = workspace("toc-first-paragraph");
+    let at = |paragraph: usize, toc: bool| {
+        let mut picture = image("photo", placement("paper", "behind_text", 0.0, 0.0));
+        picture["location"]["paragraph"] = json!(paragraph);
+        let mut spec = spec(vec![picture]);
+        spec["document"]["styles"] = json!({"개요 2": {"bold": true}});
+        let heading = &mut spec["document"]["sections"][0]["blocks"][0];
+        *heading = text("Overview");
+        heading["style"] = json!("개요 2");
+        spec["report_blocks"] = json!({"toc": toc});
+        spec
+    };
+    let message = refused(
+        &dir,
+        &at(0, true),
+        "unsupported_placement",
+        "$.visuals[0].placement",
+    );
+    assert!(message.contains("turn toc off"), "{message}");
+    for (paragraph, toc) in [(0, false), (1, true)] {
+        let document = composed(&dir, &at(paragraph, toc), "out.hwpx");
+        assert_eq!(pictures(&document).len(), 1, "{paragraph} {toc}");
+    }
+}
+
 /// `section_strips` puts a table in place of the heading, and the picture would go with it.
 #[test]
 fn a_floating_picture_at_a_replaced_heading_is_refused() {
@@ -1027,6 +1071,11 @@ fn the_schema_accepts_the_placements_the_compiler_takes() {
         (
             "order too large",
             with("z_order", json!(2_147_483_648_u32)),
+            false,
+        ),
+        (
+            "order past 32 bits",
+            with("z_order", json!(4_294_967_296_u64)),
             false,
         ),
         (
