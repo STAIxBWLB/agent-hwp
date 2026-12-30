@@ -16,9 +16,19 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   picture behind a cover title. Supported are the paper and the page with `behind_text` or
   `in_front_of_text`, and a paragraph with `square` or `top_and_bottom`. Offsets, alignment, stacking
   order and overlap are stated in the spec. A box that leaves the paper or its column, an overlap
-  without consent and any other combination are refused. Shapes float as pictures only. Table
+  without consent and any other combination are refused. Shapes, groups and charts float as pictures
+  only, and a text box does not float. A visual at the paper or page needs a paragraph without a
+  table, an inline object or a visual anchored to the paragraph. Table
   cells, headers, footers and sections with several columns take inline visuals only, and
   `ahwp render` does not lay text out around a `square` or `top_and_bottom` picture yet.
+
+**Changed**
+
+- The JSON document model keeps `placement.picture_settings` for pictures in those six
+  combinations, not only for paragraph-anchored `square` ones (#880). `ahwp cat --format json` shows the
+  group on more pictures, and a conversion between HWP and HWPX keeps their text-flow and overlap
+  flags. A form plan made by an earlier version for a document with such a picture no longer matches;
+  run `ahwp slots --forms --json --occurrences` again and make a new plan.
 
 ## [2.9.0]
 

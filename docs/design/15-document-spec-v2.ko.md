@@ -179,7 +179,8 @@ UTF-16 코드 단위 65,535 안에 들어가야 한다. 글상자 내용도 같�
 | `paragraph` | `square`, `top_and_bottom` | 단의 왼쪽 끝과 문단 위쪽 | 단 |
 
 이 여섯 조합은 한글이 저장한 파일로 값을 확인한 것이다. `column`을 포함한 다른 조합은
-`unsupported_placement`로 거부하고 지원하는 조합을 알린다.
+`unsupported_placement`로 거부하고 지원하는 조합을 알린다. `tight`처럼 형식에 없는 이름은 `parse_error`로
+거부하고 쓸 수 있는 이름을 알린다.
 
 - `horizontal`과 `vertical`에는 `offset_mm`이나 `align`(`left`, `center`, `right`; `top`, `center`,
   `bottom`) 중 하나만 쓴다. 컴파일러는 위치를 고르지 않는다. 정렬은 해당하는 거리로 바꾸므로 파일에는
@@ -188,13 +189,21 @@ UTF-16 코드 단위 65,535 안에 들어가야 한다. 글상자 내용도 같�
   높이를 배치 뒤에야 알 수 있으므로 세로 검사에 본문 높이를 쓴다.
 - 같은 문단의 상자는 둘 다 `allow_overlap`을 켠 때만 겹칠 수 있고, 아니면 뒤 객체에 `visual_overlap`을
   낸다. `wrap`이 같으면 `z_order`도 달라야 하며(`ambiguous_z_order`), 큰 번호를 나중에 그린다. 문단이 다른
-  상자는 어느 쪽에 놓일지 배치 뒤에야 알 수 있어 비교하지 않는다.
+  상자는 어느 쪽에 놓일지 배치 뒤에야 알 수 있어 비교하지 않는다. `ahwp render`는 이런 상자를
+  `z_order`와 관계없이 문단 순서로 그린다(#1024).
+- `paper`나 `page` 기준 개체의 문단에는 표, 글자처럼 놓인 개체, 문단 기준 개체가 함께 있을 수 없다. 있으면
+  `placement.anchor`에 `unsupported_placement`를 낸다. 둘이 겹치는지 배치 전에는 알 수 없고, `ahwp render`가
+  개체를 본문 흐름으로 옮겨 그리기 때문이다.
+- 위치, 범위, 겹침은 지정한 상자로 판단한다. 도형의 테두리는 상자 둘레에 그리므로 선 두께의 절반이 용지 끝이나
+  옆 상자로 넘어갈 수 있다.
 - `outer_margin_mm`은 `paragraph`와 `square` 조합에서만 쓴다.
 - `location`에는 본문 문단을 지정한다. 표 셀, 머리말, 꼬리말에는 아직 띄울 수 없다. 다단 구역도 마찬가지이며, 전체 폭으로
   돌아온 자리에서도 거부한다. 개체는 한글이 저장한 파일처럼 문단 텍스트 앞에 고정한다. 한글은 문단 기준
-  위치를 개체가 든 줄에서 재기 때문이다.
-- 확인한 대상은 그림뿐이다. 도형, 묶음, 글상자, 차트는 `prefer_native`나 `force_visual_fallback`이 있어야
-  하며, 그림 fallback이 있는 객체만 그림으로 저장한다. 사유는 `native_floating_object_unmeasured`다.
+  위치를 개체가 든 줄에서 재기 때문이다. 문단 맨 앞의 필드나 하이퍼링크보다도 앞에 두므로 필드 값을 고쳐도
+  개체가 남는다. 같은 문단의 개체는 `z_order`가 작은 것부터 저장하고, 보고서는 명세의 순서를 따른다.
+- 확인한 대상은 그림뿐이다. 도형, 묶음, 차트는 `prefer_native`나 `force_visual_fallback`이 있어야 하며 그림으로
+  저장한다. `prefer_native`일 때 사유는 `native_floating_object_unmeasured`다. 글상자는 그림 fallback이 없어
+  띄울 수 없다. 글자를 넣은 사각형 도형을 쓴다.
 
 `square`와 `top_and_bottom` 그림 주변의 글은 한글이 파일을 열 때 다시 배치한다. `ahwp render`는 아직
 그렇게 하지 못한다. 문단 기준의 거리를 무시하며 글을 그림 위에 겹쳐 그릴 수 있다. 글 뒤나 글 앞의 그림은

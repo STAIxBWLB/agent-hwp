@@ -714,15 +714,19 @@ fn validate_v2(
     let mut issues = Vec::new();
     let mut locations = Vec::with_capacity(spec.visuals.len());
     if spec.visuals.len() > MAX_VISUALS {
-        issues.push(issue(
-            "limit_exceeded",
-            "$.visuals",
-            format!("at most {MAX_VISUALS} visuals are allowed"),
-        ));
+        // Nothing below runs on a list of unlimited length.
+        return Err(ComposeError::Validation {
+            issues: vec![issue(
+                "limit_exceeded",
+                "$.visuals",
+                format!("at most {MAX_VISUALS} visuals are allowed"),
+            )],
+        });
     }
     let mut ids = BTreeSet::new();
     let mut total_raster_pixels = 0_u64;
     let mut placed = Vec::new();
+    let mut anchored = Vec::new();
     for (index, visual) in spec.visuals.iter().enumerate() {
         let path = format!("$.visuals[{index}]");
         let earlier_issues = issues.len();
@@ -793,6 +797,9 @@ fn validate_v2(
         match resolve_location(&visual.location, document, body_tables, &path) {
             Ok(mut location) => {
                 validate_cell_width(visual, location, document, &path, &mut issues);
+                if location.cell.is_none() {
+                    anchored.push((index, visual, (location.section, location.paragraph)));
+                }
                 if issues.len() == earlier_issues
                     && let Some(area) = placement::resolve(
                         visual,
@@ -853,6 +860,7 @@ fn validate_v2(
         }
     }
     placement::validate_overlap(&placed, &mut issues);
+    placement::validate_companions(&anchored, document, &mut issues);
     if total_raster_pixels > MAX_TOTAL_RASTER_PIXELS {
         issues.push(issue(
             "limit_exceeded",
@@ -1674,20 +1682,24 @@ fn attach_text_box(
     )
 }
 
-fn is_floating_picture(control: &hwp_model::Control) -> bool {
-    matches!(control, hwp_model::Control::Picture(picture) if !picture.treat_as_char)
-}
+/// Where a floating picture goes among the leading controls of its paragraph: after the section and
+/// column definitions, headers, footers and page numbers, and after the floating pictures it is
+/// stacked on. Any other control, such as the start of a field, ends the leading run, so the
+/// picture never becomes part of a field's content.
+fn floating_index(paragraph: &hwp_model::Paragraph, z_order: u32) -> usize {
+    use hwp_model::ctrl_char::{HEADER_FOOTER, OBJECT, PAGE_CONTROL, SECTION_COLUMN_DEF};
 
-/// Number of controls before the first text or inline object: section and column definitions, page
-/// numbers and the floating pictures already attached.
-fn leading_controls(paragraph: &hwp_model::Paragraph) -> usize {
     paragraph
         .chars
         .iter()
         .zip(&paragraph.controls)
-        .take_while(|(char, control)| match char {
-            hwp_model::HwpChar::ExtCtrl { code, .. } => {
-                *code != hwp_model::ctrl_char::OBJECT || is_floating_picture(control)
+        .take_while(|(char, control)| match (char, control) {
+            (
+                hwp_model::HwpChar::ExtCtrl { code: OBJECT, .. },
+                hwp_model::Control::Picture(earlier),
+            ) => !earlier.treat_as_char && earlier.z_order <= z_order,
+            (hwp_model::HwpChar::ExtCtrl { code, .. }, _) => {
+                matches!(*code, SECTION_COLUMN_DEF | HEADER_FOOTER | PAGE_CONTROL)
             }
             _ => false,
         })
@@ -1696,7 +1708,8 @@ fn leading_controls(paragraph: &hwp_model::Paragraph) -> usize {
 
 /// Attaches an inline object after the paragraph text and a floating picture before it. Hangul
 /// measures a paragraph-anchored object from the line that holds its control, and its own files
-/// put that control first (gt880 set, #880).
+/// put that control first (gt880 set, #880). The floating pictures of a paragraph are written in
+/// ascending `z_order`, because `ahwp render` paints them in document order (rule B20).
 fn attach_control(
     document: &mut hwp_model::Document,
     location: ResolvedLocation,
@@ -1726,8 +1739,10 @@ fn attach_control(
         payload: hwp_convert::field::rev_payload(&ctrl_id),
         ctrl_index: Some(paragraph.controls.len() as u32),
     };
-    if is_floating_picture(&control) {
-        let index = leading_controls(paragraph);
+    if let hwp_model::Control::Picture(picture) = &control
+        && !picture.treat_as_char
+    {
+        let index = floating_index(paragraph, picture.z_order);
         let at: u32 = paragraph.chars[..index]
             .iter()
             .map(hwp_model::HwpChar::wchar_width)
@@ -2344,7 +2359,7 @@ mod tests {
             ),
             (
                 include_bytes!("../../../schemas/document-report-v2.schema.json").as_slice(),
-                "dcd162aef6faafec5a2df2d0b9a2cf5dab8e830b338cdd2918c72c775685cbe1",
+                "8e36f9a63f2f7337aa91aa8ddb97876e0ad9370ea41e38b717ca0dd53bcfd4c0",
             ),
         ] {
             assert_eq!(sha256_hex(bytes), expected);

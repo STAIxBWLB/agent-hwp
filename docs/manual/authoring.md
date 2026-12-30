@@ -298,8 +298,10 @@ in the line. A full-page picture behind the cover title:
 Use `paper` or `page` with `behind_text` or `in_front_of_text`, and `paragraph` with `square` or
 `top_and_bottom`. Give each direction an `offset_mm` or an `align`. Compose refuses a box that leaves
 the paper or the column, and boxes at one paragraph that overlap without `allow_overlap` on both. When
-they do overlap, `z_order` decides which is on top. Floating shapes are stored as pictures only, so set
-their policy to `prefer_native` or `force_visual_fallback`. See the
+they do overlap, `z_order` decides which is on top. A picture at the paper or page needs a paragraph
+without a table or an inline object. Floating shapes are stored as pictures only, so set
+their policy to `prefer_native` or `force_visual_fallback`. A text box does not float; use a rectangle
+shape with text. See the
 [DocumentSpec v2 rules](../design/15-document-spec-v2.md#floating-visuals-in-21).
 
 ## Write an official document (공문서)

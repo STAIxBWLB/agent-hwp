@@ -202,7 +202,8 @@ the section has a single column. A page break always takes one.
 | `paragraph` | `square`, `top_and_bottom` | the left edge of the column and the top of the paragraph | the column |
 
 These six pairs are the ones a genuine Hangul file was measured for. Any other pair, `column` included,
-fails with `unsupported_placement`, and the message lists the supported set.
+fails with `unsupported_placement`, and the message lists the supported set. A word the format does
+not know, such as `tight`, fails as `parse_error`, and the message lists the known words.
 
 - `horizontal` and `vertical` each hold either `offset_mm` or `align` (`left`, `center`, `right`; `top`,
   `center`, `bottom`). The compiler never picks a position. It turns an alignment into the matching
@@ -213,15 +214,24 @@ fails with `unsupported_placement`, and the message lists the supported set.
 - Boxes at the same paragraph may overlap only when both set `allow_overlap`, otherwise the later one gets
   `visual_overlap`. With the same `wrap` they also need different `z_order` values
   (`ambiguous_z_order`); the higher number is painted later. Boxes at different paragraphs are not
-  compared, because their pages are known after layout only.
+  compared, because their pages are known after layout only. `ahwp render` draws those in
+  paragraph order, whatever their `z_order` (#1024).
+- A visual at `paper` or `page` needs a paragraph without a table, an inline object or a visual anchored
+  to the paragraph, otherwise it fails with `unsupported_placement` at `placement.anchor`. The overlap of
+  the two is not known before layout, and `ahwp render` would move the visual into the text.
+- The place, the area and the overlap are those of the stated box. The outline of a shape is drawn around
+  its box, so half of the line width may reach past the paper edge or into a neighbor.
 - `outer_margin_mm` applies to a paragraph anchor with `square` only.
 - `location` names a body paragraph. Table cells, headers and footers take no floating visual yet, and
   neither does a section with several columns, even where it returns to the full width. The
   object is anchored before the paragraph text, as in files Hangul saves: Hangul measures a paragraph
-  anchor from the line that holds the object.
-- Only pictures were measured. A shape, group, text box or chart needs `prefer_native` or
-  `force_visual_fallback` and is then stored as a picture where that fallback exists; its reason is
-  `native_floating_object_unmeasured`.
+  anchor from the line that holds the object. It also comes before a field or hyperlink that starts the
+  paragraph, so an edit of the field value keeps it. Objects at one paragraph are written in ascending
+  `z_order`; the report keeps the order of the spec.
+- Only pictures were measured. A shape, group or chart needs `prefer_native` or `force_visual_fallback`
+  and is then stored as a picture. With `prefer_native` the reason is
+  `native_floating_object_unmeasured`. A text box has no picture fallback, so a floating one is refused;
+  use a rectangle shape with text instead.
 
 Hangul lays text out around a `square` or `top_and_bottom` picture when it opens the file. `ahwp render`
 does not yet: it ignores the offsets of a paragraph anchor and can draw text over such a picture.

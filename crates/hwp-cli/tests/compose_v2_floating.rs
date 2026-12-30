@@ -139,6 +139,7 @@ fn drawn(mut document: Document) -> Vec<[f32; 4]> {
 fn refused(dir: &Path, spec: &Value, code: &str, path: &str) -> String {
     let mut message = String::new();
     for target in FORMATS {
+        let _ = fs::remove_file(dir.join(target));
         let result = compose(dir, spec, target, false);
         message = String::from_utf8_lossy(&result.stderr).into_owned();
         assert!(
@@ -451,6 +452,10 @@ fn a_box_that_leaves_its_area_is_refused() {
         ("page", "behind_text", 0.0, 242.5, "vertical"),
         ("paragraph", "square", 130.5, 0.0, "horizontal"),
         ("paragraph", "top_and_bottom", 0.0, -0.5, "vertical"),
+        // Past the range of a stored length: refused, not a panic.
+        ("page", "behind_text", 1e12, 0.0, "horizontal"),
+        ("page", "behind_text", 0.0, 1e12, "vertical"),
+        ("page", "behind_text", -1e12, 0.0, "horizontal"),
     ] {
         let spec = spec(vec![image("photo", placement(anchor, wrap, x, y))]);
         let path = format!("$.visuals[0].placement.{name}");
@@ -506,7 +511,7 @@ fn overlap_needs_consent_and_an_order() {
         let found = pictures(&document);
         assert_eq!(
             found.iter().map(|p| p.z_order).collect::<Vec<_>>(),
-            [4, 2],
+            [2, 4],
             "{target}"
         );
         for picture in found {
@@ -519,6 +524,235 @@ fn overlap_needs_consent_and_an_order() {
             assert!(
                 settings.allow_overlap && !settings.flow_with_text,
                 "{target}"
+            );
+        }
+    }
+}
+
+/// One box over three others is one problem, and an overlong list is refused before the boxes are
+/// compared.
+#[test]
+fn the_report_stays_short_on_a_long_list() {
+    let dir = workspace("long");
+    let stacked = |count: usize| {
+        let boxes = (0..count).map(|index| {
+            image(
+                &format!("v{index}"),
+                placement("paper", "behind_text", 20.0, 20.0),
+            )
+        });
+        spec(boxes.collect())
+    };
+    let message = refused(
+        &dir,
+        &stacked(4),
+        "visual_overlap",
+        "$.visuals[3].placement",
+    );
+    assert_eq!(message.matches("visual_overlap").count(), 3, "{message}");
+    let message = refused(&dir, &stacked(1001), "limit_exceeded", "$.visuals");
+    assert!(!message.contains("visual_overlap"), "{message}");
+}
+
+/// The preview paints the pictures of a paragraph in document order, so the spec order must not
+/// decide which one is on top.
+#[test]
+fn the_picture_with_the_higher_order_is_on_top_in_the_preview() {
+    let dir = workspace("stack");
+    let visual = |id: &str, x: f64, order: u32| {
+        let mut floating = placement("paper", "in_front_of_text", x, 100.0);
+        floating["allow_overlap"] = json!(true);
+        floating["z_order"] = json!(order);
+        image(id, floating)
+    };
+    let sorted = [
+        visual("a", 20.0, 0),
+        visual("b", 30.0, 3),
+        visual("c", 40.0, 7),
+    ];
+    for order in [[0, 1, 2], [2, 1, 0], [1, 2, 0]] {
+        let spec = spec(order.map(|index| sorted[index].clone()).to_vec());
+        for target in FORMATS {
+            let left: Vec<_> = drawn(composed(&dir, &spec, target))
+                .iter()
+                .map(|[x, ..]| (f64::from(*x) / 72.0 * 25.4).round())
+                .collect();
+            assert_eq!(left, [20.0, 30.0, 40.0], "{order:?} {target}");
+        }
+    }
+}
+
+/// `ahwp render` moves a paper or page picture into the text flow when a laid object follows it in
+/// the same paragraph, and the overlap with an object anchored to the paragraph is not known
+/// before layout.
+#[test]
+fn a_paper_or_page_visual_does_not_share_its_paragraph_with_a_laid_object() {
+    let dir = workspace("companions");
+    let table = json!({"type": "table", "columns": [{"width_mm": 40}], "rows": [
+        {"cells": [{"blocks": [text("cell")]}]}
+    ]});
+    for (anchor, wrap) in [("paper", "behind_text"), ("page", "in_front_of_text")] {
+        let floating = image("floating", placement(anchor, wrap, 100.0, 200.0));
+        let companions = [
+            image("inline", json!("inline")),
+            image("square", placement("paragraph", "square", 0.0, 0.0)),
+            image("band", placement("paragraph", "top_and_bottom", 0.0, 0.0)),
+        ];
+        for companion in companions {
+            for (index, visuals) in [
+                (0, vec![floating.clone(), companion.clone()]),
+                (1, vec![companion.clone(), floating.clone()]),
+            ] {
+                let message = refused(
+                    &dir,
+                    &spec(visuals),
+                    "unsupported_placement",
+                    &format!("$.visuals[{index}].placement.anchor"),
+                );
+                assert!(message.contains("Name another paragraph"), "{message}");
+            }
+            // At its own paragraph the companion is accepted, and the picture keeps its place.
+            let mut other = companion.clone();
+            other["location"]["paragraph"] = json!(2);
+            for target in FORMATS {
+                let spec = spec(vec![floating.clone(), other.clone()]);
+                let boxes = drawn(composed(&dir, &spec, target));
+                let alone = drawn(composed(&dir, &self::spec(vec![floating.clone()]), target));
+                assert_eq!(boxes.len(), 2, "{anchor} {target}");
+                assert!(boxes.contains(&alone[0]), "{anchor} {target}: {boxes:?}");
+            }
+        }
+        let mut with_table = spec(vec![floating.clone()]);
+        with_table["document"]["sections"][0]["blocks"][1] = table.clone();
+        let mut at_table = with_table.clone();
+        at_table["visuals"][0]["location"]["paragraph"] = json!(2);
+        refused(
+            &dir,
+            &at_table,
+            "unsupported_placement",
+            "$.visuals[0].placement.anchor",
+        );
+        for target in FORMATS {
+            composed(&dir, &with_table, target);
+        }
+    }
+    // Two visuals that both follow the text stay allowed.
+    let square = image("square", placement("paragraph", "square", 0.0, 0.0));
+    for target in FORMATS {
+        let spec = spec(vec![square.clone(), image("inline", json!("inline"))]);
+        assert_eq!(pictures(&composed(&dir, &spec, target)).len(), 2);
+    }
+}
+
+/// The picture goes in front of a field, not into its value: a later edit of the value keeps it.
+#[test]
+fn a_picture_at_a_leading_field_is_not_part_of_its_value() {
+    let dir = workspace("field");
+    let leading = [
+        json!({"type": "field", "name": "entry", "value": "old"}),
+        json!({"type": "hyperlink", "text": "old", "url": "https://example.com/"}),
+    ];
+    for (run, editable) in leading.into_iter().zip([true, false]) {
+        for (anchor, wrap, _) in MEASURED {
+            let mut spec = spec(vec![image("photo", placement(anchor, wrap, 0.0, 0.0))]);
+            spec["document"]["sections"][0]["blocks"][0]["runs"] = json!([run]);
+            for target in FORMATS {
+                let check = |document: &Document| {
+                    let paragraph = &document.sections[0].paragraphs[1];
+                    let picture = paragraph
+                        .controls
+                        .iter()
+                        .position(|control| matches!(control, Control::Picture(_)));
+                    let field = paragraph.chars.iter().position(|char| {
+                        matches!(char, HwpChar::ExtCtrl { code, .. }
+                            if *code == hwp_model::ctrl_char::FIELD_START)
+                    });
+                    assert!(
+                        picture.is_some() && picture < field,
+                        "{anchor}/{wrap} {target}: picture {picture:?}, field {field:?}"
+                    );
+                };
+                check(&composed(&dir, &spec, target));
+                if !editable {
+                    continue;
+                }
+                let edited = format!("edited-{target}");
+                let output = Command::new(env!("CARGO_BIN_EXE_ahwp"))
+                    .current_dir(&*dir)
+                    .args(["edit", target, "--set-field", "entry=new", "-o", &edited])
+                    .output()
+                    .unwrap();
+                assert!(
+                    output.status.success(),
+                    "{target}: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                let path = dir.join(&edited);
+                let document = if target.ends_with(".hwp") {
+                    hwp5::read_document(&path).unwrap().document
+                } else {
+                    hwpx::read_document(&path).unwrap().document
+                };
+                check(&document);
+                let written = document.sections[0].paragraphs[1].plain_text();
+                assert!(
+                    written.contains("new") && !written.contains("old"),
+                    "{written}"
+                );
+                fs::remove_file(path).unwrap();
+            }
+        }
+    }
+}
+
+/// A text box has no picture to fall back to. A rectangle with text does.
+#[test]
+fn a_floating_text_box_is_refused_and_a_rectangle_with_text_is_not() {
+    let dir = workspace("text-box");
+    let mut visual = image("note", placement("paper", "behind_text", 30.0, 40.0));
+    visual["content"] = json!({"type": "text_box", "text": "Note"});
+    for policy in ["required_native", "prefer_native", "force_visual_fallback"] {
+        visual["policy"] = json!({"hwp": policy, "hwpx": policy});
+        let message = refused(
+            &dir,
+            &spec(vec![visual.clone()]),
+            "unsupported_placement",
+            "$.visuals[0].placement",
+        );
+        assert!(
+            message.contains("rectangle shape with text") && message.contains("prefer_native"),
+            "{message}"
+        );
+    }
+    visual["policy"] = json!({"hwp": "prefer_native", "hwpx": "prefer_native"});
+    visual["content"] = json!({"type": "shape", "kind": "rect", "fill": "#DDEEFF",
+        "text": {"blocks": [text("Note")]}});
+    for target in FORMATS {
+        assert_eq!(
+            pictures(&composed(&dir, &spec(vec![visual.clone()]), target)).len(),
+            1
+        );
+    }
+}
+
+/// The place and the paper check hold for the stated box. The outline of a shape is drawn around
+/// it, so at the paper edge half of the outline is outside.
+#[test]
+fn an_outline_reaches_outside_the_stated_box() {
+    let dir = workspace("bleed");
+    let mut visual = image("edge", placement("paper", "behind_text", 0.0, 0.0));
+    visual["content"] = json!({"type": "shape", "kind": "rect", "fill": "#DDEEFF",
+        "border": {"style": "solid", "width_mm": 2.0, "color": "#112233"}});
+    visual["policy"] = json!({"hwp": "prefer_native", "hwpx": "prefer_native"});
+    for target in FORMATS {
+        let document = composed(&dir, &spec(vec![visual.clone()]), target);
+        let [picture] = pictures(&document)[..] else {
+            panic!("{target}: one picture expected");
+        };
+        for offset in [picture.horz_offset, picture.vert_offset] {
+            assert!(
+                (offset + hu(1.0)).abs() <= 76,
+                "{target}: {offset} is not half of the outline"
             );
         }
     }
@@ -707,8 +941,13 @@ fn the_cover_example_keeps_its_places_and_order() {
     let example =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/document-spec-v2/cover.json");
     let spec: Value = serde_json::from_slice(&fs::read(example).unwrap()).unwrap();
-    for target in FORMATS {
-        let document = composed(&dir, &spec, target);
+    let mut reversed = spec.clone();
+    reversed["visuals"].as_array_mut().unwrap().reverse();
+    for (spec, target) in [&spec, &reversed]
+        .into_iter()
+        .flat_map(|spec| FORMATS.map(|target| (spec, target)))
+    {
+        let document = composed(&dir, spec, target);
         let found: Vec<_> = pictures(&document)
             .iter()
             .map(|picture| (picture.z_order, picture.horz_offset, picture.vert_offset))

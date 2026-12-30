@@ -3,6 +3,8 @@
 //! A floating position is an explicit distance from a named reference. Nothing here searches for
 //! free space, so a box that does not fit is an issue with the JSON path of the field.
 
+use std::collections::BTreeSet;
+
 use serde::de::value::MapAccessDeserializer;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -180,6 +182,14 @@ pub(super) fn validate(
             "a visual in a table cell is placed inline. Remove placement or name a body paragraph",
         ));
     }
+    if matches!(visual.content, super::VisualContent::TextBox { .. }) {
+        issues.push(issue(
+            "unsupported_placement",
+            &path,
+            "a text box is placed inline. For a floating box use a rectangle shape with text and the \
+             prefer_native policy, which places it as a picture",
+        ));
+    }
     if !matches!(
         (floating.anchor, floating.wrap),
         (Paper | Page, BehindText | InFrontOfText) | (Paragraph, Square | TopAndBottom)
@@ -352,7 +362,8 @@ pub(super) fn resolve(
             ));
         }
     }
-    inside.then_some(FloatingBox {
+    // Only a box on the paper has an origin that is safe to add up.
+    inside.then(|| FloatingBox {
         offset: (horizontal, vertical),
         origin: (corner.0 + horizontal, corner.1 + vertical),
         size,
@@ -398,7 +409,8 @@ pub(super) fn stored(visual: &VisualSpec) -> Option<hwp_model::GsoPlacement> {
 /// Overlap needs the consent of both visuals.
 ///
 /// Only visuals at the same paragraph are compared: they are on one page for certain, while the
-/// pages of different paragraphs are known after layout only.
+/// pages of different paragraphs are known after layout only. A visual reports its first conflict
+/// only, so the report stays linear in the number of visuals.
 pub(super) fn validate_overlap(
     placed: &[(usize, &VisualSpec, (usize, usize), FloatingBox)],
     issues: &mut Vec<SpecIssue>,
@@ -428,6 +440,7 @@ pub(super) fn validate_overlap(
                         earlier.id
                     ),
                 ));
+                break;
             } else if this.wrap == other.wrap && this.z_order == other.z_order {
                 issues.push(issue(
                     "ambiguous_z_order",
@@ -437,7 +450,53 @@ pub(super) fn validate_overlap(
                         earlier.id
                     ),
                 ));
+                break;
             }
+        }
+    }
+}
+
+/// A visual placed from the paper or the page shares its paragraph with visuals of that kind only.
+///
+/// `ahwp render` lays such a visual out as a text line when a table, a picture in the text or an
+/// object anchored to the paragraph follows it (`mixed_after_b20`), and whether it overlaps an
+/// object anchored to the paragraph is known after layout only.
+pub(super) fn validate_companions(
+    anchored: &[(usize, &VisualSpec, (usize, usize))],
+    document: &hwp_model::Document,
+    issues: &mut Vec<SpecIssue>,
+) {
+    let from_page = |visual: &VisualSpec| {
+        matches!(visual.placement, VisualPlacement::Floating(floating)
+            if floating.anchor != PlacementAnchor::Paragraph)
+    };
+    let shared: BTreeSet<_> = anchored
+        .iter()
+        .filter(|(_, visual, _)| !from_page(visual))
+        .map(|(_, _, paragraph)| *paragraph)
+        .collect();
+    for (index, visual, paragraph) in anchored {
+        let holds_object = || {
+            document.sections[paragraph.0].paragraphs[paragraph.1]
+                .chars
+                .iter()
+                .any(|char| {
+                    matches!(
+                        char,
+                        hwp_model::HwpChar::ExtCtrl {
+                            code: hwp_model::ctrl_char::OBJECT,
+                            ..
+                        }
+                    )
+                })
+        };
+        if from_page(visual) && (shared.contains(paragraph) || holds_object()) {
+            issues.push(issue(
+                "unsupported_placement",
+                format!("$.visuals[{index}].placement.anchor"),
+                "a paper or page anchor needs a paragraph without a table, an inline object or a \
+                 visual anchored to the paragraph. Name another paragraph for one of them",
+            ));
         }
     }
 }
