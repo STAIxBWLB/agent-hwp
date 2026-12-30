@@ -37,7 +37,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - A report path that names the input or the output is refused before anything is written, in `edit`,
   `redact`, `render`, `convert`, `split` and MCP `hwp_edit`. When only the volume makes two new names
   one file (NFC and NFD on macOS), the run can fail after the output is written: the error says the
-  output was kept and the report was not written, so do not run the edit again
+  output was kept and the report was not written, so do not run the edit again. `split
+  --loss-report` is the other way round: the report is written first, and the run then fails without
+  writing the fragments, so run it again with another report name
   ([#900](https://github.com/STAIxBWLB/agent-hwp/issues/900)).
 - A table row that only merged cells cover is now sized from those cells, as Hangul does, when the
   cells hold text or a picture alone in its paragraph. Such a table can get shorter or taller in the
@@ -54,8 +56,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   swapped, which Hangul shows as a portrait page: compose such a document again. The page size of a
   landscape document converted to DOCX changes too
   ([#881](https://github.com/STAIxBWLB/agent-hwp/issues/881)).
-- DocumentSpec refuses an explicit `null` where the schema does not allow one, such as a style's
-  `spacing_before_pt`, and names the field. 2.8.0 read it as not stated: leave the field out instead
+- DocumentSpec refuses an explicit `null` in a version 1.0 field whose schema does not allow one,
+  such as a style's `spacing_before_pt`, and names the field. This includes the fields under
+  `document` in a version 2 spec. 2.8.0 read it as not stated: leave the field out instead
   ([#922](https://github.com/STAIxBWLB/agent-hwp/issues/922)).
 - A multi-column `.hwpx` written as `.hwp` keeps its columns instead of becoming one column, and a
   dashed or dotted column divider is no longer swapped between the two formats, so converted files
