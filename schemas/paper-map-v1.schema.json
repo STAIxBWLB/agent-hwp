@@ -309,6 +309,12 @@
             "type": "integer"
           }
         },
+        "gaps": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          }
+        },
         "divider": {
           "$ref": "#/$defs/divider"
         }

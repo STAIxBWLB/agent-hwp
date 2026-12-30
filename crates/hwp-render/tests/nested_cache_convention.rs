@@ -426,6 +426,7 @@ fn headers_of_unmeasured_page_geometries_keep_prior_nested_cache_geometry() {
                         same_width: true,
                         gap: 0,
                         widths: Vec::new(),
+                        gaps: Vec::new(),
                         divider: None,
                     });
                     doc.sections[0].paragraphs[0]

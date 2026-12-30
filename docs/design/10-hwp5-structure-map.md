@@ -358,7 +358,7 @@ thing in the IR.
 | ctrl id | Name | Spec § | hwp-cli status | hwpx element | Code evidence |
 |---|---|---|---|---|---|
 | `secd` | section definition | 4.3.10.1 | partial + raw (PAGE_DEF semantic, the rest raw/Opaque) | `hp:secPr` | `body_text.rs:338`, `section.rs:136` |
-| `cold` | column definition | 4.3.10.2 | partial (ColumnDef, for rendering; divider read for same-width columns, GG-17) | `hp:ctrl > hp:colPr` | `body_text.rs:parse_coldef`, `section.rs:377` |
+| `cold` | column definition | 4.3.10.2 | typed (ColumnDef: count, kind, direction, widths, gaps, divider) | `hp:ctrl > hp:colPr` | `body_text.rs:parse_coldef`, `section.rs:377` |
 | `tbl ` | table | 4.3.9.1 | semantic (TABLE plus cells) | `hp:tbl` | `body_text.rs:380`, `section.rs:691` |
 | `gso ` | drawing object (common) | 4.3.9 | picture = partial (Picture), otherwise raw (rendered) | `hp:pic` / `hp:rect`, `ellipse`, `line`, `arc`, `polygon`, `curve` | `body_text.rs:309`, `section.rs:178`, `995` |
 | `eqed` | equation | 4.3.9.3 | partial (script, typeset for rendering) | `hp:equation` | `body_text.rs:517`, `section.rs:1130` |
@@ -378,9 +378,11 @@ attr2 u16, divider type u8 at offset 6, divider width index u8 at 7, divider COL
 Ground truth: the two-column COLDEF of `fixtures/samples/journal-template.hwp` is
 `08 10 dc 08 00 00 01 01 00 00 00 00`, and the same document saved by Hancom without 구분선 넣기
 differs only in bytes 6-7 (`00 00`). A Hancom save of a `#112233` divider confirms the COLORREF
-byte order (`11 22 33 00`, #876). When same width is off, the spec puts
-per-column widths before attr2; no Hancom sample confirms it, so the reader leaves `widths` and
-`divider` unset for that layout.
+byte order (`11 22 33 00`, #876). When same width is off, the gap is 0 and a width u16 and a
+gap u16 per column take the place of attr2, then the divider bytes follow (#935, three Hancom
+saves). The numbers are proportions of 32768: see
+[07-hangul-compat-rules.md](07-hangul-compat-rules.md). A payload shorter than its column count
+needs leaves `widths` and `divider` unset.
 
 *Odd/even adjustment (§4.3.10.8), index marks (§4.3.10.10), overlapping characters (§4.3.10.12) and
 ruby text (§4.3.10.13) pass through as Generic without separate semantic parsing. For an unknown
