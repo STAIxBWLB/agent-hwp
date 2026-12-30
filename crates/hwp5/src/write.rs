@@ -6027,35 +6027,24 @@ fn emit_table(
         let mut common = table.common_data.clone();
         if let Some(placement) = &table.placement {
             // TIGHT/THROUGH have no HWP5 code: store as SQUARE, reported like the
-            // synthesized branch.
-            let code = match crate::body_text::text_wrap_code(placement.text_wrap) {
-                Some(code) => code,
-                None => {
-                    report.loss(
-                        PreservationCode::TextWrapUnrepresentable,
-                        PreservationResourceKind::Control,
-                        PreservationDisposition::Unrepresentable,
-                        1,
-                    );
-                    0
-                }
-            };
-            if common.len() >= 4 {
-                let attr = u32::from_le_bytes(common[..4].try_into().unwrap());
-                if (attr >> 21) & 0x7 != code {
-                    let patched = (attr & !(0x7 << 21)) | (code << 21);
-                    common[..4].copy_from_slice(&patched.to_le_bytes());
-                }
-            } else {
-                // A header shorter than the 4-byte attr word cannot carry the requested
-                // wrap: report it like an unrepresentable code instead of writing the
-                // placement away silently.
+            // synthesized branch. A header shorter than the 4-byte attr word cannot carry
+            // the requested wrap at all. Either way the table loses its wrap once.
+            let code = crate::body_text::text_wrap_code(placement.text_wrap);
+            if code.is_none() || common.len() < 4 {
                 report.loss(
                     PreservationCode::TextWrapUnrepresentable,
                     PreservationResourceKind::Control,
                     PreservationDisposition::Unrepresentable,
                     1,
                 );
+            }
+            if common.len() >= 4 {
+                let code = code.unwrap_or(0);
+                let attr = u32::from_le_bytes(common[..4].try_into().unwrap());
+                if (attr >> 21) & 0x7 != code {
+                    let patched = (attr & !(0x7 << 21)) | (code << 21);
+                    common[..4].copy_from_slice(&patched.to_le_bytes());
+                }
             }
         }
         w.write_bytes(&common);

@@ -2614,8 +2614,7 @@ fn layout_document_pages(
                             bg_first_slice = false;
                         }
                         if flowing && band != col_band && opens_page.is_none() && i > 0 {
-                            rec.end_segment(&page);
-                            rec.begin_paragraph(section_index, para_index, para, &page);
+                            rec.next_column(section_index, para_index, para, &page);
                         }
                         if let Some(cut) = opens_page {
                             // Only the notes whose marker stayed on this page. The rest wait
@@ -3021,8 +3020,7 @@ fn layout_document_pages(
                         bg_first_slice = false;
                     }
                     if col_count > 1 && !page_break && i > 0 {
-                        rec.end_segment(&page);
-                        rec.begin_paragraph(section_index, para_index, para, &page);
+                        rec.next_column(section_index, para_index, para, &page);
                     }
                     if page_break {
                         // A page starts in band zero.

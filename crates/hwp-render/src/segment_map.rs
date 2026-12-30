@@ -307,6 +307,10 @@ pub(crate) struct SegmentRecorder {
     /// paragraphs or before the first one, so its items cannot sit inside its paragraph's index
     /// span. [`Self::resolve`] adds them to that paragraph's row on that page.
     attached: Vec<AttachedItems>,
+    /// The `uid` of every span [`Self::next_column`] opened, and the rows [`Self::resolve`] made
+    /// of them: [`Self::finish`] keeps such a row apart from the one in the column before (#1010).
+    column_spans: std::collections::HashSet<usize>,
+    column_rows: std::collections::HashSet<usize>,
     /// Spans and attached ranges a per-page update visited, so a test can pin that the update
     /// touches only the current page's tail (#716).
     #[cfg(test)]
@@ -343,6 +347,8 @@ impl SegmentRecorder {
             content_end: std::collections::HashMap::new(),
             segmented: std::collections::HashSet::new(),
             attached: Vec::new(),
+            column_spans: std::collections::HashSet::new(),
+            column_rows: std::collections::HashSet::new(),
             #[cfg(test)]
             visited: std::cell::Cell::new(0),
             page_starts: (0, 0),
@@ -718,6 +724,22 @@ impl SegmentRecorder {
             indices: vec![para_index],
         };
         self.begin_para(self.para_path.clone(), para, page);
+    }
+
+    /// Ends the paragraph's span in one column and opens the rest of it in the next column of the
+    /// same page.
+    pub(crate) fn next_column(
+        &mut self,
+        section: usize,
+        para_index: usize,
+        para: &Paragraph,
+        page: &PageList,
+    ) {
+        self.end_segment(page);
+        self.begin_paragraph(section, para_index, para, page);
+        if let Some(open) = self.open.last() {
+            self.column_spans.insert(open.uid);
+        }
     }
 
     /// Opens the span of a paragraph inside the open cell: `para_index` indexes
@@ -1153,6 +1175,9 @@ impl SegmentRecorder {
                     own.sort_unstable();
                     own.dedup();
                 }
+                if self.column_spans.contains(&span.uid) {
+                    self.column_rows.insert(self.map.rows.len());
+                }
                 self.map.rows.push(SegmentRow {
                     page: page_index,
                     kind: span.kind,
@@ -1189,11 +1214,11 @@ impl SegmentRecorder {
     /// `fixtures/samples/report-tables.hwpx`). Those describe one place on one page, so their
     /// boxes, ranges and counts are merged.
     ///
-    /// Only fragments that **touch** are merged. Two fragments of one cell in two different
-    /// columns of a multi-column section are separated by the gutter, and unioning them would
-    /// publish a box spanning both columns and the space between - a rectangle covering ground
-    /// the cell does not occupy. Those stay separate rows, so a (page, id) pair is *usually*
-    /// one row but is not guaranteed to be.
+    /// Only fragments that **touch** are merged, and never a paragraph's fragments in two
+    /// columns ([`Self::next_column`]), which touch when the columns have no gap or a narrow one.
+    /// Unioning those would publish a box spanning both columns - a rectangle covering ground the
+    /// paragraph does not occupy. They stay separate rows, so a (page, id) pair is *usually* one
+    /// row but is not guaranteed to be.
     ///
     /// Rows on **different** pages always stay separate - that is D-09 - so a segment id
     /// appears more than once in the set either way. Do not key a map by id alone.
@@ -1201,13 +1226,14 @@ impl SegmentRecorder {
         let rows = std::mem::take(&mut self.map.rows);
         let mut at: std::collections::HashMap<(usize, String), usize> =
             std::collections::HashMap::new();
-        for row in rows {
+        for (recorded, row) in rows.into_iter().enumerate() {
+            let next_column = self.column_rows.contains(&recorded);
             let mergeable = at
                 .get(&(row.page, row.id.clone()))
                 .copied()
                 .filter(|&index| {
                     match (self.map.rows[index].bbox, row.bbox) {
-                        (Some(a), Some(b)) => touches(a, b),
+                        (Some(a), Some(b)) => !next_column && touches(a, b),
                         // A box-less row carries no geometry to contradict, so it merges.
                         _ => true,
                     }
@@ -2472,6 +2498,51 @@ mod tests {
         assert_eq!(map.rows[0].bbox.unwrap().x0, 10.0);
         assert_eq!(map.rows[0].bbox.unwrap().x1, 150.0);
         assert_eq!(map.rows[1].bbox.unwrap().x0, 300.0);
+    }
+
+    /// The parts of one paragraph in two columns without a gap touch, and still are two rows. What
+    /// touches inside one column is joined, on either side of the switch.
+    #[test]
+    fn touching_fragments_in_two_columns_stay_two_rows() {
+        let part = |x: f32, y: f32| Item::Rect {
+            x,
+            y,
+            w: 100.0,
+            h: 10.0,
+            fill: 0,
+        };
+        let para = Paragraph::default();
+        let mut page = PageList {
+            width_pt: 200.0,
+            height_pt: 100.0,
+            items: Vec::new(),
+        };
+        let mut rec = SegmentRecorder::new();
+        rec.begin_paragraph(0, 1, &para, &page);
+        page.items.push(part(0.0, 0.0));
+        rec.end_segment(&page);
+        rec.begin_paragraph(0, 1, &para, &page);
+        page.items.push(part(0.0, 10.0));
+        rec.next_column(0, 1, &para, &page);
+        page.items.push(part(100.0, 0.0));
+        rec.end_segment(&page);
+        rec.begin_paragraph(0, 1, &para, &page);
+        page.items.push(part(100.0, 10.0));
+        rec.end_segment(&page);
+        rec.resolve(std::slice::from_ref(&page));
+        let boxes: Vec<_> = rec
+            .finish()
+            .rows
+            .iter()
+            .map(|row| {
+                let b = row.bbox.unwrap();
+                (b.x0, b.y0, b.x1, b.y1, row.item_count)
+            })
+            .collect();
+        assert_eq!(
+            boxes,
+            [(0.0, 0.0, 100.0, 20.0, 2), (100.0, 0.0, 200.0, 20.0, 2)]
+        );
     }
 
     /// The 2x2 table with `cells_to_empty` of its cells stripped of their text and their

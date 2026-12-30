@@ -691,6 +691,75 @@ fn a_missing_or_unusable_table_margin_side_keeps_its_default() {
         let resolved = expected.map(|side| if side == u16::MAX { 141 } else { side });
         assert_eq!(cell, resolved, "{stated}");
     }
+    // The default a cell takes for a 0xffff side is the one of that side.
+    let unset = r#"<hp:inMargin left="4294967295" right="4294967295" top="4294967295" bottom="4294967295"/>"#;
+    assert_eq!(
+        margins_read(unset, "", ""),
+        ([u16::MAX; 4], [510, 510, 141, 141])
+    );
+}
+
+/// hp:inMargin has no content. Elements nested in one are not the table's own size and rows.
+#[test]
+fn elements_inside_a_table_margin_pair_are_skipped() {
+    let table = |inside: &str| {
+        let xml = format!(
+            r##"<?xml version="1.0"?>
+<hs:sec xmlns:hs="http://www.hancom.co.kr/hwpml/2011/section" xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph">
+  <hp:p><hp:run><hp:tbl rowCnt="1" colCnt="1">
+    <hp:sz width="5000" height="1000"/>
+    <hp:inMargin left="100" right="200" top="30" bottom="40">{inside}</hp:inMargin>
+    <hp:tr><hp:tc><hp:subList><hp:p/></hp:subList><hp:cellAddr colAddr="0" rowAddr="0"/>
+      <hp:cellSz width="5000" height="1000"/></hp:tc></hp:tr>
+  </hp:tbl></hp:run></hp:p>
+</hs:sec>"##
+        );
+        let (mut section, warnings) = hwpx::read::section::parse_section(&xml).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let Control::Table(table) = section.paragraphs[0].controls.remove(0) else {
+            panic!("table control");
+        };
+        table
+    };
+    let plain = table("");
+    assert_eq!(plain.cells.len(), 1);
+    let nested = table(
+        r#"<hp:sz width="9" height="9"/><hp:inMargin left="9"/><hp:tr><hp:tc><hp:subList/></hp:tc></hp:tr>"#,
+    );
+    assert_eq!(nested, plain);
+}
+
+/// A self-closing hp:p in a cell is an empty paragraph, the same as a start and end tag, and takes
+/// nothing of what follows it.
+#[test]
+fn a_self_closing_cell_paragraph_is_an_empty_paragraph() {
+    let table = |paragraph: &str| {
+        let xml = format!(
+            r##"<?xml version="1.0"?>
+<hs:sec xmlns:hs="http://www.hancom.co.kr/hwpml/2011/section" xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph">
+  <hp:p><hp:run><hp:tbl rowCnt="1" colCnt="2"><hp:tr>
+    <hp:tc><hp:subList>{paragraph}</hp:subList><hp:cellAddr colAddr="0" rowAddr="0"/>
+      <hp:cellMargin left="1" right="2" top="3" bottom="4"/></hp:tc>
+    <hp:tc><hp:subList><hp:p><hp:run><hp:t>x</hp:t></hp:run></hp:p></hp:subList>
+      <hp:cellAddr colAddr="1" rowAddr="0"/></hp:tc>
+  </hp:tr></hp:tbl></hp:run></hp:p>
+</hs:sec>"##
+        );
+        let (mut section, warnings) = hwpx::read::section::parse_section(&xml).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(section.paragraphs.len(), 1);
+        let Control::Table(table) = section.paragraphs[0].controls.remove(0) else {
+            panic!("table control");
+        };
+        table
+    };
+    let attributes = r#"paraPrIDRef="7" styleIDRef="3" pageBreak="1" columnBreak="1""#;
+    let single = table(&format!("<hp:p {attributes}/>"));
+    assert_eq!(single.cells.len(), 2);
+    assert_eq!(single.cells[0].margins, [1, 2, 3, 4]);
+    assert_eq!(single.cells[0].paragraphs.len(), 1);
+    assert_eq!(single.cells[0].paragraphs[0].para_shape.0, 7);
+    assert_eq!(single, table(&format!("<hp:p {attributes}></hp:p>")));
 }
 
 /// A cell without hp:cellMargin takes the table's margins, also when hp:inMargin follows it. An

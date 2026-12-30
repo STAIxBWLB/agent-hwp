@@ -98,17 +98,23 @@ fn layout_rows(dir: &Path, file: &str) -> Value {
 }
 
 // Hard line breaks put a single paragraph across two columns on the same
-// page regardless of glyph widths. Its two boxes must not span the gutter.
-fn check_fragments(dir: &Path, file: &str) {
-    let mut runs = vec![json!({"type":"text","text":"A"})];
+// page regardless of glyph widths. Its two boxes must not span the gutter, and
+// stay two when there is none: a distributed line fills its column (#1010).
+fn check_fragments(dir: &Path, file: &str, gap_mm: u32) {
+    let line = if gap_mm == 0 { "AA" } else { "A" };
+    let mut runs = vec![json!({"type":"text","text":line})];
     for _ in 1..40 {
         runs.extend([
             json!({"type":"line_break"}),
-            json!({"type":"text","text":"A"}),
+            json!({"type":"text","text":line}),
         ]);
     }
     let mut input = spec(json!([{"type":"paragraph","runs":runs}]));
-    input["sections"][0]["columns"] = json!({"count":2,"gap_mm":8});
+    if gap_mm == 0 {
+        input["styles"] = json!({"Filled": {"align": "distribute"}});
+        input["sections"][0]["blocks"][0]["style"] = json!("Filled");
+    }
+    input["sections"][0]["columns"] = json!({"count":2,"gap_mm":gap_mm});
     compose(dir, &input, file);
     let layout = layout_rows(dir, file);
     let rows: Vec<_> = layout["pages"][0]["rows"]
@@ -125,8 +131,9 @@ fn check_fragments(dir: &Path, file: &str) {
             "{file} {row:?}"
         );
     }
-    // The hard break between the fragments is not painted. Every A
-    // (even source offset) belongs to exactly one range in reading order.
+    // The hard break between the fragments is not painted. Every line
+    // belongs to exactly one range in reading order.
+    let step = line.len() as u64 + 1;
     let ranges: Vec<_> = rows
         .iter()
         .map(|row| {
@@ -136,11 +143,16 @@ fn check_fragments(dir: &Path, file: &str) {
         .collect();
     assert_eq!(ranges[0].start, 0);
     assert_eq!(ranges[0].end + 1, ranges[1].start, "{file} {rows:?}");
-    assert_eq!(ranges[1].end, 79);
-    assert_eq!(ranges[1].start % 2, 0);
+    assert_eq!(ranges[1].end, 40 * step - 1);
+    assert_eq!(ranges[1].start % step, 0);
+    let (left, right) = if gap_mm == 0 {
+        (298.0, 297.0)
+    } else {
+        (290.0, 305.0)
+    };
     assert!(
-        rows[0]["box"]["x1"].as_f64().unwrap() < 290.0
-            && rows[1]["box"]["x0"].as_f64().unwrap() > 305.0,
+        rows[0]["box"]["x1"].as_f64().unwrap() < left
+            && rows[1]["box"]["x0"].as_f64().unwrap() > right,
         "{file} {rows:?}"
     );
 }
@@ -488,7 +500,8 @@ fn section_counts_and_explicit_limits() {
                 "{file} {boxes:?}"
             );
         }
-        check_fragments(&dir, file);
+        check_fragments(&dir, file, 8);
+        check_fragments(&dir, file, 0);
         for (value, key) in [
             (json!({"count":0}), "count"),
             (json!({"count":5}), "count"),

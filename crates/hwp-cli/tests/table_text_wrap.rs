@@ -758,9 +758,22 @@ fn changed_wrap_on_common_data_table_patches_attr_bits() {
 
 /// A table with a nonempty `common_data` shorter than the 4-byte attr word cannot carry
 /// the placement's wrap. The writer must report `text_wrap_unrepresentable` instead of
-/// writing the header verbatim and dropping the requested wrap silently (#802).
+/// writing the header verbatim and dropping the requested wrap silently (#802). It reports the one
+/// table once, also when the wrap has no HWP5 code either (#981).
 #[test]
 fn short_common_data_table_reports_the_wrap_it_cannot_write() {
+    for (header_len, wrap) in [
+        (2, hwp_model::TextWrap::BehindText),
+        (3, hwp_model::TextWrap::Square),
+        (3, hwp_model::TextWrap::Tight),
+        (usize::MAX, hwp_model::TextWrap::Tight),
+    ] {
+        assert_wrap_is_reported_once(header_len, wrap);
+    }
+}
+
+/// Writes a table whose `common_data` is cut to `header_len` bytes and whose placement has `wrap`.
+fn assert_wrap_is_reported_once(header_len: usize, wrap: hwp_model::TextWrap) {
     let input = tmp("short-header.hwpx");
     write_hwpx(&input, Some("TOP_AND_BOTTOM"));
     let hwp_path = tmp("short-header.hwp");
@@ -770,9 +783,9 @@ fn short_common_data_table_reports_the_wrap_it_cannot_write() {
     for paragraph in &mut doc.sections[0].paragraphs {
         for control in &mut paragraph.controls {
             if let hwp_model::Control::Table(table) = control {
-                table.common_data.truncate(2);
+                table.common_data.truncate(header_len);
                 table.placement = Some(hwp_model::GsoPlacement {
-                    text_wrap: hwp_model::TextWrap::BehindText,
+                    text_wrap: wrap,
                     ..hwp_model::GsoPlacement::default()
                 });
                 seeded = true;
@@ -792,7 +805,7 @@ fn short_common_data_table_reports_the_wrap_it_cannot_write() {
         .sum::<usize>();
     assert_eq!(
         unrepresentable, 1,
-        "a wrap that cannot fit a 2-byte common_data must be reported, not dropped"
+        "{wrap:?} on a common_data cut to {header_len} bytes"
     );
 }
 

@@ -93,8 +93,6 @@ the `insert_blocks` operation of `edit` refuse it.
 In a `.hwp`, the first line of a list paragraph leaves out the width of the marker (#1008), and the lines
 after two adjacent fields start too early (#1009). In both cases a line can run past the edge of its
 column. The same happens at the right margin in one column.
-With `gap_mm` 0, `render --layout-json` can report the parts of one paragraph in two columns as one row
-(#1010). The drawn page is right.
 An inline picture as tall as the page body or taller can run past the page bottom in a column (#994).
 After a return to one column near the page bottom, a paragraph with space before it can fall on
 different pages in the `.hwp` and the `.hwpx` preview (#998).
@@ -110,8 +108,9 @@ character, also a line that holds only larger text. In the saved lines and the `
 follows larger text, such as the next region and its divider, therefore starts too high, in one column
 too (#1014). Start the paragraph with its largest text or keep one size.
 In the `.hwpx` preview, an empty paragraph right after a `columns` block counts as 10 pt whatever its
-style (#1000). Keep such a paragraph at 10 pt, and add space with a `style` that sets
-`spacing_before_pt` on the first paragraph with text after it.
+style (#1000). Keep such a paragraph at 10 pt. To add space, give the text paragraph that comes next a
+`style` that sets `spacing_before_pt`. If a table comes next, put a second empty paragraph with that
+`style` before the table; the space on a paragraph after the table goes below the table.
 In a `.hwp`, text that wraps in a table cell less than about 5 mm wide inside its padding can make the
 next paragraph start inside the table, in one column too (#1013). Make such a cell wider.
 The preview draws an inline picture that opens a list paragraph over the number or bullet, in one
