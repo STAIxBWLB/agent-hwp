@@ -110,11 +110,8 @@ character, also a line that holds only larger text. In the saved lines and the `
 follows larger text, such as the next region and its divider, therefore starts too high, in one column
 too (#1014). Start the paragraph with its largest text or keep one size.
 In the `.hwpx` preview, an empty paragraph right after a `columns` block counts as 10 pt whatever its
-style (#1000). To add space there, give the first paragraph with text after the block a `style` that
-sets `spacing_before_pt`. Leave the empty paragraph out only when that paragraph then comes directly
-after the block. Before a `break` or another `columns` block compose needs the empty paragraph: keep
-it at 10 pt, so that both formats give it the same height, and put the style on the first paragraph
-with text after the `break` or the second block.
+style (#1000). Keep such a paragraph at 10 pt, and add space with a `style` that sets
+`spacing_before_pt` on the first paragraph with text after it.
 In a `.hwp`, text that wraps in a table cell less than about 5 mm wide inside its padding can make the
 next paragraph start inside the table, in one column too (#1013). Make such a cell wider.
 The preview draws an inline picture that opens a list paragraph over the number or bullet, in one
