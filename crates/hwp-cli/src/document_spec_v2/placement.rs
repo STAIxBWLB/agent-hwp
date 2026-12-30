@@ -582,8 +582,8 @@ pub(super) fn validate_anchor_paragraphs(
         } else if report_blocks.toc && *at == (0, 0) {
             (
                 "placement",
-                "report_blocks.toc removes the empty paragraph 0 of section 0, so a floating visual \
-                 cannot be anchored to it. Name the first paragraph with text, or turn toc off",
+                "report_blocks.toc reserves the empty paragraph 0 of section 0, so a floating visual \
+                 cannot be anchored to it while the option is on. Name the first paragraph with text, or turn toc off",
             )
         } else if report_blocks.section_strips
             && hwp_convert::report_blocks::section_strip_heading(document, paragraph).is_some()

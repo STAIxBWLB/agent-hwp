@@ -736,6 +736,14 @@ fn the_report_stays_short_on_a_long_list() {
         "$.visuals[3].placement",
     );
     assert_eq!(message.matches("visual_overlap").count(), 3, "{message}");
+    // The largest list that `MAX_VISUALS` lets through still names each box once.
+    let message = refused(
+        &dir,
+        &stacked(1000),
+        "visual_overlap",
+        "$.visuals[999].placement",
+    );
+    assert_eq!(message.matches("visual_overlap").count(), 999);
     let message = refused(&dir, &stacked(1001), "limit_exceeded", "$.visuals");
     assert!(!message.contains("visual_overlap"), "{message}");
 }
@@ -880,30 +888,39 @@ fn an_order_past_the_largest_one_names_the_field_and_the_maximum() {
     }
 }
 
-/// `toc` drops the empty first paragraph, so a picture there would move the start of the body.
+/// `toc` drops the empty first paragraph when the body has a listed heading, so a picture there would
+/// move the start of the body. The paragraph is reserved whenever the option is on, heading or not.
 #[test]
-fn a_floating_picture_in_the_paragraph_a_toc_removes_is_refused() {
+fn a_floating_picture_in_the_paragraph_a_toc_reserves_is_refused() {
     let dir = workspace("toc-first-paragraph");
-    let at = |paragraph: usize, toc: bool| {
+    let at = |paragraph: usize, toc: bool, listed: bool| {
         let mut picture = image("photo", placement("paper", "behind_text", 0.0, 0.0));
         picture["location"]["paragraph"] = json!(paragraph);
         let mut spec = spec(vec![picture]);
         spec["document"]["styles"] = json!({"개요 2": {"bold": true}});
         let heading = &mut spec["document"]["sections"][0]["blocks"][0];
         *heading = text("Overview");
-        heading["style"] = json!("개요 2");
+        if listed {
+            heading["style"] = json!("개요 2");
+        }
         spec["report_blocks"] = json!({"toc": toc});
         spec
     };
-    let message = refused(
-        &dir,
-        &at(0, true),
-        "unsupported_placement",
-        "$.visuals[0].placement",
-    );
-    assert!(message.contains("turn toc off"), "{message}");
+    for listed in [true, false] {
+        let message = refused(
+            &dir,
+            &at(0, true, listed),
+            "unsupported_placement",
+            "$.visuals[0].placement",
+        );
+        assert!(
+            message.contains("reserves the empty paragraph"),
+            "{message}"
+        );
+        assert!(message.contains("turn toc off"), "{message}");
+    }
     for (paragraph, toc) in [(0, false), (1, true)] {
-        let document = composed(&dir, &at(paragraph, toc), "out.hwpx");
+        let document = composed(&dir, &at(paragraph, toc, true), "out.hwpx");
         assert_eq!(pictures(&document).len(), 1, "{paragraph} {toc}");
     }
 }
