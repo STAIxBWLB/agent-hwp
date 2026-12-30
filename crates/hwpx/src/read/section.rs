@@ -569,11 +569,17 @@ fn parse_sec_pr(reader: &mut XmlReader<'_>) -> Result<SectionDef> {
                         has_page = true;
                         page.width = HwpUnit(attr_i32(e, "width").unwrap_or(0));
                         page.height = HwpUnit(attr_i32(e, "height").unwrap_or(0));
-                        // OWPML landscape="NARROWLY" means portrait; "WIDELY" means landscape and sets
-                        // bit0.
+                        // OWPML landscape="NARROWLY" means landscape and sets bit 0; "WIDELY" means
+                        // portrait.
                         if attr(e, "landscape").as_deref() == Some("NARROWLY") {
                             page.attr |= 1;
                         }
+                        // Bits 1-2 hold the binding: 0 left, 1 facing pages, 2 top.
+                        page.attr |= match attr(e, "gutterType").as_deref() {
+                            Some("LEFT_RIGHT") => 1 << 1,
+                            Some("TOP_BOTTOM") => 2 << 1,
+                            _ => 0,
+                        };
                         if !empty {
                             parse_page_pr_children(reader, &mut page)?;
                         }

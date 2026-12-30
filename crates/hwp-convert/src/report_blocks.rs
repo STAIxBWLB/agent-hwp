@@ -450,7 +450,7 @@ fn prepend_page_restart(para: &mut Paragraph) {
 
 /// Moves the leading section/column definition controls (and their characters) of `from` to the
 /// front of `to`, keeping both paragraphs' control links and run positions consistent.
-fn move_leading_definitions(from: &mut Paragraph, to: &mut Paragraph) {
+pub fn move_leading_definitions(from: &mut Paragraph, to: &mut Paragraph) {
     let lead = from
         .controls
         .iter()

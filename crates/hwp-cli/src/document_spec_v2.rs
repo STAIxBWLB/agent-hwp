@@ -295,6 +295,7 @@ pub struct ComposeReportV2 {
 pub struct CompiledSpecV2 {
     pub document: hwp_model::Document,
     pub report: ComposeReportV2,
+    pub body_sources: document_spec::BodySources,
 }
 
 pub fn parse_spec_v2(input: &str, format: SpecInputFormat) -> Result<DocumentSpecV2, ComposeError> {
@@ -325,6 +326,7 @@ pub fn compile_spec_v2_with_fonts(
         mut document,
         report: base_report,
         mut body_tables,
+        body_sources,
     } = document_spec::compile_spec_with_placement(
         &spec.document,
         base_dir,
@@ -336,22 +338,36 @@ pub fn compile_spec_v2_with_fonts(
     )?;
     // Every target is found before any visual or generated report block is added.
     let locations = validate_v2(spec, base_dir, &document, &body_tables)?;
+    refuse_report_blocks_in_columns(&spec.report_blocks, &document)?;
 
     let mut warnings = base_report.warnings;
     let mut chart_fonts = hwp_render::ChartFonts::new(font_files);
     let mut reports = Vec::with_capacity(spec.visuals.len());
     let mut assets = AssetStore::new(base_dir, roots);
+    // No visual adds a column definition, so this holds for every visual below.
+    let columned: Vec<bool> = document.sections.iter().map(has_columns).collect();
+    let sources = &spec.document.sections;
+    let spec_columned: Vec<bool> = sources.iter().map(|s| s.multi_column()).collect();
     for (index, (visual, location)) in spec.visuals.iter().zip(locations).enumerate() {
         let report = compile_visual(
             &mut document,
             &spec.document.styles,
             visual,
             location,
+            columned[location.section],
             index,
             target,
             &mut assets,
             &mut chart_fonts,
             &mut warnings,
+        )?;
+        refuse_visual_in_columns(
+            spec,
+            &document,
+            (&columned, &spec_columned),
+            &body_sources,
+            index,
+            location,
         )?;
         reports.push(report);
     }
@@ -375,6 +391,7 @@ pub fn compile_spec_v2_with_fonts(
     .into();
     Ok(CompiledSpecV2 {
         document,
+        body_sources,
         report: ComposeReportV2 {
             schema_version: spec.version,
             base_schema_version: document_spec::SpecVersion::V1,
@@ -587,6 +604,105 @@ impl<'a> AssetStore<'a> {
             canonical: sanitized.canonical,
         })
     }
+}
+
+/// Whether a section uses several columns anywhere.
+fn has_columns(section: &hwp_model::Section) -> bool {
+    section
+        .paragraphs
+        .iter()
+        .flat_map(|p| &p.controls)
+        .any(|c| {
+            matches!(c, hwp_model::Control::Generic(g)
+            if g.column_def.as_ref().is_some_and(|def| def.count > 1))
+        })
+}
+
+/// The table of contents and the section strips insert tables that a section with columns does
+/// not place yet (#984). A definition anywhere in the section counts, not only the first.
+fn refuse_report_blocks_in_columns(
+    blocks: &ReportBlocksSpec,
+    document: &hwp_model::Document,
+) -> Result<(), ComposeError> {
+    if !document.sections.iter().any(has_columns) {
+        return Ok(());
+    }
+    for (on, name) in [
+        (blocks.toc, "toc"),
+        (blocks.section_strips, "section_strips"),
+    ] {
+        if on {
+            return Err(compile_error(
+                format!("$.report_blocks.{name}"),
+                format!(
+                    "{name} cannot be combined with a multi-column section yet. Turn {name} off or make every section single-column"
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The column checks of the 1.0 body for a visual just attached, which the body did not hold yet.
+/// The document passed them before, so only the paragraph of this visual is checked. `columned`
+/// tells which compiled sections, and which sections of the spec, have several columns.
+fn refuse_visual_in_columns(
+    spec: &DocumentSpecV2,
+    document: &hwp_model::Document,
+    (columned, spec_columned): (&[bool], &[bool]),
+    sources: &document_spec::BodySources,
+    index: usize,
+    location: ResolvedLocation,
+) -> Result<(), ComposeError> {
+    let Some(from) = sources
+        .spec_section(location.section, location.paragraph)
+        .filter(|&from| spec_columned[from])
+    else {
+        return Ok(());
+    };
+    let section = &document.sections[location.section];
+    let id = &spec.visuals[index].id;
+    let path = format!("$.visuals[{index}]");
+    if let Some((cell, paragraph)) = location.cell {
+        let refusal = section.paragraphs[location.paragraph]
+            .controls
+            .iter()
+            .find_map(|control| match control {
+                hwp_model::Control::Table(table) => Some(table),
+                _ => None,
+            })
+            .and_then(|table| {
+                document_spec::cell_object_refusal(&table.cells[cell].paragraphs[paragraph])
+            });
+        if let Some(refusal) = refusal {
+            let message = document_spec::column_refusal_message(from, refusal);
+            return Err(compile_error(
+                format!("{path}.location.cell"),
+                format!("visual {id:?}: {message}"),
+            ));
+        }
+    }
+    let paragraph = location.paragraph;
+    if !columned[location.section] {
+        return Ok(());
+    }
+    let Some(width) = sources.column_paragraph_refusal(
+        location.section,
+        paragraph,
+        &section.paragraphs[paragraph],
+    ) else {
+        return Ok(());
+    };
+    let reason = match width {
+        Some(width) => document_spec::column_width_message(paragraph, width),
+        None => format!(
+            "unsupported object in column layout at paragraph {paragraph}. Use a standalone inline visual within the column width without a caption or margins, or move it to a single-column section"
+        ),
+    };
+    Err(compile_error(
+        path,
+        format!("visual {id:?} in $.sections[{from}]: {reason}"),
+    ))
 }
 
 fn validate_v2(
@@ -1017,6 +1133,7 @@ fn compile_visual(
     styles: &BTreeMap<String, document_spec::StyleSpec>,
     visual: &VisualSpec,
     location: ResolvedLocation,
+    columned: bool,
     index: usize,
     target: TargetFormat,
     assets: &mut AssetStore<'_>,
@@ -1121,6 +1238,7 @@ fn compile_visual(
                     document,
                     visual,
                     location,
+                    columned,
                     bytes.as_ref().to_vec(),
                     &description,
                     dimensions,
@@ -1199,6 +1317,7 @@ fn compile_visual(
             document,
             visual,
             location,
+            columned,
             media,
             &description,
             dimensions,
@@ -1394,10 +1513,12 @@ fn transform_image(
     hwp_convert::svg::encode_png(image.to_rgba8()).map_err(|e| compile_error("$.visuals", e))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn attach_picture(
     document: &mut hwp_model::Document,
     visual: &VisualSpec,
     location: ResolvedLocation,
+    columned: bool,
     bytes: Vec<u8>,
     description: &str,
     dimensions: VisualDimensions,
@@ -1416,9 +1537,9 @@ fn attach_picture(
             data: bytes,
         });
     }
-    // In a cell the width follows the conversion of the table columns, which the width check
-    // measured it against: a picture as wide as its column must not come out one unit wider.
-    let width = if location.cell.is_some() {
+    // In a cell or a text column the width follows the conversion the width check measured it
+    // with: a picture as wide as its column must not come out one unit wider.
+    let width = if location.cell.is_some() || columned {
         document_spec::mm_to_hwp(dimensions.width_mm)
     } else {
         mm_to_hwp(dimensions.width_mm)
@@ -2138,7 +2259,7 @@ mod tests {
         for (bytes, expected) in [
             (
                 include_bytes!("../../../schemas/document-spec-v1.schema.json").as_slice(),
-                "a55d4090daf58414f67355283fd0fd2e4ff792a7748be7148c24e871a8797be6",
+                "fa3d2f8ce43cabe28fad9f4e72818c89344d9e250c50fbceec8f5c5f473a5606",
             ),
             (
                 include_bytes!("../../../schemas/document-spec-v2.schema.json").as_slice(),

@@ -32,6 +32,94 @@ Normative schemas are in [`schemas/`](../../schemas/) and the contracts in
 [14-template-spec-v1](../design/14-template-spec-v1.md) and
 [15-document-spec-v2](../design/15-document-spec-v2.md). Examples are in [`examples/`](../../examples/).
 
+### Text columns
+
+Set `sections[].columns` to `{"count": 2, "gap_mm": 8}` to start a section in two
+equal columns. For a full-width heading, start with one column and insert this
+block before the first paragraph of the two-column body.
+
+```json
+{
+  "type": "columns",
+  "count": 2,
+  "gap_mm": 8,
+  "divider": {"style": "solid", "width_mm": 0.12, "color": "#247362"}
+}
+```
+
+Choose `count` from 1 to 4. The gap defaults to 0 mm and accepts up to 115 mm
+as long as the gaps leave space for text. Omit `divider` for no line. A divider
+requires `solid`, a standard HWP line width in millimeters and a `#RRGGBB` color.
+Where the column count changes, the preview ends the divider at the last column that holds text.
+In a section with one column setting from start to end it draws the divider to the bottom of the body.
+Compose rejects per-column widths (`widths_mm`). For one column, omit the divider
+and leave the gap at zero. Follow each `columns` block with body content.
+
+Use `{"type":"break","kind":"column"}` to start the next column. To return to
+full width below the longer column, insert `{"type":"columns","count":1}`.
+Compose checks tables, images and charts against the current column width, and an image or chart in
+a table cell against the width of its cell less the cell margins.
+In the [newsletter](../../examples/document-spec-v1/newsletter.json), a 170 mm
+body with an 8 mm gap leaves 81 mm per column. The 78 mm collection table fits
+on the right. The 168 mm calendar fits after the switch back to one column.
+
+Text, hyperlinks, fields and standalone inline tables can flow through columns.
+Give an inline picture or HWPX chart its own paragraph and size it to fit the
+column. Leave off captions and outer margins. For a v2 visual, target an empty
+paragraph. HWP chart pictures still require the v2 fallback policy.
+Use a separate single-column section for floating objects and equations. A floating table is
+rejected in a table cell too; set its `placement` to `inline`.
+Compose rejects unsupported objects anywhere they would disable column layout.
+It also rejects `keep_with_next` and `keep_lines` in a section that uses more than one column
+at any point, including a rule that comes from a style or from a block in a table cell. Set the rule
+to `false` on the block, or keep the section in one column.
+Such a section also needs a `line_height_percent` of 100 or more and takes no `caption` on a table
+or an image (#1004). Put the caption text in a paragraph above or below the block, or keep the
+section in one column.
+It also takes no tab character in its text, because a leader that runs past the line would cross the
+next column (#1006). Use a table for aligned entries, or keep the section in one column.
+All of these rules cover blocks in table cells.
+In a table cell of such a section, compose also refuses a table, a chart, an equation, a floating image,
+and an image that shares its paragraph with text or another object, because the row height leaves them out and the next region
+would start inside the table (#1000). Move the object out of the cell, give each image inline placement and a
+paragraph of its own, or keep the section in one column.
+Compose also refuses a line break at the end of a cell there when the table has a row where every cell is merged
+(`row_span` above 1), because the saved line of such a table can be lower than its rows (#1013). Remove the line break or
+give each row a cell with `row_span` 1.
+A cell there also takes no text larger than the first character of its paragraph, such as 24 pt after 10 pt, because the
+saved line of the table counts the first size only (#987). Put the larger text first or in a paragraph of its own.
+A `columns` block is allowed only among the body blocks of a section. Table cells, headers, footers and
+the `insert_blocks` operation of `edit` refuse it.
+In a `.hwp`, the first line of a list paragraph leaves out the width of the marker (#1008), and the lines
+after two adjacent fields start too early (#1009). In both cases a line can run past the edge of its
+column. The same happens at the right margin in one column.
+With `gap_mm` 0, `render --layout-json` can report the parts of one paragraph in two columns as one row
+(#1010). The drawn page is right.
+An inline picture as tall as the page body or taller can run past the page bottom in a column (#994).
+After a return to one column near the page bottom, a paragraph with space before it can fall on
+different pages in the `.hwp` and the `.hwpx` preview (#998).
+The `.hwpx` preview moves every one-line paragraph down by the same distance, whatever its line
+spacing. With a spacing other than 160 percent, the next region and its divider therefore start higher
+or lower than in the `.hwp` preview (#1005). The files keep the spacing you set.
+Text, tables and pictures near the end of a column or page in a section that uses more than one column
+can be placed wrong, or differently in the `.hwp` and the `.hwpx` preview: text can run past the page
+bottom. The paragraph after a tall inline picture with space before it, or after a paragraph that ends
+in line breaks, can start at the wrong height (#1000). Check those pages in Hangul.
+In a `.hwp`, text that wraps in a table cell less than about 5 mm wide inside its padding can make the
+next paragraph start inside the table, in one column too (#1013). Make such a cell wider.
+The preview draws an inline picture that opens a list paragraph over the number or bullet, in one
+column too (#1015). Put the picture in a paragraph without a list.
+When only some line records survive or the layout includes unsupported floating objects,
+the renderer keeps its existing fallback and may show the body in one column.
+If you change the column count again without an explicit column break, Hangul may
+balance the preceding columns. The renderer follows saved line positions. Without them,
+it fills one column at a time, so the page count can differ.
+
+```sh
+ahwp compose examples/document-spec-v1/newsletter.json -o /tmp/newsletter.hwpx --report
+ahwp compose examples/document-spec-v1/newsletter.json -o /tmp/newsletter.hwp --report
+```
+
 ### Native hyperlinks
 
 Use a `hyperlink` run in a body or table cell paragraph. Both HWP and HWPX store an
@@ -342,7 +430,8 @@ ahwp new --from report.md -o report.hwpx --preset report --toc --section-strips 
   Pagination depends on fonts: give the document's fonts with `--font-dir` or `HWP_FONT_DIR`,
   otherwise a warning reports the substitutions and Hangul may break pages differently.
 - In DocumentSpec v2: `"report_blocks": {"toc": true, "section_strips": true}`. Headings are
-  paragraphs whose style is named `개요 2` or `개요 3`.
+  paragraphs whose style is named `개요 2` or `개요 3`. Neither works with a multi-column section
+  yet: compose refuses the pair, so turn the block off or keep every section in one column.
 - Limits: the TOC must fit in the first page's body area, above the bottom and footer margins
   (an inline table never splits); a longer one is refused
   with a next step. Only the first section's headings are listed. A DocumentSpec `page_number.start` other

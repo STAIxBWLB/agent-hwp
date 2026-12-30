@@ -1332,9 +1332,14 @@ fn write_page_pr(out: &mut String, p: &PageDef) {
     } else {
         "WIDELY"
     };
+    let gutter_type = match p.attr >> 1 & 3 {
+        1 => "LEFT_RIGHT",
+        2 => "TOP_BOTTOM",
+        _ => "LEFT_ONLY",
+    };
     let _ = write!(
         out,
-        r##"<hp:pagePr landscape="{landscape}" width="{}" height="{}" gutterType="LEFT_ONLY"><hp:margin header="{}" footer="{}" gutter="{}" left="{}" right="{}" top="{}" bottom="{}"/></hp:pagePr>"##,
+        r##"<hp:pagePr landscape="{landscape}" width="{}" height="{}" gutterType="{gutter_type}"><hp:margin header="{}" footer="{}" gutter="{}" left="{}" right="{}" top="{}" bottom="{}"/></hp:pagePr>"##,
         p.width.0,
         p.height.0,
         p.margin_header.0,

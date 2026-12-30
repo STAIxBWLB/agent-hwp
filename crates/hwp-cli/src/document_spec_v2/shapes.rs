@@ -191,6 +191,7 @@ pub(super) fn validate(
             sections: vec![SectionSpec {
                 id: Some("shape".into()),
                 page: None,
+                columns: None,
                 header: None,
                 footer: None,
                 page_number: None,

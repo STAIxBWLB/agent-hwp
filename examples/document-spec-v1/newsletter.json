@@ -1,0 +1,165 @@
+{
+  "version": "1.0",
+  "metadata": {"title": "Field Notes | Planting week"},
+  "page": {"width_mm": 210, "height_mm": 297, "margin_left_mm": 20, "margin_right_mm": 20, "margin_top_mm": 20, "margin_bottom_mm": 20},
+  "styles": {
+    "Kicker": {"font_size_pt": 10, "bold": true, "color": "#247362", "spacing_before_pt": 10, "spacing_after_pt": 4},
+    "Masthead": {"font_size_pt": 26, "bold": true, "color": "#123E38", "spacing_after_pt": 12},
+    "Heading": {"font_size_pt": 14, "bold": true, "color": "#123E38", "spacing_before_pt": 10, "spacing_after_pt": 5},
+    "Body": {"font_size_pt": 11, "align": "left", "spacing_after_pt": 6},
+    "Label": {"font_size_pt": 10, "bold": true, "align": "center", "color": "#123E38"},
+    "Cell": {"font_size_pt": 10, "align": "center"}
+  },
+  "sections": [
+    {
+      "columns": {"count": 1},
+      "blocks": [
+        {"type": "paragraph", "style": "Kicker", "runs": [{"type": "text", "text": "FIELD NOTES    /    MAY 2027"}]},
+        {"type": "paragraph", "style": "Masthead", "runs": [{"type": "text", "text": "The campus garden"}]},
+        {"type": "paragraph", "style": "Heading", "runs": [{"type": "text", "text": "A second spring for the seed library"}]},
+        {"type": "paragraph", "style": "Body", "runs": [{"type": "text", "text": "Last March, volunteers saved seeds from eight tomato varieties. They wrote the harvest date and bed number on every envelope. This spring, all eight varieties sprouted."}]},
+        {"type": "paragraph", "style": "Body", "runs": [{"type": "text", "text": "The first seedlings are ready to leave the greenhouse. Take one plant home or help transplant a tray into the two raised beds beside the library."}]},
+        {"type": "paragraph", "style": "Heading", "runs": [{"type": "text", "text": "From seed tray to garden bed"}]},
+        {
+          "type": "table",
+          "id": "planting",
+          "columns": [{"width_mm": 42}, {"width_mm": 58}, {"width_mm": 68}],
+          "rows": [
+            {
+              "height_mm": 10,
+              "cell_defaults": {"fill": "#D4E8E4"},
+              "cells": [
+                {"blocks": [{"type": "paragraph", "style": "Label", "runs": [{"type": "text", "text": "Crop"}]}]},
+                {"blocks": [{"type": "paragraph", "style": "Label", "runs": [{"type": "text", "text": "Seedlings ready"}]}]},
+                {"blocks": [{"type": "paragraph", "style": "Label", "runs": [{"type": "text", "text": "Destination"}]}]}
+              ]
+            },
+            {
+              "height_mm": 10,
+              "cell_defaults": {"fill": "#F1F7F6"},
+              "cells": [
+                {"blocks": [{"type": "paragraph", "style": "Cell", "runs": [{"type": "text", "text": "Tomatoes"}]}]},
+                {"blocks": [{"type": "paragraph", "style": "Cell", "runs": [{"type": "text", "text": "48"}]}]},
+                {"blocks": [{"type": "paragraph", "style": "Cell", "runs": [{"type": "text", "text": "South wall"}]}]}
+              ]
+            },
+            {
+              "height_mm": 10,
+              "cell_defaults": {"fill": "#F1F7F6"},
+              "cells": [
+                {"blocks": [{"type": "paragraph", "style": "Cell", "runs": [{"type": "text", "text": "Basil"}]}]},
+                {"blocks": [{"type": "paragraph", "style": "Cell", "runs": [{"type": "text", "text": "36"}]}]},
+                {"blocks": [{"type": "paragraph", "style": "Cell", "runs": [{"type": "text", "text": "Kitchen beds"}]}]}
+              ]
+            },
+            {
+              "height_mm": 10,
+              "cell_defaults": {"fill": "#F1F7F6"},
+              "cells": [
+                {"blocks": [{"type": "paragraph", "style": "Cell", "runs": [{"type": "text", "text": "Peppers"}]}]},
+                {"blocks": [{"type": "paragraph", "style": "Cell", "runs": [{"type": "text", "text": "12"}]}]},
+                {"blocks": [{"type": "paragraph", "style": "Cell", "runs": [{"type": "text", "text": "East terrace"}]}]}
+              ]
+            }
+          ]
+        },
+        {"type": "paragraph", "style": "Heading", "runs": [{"type": "text", "text": "Bring a clean container"}]},
+        {"type": "paragraph", "style": "Body", "runs": [{"type": "text", "text": "A small pot with drainage holes is enough. Write the variety on a tag before you leave. If you save seeds this autumn, bring the tag back with the envelope."}]},
+        {"type": "paragraph", "style": "Kicker", "runs": [{"type": "text", "text": "Turn the page for collection hours and the volunteer rota."}]},
+        {"type": "break", "kind": "page"},
+        {"type": "paragraph", "style": "Kicker", "runs": [{"type": "text", "text": "FIELD NOTES    /    3-9 MAY 2027"}]},
+        {"type": "paragraph", "style": "Masthead", "runs": [{"type": "text", "text": "Planting week"}]},
+        {
+          "type": "table",
+          "id": "kpi",
+          "columns": [{"width_mm": 56}, {"width_mm": 56}, {"width_mm": 56}],
+          "rows": [
+            {
+              "height_mm": 10,
+              "cell_defaults": {"fill": "#D4E8E4"},
+              "cells": [
+                {"blocks": [{"type": "paragraph", "style": "Label", "runs": [{"type": "text", "text": "96 seedlings"}]}]},
+                {"blocks": [{"type": "paragraph", "style": "Label", "runs": [{"type": "text", "text": "8 varieties"}]}]},
+                {"blocks": [{"type": "paragraph", "style": "Label", "runs": [{"type": "text", "text": "2 raised beds"}]}]}
+              ]
+            }
+          ]
+        },
+        {"type": "columns", "count": 2, "gap_mm": 8, "divider": {"style": "solid", "width_mm": 0.12, "color": "#247362"}},
+        {"type": "paragraph", "style": "Heading", "runs": [{"type": "text", "text": "At the greenhouse"}]},
+        {"type": "paragraph", "style": "Body", "runs": [{"type": "text", "text": "Collect a seedling from the north bench. The green tags mark the varieties that grow well in pots."}]},
+        {"type": "paragraph", "style": "Body", "runs": [{"type": "text", "text": "For the first three days, keep your plant outside for an hour each morning. Move it into the shade before lunch."}]},
+        {"type": "paragraph", "style": "Body", "runs": [{"type": "text", "text": "By Friday, leave it outside until dusk. Check the soil each evening and water only when the surface feels dry."}]},
+        {"type": "break", "kind": "column"},
+        {"type": "paragraph", "style": "Heading", "runs": [{"type": "text", "text": "Collection hours"}]},
+        {
+          "type": "table",
+          "id": "pickup",
+          "columns": [{"width_mm": 39}, {"width_mm": 39}],
+          "rows": [
+            {
+              "height_mm": 10,
+              "cell_defaults": {"fill": "#D4E8E4"},
+              "cells": [
+                {"blocks": [{"type": "paragraph", "style": "Label", "runs": [{"type": "text", "text": "Day"}]}]},
+                {"blocks": [{"type": "paragraph", "style": "Label", "runs": [{"type": "text", "text": "Time"}]}]}
+              ]
+            },
+            {
+              "height_mm": 10,
+              "cell_defaults": {"fill": "#F1F7F6"},
+              "cells": [
+                {"blocks": [{"type": "paragraph", "style": "Cell", "runs": [{"type": "text", "text": "Monday"}]}]},
+                {"blocks": [{"type": "paragraph", "style": "Cell", "runs": [{"type": "text", "text": "09:00"}]}]}
+              ]
+            },
+            {
+              "height_mm": 10,
+              "cell_defaults": {"fill": "#F1F7F6"},
+              "cells": [
+                {"blocks": [{"type": "paragraph", "style": "Cell", "runs": [{"type": "text", "text": "Thursday"}]}]},
+                {"blocks": [{"type": "paragraph", "style": "Cell", "runs": [{"type": "text", "text": "14:00"}]}]}
+              ]
+            }
+          ]
+        },
+        {"type": "columns", "count": 1},
+        {"type": "paragraph", "style": "Heading", "runs": [{"type": "text", "text": "Volunteer calendar"}]},
+        {
+          "type": "table",
+          "id": "calendar",
+          "columns": [{"width_mm": 24}, {"width_mm": 24}, {"width_mm": 24}, {"width_mm": 24}, {"width_mm": 24}, {"width_mm": 24}, {"width_mm": 24}],
+          "rows": [
+            {
+              "height_mm": 10,
+              "cell_defaults": {"fill": "#D4E8E4"},
+              "cells": [
+                {"blocks": [{"type": "paragraph", "style": "Label", "runs": [{"type": "text", "text": "Mon 3"}]}]},
+                {"blocks": [{"type": "paragraph", "style": "Label", "runs": [{"type": "text", "text": "Tue 4"}]}]},
+                {"blocks": [{"type": "paragraph", "style": "Label", "runs": [{"type": "text", "text": "Wed 5"}]}]},
+                {"blocks": [{"type": "paragraph", "style": "Label", "runs": [{"type": "text", "text": "Thu 6"}]}]},
+                {"blocks": [{"type": "paragraph", "style": "Label", "runs": [{"type": "text", "text": "Fri 7"}]}]},
+                {"blocks": [{"type": "paragraph", "style": "Label", "runs": [{"type": "text", "text": "Sat 8"}]}]},
+                {"blocks": [{"type": "paragraph", "style": "Label", "runs": [{"type": "text", "text": "Sun 9"}]}]}
+              ]
+            },
+            {
+              "height_mm": 10,
+              "cell_defaults": {"fill": "#F1F7F6"},
+              "cells": [
+                {"blocks": [{"type": "paragraph", "style": "Cell", "runs": [{"type": "text", "text": "Sort"}]}]},
+                {"blocks": [{"type": "paragraph", "style": "Cell", "runs": [{"type": "text", "text": "Pot"}]}]},
+                {"blocks": [{"type": "paragraph", "style": "Cell", "runs": [{"type": "text", "text": "Label"}]}]},
+                {"blocks": [{"type": "paragraph", "style": "Cell", "runs": [{"type": "text", "text": "Share"}]}]},
+                {"blocks": [{"type": "paragraph", "style": "Cell", "runs": [{"type": "text", "text": "Stake"}]}]},
+                {"blocks": [{"type": "paragraph", "style": "Cell", "runs": [{"type": "text", "text": "Plant"}]}]},
+                {"blocks": [{"type": "paragraph", "style": "Cell", "runs": [{"type": "text", "text": "Water"}]}]}
+              ]
+            }
+          ]
+        },
+        {"type": "paragraph", "style": "Body", "runs": [{"type": "text", "text": "Meet at the tool shed at 09:00. Return clean tools to the blue rack after your shift."}]}
+      ]
+    }
+  ]
+}

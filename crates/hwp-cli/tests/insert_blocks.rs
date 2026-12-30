@@ -661,6 +661,33 @@ fn section_break_stays_unsupported_and_refuses_atomically() {
     }
 }
 
+/// #881: a column change belongs to the body of a composed section. The rest of the batch is not
+/// published either.
+#[test]
+fn a_columns_block_is_refused_atomically() {
+    for extension in ["hwp", "hwpx"] {
+        let fixture = Fixture::new("columns-block", extension);
+        let source = fixture.base.clone();
+        let before = read(&source);
+        let diagnostic = fixture.refuse(
+            &source,
+            "columns-block",
+            json!([insert(
+                at(&before, ANCHOR),
+                "after",
+                "create",
+                json!({}),
+                json!([{"type":"columns","count":2,"gap_mm":8}, block("body", "Not published.")])
+            )]),
+            false,
+        );
+        assert!(
+            diagnostic.contains("columns 블록을 제거하세요"),
+            "{diagnostic}"
+        );
+    }
+}
+
 #[test]
 fn omitted_missing_style_policy_defaults_to_create_from_definition() {
     for extension in ["hwp", "hwpx"] {

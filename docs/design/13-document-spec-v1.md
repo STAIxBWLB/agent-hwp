@@ -60,14 +60,21 @@ DocumentSpec
     ├── page override
     ├── header/footer: default, first, odd, even block lists
     ├── page_number
+    ├── columns -> count, gap_mm, divider
     └── blocks[]
         ├── paragraph -> runs[]
         ├── table -> columns[] + rows[].cells[].blocks[]
         ├── image
         ├── equation
         ├── field
+        ├── columns -> count, gap_mm, divider
         └── break: page | column | section
 ```
+
+Section `columns` sets one to four equal text columns. A body `columns` block replaces
+the setting from the next content paragraph. Tables, images and charts must fit the
+active column. Returning to one column restores the body width below the tallest
+column. See the [authoring manual](../manual/authoring.md#text-columns).
 
 Paragraph runs are `text`, `hyperlink`, `field`, `equation`, `image`, or `line_break`.
 A `hyperlink` run requires a single-line, nonblank `text` label and an absolute HTTPS `url`
@@ -172,12 +179,14 @@ publishing. Every violation is returned as a typed validation issue.
 
 ## Compatibility
 
-DocumentSpec 1.0 permits optional table formatting (#878), typography (#882) and pagination
-(#884) fields under the existing version. Styles and text runs can set
+DocumentSpec 1.0 permits optional table formatting (#878), typography (#882), pagination
+(#884) and column (#881) fields under the existing version. Styles and text runs can set
 `char_width_percent` and `letter_spacing_percent`. Styles can also set `indent_first_line_mm` and
 `tab_stops`. Paragraphs and styles can set `keep_with_next` and `keep_lines`. An explicit
 `false` overrides an inherited `true`. A table can override `placement` and an inline table
-can set `keep_with_next` on its host paragraph. Older readers can reject these additions.
+can set `keep_with_next` on its host paragraph. The `columns` block changes the column layout.
+A multi-column section refuses keep rules, line spacing below 100 percent and table and
+image captions. Older readers can reject these additions.
 
 Other additions that v1 readers would reject require a new explicit schema version. Existing v1
 meanings stay the same. Future versions use separate Rust variants and schema files.

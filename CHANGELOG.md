@@ -12,6 +12,27 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Added**
 
+- Compose one to four equal text columns in HWP and HWPX (#881). Set the gap and
+  optional divider, switch layouts within a page and return to full width for a table.
+  Compose checks table, image and chart widths against the active column, and images and charts in
+  table cells against their cell, and says what to reduce when one does not fit.
+  Hyperlinks and fields keep the column layout. A standalone inline picture or
+  HWPX chart in a column raises its line to the object height. Compose rejects unsupported controls that
+  would disable column flow. In a multi-column section it also rejects `keep_with_next`, `keep_lines`,
+  line spacing below 100 percent, a caption on a table or an image and a tab character, in table cells
+  too, and a floating table at any depth. Captions there are planned
+  in #1004. A table cell there takes no nested table, chart, equation or floating image, and no image
+  that shares its paragraph with text or another object, because the row height leaves them out (#1000).
+  In a table with a row where every cell is merged, it takes no line break at the end of a cell (#1013).
+  No cell there takes text larger than the first character of its paragraph (#987).
+  The renderer and HWP line cache start the next region below the lowest
+  line of text or inline table in the preceding columns, including after conversion.
+  Grown rows and one-line captions above or below a table count toward its height.
+  A full-width region can continue on the next page even when both lines start at zero.
+  In a switched region, dividers stop after the last occupied column on each page.
+  HWPX conversion keeps the page binding (`gutterType`), so only a left gutter narrows the body.
+  A table of contents or section strips cannot be combined with columns yet; compose
+  says which one to turn off.
 - Compose inline images with a description at table cell paragraphs (#887). A DocumentSpec 2.1 image
   visual can name a table id, row, column and paragraph with `location.cell`, in both HWPX and HWP.
   The source picture bytes are kept. An unknown or repeated table id, an index out of range, a place
@@ -54,6 +75,12 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- Compose starts a field or hyperlink with the character size of its own text (#881). The start took
+  the size of the text before it or of the paragraph style, so a field or link that opened a
+  paragraph could save its line with the wrong height.
+- Draw the list marker of a paragraph without text, such as one that holds only a picture, at the
+  size of the paragraph (#881). The preview took the height of the saved line, so the number beside a
+  30 mm picture came out 30 mm tall.
 - Draw a table row that no single-row cell sizes at the height its merged cells leave it, as Hangul
   does (#1011). The preview gave such a row the average height of the other rows, so the table came
   out too tall and could overlap the text after it. The line that `ahwp` writes for an inline table
@@ -75,6 +102,14 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   a DocumentSpec table without `padding_mm`, a Markdown or HTML table, and an HWP 3.0 table keep
   the defaults they had. The fix holds for a body table, a table nested in a cell, a caption and a
   text box, in both formats, and an HWP 5.0 -> HWP 5.0 rewrite stays byte-identical.
+- A saved line that ends in a hard break counts once above a mid-page change to two columns (#881).
+  The preview moved the lines after such a break, and the columns below them, too far down.
+- A landscape section and a section with a left gutter keep the page body Hangul gives them (#881).
+  The preview draws the text after the gutter. Generated line caches and the header and footer boxes
+  of an `.hwp` written from a `.hwpx` with embedded binary data (#995 covers the rest) use the rotated
+  width without the gutter, and DOCX states the page as drawn. Some of these used the portrait width
+  or ignored the gutter before. Header and footer lines in such sections take the new width and otherwise keep the
+  rule they had.
 - `convert --out-dir` with a password converts each protected input once. It converted and reported
   them twice before (#913).
 - `.hwp` output caches the lines of more table cells inside the table's margins, where Hangul draws
