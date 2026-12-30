@@ -64,7 +64,8 @@ pair has one owner across the complete plan. Source-to-output addresses from #41
 for an extracted source, not permission to guess shifted table indices.
 
 The IR fingerprint changes when a paragraph-relative SQUARE floating picture has an explicit
-`placement.picture_settings` group (#705). Run discovery again and generate a new plan
+`placement.picture_settings` group (#705), and so does a floating picture in one of the five
+combinations added by #880. Run discovery again and generate a new plan
 for that document. Pictures without the group and other object types keep their prior
 structural representation.
 

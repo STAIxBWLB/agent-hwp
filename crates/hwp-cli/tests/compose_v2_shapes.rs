@@ -1106,6 +1106,59 @@ fn borders_count_towards_the_picture_budget() {
     refused(&dir, &square(border(10.0)), "out.hwp", "limit_exceeded");
 }
 
+/// A floating shape, group or chart becomes a picture on both targets, and the report says why.
+#[test]
+fn the_report_schema_accepts_a_floating_object_that_became_a_picture() {
+    let dir = workspace("floating-report");
+    let shape = json!({"kind": "rect", "fill": "#112233"});
+    for (content, kind) in [
+        (
+            json!({"type": "shape", "kind": "rect", "fill": "#112233"}),
+            "shape",
+        ),
+        (
+            json!({"type": "group", "children": [
+                {"x_mm": 0, "y_mm": 0, "width_mm": 20, "height_mm": 20, "shape": shape},
+                {"x_mm": 30, "y_mm": 0, "width_mm": 20, "height_mm": 20, "shape": shape}
+            ]}),
+            "shape",
+        ),
+        (
+            json!({"type": "chart", "data": {"kind": "bar", "categories": ["A"],
+                "series": [{"name": "S", "values": [1]}]}}),
+            "chart",
+        ),
+    ] {
+        for (policy, reason) in [
+            ("prefer_native", "native_floating_object_unmeasured"),
+            ("force_visual_fallback", "forced_by_policy"),
+        ] {
+            for target in ["hwp", "hwpx"] {
+                let mut spec = single(content.clone());
+                spec["version"] = json!("2.1");
+                let visual = &mut spec["visuals"][0];
+                (visual["width_mm"], visual["height_mm"]) = (json!(100), json!(80));
+                visual["policy"] = json!({target: policy});
+                visual["placement"] = json!({"mode": "floating", "anchor": "paper",
+                    "wrap": "behind_text", "horizontal": {"offset_mm": 10},
+                    "vertical": {"offset_mm": 10}});
+                let mut report = report(compose(&dir, &spec, &format!("out.{target}"), true));
+                assert_eq!(
+                    report["visuals"][0]["capability_reason"],
+                    json!(format!("{reason}; {kind}_picture"))
+                );
+                let accepts =
+                    |report: &Value| schema_accepts("document-report-v2.schema.json", report);
+                assert!(accepts(&report), "{report}");
+                let other = if kind == "shape" { "chart" } else { "shape" };
+                report["visuals"][0]["capability_reason"] =
+                    json!(format!("{reason}; {other}_picture"));
+                assert!(!accepts(&report), "{report}");
+            }
+        }
+    }
+}
+
 /// The picture of the largest box is wider than the box, and the report schema allows that for
 /// this picture only.
 #[test]

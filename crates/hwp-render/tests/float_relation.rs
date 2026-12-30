@@ -1566,6 +1566,91 @@ fn main_p19_after_the_measured_one_to_two_column_switch() {
     );
 }
 
+/// Every picture and every glyph run, by page and position.
+fn placed(doc: &Document) -> Vec<String> {
+    let list = layout(doc);
+    let mut out = Vec::new();
+    for (page, p) in list.pages.iter().enumerate() {
+        for item in &p.items {
+            match item {
+                Item::Image { x, y, .. } => out.push(format!("{page} image {x:.2} {y:.2}")),
+                Item::Glyphs { x, y, .. } => out.push(format!("{page} text {x:.2} {y:.2}")),
+                _ => {}
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+#[test]
+fn a_left_column_picture_paragraph_starts_an_unplaced_picture_at_its_line() {
+    // #880 lays a paragraph of nothing but floating pictures out as an empty one. In the left
+    // column after the switch only a picture placed from its paragraph takes B20 (#730 L2). One
+    // that names the paper or the page is drawn in the flow, from the line, exactly like a
+    // picture with a wrap B20 never takes: it must not start below the empty line. The rows
+    // before the picture also cross the column end, alone and in a kept group.
+    let host = |rows: usize, keep: bool, lead: i32, (frame, size): (u8, i32), wrap: TextWrap| {
+        let mut doc = document(rows + 4);
+        doc.sections[0].paragraphs[0].controls.push(column_def(1));
+        let mut kept = doc.header.para_shapes[0].clone();
+        kept.attr1 |= 1 << 17;
+        doc.header.para_shapes.push(kept);
+        let kept = hwp_model::ParaShapeId((doc.header.para_shapes.len() - 1) as u16);
+        // An empty line is as tall as its own character size.
+        let mut large = doc.header.char_shapes[0].clone();
+        large.base_size = 2000;
+        doc.header.char_shapes.push(large);
+        let large = hwp_model::CharShapeId((doc.header.char_shapes.len() - 1) as u16);
+        let mut first = doc.header.para_shapes[0].clone();
+        first.spacing_top = lead;
+        doc.header.para_shapes.push(first);
+        let first = hwp_model::ParaShapeId((doc.header.para_shapes.len() - 1) as u16);
+        let paras = &mut doc.sections[0].paragraphs;
+        paras[1].controls.push(column_def(2));
+        paras[1].header.break_type |= 0x04;
+        paras[1].para_shape = first;
+        if keep {
+            paras[rows + 1].para_shape = kept;
+        }
+        let mut pic = picture(placement((frame, START), (frame, START), wrap));
+        pic.height = HwpUnit(size);
+        paras[rows + 2].char_shape_runs = vec![(0, large)];
+        paras[rows + 2].chars.clear();
+        push_ctrl(
+            &mut paras[rows + 2],
+            hwp_model::ctrl_char::OBJECT,
+            *b"gso ",
+            Control::Picture(pic),
+        );
+        doc
+    };
+    let mut checked = 0;
+    for (rows, keep, lead) in (1..60)
+        .flat_map(|rows| [false, true].map(|keep| (rows, keep)))
+        .flat_map(|(rows, keep)| (0..5).map(move |step| (rows, keep, step * 700)))
+    {
+        // A picture taller than its line, and one the line outgrows.
+        for pic in [(PAPER, SIZE), (PAGE, SIZE), (PAPER, 100)] {
+            let square = host(rows, keep, lead, pic, TextWrap::Square);
+            // In the right column the picture takes its anchor and leaves the flow.
+            if origin(&square).0 > frames(&square).paper_w / 2.0 {
+                continue;
+            }
+            let flow = placed(&square);
+            for wrap in [TextWrap::InFrontOfText, TextWrap::BehindText] {
+                checked += 1;
+                assert_eq!(
+                    placed(&host(rows, keep, lead, pic, wrap)),
+                    flow,
+                    "rows {rows} keep {keep} lead {lead} {pic:?} {wrap:?}"
+                );
+            }
+        }
+    }
+    assert!(checked > 0, "no picture stayed in the left column");
+}
+
 #[test]
 fn main_p19_multi_column_definitions() {
     // A two-column definition in the first paragraph: the whole section keeps main.

@@ -660,12 +660,20 @@ affectLSpacing, 비트 13은 flowWithText, 비트 14는 allowOverlap이다. hold
 +24, +26, +28, +30의 little-endian u16이며, 여백만 바꾼 표본에서는 283, 567, 850, 1134
 HU였다. 로컬 근거표에 대응한 그림 ID, 크기와 SHA-256을 기록했다.
 
-두 형식은 문단 기준 SQUARE 부유 그림에서 이 설정을 선택적 `placement.picture_settings`로
+두 형식은 문단 기준 SQUARE 부유 그림과 아래 #880의 다섯 조합에서 이 설정을 선택적 `placement.picture_settings`로
 읽고 쓴다. HWPX에서 설정 일부가 없거나 알 수 없는 값이면 기존 B20 배치를 유지하고 그룹을
 생략한다. HWP5 헤더가 짧거나 +36이 0 또는 1 이외일 때도 그룹을 생략한다. 그룹이 없으면
 기존 HWP5 헤더는 그대로 쓰고 헤더를 새로 만들 때는 이전 라이터의 기본값을 쓴다. 이전 JSON도
 같은 방식으로 처리한다. `new --from`은 실측 범위 밖의 그룹과 원본을 복사하는 컨테이너 또는
 호환되지 않는 헤더에 쓸 수 없는 편집을 거부한다. `cat`과 `render`는 이 작성 검사를 실행하지 않는다.
+
+한글에서 그림 하나를 기준과 배치 방식별로 저장한 표본(gt880, #880)으로 다섯 조합을 더 지원한다. 문단 기준
+TOP_AND_BOTTOM과, 용지 기준과 쪽 기준의 BEHIND_TEXT, IN_FRONT_OF_TEXT다. 한글은 모두
+flowWithText 1, allowOverlap 0, TOP/LEFT 정렬, 여백 0으로 저장했고, HWP 속성 워드는 0x042A2310,
+0x044A2000, 0x046A2000, 0x044A2108, 0x046A2108이었다. 다른 정품 파일에는 flowWithText 0과
+allowOverlap 1 쌍이 있고, HWPX 파일 하나에는 1과 1 쌍이 있다. compose는 앞의 두 쌍만 쓴다. 표본의
+문단 기준 파일에서는 그림 컨트롤이 문단 글보다 앞에 있으며 compose도 그렇게 둔다. compose로 만든
+SQUARE 그림을 한글 12.30.0은 컨트롤이 글 뒤에 있으면 마지막 줄 옆에, 앞에 있으면 첫 줄 옆에 그렸다.
 
 다른 기준·배치 방식·헤더 형태와 레이아웃 효과는 미측정이다. 렌더러는 그룹을 읽지 않는다.
 [형식 색인](19-hwp5-spec-supplement.ko.md)을 참조한다.
