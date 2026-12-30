@@ -181,8 +181,9 @@ pub(crate) fn region_table_height(
 
 /// The line of a body paragraph without a saved line whose inline table outgrew its stored height
 /// (#969): the height [`region_table_height`] gives it, outer margins included, as cache synthesis
-/// writes it. `None` where the table did not grow, so that a stored height above the rows stays a
-/// floor in the preview, and for a table taller than the body.
+/// writes it, but with the cell margins the preview paints
+/// ([`hwp_model::Cell::resolved_margins`]). `None` where the table did not grow, so that a stored
+/// height above the rows stays a floor in the preview, and for a table taller than the body.
 ///
 /// ponytail: a caption, spacing taken from the table line and an object in a cell keep the line
 /// they had, and so do sections with notes or keep rules, which the caller leaves out. #997 lists
@@ -201,7 +202,17 @@ pub(crate) fn grown_inline_table_line(
     if placement.affect_line_spacing || table.caption.is_some() || holds_unmeasured_object(table) {
         return None;
     }
-    region_table_height(doc, para, width, height, store, warnings).filter(|&line| line > stored)
+    // The margins the cells are painted with. Synthesis still takes the stored ones (#1022).
+    let mut painted = para.clone();
+    for control in &mut painted.controls {
+        if let Control::Table(table) = control {
+            let defaults = table.default_cell_margins();
+            for cell in &mut table.cells {
+                cell.margins = cell.resolved_margins(defaults);
+            }
+        }
+    }
+    region_table_height(doc, &painted, width, height, store, warnings).filter(|&line| line > stored)
 }
 
 /// The height an inline table without a saved line takes in its line (#954): the sum of its rows,

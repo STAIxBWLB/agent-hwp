@@ -16112,6 +16112,49 @@ mod inline_table_anchor_cursor_tests {
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
+    /// #969: a cell without the own-margin flag has the margins of the table (#878), whatever it
+    /// stores, in its text width and in its row height. The line is that of the same table with
+    /// those margins stored in the cell.
+    #[test]
+    fn a_grown_inline_table_line_uses_the_margins_the_cell_is_painted_with() {
+        const OWN: u32 = hwp_model::Cell::OWN_MARGIN;
+        let (small, large) = ([100, 100, 50, 50], [1200, 1200, 700, 700]);
+        let mut lines = Vec::new();
+        for (name, flag, table_margins, cell_margins, painted) in [
+            ("clear, larger in the cell", 0, small, large, small),
+            ("clear, smaller in the cell", 0, large, small, large),
+            ("set, larger in the cell", OWN, small, large, large),
+            ("set, smaller in the cell", OWN, large, small, small),
+        ] {
+            let document = |stored| {
+                let texts = ["AAAA", "AAAA"];
+                let (mut doc, strip) = one_cell_document(1, (4000, 0), [283, 283], &texts);
+                let table = strip_table(&mut doc, strip);
+                table.inner_margins = table_margins;
+                table.cells[0].margins = stored;
+                table.cells[0].list_attr = table.cells[0].list_attr & !OWN | flag;
+                (doc, strip)
+            };
+            let (doc, strip) = document(cell_margins);
+            let (same, _) = document(painted);
+            let (_, synthesized) = synthesized_lines(&same);
+            let line = synthesized[strip];
+            let next = para_geometry(&doc, &doc.sections[0].paragraphs[strip + 1]);
+            let anchor = para_geometry(&doc, &doc.sections[0].paragraphs[strip]);
+            let gap = ((anchor.spacing_bottom + next.spacing_top) * 100.).round() as i32;
+            assert_eq!(
+                table_advance(&doc, strip),
+                line.line_height + line.line_spacing + gap,
+                "{name}"
+            );
+            lines.push(line.line_height);
+        }
+        // Two more lines of text besides the padding: the width follows the margins too.
+        assert_eq!(lines[1], lines[2], "setup");
+        assert_eq!(lines[0], lines[3], "setup");
+        assert!(lines[1] - lines[0] >= 1300 + 2 * 1000, "setup: {lines:?}");
+    }
+
     /// #969: an edit clears the saved line of one paragraph. A table paragraph without a saved line
     /// follows the rule also where its neighbours keep theirs; one with a saved line keeps it.
     #[test]
