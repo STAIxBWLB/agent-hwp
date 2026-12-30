@@ -10,6 +10,70 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 ## [Unreleased]
 
+## [2.9.0]
+
+**Compatibility**
+
+- Tables without a stated inner margin, and tables that state all four as zero, now lay out
+  differently. A stated all-zero margin is zero, and an unstated one is Hangul's default
+  (510/510/141/141); 2.8.0 could mix the two, so previews and generated line caches can move
+  ([#893](https://github.com/STAIxBWLB/agent-hwp/issues/893)). JSON IR that wrote
+  `inner_margins: [0, 0, 0, 0]` to mean "not stated" now gets zero margins; write Hangul's default
+  values instead.
+- A table's `textWrap` is kept where the output format can store it, instead of being written as
+  TOP_AND_BOTTOM, so a converted table can wrap text differently from 2.8.0. `ahwp` writes a TIGHT
+  or THROUGH table to `.hwp` as SQUARE, as Hangul did in the measured saves, and reports it as
+  `text_wrap_unrepresentable`, so `convert --strict` refuses it. JSON IR always writes `text_wrap`
+  for a table placement, and `new --from` refuses an edited wrap inside an object whose source is
+  copied as is, except that `.hwpx` output of a table set to TOP_AND_BOTTOM there succeeds with a
+  warning and keeps the source wrap ([#802](https://github.com/STAIxBWLB/agent-hwp/issues/802)).
+- `edit` (every mode, and MCP `hwp_edit`), `fill`, `redact`, `split`, `merge`, `template` and
+  `paper anonymize` refuse to write `.hwpx` from an input holding a table that `convert` repairs,
+  where 2.8.0 wrote a file Hancom cannot open
+  ([#904](https://github.com/STAIxBWLB/agent-hwp/issues/904)).
+- `edit` and MCP `hwp_edit` refuse JSON IR input for HWP or HWPX output; create the document with
+  `ahwp new --from` or `hwp_new` first
+  ([#955](https://github.com/STAIxBWLB/agent-hwp/issues/955)).
+- A report path that names the input or the output document makes `edit`, `redact`, `render`,
+  `convert`, `split` and MCP `hwp_edit` fail instead of replacing that document. Most such runs stop
+  before anything is written. When only the volume makes two names one file (NFC and NFD on macOS),
+  or the report names a picture that a Markdown export extracts, some files can already be written:
+  check which files exist before running again with another report path
+  ([#900](https://github.com/STAIxBWLB/agent-hwp/issues/900)).
+- A table row that only merged cells cover is now sized from those cells, as Hangul does. This
+  applies when the table's cells hold only text and inline pictures, each picture alone in its
+  paragraph without a caption or outer margins; #1013 lists what still keeps the old height. Such a
+  table can get shorter or taller in the preview, and the line height written for an inline one
+  without a saved line can change, so page counts can change. When a merged cell covers such a row
+  and none of its rows states `height_mm`, `compose` now stores at least the height of all its rows
+  on the cell, where 2.8.0 stored one row's height per paragraph, so that stored height can grow
+  ([#1011](https://github.com/STAIxBWLB/agent-hwp/issues/1011)).
+- DocumentSpec accepts `columns` on a section and as a block. A section that uses more than one column
+  refuses what `ahwp` cannot place there yet, such as captions, tabs, nested tables in a cell and
+  `report_blocks.toc`; the error names the content and the way out
+  ([#881](https://github.com/STAIxBWLB/agent-hwp/issues/881)).
+- `compose` now stores a landscape page as Hangul does. 2.8.0 stored the width and height already
+  swapped, which Hangul shows as a portrait page: compose such a document again. The page size of a
+  landscape document converted to DOCX changes too
+  ([#881](https://github.com/STAIxBWLB/agent-hwp/issues/881)).
+- DocumentSpec refuses an explicit `null` in a version 1.0 field whose schema does not allow one,
+  such as a style's `spacing_before_pt`, and names the field. This includes the fields under
+  `document` in a version 2 spec. 2.8.0 read it as not stated: leave the field out instead
+  ([#922](https://github.com/STAIxBWLB/agent-hwp/issues/922)).
+- A multi-column `.hwpx` written as `.hwp` keeps its columns instead of becoming one column, and a
+  dashed or dotted column divider is no longer swapped between the two formats, so converted files
+  and page counts can change ([#876](https://github.com/STAIxBWLB/agent-hwp/issues/876)).
+- `validate` reports a table cell whose row span reaches past the last row, as an error in `.hwp` and
+  a warning in `.hwpx`, and a cell of an `.hwp` that starts past the last row. Built-document lint
+  refuses a map whose roles share a style it cannot tell apart. A file or map that passed in 2.8.0
+  can fail now
+  ([#913](https://github.com/STAIxBWLB/agent-hwp/issues/913), [#840](https://github.com/STAIxBWLB/agent-hwp/issues/840)).
+- `compose` prints its warnings on stderr when neither `--report` nor `--dry-run` is given
+  ([#879](https://github.com/STAIxBWLB/agent-hwp/issues/879)). Horizontal bar
+  charts draw their categories from the bottom up, as Hangul does, unless the category axis is
+  reversed (`maxMin`); those run from the top down
+  ([#938](https://github.com/STAIxBWLB/agent-hwp/issues/938)).
+
 **Added**
 
 - Compose one to four equal text columns in HWP and HWPX (#881). Set the gap and
@@ -78,21 +142,22 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - Compose starts a field or hyperlink with the character size of its own text (#881). The start took
   the size of the text before it or of the paragraph style, so a field or link that opened a
   paragraph could save its line with the wrong height.
-- Draw the list marker of a paragraph without text, such as one that holds only a picture, at the
-  size of the paragraph (#881). The preview took the height of the saved line, so the number beside a
-  30 mm picture came out 30 mm tall.
+- Draw the list marker of a body paragraph that holds only a picture at the size of the paragraph
+  when the line is saved, and at no less than 8 pt (#881). The preview took the height of the saved
+  line, so the number beside a 30 mm picture came out 30 mm tall. Without saved lines the marker stays
+  at 10 pt (#1016).
 - Draw a table row that no single-row cell sizes at the height its merged cells leave it, as Hangul
   does (#1011). The preview gave such a row the average height of the other rows, so the table came
-  out too tall and could overlap the text after it. The line that `ahwp` writes for an inline table
-  without a saved line now uses the same row height instead of one line of text. When the rows
-  state no `height_mm`, `ahwp compose` now stores at least the height of all its rows on a merged cell
-  that covers such a row; it stored one row's height per paragraph before. All of this applies to
-  tables whose cells hold text or a picture alone in its paragraph. A table with a nested table, an
-  equation, a shape, a chart, another picture, or text that ends in a line break keeps the row
-  heights it had (#1013). With line spacing below 100 percent or mixed font sizes in a line, the
-  line written to `.hwp` can still be shorter than the drawn table (#987).
-  A cell that starts outside the table's columns, which the preview does not draw, no longer sizes a
-  row.
+  out too tall or too short and could overlap the text after it. The line that `ahwp` writes for an
+  inline table without a saved line now uses the same row height instead of one line of text. When
+  the rows state no `height_mm`, `ahwp compose` now stores at least the height of all its rows on a
+  merged cell that covers such a row; it stored one row's height per paragraph before. All of this
+  applies to tables whose cells hold only text and inline pictures, each picture alone in its
+  paragraph without a caption or outer margins. A table with a nested table, an equation, a shape, a
+  chart, any other picture, or text that ends in a line break keeps the row heights it had (#1013).
+  With line spacing below 100 percent or mixed font sizes in a line, the line written to `.hwp` can
+  still be shorter than the drawn table (#987). A cell that starts outside the table's columns,
+  which the preview does not draw, no longer sizes a row.
 - DocumentSpec v2 errors about an asset path, crop, text box text or text box color name the field where
   it is in the spec, such as `$.visuals[0].content.path`. The path left out `content` before (#887).
 - A table that states all four inner margins as zero reads back as zero (#893). An all-zero
@@ -139,25 +204,25 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   blind-review rule and the ordered next steps: fix the map, rebuild, lint the new output, and
   only then anonymize the rebuilt file with the corrected map (#841).
 - A table's `textWrap` now survives conversion instead of being dropped. The HWPX reader carries
-  `hp:tbl@textWrap` into the placement, the HWPX writer emits it back, and the `.hwp` writer
-  encodes it in object-common attribute bits 21-23 (SQUARE 0, TOP_AND_BOTTOM 1, BEHIND_TEXT 2,
-  IN_FRONT_OF_TEXT 3, as measured on Hancom 12.30.0). TIGHT and THROUGH share SQUARE's code in
-  `.hwp`, so a `.hwp` round trip keeps only the code for those two (#802). The default wrap is
-  TOP_AND_BOTTOM, as in every fixture: a table without a placement, and a `hp:tbl`
-  without `textWrap`, keep the 0x082A high half. When a `.hwp` table's placement wrap is
-  edited after the read, only bits 21-23 of its stored object-common attributes are
-  patched; an unedited table stays byte-identical. A TIGHT or THROUGH table written to `.hwp`, and
-  an HWP5-code table written to HWPX, is reported as `text_wrap_unrepresentable` instead of
-  changing silently. A table placement now always writes `text_wrap` in JSON IR, SQUARE
-  included, so a SQUARE table survives a JSON round trip. JSON IR exported by 2.8.0 omits the
-  field for some tables: a missing `text_wrap` is read from the table's stored object-common
-  attributes when it has them (a table from `.hwp`), and as TOP_AND_BOTTOM otherwise. An explicit
-  wrap, Square included, is honored as written. `new --from` JSON IR refuses an edited table wrap
-  inside an object whose source is copied as is (a header, footer, note or text box read from
-  `.hwp`, an `hp:container` from `.hwpx`), where the edit was dropped without a word. One case
-  publishes with a warning and keeps the source wrap: `.hwpx` output of a table that says
-  TOP_AND_BOTTOM there, because 2.8.0 JSON reads back that way unedited. The advice for an
-  `{"Hwp5Code": n}` wrap now says that only 4-7 fit `.hwp` and that any other code must change.
+  `hp:tbl@textWrap` into the placement, the HWPX writer emits it back, and the `.hwp` writer encodes
+  it in object-common attribute bits 21-23 (SQUARE 0, TOP_AND_BOTTOM 1, BEHIND_TEXT 2,
+  IN_FRONT_OF_TEXT 3, as measured on Hancom 12.30.0). Hangul saved TIGHT and THROUGH with SQUARE's
+  code there, and the writer does the same, so a `.hwp` round trip turns those two into SQUARE
+  (#802). The default wrap is TOP_AND_BOTTOM, as in every fixture: a table without a placement, and
+  a `hp:tbl` without `textWrap`, keep the 0x082A high half. When a `.hwp` table's placement wrap is
+  edited after the read, only bits 21-23 of its stored object-common attributes are patched; an
+  unedited table stays byte-identical. A TIGHT or THROUGH table written to `.hwp`, and an HWP5-code
+  table written to HWPX, is reported as `text_wrap_unrepresentable` instead of changing silently. A
+  table placement now always writes `text_wrap` in JSON IR, SQUARE included, so a SQUARE table
+  survives a JSON round trip. JSON IR exported by 2.8.0 omits the field for some tables: a missing
+  `text_wrap` is read from the table's stored object-common attributes when it has them (a table
+  from `.hwp`), and as TOP_AND_BOTTOM otherwise. An explicit wrap, Square included, is honored as
+  written. `new --from` JSON IR refuses an edited table wrap inside an object whose source is copied
+  as is (a header, footer, note or text box read from `.hwp`, an `hp:container` from `.hwpx`), where
+  the edit was dropped without a word. One case publishes with a warning and keeps the source wrap:
+  `.hwpx` output of a table that says TOP_AND_BOTTOM there, because 2.8.0 JSON reads back that way
+  unedited. The advice for an `{"Hwp5Code": n}` wrap now says that only 4-7 fit `.hwp` and that any
+  other code must change.
 
 - Commands that write `.hwpx` from an existing document (`edit` in every mode, including form
   bindings and MCP `hwp_edit`, plus `fill`, `redact`, `split`, `merge`, `template` and `paper

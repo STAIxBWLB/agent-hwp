@@ -105,6 +105,13 @@ Text, tables and pictures near the end of a column or page in a section that use
 can be placed wrong, or differently in the `.hwp` and the `.hwpx` preview: text can run past the page
 bottom. The paragraph after a tall inline picture with space before it, or after a paragraph that ends
 in line breaks, can start at the wrong height (#1000). Check those pages in Hangul.
+In the `.hwp`, `ahwp` saves every text line of a body paragraph at the size of the paragraph's first
+character, also a line that holds only larger text. In the saved lines and the `.hwp` preview, what
+follows larger text, such as the next region and its divider, therefore starts too high, in one column
+too (#1014). Start the paragraph with its largest text or keep one size.
+In the `.hwpx` preview, an empty paragraph right after a `columns` block counts as 10 pt whatever its
+style (#1000). Keep such a paragraph at 10 pt, and add space with a `style` that sets
+`spacing_before_pt` on the first paragraph with text after it.
 In a `.hwp`, text that wraps in a table cell less than about 5 mm wide inside its padding can make the
 next paragraph start inside the table, in one column too (#1013). Make such a cell wider.
 The preview draws an inline picture that opens a list paragraph over the number or bullet, in one
