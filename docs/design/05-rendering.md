@@ -151,8 +151,11 @@ After the paragraph, `layout_para_objects` places tables, images, text boxes, sh
    stored height starts at the average of the known rows, and so does every such row of a table with
    content that the synthesis measures differently
    ([#1013](https://github.com/STAIxBWLB/agent-hwp/issues/1013)).
-2. `derive_col_widths` derives unknown columns from merged cells (smallest merge first), falls back to
-   an average, then scales by `table_true_width` (the maximum of the per-row cell width sums). When
+2. `derive_col_widths` first places the borders from all cells together when some column has no
+   `col_span==1` cell: each cell puts its right border its stored width after its left one. Where the
+   cells agree on every border they use, those are the widths
+   ([#978](https://github.com/STAIxBWLB/agent-hwp/issues/978)). Otherwise it derives unknown columns
+   from merged cells (smallest merge first) and falls back to an average. Either way it then scales by `table_true_width` (the maximum of the per-row cell width sums). When
    the real table width exceeds the available width it shrinks proportionally to fit.
 3. **Measurement pass**: each cell is drawn into a scratch `PageList` with `layout_box_paragraphs` to
    measure its real content height. That measurement fills in **rows the document does not size**;
