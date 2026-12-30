@@ -571,23 +571,25 @@ fn extend_switch_extent(extent: &mut Vec<SwitchExtent>, page: usize, column: usi
     }
 }
 
-/// Prepend the requested dividers at the midpoints of successive gaps.
-#[allow(clippy::too_many_arguments)]
+/// The x of each divider between columns of one width: the midpoints of successive gaps.
+fn equal_divider_xs(body_left: f32, col_width: f32, col_gap: f32, count: usize) -> Vec<f32> {
+    // Right edge of column i plus half the gap gives the divider x position.
+    (0..count)
+        .map(|i| body_left + (col_width + col_gap) * (i + 1) as f32 - col_gap * 0.5)
+        .collect()
+}
+
+/// Prepend a divider at each of the given x positions.
 fn prepend_col_dividers(
     page: &mut PageList,
     divider: &hwp_model::BorderLine,
-    body_left: f32,
+    xs: &[f32],
     body_top: f32,
     body_bottom: f32,
-    col_width: f32,
-    col_gap: f32,
-    divider_count: usize,
     warnings: &mut RenderIssueAccumulator,
 ) {
     let mut items: Vec<Item> = Vec::new();
-    for i in 0..divider_count {
-        // Right edge of column i plus half the gap gives the divider x position.
-        let x = body_left + (col_width + col_gap) * (i + 1) as f32 - col_gap * 0.5;
+    for &x in xs {
         items.extend(crate::border::border_line_items(
             x,
             body_top,
@@ -1925,6 +1927,14 @@ fn layout_document_pages(
         } else {
             body_width
         };
+        // The offset and width of each column that states its own width (#935). Such a section is
+        // neither `flowing` nor a measured switch, so only its saved lines are placed in columns.
+        let unequal_columns: Option<Vec<(f32, f32)>> = col_def
+            .and_then(|c| c.placed_columns(page_def.body_width()))
+            .map(|columns| {
+                let pt = |hu: i32| hu as f32 / 100.0;
+                columns.iter().map(|&(x, w)| (pt(x), pt(w))).collect()
+            });
         let mut col_band = 0usize;
         // A previously measured switch, including a B23 fallback on a
         // later pass, keeps its exact saved-line geometry (#787, #789).
@@ -2392,13 +2402,14 @@ fn layout_document_pages(
             // fragments when a paragraph crosses a page or column boundary (GC-9). Fragment state:
             // - bg_slice_top: current fragment's top y, set when its page's first line is placed.
             // - bg_slice_insert: insertion point in the current page's items, behind text.
-            // - bg_slice_col_x: current fragment's horizontal column offset.
+            // - bg_slice_col_x, bg_slice_col_width: current fragment's column offset and width.
             // - bg_first_slice: whether this is the first fragment, which receives the top border.
             // - bg_slice_bottom: the bottom of the current fragment's last placed text line.
             let mut bg_slice_top: Option<f32> = None;
             let mut bg_slice_bottom = body_top;
             let mut bg_slice_insert = page.items.len();
             let mut bg_slice_col_x = 0.0f32;
+            let mut bg_slice_col_width = col_width;
             let mut bg_first_slice = true;
 
             if let Some(anchors) = anchors.as_deref_mut() {
@@ -3008,7 +3019,7 @@ fn layout_document_pages(
                             &mut page,
                             para,
                             body_left + bg_slice_col_x + geom.left,
-                            (col_width - geom.left - geom.right).max(1.0),
+                            (bg_slice_col_width - geom.left - geom.right).max(1.0),
                             bg_slice_insert,
                             top,
                             content_bottom,
@@ -3172,12 +3183,19 @@ fn layout_document_pages(
                 };
 
                 // Current column's x offset (col_start is column-relative and zero). Zero for a single column.
-                let col_x = (col_band % col_count) as f32 * (col_width + col_gap);
+                let (col_x, line_col_width) = match &unequal_columns {
+                    Some(columns) => columns[col_band % col_count],
+                    None => (
+                        (col_band % col_count) as f32 * (col_width + col_gap),
+                        col_width,
+                    ),
+                };
                 let box_x = body_left + col_x + seg.col_start as f32 / 100.0;
                 // Start the background fragment at its page/column's first line top (GC-9).
                 if bg_slice_top.is_none() {
                     bg_slice_top = Some(baseline_y - baseline_gap_pt);
                     bg_slice_col_x = col_x;
+                    bg_slice_col_width = line_col_width;
                 }
 
                 let mut marker_advance = 0.0;
@@ -3348,7 +3366,7 @@ fn layout_document_pages(
                     &mut page,
                     para,
                     body_left + bg_slice_col_x + geom.left,
-                    (col_width - geom.left - geom.right).max(1.0),
+                    (bg_slice_col_width - geom.left - geom.right).max(1.0),
                     slice_insert,
                     slice_top,
                     content_bottom,
@@ -3529,12 +3547,9 @@ fn layout_document_pages(
                     prepend_col_dividers(
                         p,
                         &divider,
-                        body_left,
+                        &equal_divider_xs(body_left, width, gap, divider_count),
                         top,
                         bottom,
-                        width,
-                        gap,
-                        divider_count,
                         warnings,
                     );
                 }
@@ -3573,7 +3588,12 @@ fn layout_document_pages(
                     && bottom > top
                 {
                     prepend_col_dividers(
-                        p, &divider, body_left, top, bottom, col_width, col_gap, 1, warnings,
+                        p,
+                        &divider,
+                        &equal_divider_xs(body_left, col_width, col_gap, 1),
+                        top,
+                        bottom,
+                        warnings,
                     );
                 }
             }
@@ -3587,18 +3607,15 @@ fn layout_document_pages(
             && let Some(divider) = col_def.and_then(|c| c.divider)
             && divider.is_visible()
         {
+            let xs = match &unequal_columns {
+                Some(columns) => columns
+                    .windows(2)
+                    .map(|pair| body_left + (pair[0].0 + pair[0].1 + pair[1].0) * 0.5)
+                    .collect(),
+                None => equal_divider_xs(body_left, col_width, col_gap, col_count - 1),
+            };
             for p in &mut pages[section_first_page..] {
-                prepend_col_dividers(
-                    p,
-                    &divider,
-                    body_left,
-                    body_top,
-                    body_bottom,
-                    col_width,
-                    col_gap,
-                    col_count - 1,
-                    warnings,
-                );
+                prepend_col_dividers(p, &divider, &xs, body_top, body_bottom, warnings);
             }
         }
     }

@@ -14,8 +14,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 - Columns of unequal width keep their widths, the gaps between them and the divider when a document
   is converted between `.hwpx` and `.hwp` or a `.hwpx` file is saved again. Before, the output had
-  equal columns. `ahwp render` does not draw these widths yet: saved lines are placed as if the
-  columns were equal, and a document without saved lines is laid out at the full text width
+  equal columns. `ahwp render` draws saved lines, paragraph backgrounds and the divider at the
+  widths in a section's first column definition; it does not use a later unequal definition, and
+  text without saved lines is still laid out at the full text width
   ([#935](https://github.com/STAIxBWLB/agent-hwp/issues/935)).
 - Writing `.hwp` now warns about a column kind or direction the format cannot hold instead of
   changing it silently ([#935](https://github.com/STAIxBWLB/agent-hwp/issues/935)).

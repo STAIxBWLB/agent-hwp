@@ -4775,6 +4775,130 @@ fn test_column_def(count: u16, gap: i32) -> hwp_model::Control {
     })
 }
 
+/// #935: saved lines, paragraph backgrounds and the divider follow columns of unequal width.
+/// The numbers are Hangul's own: its "left" preset on a 42520 body stores 10339 / 1747 / 20682
+/// parts of 32768 and saves lines 13416 and 26837 wide.
+#[test]
+fn unequal_columns_place_saved_lines_backgrounds_and_the_divider() {
+    use hwp_model::{BorderFill, BorderLine, Control, HwpUnit, LineSeg, ParaShapeId};
+    use hwp_render::display::{Item, PathCmd};
+
+    const FILL: u32 = 0x00a0_4010;
+    const BODY: i32 = 42520;
+    let mut doc = hwp_convert::from_markdown("LeftRight\n");
+    let paragraph = &mut doc.sections[0].paragraphs[0];
+    let page = paragraph
+        .controls
+        .iter_mut()
+        .find_map(|control| match control {
+            Control::SectionDef(section) => section.page.as_mut(),
+            _ => None,
+        })
+        .expect("body page geometry");
+    page.width = HwpUnit(page.margin_left.0 + BODY + page.margin_right.0);
+    let body_left = page.margin_left.0;
+    let mut columns = test_column_def(2, 0);
+    if let Control::Generic(control) = &mut columns {
+        let def = control.column_def.as_mut().unwrap();
+        def.same_width = false;
+        def.widths = vec![10339, 20682];
+        def.gaps = vec![1747, 0];
+        def.divider = Some(BorderLine {
+            line_type: 1,
+            width: 3,
+            color: 0,
+        });
+    }
+    paragraph.controls.push(columns);
+    let before_right = paragraph
+        .chars
+        .iter()
+        .take_while(|c| !matches!(c, hwp_model::HwpChar::Text('R')))
+        .map(hwp_model::HwpChar::wchar_width)
+        .sum();
+    // One paragraph crosses the column boundary, so both background fragments are drawn: the one
+    // closed at the boundary and the one closed at the paragraph's end.
+    for (text_start, seg_width, flags) in
+        [(0, 13416, 0x0006_0003), (before_right, 26837, 0x0006_0002)]
+    {
+        paragraph.line_segs.push(LineSeg {
+            text_start,
+            v_pos: 0,
+            line_height: 1000,
+            text_height: 1000,
+            baseline_gap: 850,
+            line_spacing: 600,
+            col_start: 0,
+            seg_width,
+            flags,
+        });
+    }
+    let mut shape = doc.header.para_shapes[paragraph.para_shape.0 as usize].clone();
+    doc.header.border_fills.push(BorderFill {
+        bg_color: Some(FILL),
+        fill_type: 1,
+        ..BorderFill::default()
+    });
+    shape.border_fill_id = doc.header.border_fills.len() as u16;
+    paragraph.para_shape = ParaShapeId(doc.header.para_shapes.len() as u16);
+    doc.header.para_shapes.push(shape);
+
+    let list = hwp_render::layout::layout_document(
+        &doc,
+        &mut hwp_render::FontStore::new(),
+        &mut hwp_render::RenderIssueAccumulator::new(),
+    );
+    assert_eq!(list.pages.len(), 1);
+    let items = &list.pages[0].items;
+    // Positions from the body's left edge, in HWPUNIT.
+    let hu = |x: f32| (x * 100.0).round() as i32 - body_left;
+    let close = |got: i32, expected: i32| (got - expected).abs() <= 4;
+
+    let mut backgrounds: Vec<(i32, i32)> = items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Rect {
+                x, w, fill: FILL, ..
+            } => Some((hu(*x), (w * 100.0).round() as i32)),
+            _ => None,
+        })
+        .collect();
+    backgrounds.sort_unstable();
+    assert!(
+        matches!(backgrounds[..], [(x0, w0), (x1, w1)]
+            if close(x0, 0) && close(w0, 13416) && close(x1, 15683) && close(w1, 26837)),
+        "column backgrounds as (x, width): {backgrounds:?}"
+    );
+
+    let text: Vec<i32> = items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Glyphs { x, .. } => Some(hu(*x)),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        text.iter().any(|&x| close(x, 0)) && text.iter().any(|&x| close(x, 15683)),
+        "each saved line starts at its column: {text:?}"
+    );
+
+    let dividers: Vec<i32> = items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Path { commands, .. } => match commands.as_slice() {
+                [PathCmd::MoveTo(x1, _), PathCmd::LineTo(x2, _)] if x1 == x2 => Some(hu(*x1)),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    // The middle of the placed gap, 13416 to 15683.
+    assert!(
+        matches!(dividers[..], [x] if close(x, 14550)),
+        "column divider: {dividers:?}"
+    );
+}
+
 fn assert_two_column_body_transition(cached: bool) {
     use hwp_model::{BorderFill, Control, HwpUnit, LineSeg, ParaShapeId, Paragraph};
     use hwp_render::display::Item;
