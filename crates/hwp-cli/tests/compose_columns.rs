@@ -2618,6 +2618,12 @@ fn a_converted_column_definition_carries_the_column_bit() {
             .iter()
             .all(|(defines, bits)| *defines || *bits == 0)
     );
+    // The check of an edit expects the bit the writer adds.
+    let edit = ["--replace", "below=>under", "--verify"];
+    let edit = [&["edit", "source.hwpx", "-o", "edited.hwp"], &edit[..]].concat();
+    success(run(&dir, &edit));
+    let edited = hwp5::read_document(&dir.join("edited.hwp")).unwrap();
+    assert_eq!(marked(&edited.document), converted, "edited");
 }
 
 /// #881: the header and footer lists of a `.hwp` state the width of the body on the drawn page,
