@@ -495,8 +495,15 @@ pub(super) fn validate_anchor_paragraphs(
         {
             (
                 "placement",
-                "a floating visual cannot stand at or after a column break in its section. Name a \
-                 paragraph before the break, or use a page break",
+                // No paragraph of a section with several columns takes a floating visual, so
+                // another paragraph or a page break would not help there.
+                if super::has_columns(&document.sections[at.0]) {
+                    "a floating visual cannot stand in a section with several columns. Use an \
+                     inline visual within the column width, or move it to a single-column section"
+                } else {
+                    "a floating visual cannot stand at or after a column break in its section. \
+                     Name a paragraph before the break, or use a page break"
+                },
             )
         } else if section_strips
             && hwp_convert::report_blocks::section_strip_heading(document, paragraph).is_some()

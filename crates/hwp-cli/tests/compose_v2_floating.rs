@@ -761,6 +761,15 @@ fn a_floating_picture_after_a_column_break_is_refused() {
         let message = refused(&dir, &spec, "unsupported_placement", path);
         assert!(message.contains("use a page break"), "{message}");
     }
+    // The first paragraph of the right column (there the break sits on the paragraph itself): a
+    // page break leaves the section as it is.
+    let mut columns = broken("column", 3);
+    columns["document"]["sections"][0]["columns"] = json!({"count": 2, "gap_mm": 8});
+    let path = "$.visuals[0].placement";
+    let message = refused(&dir, &columns, "unsupported_placement", path);
+    assert!(message.contains("inline visual"), "{message}");
+    assert!(message.contains("single-column section"), "{message}");
+    assert!(!message.contains("page break"), "{message}");
     for target in FORMATS {
         composed(&dir, &broken("column", 2), target);
         composed(&dir, &broken("page", 4), target);

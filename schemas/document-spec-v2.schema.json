@@ -121,7 +121,7 @@
         "horizontal": { "$ref": "#/$defs/horizontalPosition" },
         "vertical": { "$ref": "#/$defs/verticalPosition" },
         "wrap": { "enum": ["behind_text", "in_front_of_text", "square", "top_and_bottom"] },
-        "z_order": { "type": "integer", "minimum": 0, "maximum": 2147483647, "default": 0, "description": "A higher number is drawn above a lower one." },
+        "z_order": { "type": "integer", "minimum": 0, "maximum": 2147483647, "default": 0, "description": "A higher number is drawn above a lower one. Compared between visuals with the same wrap at the same paragraph only." },
         "outer_margin_mm": { "type": "number", "minimum": 0, "maximum": 100, "default": 0 },
         "allow_overlap": { "type": "boolean", "default": false, "description": "Needed on both visuals when their boxes overlap at the same paragraph. Boxes at different paragraphs are not compared." }
       }

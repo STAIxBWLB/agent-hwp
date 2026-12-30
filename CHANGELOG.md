@@ -32,7 +32,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   run `ahwp slots --forms --json --occurrences` again and make a new plan.
 - `ahwp render` keeps the height of an empty paragraph that holds only pictures in front of or behind
   the text (#880). It used the height of a text line, so the text after such a paragraph could move in
-  a file without saved line positions.
+  a file without saved line positions. Numbered paragraphs are laid out as before, and so are those
+  that follow a column break or several columns in the middle of a section.
 - `ahwp paper build` sizes tables and pictures in a template with columns of unequal width to the
   narrowest column. Before, it left them at their own size in that layout
   ([#935](https://github.com/STAIxBWLB/agent-hwp/issues/935)).
