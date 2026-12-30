@@ -248,6 +248,18 @@ fn strip_shapes(doc: &mut Document, heading_shape: CharShapeId) -> StripShapes {
     }
 }
 
+/// The number and title of a paragraph [`apply_section_strips`] turns into a strip.
+///
+/// None for any other paragraph, one that holds a control the strip has no place for included.
+pub fn section_strip_heading(doc: &Document, para: &Paragraph) -> Option<(String, String)> {
+    if heading_level(doc, para) != Some(3) || !para.controls.iter().all(is_strip_neutral_control) {
+        return None;
+    }
+    let text = para.own_text();
+    let (number, title) = split_numbered(text.trim())?;
+    Some((number.to_string(), title.to_string()))
+}
+
 /// Replaces every level-3 heading of the form `N. Title` with a 1x3 section strip. Returns how
 /// many headings became strips. Headings without a leading number, and headings in nested
 /// lists, stay as they are.
@@ -265,16 +277,9 @@ pub fn apply_section_strips(doc: &mut Document) -> usize {
     for si in 0..doc.sections.len() {
         for pi in 0..doc.sections[si].paragraphs.len() {
             let para = &doc.sections[si].paragraphs[pi];
-            if heading_level(doc, para) != Some(3)
-                || !para.controls.iter().all(is_strip_neutral_control)
-            {
-                continue;
-            }
-            let text = para.own_text();
-            let Some((number, title)) = split_numbered(text.trim()) else {
+            let Some((number, title)) = section_strip_heading(doc, para) else {
                 continue;
             };
-            let (number, title) = (number.to_string(), title.to_string());
             let s = shapes.get_or_insert_with(|| strip_shapes(doc, heading_shape));
             let style = StyleId(h3);
             let title_width = BODY_WIDTH - NUMBER_WIDTH - GAP_WIDTH;

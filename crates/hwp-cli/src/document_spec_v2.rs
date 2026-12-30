@@ -860,7 +860,12 @@ fn validate_v2(
         }
     }
     placement::validate_overlap(&placed, &mut issues);
-    placement::validate_companions(&anchored, document, &mut issues);
+    placement::validate_anchor_paragraphs(
+        &anchored,
+        document,
+        spec.report_blocks.section_strips,
+        &mut issues,
+    );
     if total_raster_pixels > MAX_TOTAL_RASTER_PIXELS {
         issues.push(issue(
             "limit_exceeded",
@@ -2355,7 +2360,7 @@ mod tests {
             ),
             (
                 include_bytes!("../../../schemas/document-spec-v2.schema.json").as_slice(),
-                "d5ab0469cebc2959fe421d4c598c61c6c276ca2324e442c373b07769196743ad",
+                "561d95fa12cbaadd98b4c781eccb8bf765d31c7607a3de2b88c782ff46e65b6b",
             ),
             (
                 include_bytes!("../../../schemas/document-report-v2.schema.json").as_slice(),

@@ -52,6 +52,12 @@
       "required": ["id", "location", "alt", "width_mm", "height_mm", "content"],
       "if": { "properties": { "location": { "required": ["cell"] } } },
       "then": { "properties": { "content": { "properties": { "type": { "const": "image" } } }, "placement": { "const": "inline" } } },
+      "allOf": [
+        {
+          "if": { "properties": { "content": { "properties": { "type": { "const": "text_box" } }, "required": ["type"] } } },
+          "then": { "properties": { "placement": { "const": "inline" } } }
+        }
+      ],
       "properties": {
         "id": {
           "type": "string",

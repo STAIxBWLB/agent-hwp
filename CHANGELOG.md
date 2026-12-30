@@ -18,7 +18,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   order and overlap are stated in the spec. A box that leaves the paper or its column, an overlap
   without consent and any other combination are refused. Shapes, groups and charts float as pictures
   only, and a text box does not float. A visual at the paper or page needs a paragraph without a
-  table, an inline object or a visual anchored to the paragraph. Table
+  table, an inline object or a visual anchored to the paragraph. No visual floats at or after a column
+  break, or at a heading that `section_strips` replaces. Table
   cells, headers, footers and sections with several columns take inline visuals only, and
   `ahwp render` does not lay text out around a `square` or `top_and_bottom` picture yet.
 
@@ -29,6 +30,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   group on more pictures, and a conversion between HWP and HWPX keeps their text-flow and overlap
   flags. A form plan made by an earlier version for a document with such a picture no longer matches;
   run `ahwp slots --forms --json --occurrences` again and make a new plan.
+- `ahwp render` keeps the height of an empty paragraph that holds only pictures in front of or behind
+  the text (#880). It used the height of a text line, so the text after such a paragraph could move in
+  a file without saved line positions.
 
 ## [2.9.0]
 

@@ -373,7 +373,8 @@ pub(super) fn resolve(
 /// The placement a floating visual's picture is stored with. `None` is an inline visual.
 ///
 /// Alignment is already part of the offset, so the output always uses the top left form.
-/// `flow_with_text` follows `allow_overlap`: Hangul files hold the pairs on/off and off/on only.
+/// `flow_with_text` is the opposite of `allow_overlap`: the two pairs the measured HWP5 and HWPX
+/// files share. Hangul can store both flags set, which compose never writes.
 pub(super) fn stored(visual: &VisualSpec) -> Option<hwp_model::GsoPlacement> {
     let VisualPlacement::Floating(floating) = visual.placement else {
         return None;
@@ -456,47 +457,81 @@ pub(super) fn validate_overlap(
     }
 }
 
-/// A visual placed from the paper or the page shares its paragraph with visuals of that kind only.
+/// A floating visual needs a paragraph whose place `ahwp render` and the report blocks keep.
 ///
-/// `ahwp render` lays such a visual out as a text line when a table, a picture in the text or an
-/// object anchored to the paragraph follows it (`mixed_after_b20`), and whether it overlaps an
-/// object anchored to the paragraph is known after layout only.
-pub(super) fn validate_companions(
+/// - The renderer stops placing pictures from their anchor at a column break, for the rest of the
+///   section (`admits_body_anchor`).
+/// - A section strip replaces its heading and leaves out one that holds a picture.
+/// - A visual placed from the paper or the page shares its paragraph with visuals of that kind
+///   only. The renderer lays it out as a text line when a table, a picture in the text or an object
+///   anchored to the paragraph follows it (`mixed_after_b20`), and whether it overlaps an object
+///   anchored to the paragraph is known after layout only.
+pub(super) fn validate_anchor_paragraphs(
     anchored: &[(usize, &VisualSpec, (usize, usize))],
     document: &hwp_model::Document,
+    section_strips: bool,
     issues: &mut Vec<SpecIssue>,
 ) {
-    let from_page = |visual: &VisualSpec| {
-        matches!(visual.placement, VisualPlacement::Floating(floating)
-            if floating.anchor != PlacementAnchor::Paragraph)
+    let anchor = |visual: &VisualSpec| match visual.placement {
+        VisualPlacement::Floating(floating) => Some(floating.anchor),
+        _ => None,
     };
+    let from_page =
+        |visual: &VisualSpec| anchor(visual).is_some_and(|a| a != PlacementAnchor::Paragraph);
     let shared: BTreeSet<_> = anchored
         .iter()
         .filter(|(_, visual, _)| !from_page(visual))
         .map(|(_, _, paragraph)| *paragraph)
         .collect();
-    for (index, visual, paragraph) in anchored {
-        let holds_object = || {
-            document.sections[paragraph.0].paragraphs[paragraph.1]
-                .chars
-                .iter()
-                .any(|char| {
-                    matches!(
-                        char,
-                        hwp_model::HwpChar::ExtCtrl {
-                            code: hwp_model::ctrl_char::OBJECT,
-                            ..
-                        }
-                    )
-                })
-        };
-        if from_page(visual) && (shared.contains(paragraph) || holds_object()) {
-            issues.push(issue(
-                "unsupported_placement",
-                format!("$.visuals[{index}].placement.anchor"),
+    for (index, visual, at) in anchored {
+        if anchor(visual).is_none() {
+            continue;
+        }
+        let paragraphs = &document.sections[at.0].paragraphs;
+        let paragraph = &paragraphs[at.1];
+        let (path, message) = if paragraphs[..=at.1]
+            .iter()
+            .any(|p| p.header.break_type & 0x08 != 0)
+        {
+            (
+                "placement",
+                "a floating visual cannot stand at or after a column break in its section. Name a \
+                 paragraph before the break, or use a page break",
+            )
+        } else if section_strips
+            && hwp_convert::report_blocks::section_strip_heading(document, paragraph).is_some()
+        {
+            (
+                "placement",
+                "a floating visual cannot be anchored to a heading that report_blocks.section_strips \
+                 replaces. Name another paragraph, or turn section_strips off",
+            )
+        } else if from_page(visual) && (shared.contains(at) || holds_object(paragraph)) {
+            (
+                "placement.anchor",
                 "a paper or page anchor needs a paragraph without a table, an inline object or a \
                  visual anchored to the paragraph. Name another paragraph for one of them",
-            ));
-        }
+            )
+        } else {
+            continue;
+        };
+        issues.push(issue(
+            "unsupported_placement",
+            format!("$.visuals[{index}].{path}"),
+            message,
+        ));
     }
+}
+
+/// Whether a table, picture, shape or equation stands in the paragraph.
+fn holds_object(paragraph: &hwp_model::Paragraph) -> bool {
+    paragraph.chars.iter().any(|char| {
+        matches!(
+            char,
+            hwp_model::HwpChar::ExtCtrl {
+                code: hwp_model::ctrl_char::OBJECT,
+                ..
+            }
+        )
+    })
 }

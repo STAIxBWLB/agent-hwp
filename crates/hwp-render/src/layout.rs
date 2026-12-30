@@ -1532,6 +1532,15 @@ fn body_marker(
     }
 }
 
+/// Whether an uncached paragraph is laid out as an empty line.
+///
+/// A paragraph that holds only pictures in front of or behind the text is as tall as an empty one
+/// (#880). A listed one keeps the text wrap, which draws its marker: it takes its number as the
+/// same paragraph with a saved line cache does, while an empty uncached one takes none.
+fn lays_out_empty(para: &Paragraph, marker: Option<&str>) -> bool {
+    para.chars.is_empty() || (marker.is_none() && crate::gso::only_floating_pictures(para))
+}
+
 fn keep_flags(doc: &Document, para: &Paragraph) -> (bool, bool) {
     doc.header
         .para_shapes
@@ -1747,7 +1756,8 @@ fn kept_extent(
         })
         .flatten();
     let after = if continues { geom.spacing_bottom } else { 0.0 };
-    let text_end = if para.chars.is_empty() {
+    let empty = lays_out_empty(para, marker);
+    let text_end = if empty {
         top + crate::lineseg::paragraph_metrics(doc, para).advance as f32 / 100.0
     } else {
         let wrap = wrap_body(
@@ -2429,7 +2439,7 @@ fn layout_document_pages(
                 // Set when the greedy wrap itself crossed a page boundary (#282).
                 let mut equation_extra = 0.0;
                 let mut reflow_shift = None;
-                if para.chars.is_empty() {
+                if lays_out_empty(para, marker.as_deref()) {
                     // Design row P14: the line top the flow gives this empty paragraph, before
                     // it advances past it.
                     b20_anchor = b20_anchor_at(content_bottom + geom.spacing_top, col_band);
@@ -2441,6 +2451,11 @@ fn layout_document_pages(
                     // question belongs to #415.
                     let metrics = crate::lineseg::paragraph_metrics(doc, para);
                     let line_top = content_bottom + geom.spacing_top;
+                    if !para.chars.is_empty() {
+                        // Without a measured anchor its pictures still start at the line, not
+                        // below it.
+                        para_top = Some(line_top);
+                    }
                     if flowing {
                         last_line_bottom = Some(line_top + metrics.height as f32 / 100.);
                     }

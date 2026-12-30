@@ -121,10 +121,15 @@ fn pictures(document: &Document) -> Vec<&Picture> {
 
 /// The box of every picture on the first page, in points.
 fn drawn(mut document: Document) -> Vec<[f32; 4]> {
+    relayout(&mut document);
+    drawn_as_stored(&document)
+}
+
+/// As [`drawn`], with the lines the file holds: `ahwp render` lays out a composed HWPX without any.
+fn drawn_as_stored(document: &Document) -> Vec<[f32; 4]> {
     let mut fonts = hwp_render::FontStore::new_isolated();
     let mut issues = hwp_render::RenderIssueAccumulator::new();
-    hwp_render::lineseg::synthesize_linesegs(&mut document, &mut fonts, &mut issues);
-    let list = hwp_render::layout::layout_document(&document, &mut fonts, &mut issues);
+    let list = hwp_render::layout::layout_document(document, &mut fonts, &mut issues);
     list.pages[0]
         .items
         .iter()
@@ -360,6 +365,53 @@ fn a_picture_behind_or_in_front_of_text_does_not_move_the_text() {
             let mut document = composed(&dir, &spec, target);
             relayout(&mut document);
             assert_eq!(lines(&document), lines(&plain), "{anchor}/{wrap} {target}");
+        }
+    }
+}
+
+/// A paragraph with nothing but the picture is as tall as the empty paragraph it was, in a file
+/// with saved lines and in one without.
+#[test]
+fn a_picture_at_an_empty_paragraph_does_not_move_what_follows() {
+    let dir = workspace("empty-flow");
+    let styles = [
+        json!({"font_size_pt": 30, "line_height_percent": 160}),
+        json!({"font_size_pt": 20, "line_height_percent": 200, "spacing_before_pt": 15}),
+        json!({"font_size_pt": 20, "spacing_after_pt": 25, "keep_with_next": true}),
+    ];
+    for style in styles {
+        let page = |visuals: Vec<Value>| {
+            let mut spec = spec(visuals);
+            spec["document"]["styles"] = json!({"tall": style.clone()});
+            spec["document"]["sections"][0]["blocks"][1] = json!({
+                "type": "paragraph", "style": "tall", "runs": [{"type": "text", "text": ""}]
+            });
+            spec
+        };
+        // Drawn in the line of the paragraph after the empty one.
+        let mut follower = image("follower", json!("inline"));
+        follower["location"]["paragraph"] = json!(3);
+        for target in FORMATS {
+            let plain = composed(&dir, &page(vec![follower.clone()]), target);
+            for (anchor, wrap, _) in &MEASURED[..4] {
+                let mut floating = image("photo", placement(anchor, wrap, 100.0, 200.0));
+                floating["location"]["paragraph"] = json!(2);
+                let both = composed(&dir, &page(vec![floating, follower.clone()]), target);
+                for (alone, boxes) in [
+                    (drawn_as_stored(&plain), drawn_as_stored(&both)),
+                    (drawn(plain.clone()), drawn(both.clone())),
+                ] {
+                    assert_eq!(
+                        (alone.len(), boxes.len()),
+                        (1, 2),
+                        "{anchor}/{wrap} {target}"
+                    );
+                    assert!(
+                        boxes.contains(&alone[0]),
+                        "{anchor}/{wrap} {target} {style}: {boxes:?} moved {alone:?}"
+                    );
+                }
+            }
         }
     }
 }
@@ -644,6 +696,65 @@ fn a_paper_or_page_visual_does_not_share_its_paragraph_with_a_laid_object() {
     }
 }
 
+/// The preview has no anchor past a column break, so the section takes no floating visual there.
+#[test]
+fn a_floating_picture_after_a_column_break_is_refused() {
+    let dir = workspace("column-break");
+    let broken = |kind: &str, paragraph: usize| {
+        let mut picture = image("photo", placement("paper", "behind_text", 0.0, 0.0));
+        picture["location"]["paragraph"] = json!(paragraph);
+        let mut spec = spec(vec![picture]);
+        spec["document"]["sections"][0]["blocks"] = json!([
+            text("Before"), text("Title"), {"type": "break", "kind": kind}, text("After")
+        ]);
+        spec
+    };
+    for paragraph in [3, 4] {
+        let spec = broken("column", paragraph);
+        let path = "$.visuals[0].placement";
+        let message = refused(&dir, &spec, "unsupported_placement", path);
+        assert!(message.contains("use a page break"), "{message}");
+    }
+    for target in FORMATS {
+        composed(&dir, &broken("column", 2), target);
+        composed(&dir, &broken("page", 4), target);
+    }
+}
+
+/// `section_strips` puts a table in place of the heading, and the picture would go with it.
+#[test]
+fn a_floating_picture_at_a_replaced_heading_is_refused() {
+    let dir = workspace("section-strip");
+    let at = |paragraph: usize, strips: bool| {
+        let mut picture = image("photo", placement("paper", "behind_text", 0.0, 0.0));
+        picture["location"]["paragraph"] = json!(paragraph);
+        let mut spec = spec(vec![picture]);
+        spec["document"]["styles"] = json!({"개요 3": {"bold": true}});
+        let heading = &mut spec["document"]["sections"][0]["blocks"][1];
+        *heading = text("1. Overview");
+        heading["style"] = json!("개요 3");
+        spec["report_blocks"] = json!({"section_strips": strips});
+        spec
+    };
+    let message = refused(
+        &dir,
+        &at(2, true),
+        "unsupported_placement",
+        "$.visuals[0].placement",
+    );
+    assert!(message.contains("turn section_strips off"), "{message}");
+    for target in FORMATS {
+        for (paragraph, strips) in [(2, false), (3, true)] {
+            let document = composed(&dir, &at(paragraph, strips), target);
+            assert_eq!(
+                pictures(&document).len(),
+                1,
+                "{paragraph} {strips} {target}"
+            );
+        }
+    }
+}
+
 /// The picture goes in front of a field, not into its value: a later edit of the value keeps it.
 #[test]
 fn a_picture_at_a_leading_field_is_not_part_of_its_value() {
@@ -895,6 +1006,28 @@ fn the_schema_accepts_the_placements_the_compiler_takes() {
             "compose: {name} {value} {}",
             String::from_utf8_lossy(&output.stderr)
         );
+    }
+    // A text box has no picture fallback, so only its inline form is taken.
+    let mut text_box = image("box", Value::Null);
+    text_box["content"] = json!({
+        "type": "text_box", "text": "text", "fill": "#FFFFFF", "border": "#000000"
+    });
+    for (value, accepted) in [
+        (None, true),
+        (Some(json!("inline")), true),
+        (Some(placement("paper", "behind_text", 0.0, 0.0)), false),
+        (Some(placement("paragraph", "square", 0.0, 0.0)), false),
+    ] {
+        let mut visual = text_box.clone();
+        match &value {
+            Some(value) => visual["placement"] = value.clone(),
+            None => drop(visual.as_object_mut().unwrap().remove("placement")),
+        }
+        let spec = spec(vec![visual]);
+        assert_eq!(schema.is_valid(&spec), accepted, "schema: {value:?}");
+        let output = compose(&dir, &spec, "out.hwpx", true);
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.success(), accepted, "{value:?} {error}");
     }
     let mut old = spec(vec![image(
         "photo",

@@ -219,6 +219,16 @@ not know, such as `tight`, fails as `parse_error`, and the message lists the kno
 - A visual at `paper` or `page` needs a paragraph without a table, an inline object or a visual anchored
   to the paragraph, otherwise it fails with `unsupported_placement` at `placement.anchor`. The overlap of
   the two is not known before layout, and `ahwp render` would move the visual into the text.
+- A visual cannot stand at or after a column break in its section, nor at a heading that
+  `report_blocks.section_strips` replaces. Both fail with `unsupported_placement` at `placement`. A page
+  break is allowed.
+- When the paragraph of a `paper` or `page` visual crosses a page, `ahwp render` draws the visual in the
+  text and moves what follows. The file holds the stated place. A short paragraph, such as a title,
+  avoids this.
+- A paragraph anchor was measured at paragraphs without a left margin. At an indented paragraph the box
+  may be drawn to the right by that margin, which the column check does not count.
+- An empty paragraph keeps its height when a visual is anchored to it. An empty list item is the
+  exception: in `.hwpx`, `ahwp render` gives it a number and a slightly taller line.
 - The place, the area and the overlap are those of the stated box. The outline of a shape is drawn around
   its box, so half of the line width may reach past the paper edge or into a neighbor.
 - `outer_margin_mm` applies to a paragraph anchor with `square` only.
@@ -231,7 +241,8 @@ not know, such as `tight`, fails as `parse_error`, and the message lists the kno
 - Only pictures were measured. A shape, group or chart needs `prefer_native` or `force_visual_fallback`
   and is then stored as a picture. With `prefer_native` the reason is
   `native_floating_object_unmeasured`. A text box has no picture fallback, so a floating one is refused;
-  use a rectangle shape with text instead.
+  use a rectangle shape with text instead. The picture of a shape, group or chart has a white
+  background, so a shape without a fill hides what lies behind its box.
 
 Hangul lays text out around a `square` or `top_and_bottom` picture when it opens the file. `ahwp render`
 does not yet: it ignores the offsets of a paragraph anchor and can draw text over such a picture.

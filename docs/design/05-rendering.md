@@ -87,6 +87,8 @@ Per paragraph, prepare `footnote::para_marks`/`para_notes` (collecting footnote 
   own space-before plus the one line synthesis writes for it (`lineseg::paragraph_metrics`
   advance), so the anchor the flow records is a position the flow itself consumes; a default
   paragraph therefore keeps its 16 pt step ([#422](https://github.com/STAIxBWLB/agent-hwp/issues/422)).
+  A paragraph without a list marker that holds only floating pictures placed by the B20 rules
+  advances the same way, so such a picture moves no text (#880).
   Its space-after and the raw-vs-half spacing unit stay out of that advance (#415).
   Otherwise the whole paragraph is shaped with `shape_range_notes` and broken greedily against
   `body_width` by `place_wrapped`. `baseline_y = content_bottom + spacing_top + max_size*1.2`, and
