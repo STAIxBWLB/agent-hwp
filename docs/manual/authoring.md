@@ -300,7 +300,8 @@ Use `paper` or `page` with `behind_text` or `in_front_of_text`, and `paragraph` 
 the paper or the column, and boxes at one paragraph that overlap without `allow_overlap` on both. When
 two with the same `wrap` do overlap, the higher `z_order` is on top; `in_front_of_text` is always above
 `behind_text`. A picture at the paper or page needs a paragraph without a table or an inline object.
-Choose a short one: `ahwp render` draws the picture in the text when its paragraph crosses a page.
+Choose a short one near the top of its page: `ahwp render` draws the picture in the text when its
+paragraph crosses a page or moves to the next one.
 Floating shapes are stored as pictures with a white background only, so set
 their policy to `prefer_native` or `force_visual_fallback`. A text box does not float; use a rectangle
 shape with text. See the

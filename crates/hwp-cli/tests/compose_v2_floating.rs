@@ -3,7 +3,9 @@
 #[path = "common/temp_path.rs"]
 mod temp_path;
 
-use hwp_model::{Control, Document, HwpChar, Paragraph, Picture, TextWrap};
+use hwp_model::{
+    BorderFill, Control, Document, HwpChar, ParaShapeId, Paragraph, Picture, TextWrap,
+};
 use hwp_render::display::Item;
 use serde_json::{Value, json};
 use std::{
@@ -413,6 +415,50 @@ fn a_picture_at_an_empty_paragraph_does_not_move_what_follows() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn a_shaded_paragraph_keeps_its_fill_around_a_floating_picture() {
+    const FILL: u32 = 0x0012_3456;
+    let dir = workspace("shaded");
+    let fills = |document: &Document| -> Vec<[f32; 4]> {
+        let mut fonts = hwp_render::FontStore::new_isolated();
+        let mut issues = hwp_render::RenderIssueAccumulator::new();
+        hwp_render::layout::layout_document(document, &mut fonts, &mut issues).pages[0]
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Rect { x, y, w, h, fill } if *fill == FILL => Some([*x, *y, *w, *h]),
+                _ => None,
+            })
+            .collect()
+    };
+    for (anchor, wrap, _) in &MEASURED[..4] {
+        let mut page = spec(vec![image("photo", placement(anchor, wrap, 100.0, 200.0))]);
+        page["document"]["sections"][0]["blocks"][1] = text("");
+        page["visuals"][0]["location"]["paragraph"] = json!(2);
+        let mut document = composed(&dir, &page, "out.hwpx");
+        document.header.border_fills.push(BorderFill {
+            bg_color: Some(FILL),
+            ..Default::default()
+        });
+        let paragraph = &mut document.sections[0].paragraphs[2];
+        assert!(paragraph.line_segs.is_empty());
+        let mut shape = document.header.para_shapes[usize::from(paragraph.para_shape.0)].clone();
+        shape.border_fill_id = document.header.border_fills.len() as u16;
+        paragraph.para_shape = ParaShapeId(document.header.para_shapes.len() as u16);
+        document.header.para_shapes.push(shape);
+
+        let without_lines = fills(&document);
+        relayout(&mut document);
+        let with_lines = fills(&document);
+        let ([lined], [bare]) = (with_lines.as_slice(), without_lines.as_slice()) else {
+            panic!("{anchor}/{wrap}: {with_lines:?} {without_lines:?}");
+        };
+        // Without saved lines a fill also covers the line spacing, for text as well.
+        assert_eq!(bare[..3], lined[..3], "{anchor}/{wrap}");
+        assert!(bare[3] >= lined[3], "{anchor}/{wrap}: {bare:?} {lined:?}");
     }
 }
 

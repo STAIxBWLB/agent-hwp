@@ -2453,8 +2453,12 @@ fn layout_document_pages(
                     let line_top = content_bottom + geom.spacing_top;
                     if !para.chars.is_empty() {
                         // Without a measured anchor its pictures still start at the line, not
-                        // below it.
+                        // below it. Its fill and borders cover the line and its spacing, as they do
+                        // for text without a line cache.
                         para_top = Some(line_top);
+                        bg_slice_top = Some(line_top);
+                        bg_slice_bottom = line_top + metrics.height as f32 / 100.0;
+                        bg_slice_col_x = (col_band % col_count) as f32 * (col_width + col_gap);
                     }
                     if flowing {
                         last_line_bottom = Some(line_top + metrics.height as f32 / 100.);

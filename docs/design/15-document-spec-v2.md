@@ -222,13 +222,14 @@ not know, such as `tight`, fails as `parse_error`, and the message lists the kno
 - A visual cannot stand at or after a column break in its section, nor at a heading that
   `report_blocks.section_strips` replaces. Both fail with `unsupported_placement` at `placement`. A page
   break is allowed.
-- When the paragraph of a `paper` or `page` visual crosses a page, `ahwp render` draws the visual in the
-  text and moves what follows. The file holds the stated place. A short paragraph, such as a title,
-  avoids this.
+- When the paragraph of a `paper` or `page` visual crosses a page or moves whole to the next page,
+  `ahwp render` draws the visual in the text and moves what follows (#1027). The file holds the stated
+  place. A short paragraph right after a page break, such as a cover title, avoids this.
 - A paragraph anchor was measured at paragraphs without a left margin. At an indented paragraph the box
   may be drawn to the right by that margin, which the column check does not count.
 - An empty paragraph keeps its height when a visual is anchored to it. An empty list item is the
-  exception: in `.hwpx`, `ahwp render` gives it a number and a slightly taller line.
+  exception: in `.hwpx`, `ahwp render` gives it a number and a slightly taller line, so the items after
+  it count one higher than without the visual.
 - The place, the area and the overlap are those of the stated box. The outline of a shape is drawn around
   its box, so half of the line width may reach past the paper edge or into a neighbor.
 - `outer_margin_mm` applies to a paragraph anchor with `square` only.
