@@ -16,6 +16,10 @@ fn fixture(rel: &str) -> PathBuf {
 
 #[path = "../../hwp-cli/tests/common/fixture_skip.rs"]
 mod fixture_skip;
+#[path = "support/font.rs"]
+mod font;
+#[path = "../../hwp-cli/tests/common/temp_path.rs"]
+mod temp_path;
 
 /// Fixture documents are not in the repository (local only - fixtures/README.md), so a missing
 /// one is skipped, and the skip is counted (#275).
@@ -4785,7 +4789,7 @@ fn unequal_columns_place_saved_lines_backgrounds_and_the_divider() {
 
     const FILL: u32 = 0x00a0_4010;
     const BODY: i32 = 42520;
-    let mut doc = hwp_convert::from_markdown("LeftRight\n");
+    let mut doc = hwp_convert::from_markdown("ABA\n");
     let paragraph = &mut doc.sections[0].paragraphs[0];
     let page = paragraph
         .controls
@@ -4813,7 +4817,7 @@ fn unequal_columns_place_saved_lines_backgrounds_and_the_divider() {
     let before_right = paragraph
         .chars
         .iter()
-        .take_while(|c| !matches!(c, hwp_model::HwpChar::Text('R')))
+        .take_while(|c| !matches!(c, hwp_model::HwpChar::Text('B')))
         .map(hwp_model::HwpChar::wchar_width)
         .sum();
     // One paragraph crosses the column boundary, so both background fragments are drawn: the one
@@ -4843,9 +4847,11 @@ fn unequal_columns_place_saved_lines_backgrounds_and_the_divider() {
     paragraph.para_shape = ParaShapeId(doc.header.para_shapes.len() as u16);
     doc.header.para_shapes.push(shape);
 
+    // The fixture face draws `A` whatever fonts the host has.
+    let (mut fonts, _font_file) = fixture_fonts(&mut doc, "unequal-columns");
     let list = hwp_render::layout::layout_document(
         &doc,
-        &mut hwp_render::FontStore::new(),
+        &mut fonts,
         &mut hwp_render::RenderIssueAccumulator::new(),
     );
     assert_eq!(list.pages.len(), 1);
@@ -4897,6 +4903,104 @@ fn unequal_columns_place_saved_lines_backgrounds_and_the_divider() {
         matches!(dividers[..], [x] if close(x, 14550)),
         "column divider: {dividers:?}"
     );
+}
+
+/// A store that holds only the repository's test face (it has a glyph for `A`), with every face of
+/// `doc` renamed to it, so glyph positions do not depend on the host's fonts. The store reads the
+/// file when it shapes text: keep the returned path until the layout is done.
+fn fixture_fonts(
+    doc: &mut hwp_model::Document,
+    tag: &str,
+) -> (hwp_render::FontStore, temp_path::TempPath) {
+    let family = "HWP Layout Fixture";
+    let file = temp_path::TempPath::new(tag, "fixture.ttf");
+    std::fs::write(&file, font::weight_font(family, 400)).unwrap();
+    let mut fonts = hwp_render::FontStore::new_isolated();
+    fonts.load_file(&file).unwrap();
+    for face in doc.header.fonts.iter_mut().flatten() {
+        face.name = family.into();
+    }
+    (fonts, file)
+}
+
+/// Hangul can save the first line after an explicit column break without a boundary flag. When the
+/// column before it holds one line, both lines are saved at the same `v_pos`, so only the break
+/// says that the second one opens a column.
+#[test]
+fn an_explicit_column_break_opens_the_next_column_once() {
+    use hwp_model::{Control, HwpUnit, LineSeg};
+    use hwp_render::display::Item;
+
+    const COLUMN: u8 = 0x08;
+    const PAGE: u8 = 0x04;
+    // (unequal columns, second line's v_pos, its flags, its paragraph's break, page and x expected)
+    for (unequal, v_pos, flags, break_type, expected) in [
+        (true, 0, 0x0006_0000, COLUMN, (0, 15683)),
+        // A paragraph with space before starts lower than the line in the first column.
+        (true, 500, 0x0006_0000, COLUMN, (0, 15683)),
+        // The flag and the break are one boundary, not two.
+        (true, 0, 0x0006_0002, COLUMN, (0, 15683)),
+        (true, 0, 0x0006_0000, PAGE | COLUMN, (1, 0)),
+        (true, 1600, 0x0006_0000, 0, (0, 0)),
+        (false, 0, 0x0006_0000, COLUMN, (0, 21260)),
+    ] {
+        let mut doc = hwp_convert::from_markdown("A\n\nA\n");
+        let paragraphs = &mut doc.sections[0].paragraphs;
+        let page = paragraphs[0]
+            .controls
+            .iter_mut()
+            .find_map(|control| match control {
+                Control::SectionDef(section) => section.page.as_mut(),
+                _ => None,
+            })
+            .expect("body page geometry");
+        page.width = HwpUnit(page.margin_left.0 + 42520 + page.margin_right.0);
+        let body_left = page.margin_left.0;
+        let mut columns = test_column_def(2, 0);
+        if unequal && let Control::Generic(control) = &mut columns {
+            let def = control.column_def.as_mut().unwrap();
+            def.same_width = false;
+            def.widths = vec![10339, 20682];
+            def.gaps = vec![1747, 0];
+        }
+        paragraphs[0].controls.push(columns);
+        for (paragraph, v_pos, flags) in [(0, 0, 0x0006_0003), (1, v_pos, flags)] {
+            paragraphs[paragraph].line_segs = vec![LineSeg {
+                text_start: 0,
+                v_pos,
+                line_height: 1000,
+                text_height: 1000,
+                baseline_gap: 850,
+                line_spacing: 600,
+                col_start: 0,
+                seg_width: 13416,
+                flags,
+            }];
+        }
+        paragraphs[1].header.break_type = break_type;
+        let (mut fonts, _font_file) = fixture_fonts(&mut doc, "column-break");
+        let list = hwp_render::layout::layout_document(
+            &doc,
+            &mut fonts,
+            &mut hwp_render::RenderIssueAccumulator::new(),
+        );
+        let text: Vec<(usize, i32)> = list
+            .pages
+            .iter()
+            .enumerate()
+            .flat_map(|(page, list)| list.items.iter().map(move |item| (page, item)))
+            .filter_map(|(page, item)| match item {
+                Item::Glyphs { x, .. } => Some((page, (x * 100.0).round() as i32 - body_left)),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            matches!(text[..], [(0, first), (page, x)]
+                if first.abs() <= 4 && page == expected.0 && (x - expected.1).abs() <= 4),
+            "unequal {unequal}, v_pos {v_pos}, flags {flags:#x}, break {break_type:#x}: \
+             expected {expected:?}, got {text:?}"
+        );
+    }
 }
 
 fn assert_two_column_body_transition(cached: bool) {

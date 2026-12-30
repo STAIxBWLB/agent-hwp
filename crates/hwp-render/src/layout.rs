@@ -2957,8 +2957,18 @@ fn layout_document_pages(
                 // decided that with the line and paragraph spacing, so do not measure
                 // the fit again.
                 let return_wrap = flowing && col_count == 1 && seg.v_pos == 0;
+                // Hangul can save the first line after an explicit column break without a boundary
+                // flag. Its v_pos does not have to be above the line before it: a one-line column
+                // and the next column both start at 0. After a page break, or a break handled
+                // before the lines, the band is still empty and the break is not taken twice.
+                let opens_column = i == 0
+                    && col_count > 1
+                    && has_flow_in_current_band
+                    && para.header.break_type & 0x08 != 0;
                 let (saved_boundary, saved_page_break) = if seg.flags & 0x3 != 0 {
                     (true, seg.flags & 0x1 != 0)
+                } else if opens_column {
+                    (true, (col_band + 1).is_multiple_of(col_count))
                 } else if (seg.v_pos < prev_v_pos
                     // #787 probe g: in a switched body a line saved at the v_pos of the line
                     // before it opens the next column (both column tops sit at v_pos 150 when
