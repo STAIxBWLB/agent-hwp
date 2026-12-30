@@ -277,6 +277,31 @@ in the next paragraph of the same cell so that it stays editable text. The pictu
 the cell's columns less its left and right padding; compose refuses a wider one instead of shrinking it.
 The picture file is embedded unchanged, and its description is saved in both `.hwpx` and `.hwp`.
 
+### Cover pictures and other floating pictures
+
+A [2.1 visual](../../examples/document-spec-v2/cover.json) can float at a stated place instead of sitting
+in the line. A full-page picture behind the cover title:
+
+```json
+{
+  "id": "background", "alt": "Cover photo",
+  "location": {"section": 0, "paragraph": 1},
+  "width_mm": 210, "height_mm": 297,
+  "placement": {
+    "mode": "floating", "anchor": "paper", "wrap": "behind_text",
+    "horizontal": {"offset_mm": 0}, "vertical": {"offset_mm": 0}
+  },
+  "content": {"type": "image", "path": "cover.png"}
+}
+```
+
+Use `paper` or `page` with `behind_text` or `in_front_of_text`, and `paragraph` with `square` or
+`top_and_bottom`. Give each direction an `offset_mm` or an `align`. Compose refuses a box that leaves
+the paper or the column, and boxes at one paragraph that overlap without `allow_overlap` on both. When
+they do overlap, `z_order` decides which is on top. Floating shapes are stored as pictures only, so set
+their policy to `prefer_native` or `force_visual_fallback`. See the
+[DocumentSpec v2 rules](../design/15-document-spec-v2.md#floating-visuals-in-21).
+
 ## Write an official document (공문서)
 
 Korean official documents follow a fixed notation and layout. That layer is built into the binary

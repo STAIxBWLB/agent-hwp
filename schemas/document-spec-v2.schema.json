@@ -8,7 +8,7 @@
   "if": { "properties": { "version": { "const": "2.0" } } },
   "then": {
     "properties": {
-      "visuals": { "items": { "properties": { "content": { "not": {"properties": {"type": {"enum": ["chart", "shape", "group"]}}} }, "location": { "not": { "required": ["cell"] } } } } }
+      "visuals": { "items": { "properties": { "content": { "not": {"properties": {"type": {"enum": ["chart", "shape", "group"]}}} }, "location": { "not": { "required": ["cell"] } }, "placement": { "const": "inline" } } } }
     }
   },
   "properties": {
@@ -51,7 +51,7 @@
       "additionalProperties": false,
       "required": ["id", "location", "alt", "width_mm", "height_mm", "content"],
       "if": { "properties": { "location": { "required": ["cell"] } } },
-      "then": { "properties": { "content": { "properties": { "type": { "const": "image" } } } } },
+      "then": { "properties": { "content": { "properties": { "type": { "const": "image" } } }, "placement": { "const": "inline" } } },
       "properties": {
         "id": {
           "type": "string",
@@ -75,7 +75,7 @@
         },
         "width_mm": { "$ref": "#/$defs/visualDimension" },
         "height_mm": { "$ref": "#/$defs/visualDimension" },
-        "placement": { "const": "inline", "default": "inline" },
+        "placement": { "oneOf": [{ "const": "inline" }, { "$ref": "#/$defs/floatingPlacement" }], "default": "inline" },
         "content": {
           "oneOf": [
             { "$ref": "#/$defs/chart" },
@@ -97,6 +97,47 @@
         "section": { "type": "integer", "minimum": 0 },
         "paragraph": { "type": "integer", "minimum": 0 },
         "cell": { "$ref": "#/$defs/cellLocation" }
+      }
+    },
+    "floatingPlacement": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Position of a floating visual in 2.1, from the left and top edge of its anchor. The page is the body area; the paragraph anchor starts at the column and at the top of the paragraph.",
+      "required": ["mode", "anchor", "horizontal", "vertical", "wrap"],
+      "oneOf": [
+        { "properties": { "anchor": { "enum": ["paper", "page"] }, "wrap": { "enum": ["behind_text", "in_front_of_text"] }, "outer_margin_mm": { "const": 0 } } },
+        { "properties": { "anchor": { "const": "paragraph" }, "wrap": { "const": "square" }, "vertical": { "properties": { "align": { "const": "top" } } } } },
+        { "properties": { "anchor": { "const": "paragraph" }, "wrap": { "const": "top_and_bottom" }, "vertical": { "properties": { "align": { "const": "top" } } }, "outer_margin_mm": { "const": 0 } } }
+      ],
+      "properties": {
+        "mode": { "const": "floating" },
+        "anchor": { "enum": ["paper", "page", "column", "paragraph"] },
+        "horizontal": { "$ref": "#/$defs/horizontalPosition" },
+        "vertical": { "$ref": "#/$defs/verticalPosition" },
+        "wrap": { "enum": ["behind_text", "in_front_of_text", "square", "top_and_bottom"] },
+        "z_order": { "type": "integer", "minimum": 0, "maximum": 2147483647, "default": 0, "description": "A higher number is drawn above a lower one." },
+        "outer_margin_mm": { "type": "number", "minimum": 0, "maximum": 100, "default": 0 },
+        "allow_overlap": { "type": "boolean", "default": false, "description": "Needed on both visuals that overlap." }
+      }
+    },
+    "horizontalPosition": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "maxProperties": 1,
+      "properties": {
+        "align": { "enum": ["left", "center", "right"] },
+        "offset_mm": { "type": "number" }
+      }
+    },
+    "verticalPosition": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "maxProperties": 1,
+      "properties": {
+        "align": { "enum": ["top", "center", "bottom"] },
+        "offset_mm": { "type": "number" }
       }
     },
     "cellLocation": {

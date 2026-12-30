@@ -219,7 +219,7 @@ arm** of each parser function (the exhaustive match-arm comparison is at the end
 
 The picture reader keeps `hp:pos` flags `affectLSpacing`, `flowWithText`, `allowOverlap`,
 `holdAnchorAndSO` and all four `hp:outMargin` sides as one complete optional group on
-paragraph-relative SQUARE floating pictures. See [rule B20's picture settings note](07-hangul-compat-rules.md).
+paragraph-relative SQUARE floating pictures and the five #880 combinations. See [rule B20's picture settings note](07-hangul-compat-rules.md).
 
 
 | Element | Parent | Attributes read | IR target | Status | Evidence |

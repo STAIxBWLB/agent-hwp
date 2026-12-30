@@ -1088,8 +1088,10 @@ static V2_RULES: std::sync::LazyLock<serde_json::Value> = std::sync::LazyLock::n
         "paragraph": index}, "additionalProperties": true});
     let location = json!({"type": "object", "properties": {"section": index, "paragraph": index,
         "cell": cell}, "additionalProperties": true});
+    let placement = json!({"properties": {"z_order": index}, "additionalProperties": true});
     let visual = json!({"type": ["object", "null"],
-        "properties": {"location": location, "content": content}, "additionalProperties": true});
+        "properties": {"location": location, "placement": placement, "content": content},
+        "additionalProperties": true});
     json!({
         "properties": {
             "document": *V1_SCHEMA,
@@ -1099,7 +1101,7 @@ static V2_RULES: std::sync::LazyLock<serde_json::Value> = std::sync::LazyLock::n
     })
 });
 
-/// Local tags carry no meaning in a location, a shape or a group either, nor around the list and the
+/// Local tags carry no meaning in a location, a placement, a shape or a group either, nor around the list and the
 /// visual that hold it: a wrapper left in place would hide the numbers inside it from the checks.
 fn strip_visual_tags(wire: &mut serde_yaml::Value) {
     let Some(visuals) = wire.get_mut("visuals") else {
@@ -1110,6 +1112,9 @@ fn strip_visual_tags(wire: &mut serde_yaml::Value) {
         untag(visual);
         if let Some(location) = visual.get_mut("location") {
             strip_local_tags(location);
+        }
+        if let Some(placement) = visual.get_mut("placement") {
+            strip_local_tags(placement);
         }
         if let Some(content) = visual.get_mut("content")
             && matches!(

@@ -706,13 +706,23 @@ values at +24, +26, +28 and +30. The margin-only probe held 283, 567, 850 and 11
 The local evidence table records the matched IDs, sizes and SHA-256 digests.
 
 Both formats read and write these settings as the optional `placement.picture_settings`
-group for paragraph-relative floating SQUARE pictures. An incomplete or unknown HWPX group
+group for paragraph-relative floating SQUARE pictures and the five #880 combinations below. An incomplete or unknown HWPX group
 leaves the B20 placement intact and omits the group. A short HWP5 header or a +36 byte outside
 0 and 1 also leaves the group missing. Missing settings preserve an existing native HWP5
 header and use the historical writer defaults when a header is synthesized. JSON created
 before this change keeps that behavior. `new --from` rejects settings outside the measured
 placement and refuses edits that a raw copied container or an incompatible header cannot
 write. Readers used by `cat` and `render` do not run those authoring checks.
+
+One picture saved by Hangul with each relation and wrap (gt880 set, #880) extends the group to five
+more combinations: PARA/PARA with TOP_AND_BOTTOM, and PAPER/PAPER and PAGE/PAGE with BEHIND_TEXT or
+IN_FRONT_OF_TEXT. Hangul stored every one with flowWithText 1, allowOverlap 0, TOP/LEFT
+alignment and zero margins; the HWP attribute words were 0x042A2310, 0x044A2000, 0x046A2000,
+0x044A2108 and 0x046A2108. Other genuine files hold flowWithText 0 with allowOverlap 1, and one
+HWPX file holds 1 with 1. Compose writes only the first two pairs. In the paragraph-relative files
+of the set the picture control comes before the paragraph text, and compose does the same. Hangul
+12.30.0 drew a composed SQUARE picture beside the last line when its control came after the text,
+and beside the first line when it came before.
 
 Other relations, wrap modes, header variants and layout effects are unmeasured. Layout never
 reads the group. See [the format index](19-hwp5-spec-supplement.md).

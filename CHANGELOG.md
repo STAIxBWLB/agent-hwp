@@ -10,6 +10,16 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 ## [Unreleased]
 
+**Added**
+
+- Float a DocumentSpec 2.1 visual at a stated place in HWP and HWPX (#880), for example a full-page
+  picture behind a cover title. Supported are the paper and the page with `behind_text` or
+  `in_front_of_text`, and a paragraph with `square` or `top_and_bottom`. Offsets, alignment, stacking
+  order and overlap are stated in the spec. A box that leaves the paper or its column, an overlap
+  without consent and any other combination are refused. Shapes float as pictures only. Table
+  cells, headers, footers and sections with several columns take inline visuals only, and
+  `ahwp render` does not lay text out around a `square` or `top_and_bottom` picture yet.
+
 ## [2.9.0]
 
 **Compatibility**
