@@ -277,6 +277,36 @@ in the next paragraph of the same cell so that it stays editable text. The pictu
 the cell's columns less its left and right padding; compose refuses a wider one instead of shrinking it.
 The picture file is embedded unchanged, and its description is saved in both `.hwpx` and `.hwp`.
 
+### Cover pictures and other floating pictures
+
+A [2.1 visual](../../examples/document-spec-v2/cover.json) can float at a stated place instead of sitting
+in the line. A full-page picture behind the cover title:
+
+```json
+{
+  "id": "background", "alt": "Cover photo",
+  "location": {"section": 0, "paragraph": 1},
+  "width_mm": 210, "height_mm": 297,
+  "placement": {
+    "mode": "floating", "anchor": "paper", "wrap": "behind_text",
+    "horizontal": {"offset_mm": 0}, "vertical": {"offset_mm": 0}
+  },
+  "content": {"type": "image", "path": "cover.png"}
+}
+```
+
+Use `paper` or `page` with `behind_text` or `in_front_of_text`, and `paragraph` with `square` or
+`top_and_bottom`. Give each direction an `offset_mm` or an `align`. Compose refuses a box that leaves
+the paper or the column, and boxes at one paragraph that overlap without `allow_overlap` on both. When
+two with the same `wrap` do overlap, the higher `z_order` is on top; `in_front_of_text` is always above
+`behind_text`. A picture at the paper or page needs a paragraph without a table or an inline object.
+Choose a short one near the top of its page: `ahwp render` draws the picture in the text when its
+paragraph crosses a page or moves to the next one.
+Floating shapes are stored as pictures with a white background only, so set
+their policy to `prefer_native` or `force_visual_fallback`. A text box does not float; use a rectangle
+shape with text. See the
+[DocumentSpec v2 rules](../design/15-document-spec-v2.md#floating-visuals-in-21).
+
 ## Write an official document (공문서)
 
 Korean official documents follow a fixed notation and layout. That layer is built into the binary
