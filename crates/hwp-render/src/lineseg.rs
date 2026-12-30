@@ -179,6 +179,31 @@ pub(crate) fn region_table_height(
     uncached_inline_table_line_height(anchor, height)
 }
 
+/// The line of a body paragraph without a saved line whose inline table outgrew its stored height
+/// (#969): the height [`region_table_height`] gives it, outer margins included, as cache synthesis
+/// writes it. `None` where the table did not grow, so that a stored height above the rows stays a
+/// floor in the preview, and for a table taller than the body.
+///
+/// ponytail: a caption, spacing taken from the table line and an object in a cell keep the line
+/// they had, and so do sections with notes or keep rules, which the caller leaves out. #997 lists
+/// them.
+pub(crate) fn grown_inline_table_line(
+    doc: &Document,
+    para: &Paragraph,
+    width: i32,
+    height: i32,
+    store: &mut FontStore,
+    warnings: &mut RenderIssueAccumulator,
+) -> Option<i32> {
+    let (table, _) = inline_table_anchor(para)?;
+    let stored = inline_table_line_height(para)?;
+    let placement = table.placement.as_ref()?;
+    if placement.affect_line_spacing || table.caption.is_some() || holds_unmeasured_object(table) {
+        return None;
+    }
+    region_table_height(doc, para, width, height, store, warnings).filter(|&line| line > stored)
+}
+
 /// The height an inline table without a saved line takes in its line (#954): the sum of its rows,
 /// each as tall as its stored cells or its text, the cell spacing counted once per row plus one,
 /// the table's own outer top and bottom margins, and a one-line caption above or below with its
