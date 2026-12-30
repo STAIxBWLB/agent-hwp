@@ -1532,6 +1532,24 @@ fn body_marker(
     }
 }
 
+/// Whether an uncached paragraph is laid out as an empty line.
+///
+/// A paragraph that holds only pictures in front of or behind the text is as tall as an empty one
+/// (#880). Three kinds keep the text wrap. A listed one draws its marker there: it takes its number
+/// as the same paragraph with a saved line cache does, while an empty uncached one takes none. One
+/// whose line does not `fit` the rest of the page moves to the next one, which only the wrap does.
+/// One with a picture that no anchor places starts it at the line: `fits` is false where the body
+/// has no measured anchor, and `scope` names the pictures the anchor places.
+fn lays_out_empty(
+    para: &Paragraph,
+    marker: Option<&str>,
+    fits: bool,
+    scope: crate::gso::Scope,
+) -> bool {
+    para.chars.is_empty()
+        || (fits && marker.is_none() && crate::gso::only_floating_pictures(para, scope))
+}
+
 fn keep_flags(doc: &Document, para: &Paragraph) -> (bool, bool) {
     doc.header
         .para_shapes
@@ -1747,7 +1765,14 @@ fn kept_extent(
         })
         .flatten();
     let after = if continues { geom.spacing_bottom } else { 0.0 };
-    let text_end = if para.chars.is_empty() {
+    // A group that does not fit moves to a page where this line does.
+    let empty = lays_out_empty(
+        para,
+        marker,
+        anchors_allowed,
+        band.anchor(geom, top).scope(),
+    );
+    let text_end = if empty {
         top + crate::lineseg::paragraph_metrics(doc, para).advance as f32 / 100.0
     } else {
         let wrap = wrap_body(
@@ -2445,18 +2470,29 @@ fn layout_document_pages(
                 // Set when the greedy wrap itself crossed a page boundary (#282).
                 let mut equation_extra = 0.0;
                 let mut reflow_shift = None;
-                if para.chars.is_empty() {
+                let metrics = crate::lineseg::paragraph_metrics(doc, para);
+                let line_top = content_bottom + geom.spacing_top;
+                let fits = single_column && line_top + metrics.height as f32 / 100.0 <= body_bottom;
+                let scope = band_at(col_band, switched_columns, col_width, col_gap)
+                    .anchor(geom, line_top)
+                    .scope();
+                if lays_out_empty(para, marker.as_deref(), fits, scope) {
                     // Design row P14: the line top the flow gives this empty paragraph, before
                     // it advances past it.
-                    b20_anchor = b20_anchor_at(content_bottom + geom.spacing_top, col_band);
+                    b20_anchor = b20_anchor_at(line_top, col_band);
                     // The anchor recorded above already carries this paragraph's space-before, so
                     // the flow has to consume that position, not skip past it, and the paragraph
                     // then owns the one line synthesis writes for it (its own line advance) (#422).
                     // Space-after is left out on purpose: nothing here establishes that an empty
                     // paragraph's gap moves a following anchor, and the raw-vs-half spacing unit
                     // question belongs to #415.
-                    let metrics = crate::lineseg::paragraph_metrics(doc, para);
-                    let line_top = content_bottom + geom.spacing_top;
+                    if !para.chars.is_empty() {
+                        // Its fill and borders cover the line and its spacing, as they do for
+                        // text without a line cache.
+                        bg_slice_top = Some(line_top);
+                        bg_slice_bottom = line_top + metrics.height as f32 / 100.0;
+                        bg_slice_col_x = (col_band % col_count) as f32 * (col_width + col_gap);
+                    }
                     if flowing {
                         last_line_bottom = Some(line_top + metrics.height as f32 / 100.);
                     }
@@ -10899,6 +10935,131 @@ mod cached_equation_flow_tests {
             ctrl_index: Some(para.controls.len() as u32),
         });
         para.controls.push(control);
+    }
+
+    fn floating_picture(doc: &mut Document) -> Control {
+        doc.bin_streams.push(hwp_model::BinStream {
+            name: "img".into(),
+            data: vec![0; 8],
+        });
+        Control::Picture(hwp_model::Picture {
+            instance_id: None,
+            common_data: Vec::new(),
+            width: HwpUnit(6000),
+            height: HwpUnit(5000),
+            treat_as_char: false,
+            z_order: 0,
+            vert_offset: 0,
+            horz_offset: 0,
+            description: None,
+            crop: None,
+            flip: 0,
+            rotation: None,
+            brightness: 0,
+            contrast: 0,
+            effect_flags: 0,
+            effects_raw: Vec::new(),
+            placement: Some(hwp_model::GsoPlacement {
+                vert_rel_to: 2,
+                horz_rel_to: 3,
+                width: 6000,
+                height: 5000,
+                text_wrap: hwp_model::TextWrap::InFrontOfText,
+                ..Default::default()
+            }),
+            caption: None,
+            bin_ref: hwp_model::BinRef::ItemRef("img".into()),
+            extras: Vec::new(),
+        })
+    }
+
+    /// #880: a paragraph that holds only a floating picture is as tall as an empty one, but its
+    /// line has to fit the page: 8 pt are left for a line of 10 pt. Past a column break the
+    /// picture has no measured anchor and starts at the line.
+    #[test]
+    fn a_picture_paragraph_that_does_not_fit_moves_to_the_next_page() {
+        for (flags, column_break) in [(0, false), (0, true), (1 << 17, false), (1 << 17, true)] {
+            let mut doc = keep_boundary(10000, 66, flags, 0);
+            let picture = floating_picture(&mut doc);
+            keep_anchor(&mut doc, 11, picture);
+            doc.sections[0].paragraphs.push(Paragraph {
+                chars: vec![HwpChar::Text('A')],
+                ..Default::default()
+            });
+            if column_break {
+                doc.sections[0].paragraphs[0].header.break_type |= 0x08;
+            }
+            let mut fonts = crate::fonts::tests::isolated_layout_font(&mut doc);
+            let list = layout_document(&doc, &mut fonts, &mut RenderIssueAccumulator::new());
+            let drawn: Vec<_> = list
+                .pages
+                .iter()
+                .enumerate()
+                .flat_map(|(at, page)| page.items.iter().map(move |item| (at, page, item)))
+                .filter_map(|(at, page, item)| match item {
+                    Item::Image { y, h, .. } => Some((at, y + h <= page.height_pt)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                drawn,
+                [(1, true)],
+                "keep flags {flags:#x}, column break {column_break}"
+            );
+        }
+    }
+
+    /// #880: a listed paragraph that holds only a floating picture takes its number with and
+    /// without a saved line cache. An empty listed paragraph takes none without one.
+    #[test]
+    fn a_listed_picture_paragraph_takes_its_number_in_both_passes() {
+        let markers = |picture: bool, cached: bool| {
+            let mut doc = hwp_convert::from_markdown("1. A\n2. B\n3. A");
+            let shapes = &doc.header.para_shapes;
+            let listed: Vec<usize> = (0..doc.sections[0].paragraphs.len())
+                .filter(|&at| {
+                    let para = &doc.sections[0].paragraphs[at];
+                    shapes[para.para_shape.0 as usize].head_type() == 2
+                })
+                .collect();
+            assert_eq!(listed.len(), 3);
+            let control = floating_picture(&mut doc);
+            let blank = &mut doc.sections[0].paragraphs[listed[1]];
+            blank.chars.clear();
+            if picture {
+                blank.chars.push(HwpChar::ExtCtrl {
+                    code: 11,
+                    ctrl_id: control.ctrl_id(),
+                    payload: vec![0; 12],
+                    ctrl_index: Some(blank.controls.len() as u32),
+                });
+                blank.controls.push(control);
+            }
+            let mut fonts = crate::fonts::tests::isolated_layout_font(&mut doc);
+            if cached {
+                let mut warnings = RenderIssueAccumulator::new();
+                crate::lineseg::synthesize_linesegs(&mut doc, &mut fonts, &mut warnings);
+            }
+            layout_document(&doc, &mut fonts, &mut RenderIssueAccumulator::new())
+                .pages
+                .iter()
+                .flat_map(|page| &page.items)
+                .filter_map(|item| match item {
+                    Item::Glyphs { run, .. } if run.text.contains('.') => {
+                        Some(run.text.trim().to_string())
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        for cached in [false, true] {
+            assert_eq!(
+                markers(true, cached),
+                ["1.", "2.", "3."],
+                "cached: {cached}"
+            );
+        }
+        assert_eq!(markers(false, false), ["1.", "2."]);
     }
 
     #[test]

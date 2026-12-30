@@ -11,6 +11,11 @@ use std::rc::Rc;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+mod placement;
+pub use placement::{
+    FloatingMode, FloatingPlacement, HorizontalAlign, HorizontalPosition, PlacementAnchor,
+    PlacementWrap, VerticalPosition, VisualPlacement,
+};
 mod shapes;
 pub use shapes::{
     ArrowHead, BorderStyle, GroupChild, GroupSpec, ShapeBorder, ShapeGradient, ShapeKindSpec,
@@ -151,6 +156,8 @@ struct ResolvedLocation {
     paragraph: usize,
     /// Index into `Table::cells`, and the paragraph within that cell.
     cell: Option<(usize, usize)>,
+    /// Distance of a floating visual from its anchor's left and top edge, in HWPUNIT.
+    offset: (i32, i32),
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -171,13 +178,6 @@ pub struct VisualPolicyByTarget {
     pub hwp: VisualPolicy,
     #[serde(default)]
     pub hwpx: VisualPolicy,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum VisualPlacement {
-    #[default]
-    Inline,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -714,14 +714,19 @@ fn validate_v2(
     let mut issues = Vec::new();
     let mut locations = Vec::with_capacity(spec.visuals.len());
     if spec.visuals.len() > MAX_VISUALS {
-        issues.push(issue(
-            "limit_exceeded",
-            "$.visuals",
-            format!("at most {MAX_VISUALS} visuals are allowed"),
-        ));
+        // Nothing below runs on a list of unlimited length.
+        return Err(ComposeError::Validation {
+            issues: vec![issue(
+                "limit_exceeded",
+                "$.visuals",
+                format!("at most {MAX_VISUALS} visuals are allowed"),
+            )],
+        });
     }
     let mut ids = BTreeSet::new();
     let mut total_raster_pixels = 0_u64;
+    let mut placed = Vec::new();
+    let mut anchored = Vec::new();
     for (index, visual) in spec.visuals.iter().enumerate() {
         let path = format!("$.visuals[{index}]");
         let earlier_issues = issues.len();
@@ -788,9 +793,24 @@ fn validate_v2(
         if visual.location.cell.is_some() {
             validate_cell_use(spec.version, visual, &path, &mut issues);
         }
+        placement::validate(spec.version, visual, &path, &mut issues);
         match resolve_location(&visual.location, document, body_tables, &path) {
-            Ok(location) => {
+            Ok(mut location) => {
                 validate_cell_width(visual, location, document, &path, &mut issues);
+                if location.cell.is_none() {
+                    anchored.push((index, visual, (location.section, location.paragraph)));
+                }
+                if issues.len() == earlier_issues
+                    && let Some(area) = placement::resolve(
+                        visual,
+                        &document.sections[location.section],
+                        &path,
+                        &mut issues,
+                    )
+                {
+                    location.offset = area.offset;
+                    placed.push((index, visual, (location.section, location.paragraph), area));
+                }
                 locations.push(location);
             }
             Err(problem) => issues.push(problem),
@@ -839,6 +859,8 @@ fn validate_v2(
             total_raster_pixels = total_raster_pixels.saturating_add(pixels);
         }
     }
+    placement::validate_overlap(&placed, &mut issues);
+    placement::validate_anchor_paragraphs(&anchored, document, &spec.report_blocks, &mut issues);
     if total_raster_pixels > MAX_TOTAL_RASTER_PIXELS {
         issues.push(issue(
             "limit_exceeded",
@@ -887,6 +909,7 @@ fn resolve_location(
                 section: location.section,
                 paragraph,
                 cell: None,
+                offset: (0, 0),
             });
         }
         (None, Some(target)) => target,
@@ -966,6 +989,7 @@ fn resolve_location(
         section: anchor.section,
         paragraph: anchor.paragraph,
         cell: Some((index, target.paragraph)),
+        offset: (0, 0),
     })
 }
 
@@ -1132,7 +1156,7 @@ fn compile_visual(
     document: &mut hwp_model::Document,
     styles: &BTreeMap<String, document_spec::StyleSpec>,
     visual: &VisualSpec,
-    location: ResolvedLocation,
+    mut location: ResolvedLocation,
     columned: bool,
     index: usize,
     target: TargetFormat,
@@ -1147,7 +1171,7 @@ fn compile_visual(
         document_spec::report_chart_positions(data, &format!("{path}.content.data"), warnings);
     }
     let requested_policy = target.policy(visual.policy);
-    let (native, native_reason) = native_capability(&visual.content, target);
+    let (native, native_reason) = native_capability(visual, target);
     let (fallback, fallback_reason) = fallback_capability(&visual.content);
     let (representation, capability_reason) = match requested_policy {
         VisualPolicy::RequiredNative if native => {
@@ -1160,8 +1184,13 @@ fn compile_visual(
                 VisualContent::Shape(_) | VisualContent::Group(_) => Some("도형을"),
                 _ => None,
             };
-            if let Some(object) = object.filter(|_| target == TargetFormat::Hwp) {
-                message.push_str(&format!(". HWP에 {object} 그림으로 넣으려면 policy.hwp를 prefer_native 또는 force_visual_fallback으로 설정하세요."));
+            let floating = visual.placement != VisualPlacement::Inline;
+            let (format, policy) = match target {
+                TargetFormat::Hwp => ("HWP", "policy.hwp"),
+                TargetFormat::Hwpx => ("HWPX", "policy.hwpx"),
+            };
+            if let Some(object) = object.filter(|_| target == TargetFormat::Hwp || floating) {
+                message.push_str(&format!(". {format}에 {object} 그림으로 넣으려면 {policy}를 prefer_native 또는 force_visual_fallback으로 설정하세요."));
             }
             return Err(compile_error(&path, message));
         }
@@ -1295,6 +1324,11 @@ fn compile_visual(
                 (dimensions.width_px, dimensions.height_px) = frame.pixels();
                 (dimensions.width_mm, dimensions.height_mm) =
                     (hwp_to_mm(frame.width), hwp_to_mm(frame.height));
+                // An inline picture has no offset to correct.
+                if visual.placement != VisualPlacement::Inline {
+                    location.offset.0 -= frame.left;
+                    location.offset.1 -= frame.top;
+                }
                 warnings.extend(
                     diagnostics
                         .into_iter()
@@ -1341,8 +1375,17 @@ fn compile_visual(
     })
 }
 
-fn native_capability(content: &VisualContent, target: TargetFormat) -> (bool, &'static str) {
-    match content {
+fn native_capability(visual: &VisualSpec, target: TargetFormat) -> (bool, &'static str) {
+    // Only pictures were measured in files Hangul saved with a floating object (#880).
+    if visual.placement != VisualPlacement::Inline
+        && !matches!(
+            visual.content,
+            VisualContent::Image { .. } | VisualContent::Svg { .. }
+        )
+    {
+        return (false, "native_floating_object_unmeasured");
+    }
+    match &visual.content {
         VisualContent::Chart { .. } if target == TargetFormat::Hwpx => {
             (true, "native_hwpx_chart_available")
         }
@@ -1553,9 +1596,15 @@ fn attach_picture(
         // Inline objects are ordered by their paragraph control position. HWPX
         // materializes inline `zOrder=0`, so canonical authoring must do the
         // same rather than inventing an unstable stacking order.
-        z_order: 0,
-        vert_offset: 0,
-        horz_offset: 0,
+        z_order: match visual.placement {
+            VisualPlacement::Inline => 0,
+            // Validation keeps it within `i32::MAX`.
+            VisualPlacement::Floating(floating) => {
+                u32::try_from(floating.z_order).unwrap_or(u32::MAX)
+            }
+        },
+        vert_offset: location.offset.1,
+        horz_offset: location.offset.0,
         description: Some(description.to_string()),
         crop: None,
         flip: 0,
@@ -1564,7 +1613,7 @@ fn attach_picture(
         contrast: 0,
         effect_flags: 0,
         effects_raw: Vec::new(),
-        placement: None,
+        placement: placement::stored(visual),
         caption: None,
         bin_ref: hwp_model::BinRef::ItemRef(name),
         extras: Vec::new(),
@@ -1636,6 +1685,34 @@ fn attach_text_box(
     )
 }
 
+/// Where a floating picture goes among the leading controls of its paragraph: after the section and
+/// column definitions, headers, footers and page numbers, and after the floating pictures it is
+/// stacked on. Any other control, such as the start of a field, ends the leading run, so the
+/// picture never becomes part of a field's content.
+fn floating_index(paragraph: &hwp_model::Paragraph, z_order: u32) -> usize {
+    use hwp_model::ctrl_char::{HEADER_FOOTER, OBJECT, PAGE_CONTROL, SECTION_COLUMN_DEF};
+
+    paragraph
+        .chars
+        .iter()
+        .zip(&paragraph.controls)
+        .take_while(|(char, control)| match (char, control) {
+            (
+                hwp_model::HwpChar::ExtCtrl { code: OBJECT, .. },
+                hwp_model::Control::Picture(earlier),
+            ) => !earlier.treat_as_char && earlier.z_order <= z_order,
+            (hwp_model::HwpChar::ExtCtrl { code, .. }, _) => {
+                matches!(*code, SECTION_COLUMN_DEF | HEADER_FOOTER | PAGE_CONTROL)
+            }
+            _ => false,
+        })
+        .count()
+}
+
+/// Attaches an inline object after the paragraph text and a floating picture before it. Hangul
+/// measures a paragraph-anchored object from the line that holds its control, and its own files
+/// put that control first (gt880 set, #880). The floating pictures of a paragraph are written in
+/// ascending `z_order`, because `ahwp render` paints them in document order (rule B20).
 fn attach_control(
     document: &mut hwp_model::Document,
     location: ResolvedLocation,
@@ -1659,14 +1736,32 @@ fn attach_control(
         })
         .ok_or_else(|| compile_error("$.visuals.location", "compiled location disappeared"))?;
     let ctrl_id = control.ctrl_id();
-    let index = paragraph.controls.len() as u32;
-    paragraph.chars.push(hwp_model::HwpChar::ExtCtrl {
+    let object = hwp_model::HwpChar::ExtCtrl {
         code: hwp_model::ctrl_char::OBJECT,
         ctrl_id,
         payload: hwp_convert::field::rev_payload(&ctrl_id),
-        ctrl_index: Some(index),
-    });
-    paragraph.controls.push(control);
+        ctrl_index: Some(paragraph.controls.len() as u32),
+    };
+    if let hwp_model::Control::Picture(picture) = &control
+        && !picture.treat_as_char
+    {
+        let index = floating_index(paragraph, picture.z_order);
+        let at: u32 = paragraph.chars[..index]
+            .iter()
+            .map(hwp_model::HwpChar::wchar_width)
+            .sum();
+        for (start, _) in &mut paragraph.char_shape_runs {
+            if *start > at {
+                *start += object.wchar_width();
+            }
+        }
+        paragraph.chars.insert(index, object);
+        paragraph.controls.insert(index, control);
+        hwp_convert::field::relink_ctrl_index(paragraph);
+    } else {
+        paragraph.chars.push(object);
+        paragraph.controls.push(control);
+    }
     paragraph.header.ctrl_mask = 0;
     paragraph.line_segs.clear();
     Ok(())
@@ -2263,11 +2358,11 @@ mod tests {
             ),
             (
                 include_bytes!("../../../schemas/document-spec-v2.schema.json").as_slice(),
-                "4afc494665e59f95cd56f0f5d7bfba58238349c322d270520f6a524a9c11c5b2",
+                "33b73beb20f94e7f316bdf0a54e678c773248241d7e4ac0649f4c61a88a36609",
             ),
             (
                 include_bytes!("../../../schemas/document-report-v2.schema.json").as_slice(),
-                "dcd162aef6faafec5a2df2d0b9a2cf5dab8e830b338cdd2918c72c775685cbe1",
+                "8e36f9a63f2f7337aa91aa8ddb97876e0ad9370ea41e38b717ca0dd53bcfd4c0",
             ),
         ] {
             assert_eq!(sha256_hex(bytes), expected);

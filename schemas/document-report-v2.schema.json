@@ -82,6 +82,8 @@
             "native_hwpx_shape_available",
             "forced_by_policy; shape_picture",
             "native_shape_unavailable_for_hwp; shape_picture",
+            "native_floating_object_unmeasured; shape_picture",
+            "native_floating_object_unmeasured; chart_picture",
             "crop_or_rotation_requires_raster_fallback; deterministic_raster_fallback_available",
             "forced_by_policy; deterministic_raster_fallback_available",
             "svg_requires_deterministic_png_fallback; sanitized_svg_to_png_fallback_available",
@@ -137,6 +139,10 @@
               "capability_reason": { "const": "native_shape_unavailable_for_hwp; shape_picture" }
             } },
             { "properties": {
+              "requested_policy": { "const": "prefer_native" },
+              "capability_reason": { "const": "native_floating_object_unmeasured; shape_picture" }
+            } },
+            { "properties": {
               "requested_policy": { "const": "force_visual_fallback" },
               "capability_reason": { "const": "forced_by_policy; shape_picture" }
             } }
@@ -168,6 +174,10 @@
               "requested_policy": { "const": "prefer_native" },
               "target_format": { "const": "hwp" },
               "capability_reason": { "const": "chart_control_unrepresentable; chart_picture" }
+            } },
+            { "properties": {
+              "requested_policy": { "const": "prefer_native" },
+              "capability_reason": { "const": "native_floating_object_unmeasured; chart_picture" }
             } },
             { "properties": {
               "requested_policy": { "const": "force_visual_fallback" },
