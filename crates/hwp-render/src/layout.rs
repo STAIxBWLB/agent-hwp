@@ -11090,6 +11090,7 @@ mod cached_equation_flow_tests {
             same_width: true,
             gap: 1000,
             widths: Vec::new(),
+            gaps: Vec::new(),
             divider: None,
         }
     }

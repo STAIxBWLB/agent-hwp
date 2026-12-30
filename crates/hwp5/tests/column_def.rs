@@ -1,5 +1,6 @@
 //! #876: a column definition without a native COLDEF payload (an HWPX `hp:colPr`, an authored
-//! document) is written from `column_def`, not as the one-column default.
+//! document) is written from `column_def`, not as the one-column default. #935: columns of unequal
+//! width included.
 
 use hwp_model::{ColumnDef, Control, Document, GenericControl};
 
@@ -102,39 +103,102 @@ fn column_settings_read_back_without_a_native_payload() {
     );
 }
 
-/// AC3: unequal widths cannot be written yet; the columns are kept as equal columns and a warning
-/// names the loss.
-#[test]
-fn unequal_widths_keep_their_columns_and_warn() {
-    let (_, native_def) = two_column_native();
+/// #935: the COLDEF payloads of three Hancom saves with columns of unequal width: a solid divider,
+/// the same columns with the divider type "none", and the "left" preset.
+const HANCOM_UNEQUAL: [&[u8]; 3] = [
+    &[
+        0x08, 0, 0, 0, 0xb0, 0x36, 0xdc, 0x08, 0x8c, 0x66, 0, 0, 1, 6, 0x11, 0x22, 0x33, 0,
+    ],
+    &[
+        0x08, 0, 0, 0, 0xb0, 0x36, 0xdc, 0x08, 0x8c, 0x66, 0, 0, 0, 6, 0x11, 0x22, 0x33, 0,
+    ],
+    &[
+        0x08, 0, 0, 0, 0x63, 0x28, 0xd3, 0x06, 0xca, 0x50, 0, 0, 0, 0, 0, 0, 0, 0,
+    ],
+];
+
+/// Replaces the two-column definitions of the journal template with `payload` and `def`.
+fn journal_with(payload: &[u8], def: &ColumnDef) -> Document {
     let mut doc = journal();
     for cold in colds(&mut doc) {
         if cold.column_def.as_ref().is_some_and(|def| def.count == 2) {
-            cold.data.clear();
-            cold.column_def = Some(ColumnDef {
-                same_width: false,
-                widths: vec![20000, 22000],
-                ..native_def.clone()
-            });
+            cold.data = payload.to_vec();
+            cold.column_def = Some(def.clone());
         }
     }
-    let (mut read, report) = write_read(&doc, "unequal");
-    assert!(
-        report
+    doc
+}
+
+/// #935: a Hancom payload with unequal columns is written unchanged while the native bytes are
+/// there, and the payload built from its parsed definition is the same record, byte for byte.
+#[test]
+fn unequal_columns_match_the_hancom_saved_records() {
+    let (_, native_def) = two_column_native();
+    for payload in HANCOM_UNEQUAL {
+        let (mut read, _) = write_read(&journal_with(payload, &native_def), "unequal-native");
+        let def = colds(&mut read)
+            .into_iter()
+            .find(|cold| cold.data == payload)
+            .and_then(|cold| cold.column_def.clone())
+            .unwrap_or_else(|| panic!("the native payload is written unchanged: {payload:02x?}"));
+        assert!(!def.same_width, "{def:?}");
+        let (mut built, report) = write_read(&journal_with(&[], &def), "unequal-built");
+        let written: Vec<Vec<u8>> = colds(&mut built)
+            .into_iter()
+            .map(|cold| cold.data.clone())
+            .collect();
+        assert!(
+            written.iter().any(|data| data == payload),
+            "{payload:02x?}: {written:02x?}"
+        );
+        assert!(
+            !report.warnings.iter().any(|w| w.contains("단 정의")),
+            "{:?}",
+            report.warnings
+        );
+    }
+}
+
+/// #935: widths and gaps that do not describe the columns, or do not fit the u16 fields, are not
+/// written; the columns stay, as equal columns, and a warning says so.
+#[test]
+fn unusable_width_lists_keep_equal_columns_and_warn() {
+    let (_, native_def) = two_column_native();
+    let cases: [(&str, bool, Vec<i32>, Vec<i32>); 6] = [
+        ("no-gaps", false, vec![20000, 12000], vec![]),
+        ("one-width", false, vec![20000], vec![0]),
+        ("wide", false, vec![65536, 12000], vec![0, 0]),
+        ("negative-width", false, vec![-1, 12000], vec![0, 0]),
+        ("wide-gap", false, vec![20000, 12000], vec![65536, 0]),
+        ("same-width-with-list", true, vec![20000, 12000], vec![0, 0]),
+    ];
+    for (name, same_width, widths, gaps) in cases {
+        let def = ColumnDef {
+            same_width,
+            widths,
+            gaps,
+            ..native_def.clone()
+        };
+        let (mut read, report) = write_read(&journal_with(&[], &def), name);
+        let warnings: Vec<&String> = report
             .warnings
             .iter()
-            .any(|warning| warning.contains("너비가 다른 단")
-                && warning.contains("원본 파일")
-                && !warning.contains(".hwpx로 저장")),
-        "the unequal widths are reported, without the .hwpx route that drops them too: {:?}",
-        report.warnings
-    );
-    assert!(
-        colds(&mut read)
-            .into_iter()
-            .any(|g| g.column_def.as_ref().is_some_and(|def| def.count == 2)),
-        "the two columns are kept"
-    );
+            .filter(|warning| warning.contains("단 정의"))
+            .collect();
+        assert!(!warnings.is_empty(), "{name}: the loss is reported");
+        assert!(
+            warnings.iter().all(|warning| warning
+                .contains("단별 너비와 간격이 단 수와 맞지 않거나")
+                && warning.contains("원본 파일")),
+            "{name}: {warnings:?}"
+        );
+        assert!(
+            colds(&mut read)
+                .into_iter()
+                .any(|g| g.column_def.as_ref() == Some(&native_def)),
+            "{name}: the columns, their gap and their divider are kept"
+        );
+    }
 }
 
 /// AC4: a native multi-column payload is written unchanged. The payload here differs from what
@@ -220,11 +284,39 @@ fn out_of_range_column_settings_are_clamped_and_reported() {
             "구분선 굵기",
             false,
         ),
+        (
+            "kind",
+            ColumnDef {
+                kind: 4,
+                ..base.clone()
+            },
+            base.clone(),
+            "단 종류 값 4",
+            false,
+        ),
+        (
+            "direction",
+            ColumnDef {
+                direction: 5,
+                ..base.clone()
+            },
+            base.clone(),
+            "단 방향 값 5",
+            false,
+        ),
         // The last value inside each range is written as is, with no warning.
         (
             "in-range",
-            with(255, 32767, divider(15)),
-            with(255, 32767, divider(15)),
+            ColumnDef {
+                kind: 3,
+                direction: 3,
+                ..with(255, 32767, divider(15))
+            },
+            ColumnDef {
+                kind: 3,
+                direction: 3,
+                ..with(255, 32767, divider(15))
+            },
             "",
             false,
         ),
@@ -288,6 +380,7 @@ fn one_column_definition_writes_the_default_payload() {
             same_width: true,
             gap: 0,
             widths: Vec::new(),
+            gaps: Vec::new(),
             divider: None,
         });
     }

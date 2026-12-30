@@ -3849,10 +3849,14 @@ const DEFAULT_COLD_DATA: [u8; 12] = [
 /// - byte 6, divider line type (0 none); byte 7, divider width index (0-15); bytes 8..12,
 ///   divider COLORREF. All twelve HWPX line names were measured on a Hangul save (#876).
 ///
-/// Settings this layout cannot carry are reported, never dropped silently: unequal column widths
-/// (their longer layout is not written yet, GG-17) are written as equal columns with a
-/// warning, and a count, gap or divider outside the field ranges is clamped or left out with a
-/// warning.
+/// Columns with their own widths leave bit 12 off and replace bytes 4..6 with one width u16 and
+/// one gap-after u16 per column; the same six divider bytes follow. The layout and the unit (the
+/// proportion of 32768 that `hp:colSz` also stores) are those of Hangul's own saves of the same
+/// document (#935). There a divider of type 0 keeps its width index and colour.
+///
+/// Settings these layouts cannot carry are reported, never dropped silently: widths or gaps that
+/// do not match the column count or do not fit their field are written as equal columns, and a
+/// count, gap, kind, direction or divider outside the field ranges is clamped, reset or left out.
 fn cold_payload(column_def: Option<&hwp_model::ColumnDef>, report: &mut WriteReport) -> Vec<u8> {
     let Some(def) = column_def.filter(|def| def.count > 1) else {
         return DEFAULT_COLD_DATA.to_vec();
@@ -3865,10 +3869,12 @@ fn cold_payload(column_def: Option<&hwp_model::ColumnDef>, report: &mut WriteRep
             def.count
         ));
     }
-    if !def.same_width || !def.widths.is_empty() {
+    let columns = own_width_columns(def, count);
+    if columns.is_none() && (!def.same_width || !def.widths.is_empty()) {
         report.warning(format!(
-            "단 정의: 너비가 다른 단을 .hwp에 기록할 수 없어 너비가 같은 단 {count}개로 썼습니다. \
-             ahwp는 .hwpx에도 단별 너비를 쓰지 못하므로, 원래 너비가 필요하면 원본 파일을 보관하세요"
+            "단 정의: 단별 너비와 간격이 단 수와 맞지 않거나 .hwp 범위(0-65535)를 벗어나 \
+             너비가 같은 단 {count}개로 썼습니다. 원본 파일을 보관하고, 단 설정에서 단마다 \
+             너비와 간격을 다시 지정한 뒤 실행하세요"
         ));
     }
     let gap = i16::try_from(def.gap).unwrap_or_else(|_| {
@@ -3879,16 +3885,33 @@ fn cold_payload(column_def: Option<&hwp_model::ColumnDef>, report: &mut WriteRep
         ));
         if def.gap < 0 { i16::MIN } else { i16::MAX }
     });
-    let attr: u16 = u16::from(def.kind & 0x3)
-        | (count << 2)
-        | (u16::from(def.direction & 0x3) << 10)
-        | (1 << 12);
+    let mut two_bits = |name: &str, value: u8, reset: &str| {
+        if value <= 3 {
+            return u16::from(value);
+        }
+        report.warning(format!(
+            "단 정의: {name} 값 {value}은(는) .hwp 범위(0-3)를 벗어나 {reset}(0)으로 썼습니다. \
+             {name} 값을 0-3으로 고친 뒤 다시 실행하세요"
+        ));
+        0
+    };
+    let kind = two_bits("단 종류", def.kind, "일반 단");
+    let direction = two_bits("단 방향", def.direction, "왼쪽부터");
+    let attr = kind | (count << 2) | (direction << 10) | (u16::from(columns.is_none()) << 12);
     let mut data = Vec::with_capacity(12);
     data.extend_from_slice(&attr.to_le_bytes());
     data.extend_from_slice(&gap.to_le_bytes());
-    data.extend_from_slice(&0u16.to_le_bytes());
+    match &columns {
+        Some(columns) => {
+            for (width, gap) in columns {
+                data.extend_from_slice(&width.to_le_bytes());
+                data.extend_from_slice(&gap.to_le_bytes());
+            }
+        }
+        None => data.extend_from_slice(&0u16.to_le_bytes()),
+    }
     match def.divider {
-        Some(line) if line.line_type != 0 && line.width <= 15 => {
+        Some(line) if (line.line_type != 0 || columns.is_some()) && line.width <= 15 => {
             data.push(line.line_type);
             data.push(line.width);
             data.extend_from_slice(&line.color.to_le_bytes());
@@ -3904,6 +3927,20 @@ fn cold_payload(column_def: Option<&hwp_model::ColumnDef>, report: &mut WriteRep
         }
     }
     data
+}
+
+/// The stored width and gap of each column when `def` states them for all `count` columns and
+/// every number fits the u16 fields of the COLDEF payload.
+fn own_width_columns(def: &hwp_model::ColumnDef, count: u16) -> Option<Vec<(u16, u16)>> {
+    let count = usize::from(count);
+    if def.same_width || def.widths.len() != count || def.gaps.len() != count {
+        return None;
+    }
+    def.widths
+        .iter()
+        .zip(&def.gaps)
+        .map(|(width, gap)| Some((u16::try_from(*width).ok()?, u16::try_from(*gap).ok()?)))
+        .collect()
 }
 
 /// secd child: FOOTNOTE_SHAPE (28 bytes), measured in hello_world.
@@ -4257,6 +4294,7 @@ pub fn is_materialized_default_column_def(generic: &hwp_model::GenericControl) -
                 && column.same_width
                 && column.gap == 0
                 && column.widths.is_empty()
+                && column.gaps.is_empty()
                 && column.divider.is_none()
         })
 }

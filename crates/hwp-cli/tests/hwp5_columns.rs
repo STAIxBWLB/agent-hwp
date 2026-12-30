@@ -191,19 +191,128 @@ fn two_column_hwpx_edit_to_hwp_passes_verify() {
     }
 }
 
-/// Unequal widths are a real loss: `--verify` refuses it, and a plain convert warns without
-/// advising `.hwpx`, which drops the widths too.
+/// The first cold payload of a `.hwp`.
+fn first_cold_payload(path: &Path) -> Vec<u8> {
+    let doc = hwp5::read_document(path).unwrap().document;
+    doc.sections[0]
+        .paragraphs
+        .iter()
+        .flat_map(|para| &para.controls)
+        .find_map(|control| match control {
+            Control::Generic(g) if g.ctrl_id == *b"cold" => Some(g.data.clone()),
+            _ => None,
+        })
+        .unwrap()
+}
+
+/// The first `hp:colPr` element, with its children, of a `.hwpx`.
+fn first_col_pr(path: &Path) -> String {
+    let xml = section0(path);
+    let start = xml.find("<hp:colPr").unwrap();
+    let end = xml[start..].find("</hp:colPr>").expect("colPr children") + "</hp:colPr>".len();
+    xml[start..start + end].to_string()
+}
+
+/// #935: columns of unequal width keep every stored width and gap and the divider in every
+/// direction, `.hwp` output is the payload Hangul saves for the same definition, and `--verify`
+/// accepts it.
 #[test]
-fn unequal_widths_fail_verify_and_the_warning_names_no_false_route() {
+fn unequal_columns_survive_every_conversion() {
     let scratch = temp_path::TempPath::new("hwp5-columns", "unequal");
+    std::fs::create_dir(&scratch).unwrap();
+    let dir: &Path = &scratch;
+    let open =
+        r#"<hp:colPr id="" type="NEWSPAPER" layout="LEFT" colCount="2" sameSz="0" sameGap="0">"#;
+    let line =
+        |name: &str| format!(r##"<hp:colLine type="{name}" width="0.4 mm" color="#112233"/>"##);
+    let halves =
+        r#"<hp:colSz width="14000" gap="2268"/><hp:colSz width="26252" gap="0"/></hp:colPr>"#;
+    let cases: [(&str, String, [u8; 18]); 3] = [
+        (
+            "solid",
+            format!("{open}{}{halves}", line("SOLID")),
+            [
+                0x08, 0, 0, 0, 0xb0, 0x36, 0xdc, 0x08, 0x8c, 0x66, 0, 0, 1, 6, 0x11, 0x22, 0x33, 0,
+            ],
+        ),
+        (
+            "none",
+            format!("{open}{}{halves}", line("NONE")),
+            [
+                0x08, 0, 0, 0, 0xb0, 0x36, 0xdc, 0x08, 0x8c, 0x66, 0, 0, 0, 6, 0x11, 0x22, 0x33, 0,
+            ],
+        ),
+        (
+            "left",
+            format!(
+                r#"{open}<hp:colSz width="10339" gap="1747"/><hp:colSz width="20682" gap="0"/></hp:colPr>"#
+            ),
+            [
+                0x08, 0, 0, 0, 0x63, 0x28, 0xd3, 0x06, 0xca, 0x50, 0, 0, 0, 0, 0, 0, 0, 0,
+            ],
+        ),
+    ];
+    for (name, col_pr, payload) in cases {
+        let input = hwpx_with_columns(dir, name, &col_pr);
+        let convert = |from: &Path, to: &Path| {
+            let result = ahwp()
+                .arg("convert")
+                .arg(from)
+                .arg("-o")
+                .arg(to)
+                .output()
+                .unwrap();
+            let stderr = String::from_utf8_lossy(&result.stderr).into_owned();
+            assert!(result.status.success(), "{name}: {stderr}");
+            assert!(!stderr.contains("단 정의"), "{name}: {stderr}");
+        };
+
+        let again = dir.join(format!("{name}-again.hwpx"));
+        convert(&input, &again);
+        assert_eq!(first_col_pr(&again), col_pr, "{name}: .hwpx to .hwpx");
+
+        let hwp = dir.join(format!("{name}.hwp"));
+        convert(&input, &hwp);
+        assert_eq!(first_cold_payload(&hwp), payload, "{name}: .hwpx to .hwp");
+
+        let back = dir.join(format!("{name}-back.hwpx"));
+        convert(&hwp, &back);
+        let written = first_col_pr(&back);
+        if name == "left" {
+            // The payload always holds divider bytes; all zero is the divider type "none".
+            assert_eq!(
+                column_defs(&hwpx::read_document(&back).unwrap().document)[0].widths,
+                [10339, 20682],
+                "{written}"
+            );
+        } else {
+            assert_eq!(written, col_pr, "{name}: .hwp to .hwpx");
+        }
+
+        let edited = dir.join(format!("{name}-edited.hwp"));
+        let result = edit_to_hwp_with_verify(&input, &edited);
+        assert!(
+            result.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(first_cold_payload(&edited), payload, "{name}: edit");
+    }
+}
+
+/// A `colSz` list that does not describe the columns cannot be written to `.hwp`: `--verify`
+/// refuses it, and a plain convert writes equal columns and says so.
+#[test]
+fn a_width_list_of_the_wrong_length_fails_verify_and_warns() {
+    let scratch = temp_path::TempPath::new("hwp5-columns", "short-list");
     std::fs::create_dir(&scratch).unwrap();
     let dir: &Path = &scratch;
     let input = hwpx_with_columns(
         dir,
-        "unequal",
-        r#"<hp:colPr id="" type="NEWSPAPER" layout="LEFT" colCount="2" sameSz="0" sameGap="0"><hp:colSz width="12000" gap="2268"/><hp:colSz width="26000" gap="0"/></hp:colPr>"#,
+        "short",
+        r#"<hp:colPr id="" type="NEWSPAPER" layout="LEFT" colCount="2" sameSz="0" sameGap="0"><hp:colSz width="12000" gap="2268"/></hp:colPr>"#,
     );
-    let out = dir.join("unequal.hwp");
+    let out = dir.join("short.hwp");
     let result = edit_to_hwp_with_verify(&input, &out);
     assert!(!result.status.success(), "a lost width fails --verify");
     assert!(!out.exists(), "nothing is written");
@@ -217,16 +326,9 @@ fn unequal_widths_fail_verify_and_the_warning_names_no_false_route() {
     let stderr = String::from_utf8_lossy(&result.stderr);
     assert!(result.status.success(), "{stderr}");
     assert!(
-        stderr.contains("너비가 다른 단")
-            && stderr.contains("원본 파일")
-            && !stderr.contains(".hwpx로 저장"),
-        "the warning names a route that works: {stderr}"
+        stderr.contains("너비가 같은 단 2개") && stderr.contains("원본 파일"),
+        "the warning states what is written and the next step: {stderr}"
     );
-    assert!(
-        stderr.contains("너비가 같은 단 2개") && !stderr.contains("간격"),
-        "the warning states what is written and claims no gap: {stderr}"
-    );
-    // What the warning states is what the file holds. The per-column gap 2268 is not kept.
     let written: Vec<(u16, i32, bool)> = column_defs(&hwp5::read_document(&out).unwrap().document)
         .iter()
         .map(|def| (def.count, def.gap, def.same_width))
@@ -234,8 +336,8 @@ fn unequal_widths_fail_verify_and_the_warning_names_no_false_route() {
     assert_eq!(written, [(2, 0, true)]);
 }
 
-/// The `hp:colLine` type names of a `.hwpx`, in document order.
-fn col_line_types(path: &Path) -> Vec<String> {
+/// The first section's XML of a `.hwpx`.
+fn section0(path: &Path) -> String {
     use std::io::Read as _;
     let mut archive = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
     let mut xml = String::new();
@@ -244,7 +346,13 @@ fn col_line_types(path: &Path) -> Vec<String> {
         .unwrap()
         .read_to_string(&mut xml)
         .unwrap();
-    xml.split("<hp:colLine type=\"")
+    xml
+}
+
+/// The `hp:colLine` type names of a `.hwpx`, in document order.
+fn col_line_types(path: &Path) -> Vec<String> {
+    section0(path)
+        .split("<hp:colLine type=\"")
         .skip(1)
         .map(|rest| rest[..rest.find('"').unwrap()].to_string())
         .collect()

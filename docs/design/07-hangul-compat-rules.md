@@ -1291,12 +1291,25 @@ attribute u16 written as 0, divider type u8, divider width index u8 and divider 
 Evidence: the payload built from the parsed definition of the Hancom-saved two-column COLDEF in
 `fixtures/samples/journal-template.hwp` (`08 10 dc 08 00 00 01 01 00 00 00 00`) equals that
 record byte for byte. A native payload is written unchanged, and a missing or one-column
-definition still writes the one-column default bytes. Unequal column widths need a longer layout
-that ahwp does not write yet (GG-17), so they are written as equal columns with a warning; a count above 255, a gap
-outside i16 and a divider width outside the 0-15 table are clamped or left out with a warning.
-The warning advises `.hwpx` only for the count and the gap: ahwp's HWPX path drops unequal widths
-(GE-3) and writes an out-of-range divider width as 0.12 mm. `edit --verify` ignores a multi-column
-payload only when it equals what the writer builds from the definition, which stays compared.
+definition still writes the one-column default bytes. A count above 255, a gap outside i16, a kind
+or direction above 3 (their fields have two bits) and a divider width outside the 0-15 table are
+clamped, written as 0 or left out with a warning. The warning advises `.hwpx` only for the count
+and the gap: ahwp's HWPX path writes an out-of-range divider width as 0.12 mm. `edit --verify`
+ignores a multi-column payload only when it equals what the writer builds from the definition,
+which stays compared.
+
+**Columns of unequal width (#935).** With same width off, the payload is attribute u16, a gap u16
+of 0, then for each column its width u16 and the gap after it u16, then the same 6 divider bytes
+(4 + 4 x count + 6 bytes, no second attribute). `hp:colPr` holds the same numbers in one
+`hp:colSz width gap` per column, after `hp:colLine`. The numbers are **proportions of 32768, not
+HWPUNIT**: a column is `body width x stored / 32768` wide. Evidence, three Hangul saves with a
+42520 HWPUNIT body: the "left" preset `08 00 00 00 63 28 d3 06 ca 50 00 00 00 00 00 00 00 00`
+stores 10339 and 20682, and Hangul's own line caches place those columns 13416 and 26837 wide; a
+definition of 14000, gap 2268 and 26252 is `08 00 00 00 b0 36 dc 08 8c 66 00 00 01 06 11 22 33 00`,
+and Hangul keeps those numbers although they add up to more than 32768, so ahwp does not normalise
+them. The same definition with divider type `NONE` differs only in the type byte (`00`): the
+divider's width index and color stay. A width list that does not have one entry per column, or a
+number outside u16, cannot be written; ahwp writes equal columns and warns.
 
 The divider names follow the pairing of border edges (#892) and tab leaders (#896), not the shared
 line table: `DOT` is code 2 and `DASH` is code 3. Measured on 2026-12-23 with Hancom Office HWP for

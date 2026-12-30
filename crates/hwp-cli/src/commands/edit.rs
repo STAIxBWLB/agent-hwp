@@ -5900,6 +5900,7 @@ fn canonical_document(
             && column.same_width
             && column.gap == 0
             && column.widths.is_empty()
+            && column.gaps.is_empty()
             && column.divider.is_none()
     }
 
@@ -11037,6 +11038,7 @@ mod tests {
             same_width: true,
             gap: 2268,
             widths: Vec::new(),
+            gaps: Vec::new(),
             divider: None,
         });
         let output = std::env::temp_dir().join(format!(

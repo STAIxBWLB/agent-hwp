@@ -48,6 +48,7 @@ pub fn sample_template() -> Document {
             same_width: true,
             gap: 2268,
             widths: Vec::new(),
+            gaps: Vec::new(),
             divider: None,
         }),
         caption: None,

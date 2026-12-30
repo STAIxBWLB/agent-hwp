@@ -312,6 +312,7 @@ impl ColumnsSpec {
                 same_width: true,
                 gap: mm_to_hwp(self.gap_mm),
                 widths: Vec::new(),
+                gaps: Vec::new(),
                 divider: self.divider.as_ref().map(TableEdgeSpec::line),
             });
         }

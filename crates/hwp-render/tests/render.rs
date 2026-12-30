@@ -316,6 +316,7 @@ fn authoritative_column_flags_preserve_an_empty_first_column() {
                 same_width: true,
                 gap: 1000,
                 widths: Vec::new(),
+                gaps: Vec::new(),
                 divider: None,
             }),
             caption: None,
@@ -4185,6 +4186,7 @@ fn renders_multi_column_divider() {
                 same_width: true,
                 gap: 1417, // HWPUNIT ≈ 14.17pt
                 widths: Vec::new(),
+                gaps: Vec::new(),
                 divider: Some(BorderLine {
                     line_type: 3, // DOT
                     width: 3,     // 0.2mm
@@ -4763,6 +4765,7 @@ fn test_column_def(count: u16, gap: i32) -> hwp_model::Control {
             same_width: true,
             gap,
             widths: Vec::new(),
+            gaps: Vec::new(),
             divider: None,
         }),
         caption: None,

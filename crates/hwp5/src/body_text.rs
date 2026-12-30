@@ -1037,6 +1037,13 @@ fn find_eqedit(children: &[RecordNode]) -> Option<Equation> {
     None
 }
 
+/// Reads a COLDEF payload (한글문서파일형식 5.0 §4.3.10.2).
+///
+/// A same-width definition carries its gap and divider at fixed offsets
+/// ([`parse_coldef_divider`]). With the same-width bit off, the gap field is followed by one
+/// width u16 and one gap-after u16 per column, then the six divider bytes: the layout of the
+/// Hangul saves measured in #935, `4 + 4 x count + 6` bytes long. A shorter payload leaves the
+/// widths, the gaps and the divider unset.
 fn parse_coldef(data: &[u8]) -> Option<ColumnDef> {
     if data.len() < 4 {
         return None;
@@ -1044,22 +1051,46 @@ fn parse_coldef(data: &[u8]) -> Option<ColumnDef> {
     let attr = u16::from_le_bytes([data[0], data[1]]);
     let gap = i16::from_le_bytes([data[2], data[3]]) as i32;
     let same_width = (attr >> 12) & 1 != 0;
+    let count = ((attr >> 2) & 0xFF).max(1);
+    let (widths, gaps, divider) = if same_width {
+        (Vec::new(), Vec::new(), parse_coldef_divider(data))
+    } else {
+        parse_unequal_coldef(data, usize::from(count)).unwrap_or_default()
+    };
     Some(ColumnDef {
-        count: ((attr >> 2) & 0xFF).max(1),
+        count,
         kind: (attr & 0x3) as u8,
         direction: ((attr >> 10) & 0x3) as u8,
         same_width,
         gap,
-        // Per-column widths sit between the gap and the divider only when same_width is off
-        // (한글문서파일형식 5.0 §4.3.10.2). No Hancom-saved unequal-width sample exists yet, so
-        // that layout is unconfirmed and both widths and the divider stay unset for it.
-        widths: Vec::new(),
-        divider: if same_width {
-            parse_coldef_divider(data)
-        } else {
-            None
-        },
+        widths,
+        gaps,
+        divider,
     })
+}
+
+/// The widths, the gaps and the divider of a COLDEF payload whose columns state their own widths.
+/// Hangul keeps the width and colour of a divider whose type is 0 (none) here, so such a divider
+/// is returned as stored instead of `None` (#935).
+fn parse_unequal_coldef(
+    data: &[u8],
+    count: usize,
+) -> Option<(Vec<i32>, Vec<i32>, Option<hwp_model::BorderLine>)> {
+    let columns = data.get(4..4 + 4 * count)?;
+    let divider: [u8; 6] = data.get(4 + 4 * count..10 + 4 * count)?.try_into().ok()?;
+    let (widths, gaps) = columns
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|pair| {
+            (
+                i32::from(u16::from_le_bytes([pair[0], pair[1]])),
+                i32::from(u16::from_le_bytes([pair[2], pair[3]])),
+            )
+        })
+        .unzip();
+    let divider = (divider != [0; 6] && divider[1] <= 15).then(|| coldef_line(divider));
+    Some((widths, gaps, divider))
 }
 
 /// Reads the column divider of a same-width COLDEF payload (GG-17).
@@ -1069,19 +1100,23 @@ fn parse_coldef(data: &[u8]) -> Option<ColumnDef> {
 /// divider width index u8 at 7, divider COLORREF u32 at 8..12. The two saves differ only in bytes
 /// 6 and 7 (`01 01` against `00 00`). A payload shorter than 12 bytes leaves the divider unset.
 fn parse_coldef_divider(data: &[u8]) -> Option<hwp_model::BorderLine> {
-    let bytes = data.get(6..12)?;
-    let line_type = bytes[0];
+    let bytes: [u8; 6] = data.get(6..12)?.try_into().ok()?;
     // The type is a border-line type (한글문서파일형식 5.0 §4.2.5, which also defines wave and 3D
     // styles), kept whatever renderer support it has; only 0 means no divider. The width index
     // must fall in the fixed 16-step width table (0-15), else the divider stays unset (#777).
-    if line_type == 0 || bytes[1] > 15 {
+    if bytes[0] == 0 || bytes[1] > 15 {
         return None;
     }
-    Some(hwp_model::BorderLine {
+    Some(coldef_line(bytes))
+}
+
+/// The divider type, width index and COLORREF as stored in a COLDEF payload.
+fn coldef_line([line_type, width, color @ ..]: [u8; 6]) -> hwp_model::BorderLine {
+    hwp_model::BorderLine {
         line_type,
-        width: bytes[1],
-        color: u32::from_le_bytes([bytes[2], bytes[3], bytes[4], bytes[5]]),
-    })
+        width,
+        color: u32::from_le_bytes(color),
+    }
 }
 
 /// Collects paragraph lists recursively.
@@ -1165,12 +1200,50 @@ mod tests {
 
         let without = [0x08, 0x10, 0xdc, 0x08, 0, 0, 0, 0, 0, 0, 0, 0];
         assert_eq!(parse_coldef(&without).unwrap().divider, None);
-        // Truncated payloads and the unconfirmed unequal-width layout leave the divider unset.
+        // A truncated payload leaves the divider unset.
         assert_eq!(parse_coldef(&with[..10]).unwrap().divider, None);
-        let mut unequal = with;
-        unequal[1] = 0x00;
-        let def = parse_coldef(&unequal).unwrap();
-        assert_eq!((def.divider, def.widths.len()), (None, 0));
+    }
+
+    /// #935: the payloads of two-column definitions saved by Hangul with their own widths. The
+    /// divider follows the width and gap pairs and keeps its width and colour with type 0.
+    #[test]
+    fn unequal_coldef_follows_hancom_saved_bytes() {
+        let line = |line_type, width, color| {
+            Some(hwp_model::BorderLine {
+                line_type,
+                width,
+                color,
+            })
+        };
+        let solid = [
+            0x08, 0, 0, 0, 0xb0, 0x36, 0xdc, 0x08, 0x8c, 0x66, 0, 0, 0x01, 0x06, 0x11, 0x22, 0x33,
+            0,
+        ];
+        let def = parse_coldef(&solid).unwrap();
+        assert_eq!((def.count, def.same_width, def.gap), (2, false, 0));
+        assert_eq!(def.widths, [14000, 26252]);
+        assert_eq!(def.gaps, [2268, 0]);
+        assert_eq!(def.divider, line(1, 6, 0x0033_2211));
+
+        let mut none = solid;
+        none[12] = 0;
+        assert_eq!(
+            parse_coldef(&none).unwrap().divider,
+            line(0, 6, 0x0033_2211)
+        );
+
+        let preset = [
+            0x08, 0, 0, 0, 0x63, 0x28, 0xd3, 0x06, 0xca, 0x50, 0, 0, 0, 0, 0, 0, 0, 0,
+        ];
+        let def = parse_coldef(&preset).unwrap();
+        assert_eq!(def.widths, [10339, 20682]);
+        assert_eq!(def.gaps, [1747, 0]);
+        assert_eq!(def.divider, None);
+
+        // One byte short of the layout: nothing is guessed from the partial list.
+        let def = parse_coldef(&solid[..17]).unwrap();
+        assert_eq!((def.count, def.same_width), (2, false));
+        assert!(def.widths.is_empty() && def.gaps.is_empty() && def.divider.is_none());
     }
 
     /// #777 follow-up: every border-line type but 0 (none) is kept, including styles above the
