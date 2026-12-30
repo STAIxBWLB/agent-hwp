@@ -5802,6 +5802,43 @@ fn clear_raw_paragraph_instance_ids(records: &mut [hwp_model::OpaqueRecord]) {
     }
 }
 
+/// The HWP5 writer gives a header or footer list without a list header one sized from the page,
+/// but only in a document that carries images. Absent and synthesized are the same content, so
+/// both project to absent. Any other list header, and any other raw record, stays significant.
+/// Runs after [`canonicalize_hwp_generic`], which reduces a re-read raw list to its list header
+/// with a zeroed paragraph count.
+fn clear_synthesized_head_foot_list_headers(
+    paragraph: &mut hwp_model::Paragraph,
+    page: &hwp_model::PageDef,
+) {
+    for control in &mut paragraph.controls {
+        let hwp_model::Control::Generic(generic) = control else {
+            continue;
+        };
+        let [list] = generic.paragraph_lists.as_mut_slice() else {
+            continue;
+        };
+        let Some(mut synthesized) = hwp5::write::synthesized_head_foot_list_header(
+            &generic.ctrl_id,
+            list.paragraphs.len(),
+            page,
+        ) else {
+            continue;
+        };
+        match generic.raw_children.as_slice() {
+            [] => {}
+            [record] if record.children.is_empty() && record.data == list.header_data => {
+                synthesized[..4].fill(0);
+            }
+            _ => continue,
+        }
+        if list.header_data == synthesized {
+            list.header_data.clear();
+            generic.raw_children.clear();
+        }
+    }
+}
+
 fn canonicalize_hwp_generic(generic: &mut hwp_model::GenericControl) {
     if hwp5::write::is_materialized_synthesized_equation(generic) {
         generic.data.clear();
@@ -6774,8 +6811,14 @@ fn canonical_document(
             // (genuine-save compatibility rule A13); page/column breaks and unknown bits remain.
             first.header.break_type |= 0x03;
         }
+        let page = hwp5::write::section_page_def(section);
         for paragraph in &mut section.paragraphs {
             canonicalize_paragraph(paragraph, target, doc, &mut generated_charts);
+            if matches!(target, Some(SemanticTarget::Hwp))
+                && let Some(page) = &page
+            {
+                clear_synthesized_head_foot_list_headers(paragraph, page);
+            }
         }
     }
     let paths: std::collections::BTreeSet<_> = generated_charts
@@ -9210,9 +9253,45 @@ mod tests {
     /// writer's own emission; header text, formatting and unknown raw records stay significant.
     #[test]
     fn hwp_header_footer_projection_keeps_content_and_unknown_records() {
+        check_header_footer_projection(serde_json::json!([]), "text");
+    }
+
+    /// With an image in the document the writer fills the empty header and footer list headers.
+    #[test]
+    fn hwp_header_footer_projection_accepts_the_list_header_written_with_an_image() {
+        let visual = |location: serde_json::Value, placement: serde_json::Value| {
+            serde_json::json!([{
+                "id": "photo", "alt": "photo", "width_mm": 40, "height_mm": 20,
+                "location": location, "placement": placement,
+                "content": {"type": "image", "path": "photo.png"},
+            }])
+        };
+        let floating = serde_json::json!({
+            "mode": "floating", "anchor": "paper", "wrap": "behind_text",
+            "horizontal": {"offset_mm": 30}, "vertical": {"offset_mm": 60},
+        });
+        let body = serde_json::json!({"section": 0, "paragraph": 1});
+        for (name, visuals) in [
+            ("inline", visual(body.clone(), "inline".into())),
+            ("floating", visual(body, floating.clone())),
+            (
+                "header",
+                visual(
+                    serde_json::json!({"section": 0, "header": {"paragraph": 0}}),
+                    floating,
+                ),
+            ),
+        ] {
+            check_header_footer_projection(visuals, name);
+        }
+    }
+
+    fn check_header_footer_projection(visuals: serde_json::Value, name: &str) {
+        let images = visuals.as_array().is_some_and(|list| !list.is_empty());
         // The expected document compose builds for a section with a default header and footer.
         let spec = serde_json::json!({
-            "version": "2.0",
+            "version": "2.1",
+            "visuals": visuals,
             "document": {"version": "1.0", "sections": [{
                 "header": {"default": [{"type": "paragraph", "runs": [{"type": "text", "text": "머리말 내용"}]}]},
                 "footer": {"default": [{"type": "paragraph", "runs": [{"type": "text", "text": "꼬리말 내용"}]}]},
@@ -9226,15 +9305,20 @@ mod tests {
         .unwrap();
         let source = hwp_cli::document_spec_v2::compile_spec_v2(
             &spec,
-            std::path::Path::new("."),
+            std::path::Path::new(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../examples/document-spec-v2"
+            )),
             std::path::Path::new("out.hwp"),
             false,
             &[],
         )
         .unwrap()
         .document;
-        let output =
-            std::env::temp_dir().join(format!("hwp641-hf-projection-{}.hwp", std::process::id()));
+        let output = std::env::temp_dir().join(format!(
+            "hwp641-hf-projection-{name}-{}.hwp",
+            std::process::id()
+        ));
         crate::commands::convert::write_hwp_structural(&source, &output).unwrap();
         let actual = hwp5::read_document(&output).unwrap().document;
         std::fs::remove_file(output).unwrap();
@@ -9260,6 +9344,11 @@ mod tests {
                 "the premise: the re-read is raw-backed"
             );
             assert!(hwp5::write::note_has_redundant_raw_children(g));
+            assert_eq!(
+                !g.paragraph_lists[0].header_data.is_empty(),
+                images,
+                "{name}"
+            );
         }
         assert_eq!(
             signature(&source),
@@ -9300,6 +9389,19 @@ mod tests {
                 signature(&changed),
                 "unknown raw child remains significant"
             );
+
+            let mut changed = actual.clone();
+            let g = control(&mut changed, id);
+            if images {
+                // The text width of the list header, in both places a re-read keeps it.
+                g.paragraph_lists[0].header_data[8] ^= 1;
+                g.raw_children[0].data[8] ^= 1;
+                assert_ne!(
+                    signature(&source),
+                    signature(&changed),
+                    "{name}: another list header remains significant"
+                );
+            }
         }
     }
 

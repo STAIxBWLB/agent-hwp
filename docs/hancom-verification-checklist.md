@@ -431,8 +431,8 @@ private certification policy that requires `document.hancom_open`. Never prefill
 
 ## Q. Floating pictures from DocumentSpec 2.1 (issue #880)
 
-`scripts/hancom-regression.sh` composes `examples/document-spec-v2/cover.json` in both formats (Q1
-and Q2). The probe is one page with six pictures, 20 by 20 mm on the paper and page anchors and 40
+`scripts/hancom-regression.sh` composes `examples/document-spec-v2/cover.json` (Q1 and Q2) and
+`chapter-tabs.json` (Q3 and Q4) in both formats. The probe is one page with six pictures, 20 by 20 mm on the paper and page anchors and 40
 by 20 mm on the paragraph anchor. Its spec is not committed; the first five rows describe it.
 
 | Case | Required result |
@@ -443,9 +443,17 @@ by 20 mm on the paragraph anchor. Its spec is not committed; the first five rows
 | Paragraph anchor, `top_and_bottom` | Above the first line of its paragraph |
 | Paragraph anchor, `square` | Beside the first line of its paragraph, with the text to its right |
 | Q1, Q2: `cover.json` | Page-wide background and tab behind the title, with the title and date readable on top |
+| Q3, Q4: `chapter-tabs.json` | Cover with the background only. Every page of a chapter shows its running header, page number and its own tab at the right edge, 60 mm down for chapter 1 and 100 mm for chapter 2. The first chapter page is number 1 |
+| Header, footer and body pictures behind the text that overlap | Body picture lowest, then header, then footer, whatever their `z_order` |
 
 **Hancom results (2026-12-28, Hancom Office HWP 12.30.0 on macOS):** both files opened in both
 formats with no corruption or repair dialog, and the HWP and HWPX looked the same. The probe was
 also saved again by Hangul in each format. `ahwp cat --format json` reads the same anchor, offsets,
 size, wrap, order and overlap switch from the saved files as from the composed ones. The saved files
 opened again without a dialog, and the page looked the same as before the save.
+
+Hangul 12.30.0 on macOS opened `chapter-tabs.json` in both formats without a dialog (2026-12-28). Both
+pages of chapter 1 showed the blue tab about 60 mm down, and chapter 2 showed the brown one about
+100 mm down. The pages were numbered 1, 2 and 3 after the cover. A probe with overlapping body, header
+and footer pictures was painted in the order of the table on both of its pages. These files were
+viewed only, not saved again.

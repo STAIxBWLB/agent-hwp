@@ -21,8 +21,15 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   table, an inline object or a visual anchored to the paragraph. No visual floats at or after a column
   break, at a heading that `section_strips` replaces, or at the empty first paragraph that `toc`
   removes. Table
-  cells, headers, footers and sections with several columns take inline visuals only, and
-  `ahwp render` does not lay text out around a `square` or `top_and_bottom` picture yet.
+  cells and the body of a section with several columns take inline visuals only, and `ahwp render`
+  does not lay text out around a `square` or `top_and_bottom` picture yet.
+- Put a DocumentSpec 2.1 picture in a section's header or footer with `location.header` or
+  `location.footer` (#880), for example a chapter tab that repeats on every page of its chapter.
+  Supported are the paper and the page with `behind_text`. `ahwp render` now draws such pictures at
+  their stated place, above the body's behind-text pictures and below the text, instead of stacking
+  them at the left margin. `examples/document-spec-v2/chapter-tabs.json` has a cover and two chapters.
+  On a page with a body picture behind the text, `ahwp render` still paints behind-text pictures over
+  paragraph shading, which Hangul does not (#992).
 
 **Changed**
 
@@ -43,6 +50,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- `ahwp compose` writes a `.hwp` file that has a header or footer together with a picture, chart or
+  shape (#880). It failed its own check of the finished file ("합성 문서 의미 검증 실패"): the
+  writer gives the header or footer a box size when the document has a picture, and the check
+  counted that size as a change of content.
 - The preview of a document without saved lines keeps the outer top and bottom margins and the
   anchor's line spacing of an inline table that grows past its stored height (#969). The next
   paragraph used to start too high, so the preview could break pages in other places than the

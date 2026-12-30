@@ -157,7 +157,8 @@ pub(crate) fn resolve_float_origin(
 /// Phase B (design-150 B1, row Q7): the cells of a table and the text of a text box laid out
 /// for that paragraph receive the same anchor with `nested` set, so their objects resolve PARA
 /// against the outer body paragraph and the body column (round 4 G14, S4-S6; round 3 N1, N2;
-/// round 1 p12-13). Headers, footers, notes and captions receive `None`. A table that splits
+/// round 1 p12-13). Headers, footers, notes and captions receive `None` (a header's or footer's
+/// floating pictures are placed by [`furniture_plan`]). A table that splits
 /// or moves passes `None` to its cells (`layout::layout_table`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct AnchorCtx {
@@ -654,6 +655,38 @@ pub(crate) fn b20_plan(
         pos: c.pos,
         frames: anchor.frames,
         layer: c.layer,
+    })
+}
+
+/// The plan of a floating picture in a header or footer, whose box is `area` (left, top, width,
+/// height).
+///
+/// Hangul 12.30.0 measures both PAPER and PAGE from that box there, not from the paper or the
+/// body (gt880-header, gt880-footer, #880). The other relations are not measured in a header or
+/// footer, nor is any other kind of object, so those keep the text flow.
+pub(crate) fn furniture_plan(
+    control: &hwp_model::Control,
+    paper: (f32, f32),
+    area: (f32, f32, f32, f32),
+) -> Option<B20Plan> {
+    if !matches!(control, hwp_model::Control::Picture(_)) {
+        return None;
+    }
+    let Candidate { mut pos, layer } = object_candidate(control, false, false)?;
+    if pos.vert_rel_to > 1 || pos.horz_rel_to > 1 {
+        return None;
+    }
+    (pos.vert_rel_to, pos.horz_rel_to) = (1, 1);
+    let (left, top, width, _) = area;
+    Some(B20Plan {
+        pos,
+        frames: FloatFrames {
+            paper,
+            body: area,
+            column: (left, width),
+            para: (left, top, width),
+        },
+        layer,
     })
 }
 

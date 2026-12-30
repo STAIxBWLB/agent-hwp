@@ -248,6 +248,9 @@ impl Span {
     }
 }
 
+/// The owner of items that belong to no segment; no span has this uid.
+const NO_SEGMENT: usize = usize::MAX;
+
 #[derive(Clone)]
 struct AttachedItems {
     owner: usize,
@@ -598,12 +601,35 @@ impl SegmentRecorder {
     /// over the spans and attached ranges that reach this page, whatever the number of moved or
     /// inserted items.
     pub(crate) fn page_head_reordered(&mut self, moved: &[usize], inserted: usize) {
-        if !self.enabled || (moved.is_empty() && inserted == 0) {
+        if moved.is_empty() && inserted == 0 {
+            return;
+        }
+        let head = moved.len() + inserted;
+        self.remap_page(0, |v| head + v - moved.partition_point(|&m| m < v));
+    }
+
+    /// The `count` pictures of the page's header and footer were put at index `at` of the page
+    /// being filled, right after its behind layer (#880). Every boundary at `at` belongs to the
+    /// items that followed it. The pictures belong to no segment, so they are a hole in a span
+    /// that continues from the page before, whose range on this page starts at zero.
+    pub(crate) fn furniture_inserted(&mut self, at: usize, count: usize) {
+        if count > 0 {
+            self.remap_page(at, |v| v + count);
+            self.items_attached(Some(NO_SEGMENT), at, count);
+        }
+    }
+
+    /// Maps every index the recorder holds for this page and for an item at or after `from`.
+    fn remap_page(&mut self, from: usize, map: impl Fn(usize) -> usize) {
+        if !self.enabled {
             return;
         }
         let page = self.page;
-        let head = moved.len() + inserted;
-        let map = |v: &mut usize| *v = head + *v - moved.partition_point(|&m| m < *v);
+        let map = |v: &mut usize| {
+            if *v >= from {
+                *v = map(*v);
+            }
+        };
         for open in &mut self.open {
             if open.start_page == page {
                 map(&mut open.start_item);
@@ -613,8 +639,8 @@ impl SegmentRecorder {
             }
         }
         let tail = self.page_spans_from();
-        let from = self.page_attached_from();
-        self.count_visited(self.spans.len() - tail + self.attached.len() - from);
+        let first = self.page_attached_from();
+        self.count_visited(self.spans.len() - tail + self.attached.len() - first);
         for span in &mut self.spans[tail..] {
             if span.start_page == page {
                 map(&mut span.start_item);
@@ -626,13 +652,20 @@ impl SegmentRecorder {
                 map(&mut span.end_item);
             }
         }
-        for items in &mut self.attached[from..] {
+        for items in &mut self.attached[first..] {
             debug_assert_eq!(items.page, page);
+            if items.start < from {
+                continue;
+            }
             map(&mut items.start);
             map(&mut items.end);
             if let Some(chars_from) = &mut items.chars_from {
                 map(chars_from);
             }
+        }
+        // The pictures of a header or footer are inserted after the content ended.
+        if let Some(end) = self.content_end.get_mut(&page) {
+            map(end);
         }
     }
 
@@ -2153,6 +2186,32 @@ mod tests {
         assert!(
             most <= 2 * (3 + 3),
             "a flush visited {most} spans and ranges, more than the current page's own"
+        );
+    }
+
+    /// The floating pictures of a header or footer go above the page's behind layer after its
+    /// content ended (#880), so the recorded boundaries after that layer move with the items, and
+    /// the pictures join no row: not the one of a paragraph that continues from the page before.
+    #[test]
+    fn furniture_above_the_behind_layer_belongs_to_no_row() {
+        let para = Paragraph::default();
+        let mut rec = SegmentRecorder::new();
+        rec.begin_paragraph(0, 0, &para, &page_with(0));
+        rec.content_end(&page_with(3)); // three items of content ...
+        rec.furniture_inserted(0, 2); // ... then two at the head and one at the end
+        rec.page_pushed();
+        // The next page opens with one behind item, attached to the paragraph, and two of text.
+        rec.end_segment(&page_with(2));
+        rec.page_head_reordered(&[], 1);
+        rec.items_attached(Some(0), 0, 1);
+        rec.furniture_inserted(1, 2);
+        rec.resolve(&[page_with(6), page_with(5)]);
+        let map = rec.finish();
+        assert_eq!(map.rows.len(), 2, "one row per page touched");
+        assert_eq!(
+            (map.rows[0].item_count, map.rows[1].item_count),
+            (3, 3),
+            "each row counts the paragraph's own items"
         );
     }
 

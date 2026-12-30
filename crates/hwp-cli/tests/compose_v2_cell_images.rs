@@ -454,7 +454,7 @@ fn a_location_names_either_a_body_paragraph_or_a_cell() {
     refused(
         &dir,
         &spec(vec![both]),
-        "either paragraph or cell",
+        "exactly one of paragraph, cell, header and footer",
         "$.visuals[0].location",
     );
 }

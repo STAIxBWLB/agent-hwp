@@ -281,6 +281,17 @@ ahwp render filled.hwpx -o filled.png
 없으니 글자를 넣은 사각형 도형을 쓰세요. 자세한 규칙은 [DocumentSpec v2 문서](../design/15-document-spec-v2.ko.md#21-떠-있는-시각-객체)에
 있습니다.
 
+가장자리의 색인표처럼 한 장의 모든 쪽에 반복할 그림은 그 장의 머리말에 넣습니다. 장마다 구역을 나누고
+머리말을 만든 다음 `location`으로 머리말을 가리키세요.
+
+```json
+"location": {"section": 1, "header": {"paragraph": 0}}
+```
+
+기준은 `paper`나 `page`, 배치 방식은 `behind_text`를 씁니다. 위치는 그대로 용지나 본문에서 잽니다. 표지는
+머리말이 없는 별도 구역으로 두면 색인표, 머리말, 쪽 번호가 나오지 않습니다. 표지와 두 장으로 된 예제는
+[chapter-tabs.json](../../examples/document-spec-v2/chapter-tabs.json)에 있습니다.
+
 ## 공문서 작성하기
 
 한국 공문서는 표기법과 배치가 정해져 있다. 이 계층은 프롬프트에 맡기지 않고 바이너리에 내장했다.

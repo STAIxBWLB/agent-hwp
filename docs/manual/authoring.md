@@ -307,6 +307,17 @@ their policy to `prefer_native` or `force_visual_fallback`. A text box does not 
 shape with text. See the
 [DocumentSpec v2 rules](../design/15-document-spec-v2.md#floating-visuals-in-21).
 
+To repeat a picture on every page of a chapter, such as a colored tab at the edge, put it in the chapter's
+header. Make each chapter its own section, give the section a header, and point the visual at it:
+
+```json
+"location": {"section": 1, "header": {"paragraph": 0}}
+```
+
+Use the `paper` or `page` anchor with `behind_text`. The place is still measured from the paper or the
+body. The cover keeps its own section without a header, so no tab, running header or page number shows on
+it. [chapter-tabs.json](../../examples/document-spec-v2/chapter-tabs.json) has a cover and two chapters.
+
 ## Write an official document (공문서)
 
 Korean official documents follow a fixed notation and layout. That layer is built into the binary

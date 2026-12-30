@@ -106,8 +106,9 @@ pub struct VisualSpec {
     pub content: VisualContent,
 }
 
-/// Where a visual goes: a body paragraph or, for an image in version 2.1, a paragraph of a table
-/// cell. Exactly one of `paragraph` and `cell` is set.
+/// Where a visual goes: a body paragraph or, in version 2.1, a paragraph of a table cell (images
+/// only) or of a header or footer (floating visuals only). Exactly one of `paragraph`, `cell`,
+/// `header` and `footer` is set.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VisualLocation {
@@ -126,6 +127,26 @@ pub struct VisualLocation {
         skip_serializing_if = "Option::is_none"
     )]
     pub cell: Option<CellLocation>,
+    #[serde(
+        default,
+        deserialize_with = "stated",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub header: Option<HeaderFooterLocation>,
+    #[serde(
+        default,
+        deserialize_with = "stated",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub footer: Option<HeaderFooterLocation>,
+}
+
+impl VisualLocation {
+    /// The stated header or footer: its field name, its control id and the target within it.
+    fn header_footer(&self) -> Option<(&'static str, [u8; 4], HeaderFooterLocation)> {
+        let header = self.header.map(|target| ("header", *b"head", target));
+        header.or_else(|| self.footer.map(|target| ("footer", *b"foot", target)))
+    }
 }
 
 /// Reads an optional field that may be left out but, as in the schema, may not be null.
@@ -149,15 +170,68 @@ pub struct CellLocation {
     pub paragraph: usize,
 }
 
+/// A paragraph of one of the section's headers or footers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HeaderFooterLocation {
+    #[serde(default)]
+    pub pages: HeaderFooterPages,
+    /// Zero-based paragraph of that header or footer.
+    pub paragraph: usize,
+}
+
+/// The pages a header or footer is shown on, by the name the section gives it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HeaderFooterPages {
+    #[default]
+    Default,
+    Odd,
+    Even,
+}
+
+impl HeaderFooterPages {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Odd => "odd",
+            Self::Even => "even",
+        }
+    }
+
+    /// The first four bytes of the header or footer control.
+    fn apply(self) -> [u8; 4] {
+        let value: u32 = match self {
+            Self::Default => 0,
+            Self::Even => 1,
+            Self::Odd => 2,
+        };
+        value.to_le_bytes()
+    }
+}
+
 /// A [`VisualLocation`] found in the compiled document.
 #[derive(Clone, Copy)]
 struct ResolvedLocation {
     section: usize,
+    /// The body paragraph, or the one that holds the table, header or footer.
     paragraph: usize,
-    /// Index into `Table::cells`, and the paragraph within that cell.
-    cell: Option<(usize, usize)>,
+    place: Place,
     /// Distance of a floating visual from its anchor's left and top edge, in HWPUNIT.
     offset: (i32, i32),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Place {
+    Body,
+    /// Index into `Table::cells`, and the paragraph within that cell.
+    Cell(usize, usize),
+    /// Named by its content, not by its control index: attaching a picture moves the indices.
+    HeaderFooter {
+        ctrl_id: [u8; 4],
+        pages: HeaderFooterPages,
+        paragraph: usize,
+    },
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -654,6 +728,10 @@ fn refuse_visual_in_columns(
     index: usize,
     location: ResolvedLocation,
 ) -> Result<(), ComposeError> {
+    // A header or footer is as wide as the body, whatever the columns.
+    if matches!(location.place, Place::HeaderFooter { .. }) {
+        return Ok(());
+    }
     let Some(from) = sources
         .spec_section(location.section, location.paragraph)
         .filter(|&from| spec_columned[from])
@@ -663,7 +741,7 @@ fn refuse_visual_in_columns(
     let section = &document.sections[location.section];
     let id = &spec.visuals[index].id;
     let path = format!("$.visuals[{index}]");
-    if let Some((cell, paragraph)) = location.cell {
+    if let Place::Cell(cell, paragraph) = location.place {
         let refusal = section.paragraphs[location.paragraph]
             .controls
             .iter()
@@ -793,23 +871,27 @@ fn validate_v2(
         if visual.location.cell.is_some() {
             validate_cell_use(spec.version, visual, &path, &mut issues);
         }
+        if let Some((name, ..)) = visual.location.header_footer() {
+            validate_header_footer_use(spec.version, visual, name, &path, &mut issues);
+        }
         placement::validate(spec.version, visual, &path, &mut issues);
         match resolve_location(&visual.location, document, body_tables, &path) {
             Ok(mut location) => {
                 validate_cell_width(visual, location, document, &path, &mut issues);
-                if location.cell.is_none() {
+                if location.place == Place::Body {
                     anchored.push((index, visual, (location.section, location.paragraph)));
                 }
                 if issues.len() == earlier_issues
                     && let Some(area) = placement::resolve(
                         visual,
                         &document.sections[location.section],
+                        location,
                         &path,
                         &mut issues,
                     )
                 {
                     location.offset = area.offset;
-                    placed.push((index, visual, (location.section, location.paragraph), area));
+                    placed.push((index, visual, location, area));
                 }
                 locations.push(location);
             }
@@ -859,7 +941,7 @@ fn validate_v2(
             total_raster_pixels = total_raster_pixels.saturating_add(pixels);
         }
     }
-    placement::validate_overlap(&placed, &mut issues);
+    placement::validate_overlap(document, &placed, &mut issues);
     placement::validate_anchor_paragraphs(&anchored, document, &spec.report_blocks, &mut issues);
     if total_raster_pixels > MAX_TOTAL_RASTER_PIXELS {
         issues.push(issue(
@@ -897,8 +979,61 @@ fn resolve_location(
             "section index is outside the compiled document".into(),
         )
     })?;
+    let stated = [
+        location.paragraph.is_some(),
+        location.cell.is_some(),
+        location.header.is_some(),
+        location.footer.is_some(),
+    ];
+    if stated.into_iter().filter(|stated| *stated).count() != 1 {
+        return Err(invalid(
+            "",
+            "a location names exactly one of paragraph, cell, header and footer".into(),
+        ));
+    }
+    if let Some((name, ctrl_id, target)) = location.header_footer() {
+        let pages = target.pages.name();
+        let (paragraph, list) = section
+            .paragraphs
+            .iter()
+            .enumerate()
+            .find_map(|(index, holder)| {
+                let list = holder
+                    .controls
+                    .iter()
+                    .find_map(|control| header_footer(control, ctrl_id, target.pages))?;
+                Some((index, list))
+            })
+            .ok_or_else(|| {
+                invalid(
+                    &format!(".{name}"),
+                    format!(
+                        "the section has no {pages} {name}. Add {name}.{pages} to the section, or name one it has"
+                    ),
+                )
+            })?;
+        if target.paragraph >= list.len() {
+            return Err(invalid(
+                &format!(".{name}.paragraph"),
+                format!(
+                    "paragraph index is outside the {pages} {name}, which has {}",
+                    list.len()
+                ),
+            ));
+        }
+        return Ok(ResolvedLocation {
+            section: location.section,
+            paragraph,
+            place: Place::HeaderFooter {
+                ctrl_id,
+                pages: target.pages,
+                paragraph: target.paragraph,
+            },
+            offset: (0, 0),
+        });
+    }
     let target = match (location.paragraph, &location.cell) {
-        (Some(paragraph), None) => {
+        (Some(paragraph), _) => {
             if paragraph >= section.paragraphs.len() {
                 return Err(invalid(
                     ".paragraph",
@@ -908,17 +1043,12 @@ fn resolve_location(
             return Ok(ResolvedLocation {
                 section: location.section,
                 paragraph,
-                cell: None,
+                place: Place::Body,
                 offset: (0, 0),
             });
         }
         (None, Some(target)) => target,
-        _ => {
-            return Err(invalid(
-                "",
-                "a location names either paragraph or cell".into(),
-            ));
-        }
+        (None, None) => return Err(invalid("", "the location names no paragraph".into())),
     };
     let mut named = body_tables
         .iter()
@@ -988,9 +1118,25 @@ fn resolve_location(
     Ok(ResolvedLocation {
         section: anchor.section,
         paragraph: anchor.paragraph,
-        cell: Some((index, target.paragraph)),
+        place: Place::Cell(index, target.paragraph),
         offset: (0, 0),
     })
+}
+
+/// The paragraphs of `control` if it is the header or footer shown on `pages`.
+fn header_footer(
+    control: &hwp_model::Control,
+    ctrl_id: [u8; 4],
+    pages: HeaderFooterPages,
+) -> Option<&Vec<hwp_model::Paragraph>> {
+    match control {
+        hwp_model::Control::Generic(generic)
+            if generic.ctrl_id == ctrl_id && generic.data.starts_with(&pages.apply()) =>
+        {
+            generic.paragraph_lists.first().map(|list| &list.paragraphs)
+        }
+        _ => None,
+    }
 }
 
 /// The table a compiled body table block anchors in its paragraph.
@@ -1024,6 +1170,33 @@ fn validate_cell_use(
     }
 }
 
+/// The rules for a stated header or footer target that hold wherever it is: version 2.1 and a
+/// floating placement.
+fn validate_header_footer_use(
+    version: SpecVersionV2,
+    visual: &VisualSpec,
+    name: &str,
+    path: &str,
+    issues: &mut Vec<SpecIssue>,
+) {
+    if version == SpecVersionV2::V2 {
+        issues.push(issue(
+            "header_footer_location_requires_v2_1",
+            format!("{path}.location.{name}"),
+            "header and footer locations require version 2.1",
+        ));
+    }
+    if visual.placement == VisualPlacement::Inline {
+        issues.push(issue(
+            "unsupported_placement",
+            format!("{path}.placement"),
+            format!(
+                "a visual in a {name} needs a floating placement. Write an inline image as a block of the {name} itself"
+            ),
+        ));
+    }
+}
+
 /// An image in a cell fits between the left and right padding the cell has, its own or the table's.
 fn validate_cell_width(
     visual: &VisualSpec,
@@ -1032,7 +1205,7 @@ fn validate_cell_width(
     path: &str,
     issues: &mut Vec<SpecIssue>,
 ) {
-    let Some((index, _)) = location.cell else {
+    let Place::Cell(index, _) = location.place else {
         return;
     };
     let Some(table) = table_of(&document.sections[location.section].paragraphs[location.paragraph])
@@ -1582,7 +1755,7 @@ fn attach_picture(
     }
     // In a cell or a text column the width follows the conversion the width check measured it
     // with: a picture as wide as its column must not come out one unit wider.
-    let width = if location.cell.is_some() || columned {
+    let width = if matches!(location.place, Place::Cell(..)) || columned {
         document_spec::mm_to_hwp(dimensions.width_mm)
     } else {
         mm_to_hwp(dimensions.width_mm)
@@ -1722,9 +1895,22 @@ fn attach_control(
         .sections
         .get_mut(location.section)
         .and_then(|section| section.paragraphs.get_mut(location.paragraph))
-        .and_then(|anchor| match location.cell {
-            None => Some(anchor),
-            Some((cell, paragraph)) => anchor
+        .and_then(|anchor| match location.place {
+            Place::Body => Some(anchor),
+            Place::HeaderFooter {
+                ctrl_id,
+                pages,
+                paragraph,
+            } => anchor
+                .controls
+                .iter_mut()
+                .find(|control| header_footer(control, ctrl_id, pages).is_some())
+                .and_then(|control| match control {
+                    hwp_model::Control::Generic(generic) => generic.paragraph_lists.first_mut(),
+                    _ => None,
+                })
+                .and_then(|list| list.paragraphs.get_mut(paragraph)),
+            Place::Cell(cell, paragraph) => anchor
                 .controls
                 .iter_mut()
                 .find_map(|control| match control {
@@ -2358,7 +2544,7 @@ mod tests {
             ),
             (
                 include_bytes!("../../../schemas/document-spec-v2.schema.json").as_slice(),
-                "33b73beb20f94e7f316bdf0a54e678c773248241d7e4ac0649f4c61a88a36609",
+                "05beff5918f015e293498146648bb600edd85da786c1aa2102139248a9b4167b",
             ),
             (
                 include_bytes!("../../../schemas/document-report-v2.schema.json").as_slice(),

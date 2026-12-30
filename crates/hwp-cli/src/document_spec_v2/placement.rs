@@ -8,7 +8,10 @@ use std::collections::BTreeSet;
 use serde::de::value::MapAccessDeserializer;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use super::{SpecVersionV2, VisualSpec, hwp_to_mm, issue, mm_to_hwp, stated};
+use super::{
+    HeaderFooterPages, Place, ResolvedLocation, SpecVersionV2, VisualSpec, header_footer,
+    hwp_to_mm, issue, mm_to_hwp, stated,
+};
 use crate::document_spec::{self, SpecIssue};
 
 /// The bare string `"inline"`, or a [`FloatingPlacement`] object.
@@ -191,7 +194,18 @@ pub(super) fn validate(
              prefer_native policy, which places it as a picture",
         ));
     }
-    if !matches!(
+    if let Some((name, ..)) = visual.location.header_footer() {
+        // Hangul paints an in_front_of_text picture of a header below the body text as well.
+        if !matches!((floating.anchor, floating.wrap), (Paper | Page, BehindText)) {
+            issues.push(issue(
+                "unsupported_placement",
+                &path,
+                format!(
+                    "this anchor and wrap are not supported in a {name}. Supported there: paper or page with behind_text"
+                ),
+            ));
+        }
+    } else if !matches!(
         (floating.anchor, floating.wrap),
         (Paper | Page, BehindText | InFrontOfText) | (Paragraph, Square | TopAndBottom)
     ) {
@@ -266,7 +280,8 @@ pub(super) fn validate(
 /// A floating visual in HWPUNIT.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct FloatingBox {
-    /// Distance from the anchor's left and top edge, as the document stores it.
+    /// Distance from the anchor's left and top edge, as the document stores it. In a header or
+    /// footer that is the edge of the header or footer box, whatever the anchor (#880).
     pub(super) offset: (i32, i32),
     /// Top left corner on the paper, or in the column and from the anchor paragraph.
     origin: (i32, i32),
@@ -288,6 +303,7 @@ impl FloatingBox {
 pub(super) fn resolve(
     visual: &VisualSpec,
     section: &hwp_model::Section,
+    location: ResolvedLocation,
     path: &str,
     issues: &mut Vec<SpecIssue>,
 ) -> Option<FloatingBox> {
@@ -364,9 +380,23 @@ pub(super) fn resolve(
         }
     }
     // Only a box on the paper has an origin that is safe to add up.
-    inside.then(|| FloatingBox {
-        offset: (horizontal, vertical),
-        origin: (corner.0 + horizontal, corner.1 + vertical),
+    if !inside {
+        return None;
+    }
+    let origin = (corner.0 + horizontal, corner.1 + vertical);
+    let base = match location.place {
+        Place::HeaderFooter { ctrl_id, .. } if ctrl_id == *b"head" => {
+            (page.body_left(), page.margin_top.0)
+        }
+        Place::HeaderFooter { .. } => (
+            page.body_left(),
+            paper_height - page.margin_bottom.0 - page.margin_footer.0,
+        ),
+        Place::Body | Place::Cell(..) => corner,
+    };
+    Some(FloatingBox {
+        offset: (origin.0 - base.0, origin.1 - base.1),
+        origin,
         size,
     })
 }
@@ -408,13 +438,45 @@ pub(super) fn stored(visual: &VisualSpec) -> Option<hwp_model::GsoPlacement> {
     })
 }
 
-/// Overlap needs the consent of both visuals.
+/// Whether two visuals are on one page for certain, whatever the layout does.
 ///
-/// Only visuals at the same paragraph are compared: they are on one page for certain, while the
-/// pages of different paragraphs are known after layout only. A visual reports its first conflict
+/// Body visuals are when they share the anchor paragraph: the pages of different paragraphs are
+/// known after layout only. A header or footer meets one shown on the same pages or on all of them,
+/// and a body visual only when it is the section's one header or footer.
+fn share_a_page(
+    document: &hwp_model::Document,
+    this: ResolvedLocation,
+    other: ResolvedLocation,
+) -> bool {
+    let only_variant = |ctrl_id| {
+        document.sections[this.section]
+            .paragraphs
+            .iter()
+            .flat_map(|paragraph| &paragraph.controls)
+            .all(|control| {
+                [HeaderFooterPages::Odd, HeaderFooterPages::Even]
+                    .into_iter()
+                    .all(|pages| header_footer(control, ctrl_id, pages).is_none())
+            })
+    };
+    this.section == other.section
+        && match (this.place, other.place) {
+            (Place::HeaderFooter { pages: a, .. }, Place::HeaderFooter { pages: b, .. }) => {
+                a == b || a == HeaderFooterPages::Default || b == HeaderFooterPages::Default
+            }
+            (Place::HeaderFooter { ctrl_id, pages, .. }, _)
+            | (_, Place::HeaderFooter { ctrl_id, pages, .. }) => {
+                pages == HeaderFooterPages::Default && only_variant(ctrl_id)
+            }
+            _ => this.paragraph == other.paragraph,
+        }
+}
+
+/// Overlap on a shared page needs the consent of both visuals. A visual reports its first conflict
 /// only, so the report stays linear in the number of visuals.
 pub(super) fn validate_overlap(
-    placed: &[(usize, &VisualSpec, (usize, usize), FloatingBox)],
+    document: &hwp_model::Document,
+    placed: &[(usize, &VisualSpec, ResolvedLocation, FloatingBox)],
     issues: &mut Vec<SpecIssue>,
 ) {
     let floating = |visual: &VisualSpec| match visual.placement {
@@ -422,12 +484,18 @@ pub(super) fn validate_overlap(
         VisualPlacement::Inline => None,
     };
     let by_paragraph = |f: &FloatingPlacement| f.anchor == PlacementAnchor::Paragraph;
-    for (position, (index, visual, paragraph, area)) in placed.iter().enumerate() {
-        for (_, earlier, earlier_paragraph, earlier_area) in &placed[..position] {
+    // Hangul paints the body's behind-text pictures, then the header's, then the footer's, so
+    // `z_order` decides only within one of them.
+    let story = |location: &ResolvedLocation| match location.place {
+        Place::HeaderFooter { ctrl_id, .. } => Some(ctrl_id),
+        _ => None,
+    };
+    for (position, (index, visual, location, area)) in placed.iter().enumerate() {
+        for (_, earlier, earlier_location, earlier_area) in &placed[..position] {
             let (Some(this), Some(other)) = (floating(visual), floating(earlier)) else {
                 continue;
             };
-            if paragraph != earlier_paragraph
+            if !share_a_page(document, *location, *earlier_location)
                 || by_paragraph(&this) != by_paragraph(&other)
                 || !area.overlaps(earlier_area)
             {
@@ -443,7 +511,10 @@ pub(super) fn validate_overlap(
                     ),
                 ));
                 break;
-            } else if this.wrap == other.wrap && this.z_order == other.z_order {
+            } else if story(location) == story(earlier_location)
+                && this.wrap == other.wrap
+                && this.z_order == other.z_order
+            {
                 issues.push(issue(
                     "ambiguous_z_order",
                     format!("$.visuals[{index}].placement.z_order"),

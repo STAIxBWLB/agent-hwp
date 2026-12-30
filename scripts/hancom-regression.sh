@@ -367,7 +367,7 @@ EXPECTED_CASES=(
   O_press_hwp O_press_hwpx
   P1_merge P2_split P3_compare_readonly P4_distdoc_read
   P5_set_cell_blank_line P6_set_cell_para
-  Q1_cover_hwp Q2_cover_hwpx
+  Q1_cover_hwp Q2_cover_hwpx Q3_chapter_tabs_hwp Q4_chapter_tabs_hwpx
 )
 
 # The only reasons a case may end as `skipped`. Anything else is a failure:
@@ -788,6 +788,11 @@ emit Q1_cover_hwp "$STAGE/Q1_cover.hwp" \
   "$HWP" compose "$COVER_SPEC" -o "$STAGE/Q1_cover.hwp"
 emit Q2_cover_hwpx "$STAGE/Q2_cover.hwpx" \
   "$HWP" compose "$COVER_SPEC" -o "$STAGE/Q2_cover.hwpx"
+TABS_SPEC="$REPO/examples/document-spec-v2/chapter-tabs.json"
+emit Q3_chapter_tabs_hwp "$STAGE/Q3_chapter_tabs.hwp" \
+  "$HWP" compose "$TABS_SPEC" -o "$STAGE/Q3_chapter_tabs.hwp"
+emit Q4_chapter_tabs_hwpx "$STAGE/Q4_chapter_tabs.hwpx" \
+  "$HWP" compose "$TABS_SPEC" -o "$STAGE/Q4_chapter_tabs.hwpx"
 
 # --- reconcile the delegated exit status ------------------------------------
 # The legacy generator exits non-zero when one of its cases failed, and every

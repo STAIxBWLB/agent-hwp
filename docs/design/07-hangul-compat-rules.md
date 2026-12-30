@@ -724,6 +724,24 @@ of the set the picture control comes before the paragraph text, and compose does
 12.30.0 drew a composed SQUARE picture beside the last line when its control came after the text,
 and beside the first line when it came before.
 
+Hangul 12.30.0 on macOS (2026-12-28, #880) treats a picture in a header or footer differently:
+
+- Both PAPER and PAGE offsets start at the corner of the header or footer box. With left 15, right 25,
+  gutter 8, top 12, header 18, bottom 10 and footer 22 mm, a zero offset landed at (23.3, 12.2) mm in
+  the header and (23.3, 265.0) mm in the footer: left margin plus gutter, then the top margin, or the
+  paper height less the bottom margin and the footer height. The gt880-header and gt880-footer pairs
+  are Hangul's own saves. A negative offset is honoured and saved as an unsigned 32-bit number; a
+  signed `-` value in HWPX is read as 0.
+- From the bottom, Hangul paints the body's BEHIND_TEXT pictures, the header's pictures, the footer's
+  pictures, paragraph backgrounds, text, and the body's IN_FRONT_OF_TEXT pictures. `z_order` decides
+  only among pictures of the same body, header or footer. Text in the body, header and footer covers a
+  header or footer picture even when that picture is stored as IN_FRONT_OF_TEXT.
+- Compose writes and the renderer places PAPER and PAGE pictures by these rules. One difference
+  remains (#992): under a BEHIND_TEXT body picture the renderer moves paragraph backgrounds below every
+  behind-text picture (row B20), and header and footer pictures then cover them too.
+- HWP5 stores the header or footer box size in its LIST_HEADER. Compose fills it from the page
+  settings, and an edit of a document compose wrote treats the filled and the empty form as the same.
+
 Other relations, wrap modes, header variants and layout effects are unmeasured. Layout never
 reads the group. See [the format index](19-hwp5-spec-supplement.md).
 
