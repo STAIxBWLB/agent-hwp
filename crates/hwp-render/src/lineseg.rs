@@ -179,6 +179,52 @@ pub(crate) fn region_table_height(
     uncached_inline_table_line_height(anchor, height)
 }
 
+/// The line of a body paragraph without a saved line whose inline table outgrew its stored height
+/// (#969): the height [`region_table_height`] gives it, outer margins included, as cache synthesis
+/// writes it. `None` where the table did not grow, so that a stored height above the rows stays a
+/// floor in the preview, and for a table taller than the body.
+///
+/// ponytail: these keep the line they had, listed in #997: a table with a caption, with spacing
+/// taken from its line, with any object in a cell, or with a cell painted with other margins or
+/// another width than it stores ([`paints_what_it_stores`]). So does every table of a document with
+/// a keep rule and of a section with notes, which the caller leaves out.
+pub(crate) fn grown_inline_table_line(
+    doc: &Document,
+    para: &Paragraph,
+    width: i32,
+    height: i32,
+    store: &mut FontStore,
+    warnings: &mut RenderIssueAccumulator,
+) -> Option<i32> {
+    let (table, _) = inline_table_anchor(para)?;
+    let stored = inline_table_line_height(para)?;
+    let placement = table.placement.as_ref()?;
+    if placement.affect_line_spacing
+        || table.caption.is_some()
+        || holds_object(table)
+        || !paints_what_it_stores(table)
+    {
+        return None;
+    }
+    region_table_height(doc, para, width, height, store, warnings).filter(|&line| line > stored)
+}
+
+/// Whether every cell is painted with the margins and the width it stores. Cache synthesis measures
+/// with the stored ones and the preview paints [`hwp_model::Cell::resolved_margins`] and
+/// [`crate::layout::table_col_widths`], so the two can break the text of any other cell differently
+/// (#1022).
+fn paints_what_it_stores(table: &Table) -> bool {
+    let defaults = table.default_cell_margins();
+    let columns = crate::layout::table_col_widths(table, table.cols.max(1).into(), 0.0);
+    let mut cells = table.cells.iter().filter(|cell| in_columns(table, cell));
+    cells.all(|cell| {
+        let columns = columns.iter().skip(cell.col.into());
+        let width: f32 = columns.take(cell.col_span.into()).sum();
+        cell.margins == cell.resolved_margins(defaults)
+            && cell.width.0 == (width * 100.0).round() as i32
+    })
+}
+
 /// The height an inline table without a saved line takes in its line (#954): the sum of its rows,
 /// each as tall as its stored cells or its text, the cell spacing counted once per row plus one,
 /// the table's own outer top and bottom margins, and a one-line caption above or below with its
@@ -241,14 +287,29 @@ fn holds_unmeasured_object(table: &Table) -> bool {
     })
 }
 
-/// Whether a cell paragraph holds an object other than the picture [`inline_picture_line_height`]
-/// measures. The object character stands for all of them: tables, charts, equations, shapes and
-/// form fields have no common control id.
-fn has_unmeasured_object(para: &Paragraph) -> bool {
+/// Whether a cell holds any object, a picture that [`inline_picture_line_height`] measures
+/// included. Cells the renderer leaves out ([`in_columns`]) do not count.
+fn holds_object(table: &Table) -> bool {
+    let mut cells = table.cells.iter().filter(|cell| in_columns(table, cell));
+    cells.any(|cell| {
+        let mut paragraphs = cell.paragraphs.iter();
+        paragraphs.any(|para| has_object_char(para) || unmeasured_cell_object(para).is_some())
+    })
+}
+
+/// Whether a paragraph holds an object. The object character stands for all of them: tables,
+/// charts, equations, shapes and form fields have no common control id.
+fn has_object_char(para: &Paragraph) -> bool {
     para.chars.iter().any(|c| {
         matches!(c, hwp_model::HwpChar::ExtCtrl { code, .. }
             if *code == hwp_model::ctrl_char::OBJECT)
-    }) && inline_picture_line_height(para).is_none()
+    })
+}
+
+/// Whether a cell paragraph holds an object other than the picture [`inline_picture_line_height`]
+/// measures.
+fn has_unmeasured_object(para: &Paragraph) -> bool {
+    has_object_char(para) && inline_picture_line_height(para).is_none()
 }
 
 /// The body height of a section's pages in HWPUNIT, at least 1.
