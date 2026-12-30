@@ -22,8 +22,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   values instead.
 - A table's `textWrap` is kept instead of being written as TOP_AND_BOTTOM, so a converted table can
   wrap text differently from 2.8.0. JSON IR always writes `text_wrap` for a table placement, and
-  `new --from` refuses an edited wrap inside an object whose source is copied as is
-  ([#802](https://github.com/STAIxBWLB/agent-hwp/issues/802)).
+  `new --from` refuses an edited wrap inside an object whose source is copied as is, except that
+  `.hwpx` output of a table set to TOP_AND_BOTTOM there succeeds with a warning and keeps the source
+  wrap ([#802](https://github.com/STAIxBWLB/agent-hwp/issues/802)).
 - `edit` (every mode, and MCP `hwp_edit`), `fill`, `redact`, `split`, `merge`, `template` and
   `paper anonymize` refuse to write `.hwpx` from an input holding a table that `convert` repairs,
   where 2.8.0 wrote a file Hancom cannot open
@@ -32,12 +33,16 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   `ahwp new --from` or `hwp_new` first
   ([#955](https://github.com/STAIxBWLB/agent-hwp/issues/955)).
 - A report path that names the input or the output is refused before anything is written, in `edit`,
-  `redact`, `render`, `convert`, `split` and MCP `hwp_edit`
+  `redact`, `render`, `convert`, `split` and MCP `hwp_edit`. When only the volume makes two new names
+  one file (NFC and NFD on macOS), the run can fail after the output is written: the error says the
+  output was kept and the report was not written, so do not run the edit again
   ([#900](https://github.com/STAIxBWLB/agent-hwp/issues/900)).
 - A table row that only merged cells cover is now sized from those cells, as Hangul does, when the
   cells hold text or a picture alone in its paragraph. Such tables, and the line heights written for
-  them, get shorter, so page counts can drop. `compose` stores the height of all the rows a merged
-  cell spans where 2.8.0 stored one row
+  them, get shorter, so page counts can drop. When a merged
+  cell covers such a row and none of its rows states `height_mm`, `compose` now stores at least the
+  height of all its rows on the cell, where 2.8.0 stored one row's height per paragraph, so that
+  stored height can grow
   ([#1011](https://github.com/STAIxBWLB/agent-hwp/issues/1011)).
 - DocumentSpec accepts `columns` on a section and as a block. A section that uses more than one column
   refuses what `ahwp` cannot place there yet, such as captions, tabs, nested tables in a cell and
@@ -124,10 +129,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - Compose starts a field or hyperlink with the character size of its own text (#881). The start took
   the size of the text before it or of the paragraph style, so a field or link that opened a
   paragraph could save its line with the wrong height.
-- Draw the list marker of a paragraph without text, such as one that holds only a picture, at the
-  size of the paragraph when the line is saved, and at no less than 8 pt (#881). The preview took the
-  height of the saved line, so the number beside a 30 mm picture came out 30 mm tall. Without saved
-  lines the marker stays at 10 pt (#1016).
+- Draw the list marker of a body paragraph that holds only a picture at the size of the paragraph
+  when the line is saved, and at no less than 8 pt (#881). The preview took the height of the saved
+  line, so the number beside a 30 mm picture came out 30 mm tall. Without saved lines the marker stays
+  at 10 pt (#1016).
 - Draw a table row that no single-row cell sizes at the height its merged cells leave it, as Hangul
   does (#1011). The preview gave such a row the average height of the other rows, so the table came
   out too tall and could overlap the text after it. The line that `ahwp` writes for an inline table

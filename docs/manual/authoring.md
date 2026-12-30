@@ -108,8 +108,9 @@ in line breaks, can start at the wrong height (#1000). Check those pages in Hang
 The `.hwp` counts only the first size of a body line that goes on in larger text, so what follows it,
 such as the next region and its divider, starts too high, in one column too (#1014). Start the
 paragraph with its largest text or keep one size.
-In the `.hwpx` preview, an empty paragraph right before a change of columns counts as 10 pt whatever
-its style (#1000). For more space, set `spacing_before_pt` on the first paragraph after the change.
+In the `.hwpx` preview, an empty paragraph right after a `columns` block counts as 10 pt whatever its
+style (#1000). To add space there, leave it out and give the first paragraph after the block a `style`
+that sets `spacing_before_pt`.
 In a `.hwp`, text that wraps in a table cell less than about 5 mm wide inside its padding can make the
 next paragraph start inside the table, in one column too (#1013). Make such a cell wider.
 The preview draws an inline picture that opens a list paragraph over the number or bullet, in one
