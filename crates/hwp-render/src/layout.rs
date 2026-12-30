@@ -5285,7 +5285,7 @@ fn hwp5_text_box_margins(header: &[u8]) -> Option<[u16; 4]> {
 
 /// Column widths in pt exactly as `layout_table` draws them: the widest span-1 cell of each
 /// column over every row, then `derive_col_widths` for columns only spans or nothing define.
-fn table_col_widths(table: &Table, cols: usize, avail_width: f32) -> Vec<f32> {
+pub(crate) fn table_col_widths(table: &Table, cols: usize, avail_width: f32) -> Vec<f32> {
     let mut col_w = vec![0.0f32; cols];
     for cell in &table.cells {
         let c = cell.col as usize;
@@ -16153,6 +16153,47 @@ mod inline_table_anchor_cursor_tests {
         assert_eq!(lines[1], lines[2], "setup");
         assert_eq!(lines[0], lines[3], "setup");
         assert!(lines[1] - lines[0] >= 1300 + 2 * 1000, "setup: {lines:?}");
+    }
+
+    /// #969: a cell can store less width than its column, which the widest cell of the column sets.
+    /// Hangul breaks its text at the column width: in a file it saved, a cell of 13571 in a column
+    /// of 23811 has lines of 22794, the column less the padding and the paragraph margins. So the
+    /// table line has the rows of the width the cell is painted with. A merged cell has the sum of
+    /// its columns.
+    #[test]
+    fn a_grown_inline_table_line_uses_the_width_the_cell_is_painted_with() {
+        for (name, span, painted) in [
+            ("narrower than its column", 1, 4000),
+            ("narrower than its merged columns", 2, 8000),
+        ] {
+            let document = |width| {
+                let texts = ["AAAAAA", "AAAAAA", "AAAAAA"];
+                let (mut doc, strip) = one_cell_document(1, (4000, 0), [283, 283], &texts);
+                let table = strip_table(&mut doc, strip);
+                (table.rows, table.cols) = (2, 2);
+                let mut lower = table.cells[0].clone();
+                (lower.row, lower.col_span, lower.width.0) = (1, span, width);
+                table.cells[0].row = 0;
+                table.cells[0].paragraphs.truncate(1);
+                let mut right = table.cells[0].clone();
+                right.col = 1;
+                table.cells.push(right);
+                table.cells.push(lower);
+                (doc, strip)
+            };
+            let (doc, strip) = document(2000);
+            let line = synthesized_lines(&document(painted).0).1[strip];
+            let narrow = synthesized_lines(&doc).1[strip];
+            assert!(narrow.line_height > line.line_height, "setup: {name}");
+            let next = para_geometry(&doc, &doc.sections[0].paragraphs[strip + 1]);
+            let anchor = para_geometry(&doc, &doc.sections[0].paragraphs[strip]);
+            let gap = ((anchor.spacing_bottom + next.spacing_top) * 100.).round() as i32;
+            assert_eq!(
+                table_advance(&doc, strip),
+                line.line_height + line.line_spacing + gap,
+                "{name}"
+            );
+        }
     }
 
     /// #969: an edit clears the saved line of one paragraph. A table paragraph without a saved line

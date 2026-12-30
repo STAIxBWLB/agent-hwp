@@ -181,9 +181,10 @@ pub(crate) fn region_table_height(
 
 /// The line of a body paragraph without a saved line whose inline table outgrew its stored height
 /// (#969): the height [`region_table_height`] gives it, outer margins included, as cache synthesis
-/// writes it, but with the cell margins the preview paints
-/// ([`hwp_model::Cell::resolved_margins`]). `None` where the table did not grow, so that a stored
-/// height above the rows stays a floor in the preview, and for a table taller than the body.
+/// writes it, but with the cell margins and the column widths the preview paints
+/// ([`hwp_model::Cell::resolved_margins`], [`crate::layout::table_col_widths`]). `None` where the
+/// table did not grow, so that a stored height above the rows stays a floor in the preview, and for
+/// a table taller than the body.
 ///
 /// ponytail: a caption, spacing taken from the table line and an object in a cell keep the line
 /// they had, and so do sections with notes or keep rules, which the caller leaves out. #997 lists
@@ -202,13 +203,20 @@ pub(crate) fn grown_inline_table_line(
     if placement.affect_line_spacing || table.caption.is_some() || holds_unmeasured_object(table) {
         return None;
     }
-    // The margins the cells are painted with. Synthesis still takes the stored ones (#1022).
+    // The margins and widths the cells are painted with: a cell can store less than its column.
+    // Synthesis still takes the stored ones (#1022).
     let mut painted = para.clone();
     for control in &mut painted.controls {
         if let Control::Table(table) = control {
             let defaults = table.default_cell_margins();
+            let columns = crate::layout::table_col_widths(table, table.cols.max(1).into(), 0.0);
             for cell in &mut table.cells {
                 cell.margins = cell.resolved_margins(defaults);
+                let columns = columns.iter().skip(cell.col.into());
+                let width: f32 = columns.take(cell.col_span.into()).sum();
+                if width > 0.0 {
+                    cell.width = hwp_model::HwpUnit((width * 100.0).round() as i32);
+                }
             }
         }
     }

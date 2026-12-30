@@ -857,8 +857,12 @@ side. Every other cell value, including explicit zero and an all-zero array, is 
 `fill_nested` subtracts resolved left/right margins from cell width; `table_height` uses the
 resolved top/bottom margins. Raw IR margins remain unchanged for identity serialization.
 The preview resolves the own-margin flag separately through `Table::cell_margins` (#878).
-Genuine files contradict "used as stored" for a cell whose own-margin flag is clear: Hangul lays
-its text out with the table margins. #1022 has the counts; synthesis does not follow this yet.
+Genuine files contradict "used as stored" for a cell whose own-margin flag is clear. In four files
+210 of 233 such cells have a saved line width that leaves out the table's left and right margins,
+and none the cell's own; the other 23 match neither. For the top and bottom margins there is one
+table. The same goes for the width of a cell that stores less than its column: one document has
+such cells, 12 of them, and every saved line width comes from the column width. Synthesis follows
+neither yet (#1022).
 
 **Evidence and limits:** horizontal inheritance is evidenced. Vertical inheritance uses the
 same per-side rule by inference: only the absence of a 65535 term is evidenced by saved table
