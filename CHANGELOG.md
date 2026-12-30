@@ -40,6 +40,12 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- The preview of a document without saved lines keeps the outer top and bottom margins and the
+  anchor's line spacing of an inline table that grows past its stored height (#969). The next
+  paragraph used to start too high, so the preview could break pages in other places than the
+  `.hwp` ahwp writes. This covers tables whose cells hold only text, in documents without notes or
+  keep rules. #997 lists the tables that still have the old line, such as captioned ones and those
+  with a cell that stores other margins or another width than the preview paints.
 - Columns of unequal width keep their widths, the gaps between them and the divider when a document
   is converted between `.hwpx` and `.hwp` or a `.hwpx` file is saved again. Before, the output had
   equal columns. `ahwp render` does not draw these widths yet: saved lines are placed as if the
