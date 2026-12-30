@@ -1220,6 +1220,57 @@ pub(crate) fn flowing_columns(section: &Section, body_width: f32) -> bool {
     multi
 }
 
+/// The offset and width in points of each column of a section whose columns state their own widths
+/// (#935). `None`, so that the section renders as if its columns were equal, unless every condition
+/// holds:
+///
+/// - the first paragraph holds the only column definition, a left-to-right newspaper one;
+/// - every paragraph has saved lines, and each line fits the widest column. A line saved across the
+///   whole body was not laid out for these columns: `ahwp convert` writes such lines;
+/// - no paragraph uses a keep rule;
+/// - there is no control besides the section and column definitions and the headers and footers of
+///   the first paragraph. Notes, page controls, fields and objects are not measured here.
+fn placed_unequal_columns(
+    doc: &Document,
+    section: &Section,
+    body_width: i32,
+) -> Option<Vec<(f32, f32)>> {
+    let pt = |hu: i32| hu as f32 / 100.0;
+    let def = body_column_definition(section.paragraphs.first()?)?;
+    if def.kind != 0 || def.direction != 0 || section_has_keeps(doc, section) {
+        return None;
+    }
+    let columns: Vec<(f32, f32)> = def
+        .placed_columns(body_width)?
+        .iter()
+        .map(|&(x, width)| (pt(x), pt(width)))
+        .collect();
+    let widest = columns.iter().fold(0.0_f32, |widest, c| widest.max(c.1));
+    let mut definitions = 0;
+    let simple = section.paragraphs.iter().enumerate().all(|(index, para)| {
+        let right = para_geometry(doc, para).right;
+        !para.line_segs.is_empty()
+            && para
+                .line_segs
+                .iter()
+                .all(|seg| pt(seg.col_start.saturating_add(seg.seg_width)) + right <= widest + 0.05)
+            && para.controls.iter().all(|control| match control {
+                Control::SectionDef(_) => true,
+                Control::Generic(g) if g.column_def.is_some() => {
+                    definitions += 1;
+                    definitions == 1
+                }
+                Control::Generic(g) => {
+                    index == 0
+                        && (matches!(&g.ctrl_id, b"head" | b"foot")
+                            || g.ctrl_id == *b"cold" && g.data.is_empty())
+                }
+                _ => false,
+            })
+    });
+    simple.then_some(columns)
+}
+
 /// The one measured switch (#710, #713): one column at the section start, then one equal-width,
 /// left-to-right two-column definition at an explicit page break, or in mid-page where
 /// `mid_page_switch_is_measured` admits it (#787), with no column break after it.
@@ -1927,14 +1978,9 @@ fn layout_document_pages(
         } else {
             body_width
         };
-        // The offset and width of each column that states its own width (#935). Such a section is
-        // neither `flowing` nor a measured switch, so only its saved lines are placed in columns.
-        let unequal_columns: Option<Vec<(f32, f32)>> = col_def
-            .and_then(|c| c.placed_columns(page_def.body_width()))
-            .map(|columns| {
-                let pt = |hu: i32| hu as f32 / 100.0;
-                columns.iter().map(|&(x, w)| (pt(x), pt(w))).collect()
-            });
+        // Such a section is neither `flowing` nor a measured switch, so only its saved lines are
+        // placed in columns.
+        let unequal_columns = placed_unequal_columns(doc, section, page_def.body_width());
         let mut col_band = 0usize;
         // A previously measured switch, including a B23 fallback on a
         // later pass, keeps its exact saved-line geometry (#787, #789).
@@ -2128,22 +2174,11 @@ fn layout_document_pages(
                 equation_flow = CachedEquationFlow::default();
                 has_flow_in_current_band = false;
             }
-            // Lines saved across the whole body were not laid out for these columns: `ahwp convert`
-            // writes such lines, and so does a later one-column part of the section. They keep
-            // the body's origin and width, and only a page boundary moves them (#935).
-            let body_wide = unequal_columns.as_ref().is_some_and(|columns| {
-                let widest = columns.iter().fold(0.0_f32, |widest, c| widest.max(c.1));
-                let right = para_geometry(doc, para).right;
-                para.line_segs.iter().any(|seg| {
-                    (seg.col_start as f32 + seg.seg_width as f32) / 100.0 + right > widest + 0.05
-                })
-            });
             // Hangul can save the first line after an explicit column break without a boundary
             // flag and no higher than the line before it, when that column holds one line. So
             // the break itself opens the next column, or the next page after the last column. A
             // saved page flag on that line still decides alone.
             let placed_break = unequal_columns.is_some()
-                && !body_wide
                 && para.header.break_type & 0x08 != 0
                 && para
                     .line_segs
@@ -2980,8 +3015,7 @@ fn layout_document_pages(
                 // the fit again.
                 let return_wrap = flowing && col_count == 1 && seg.v_pos == 0;
                 let (saved_boundary, saved_page_break) = if seg.flags & 0x3 != 0 {
-                    let page_start = seg.flags & 0x1 != 0;
-                    (page_start || !body_wide, page_start)
+                    (true, seg.flags & 0x1 != 0)
                 } else if (seg.v_pos < prev_v_pos
                     // #787 probe g: in a switched body a line saved at the v_pos of the line
                     // before it opens the next column (both column tops sit at v_pos 150 when
@@ -2990,10 +3024,7 @@ fn layout_document_pages(
                     && !suppress_reset
                 {
                     let band = col_band + 1;
-                    (
-                        true,
-                        col_count == 1 || body_wide || band.is_multiple_of(col_count),
-                    )
+                    (true, col_count == 1 || band.is_multiple_of(col_count))
                 } else {
                     (false, false)
                 };
@@ -3210,7 +3241,6 @@ fn layout_document_pages(
 
                 // Current column's x offset (col_start is column-relative and zero). Zero for a single column.
                 let (col_x, line_col_width) = match &unequal_columns {
-                    Some(_) if body_wide => (0.0, body_width),
                     Some(columns) => columns[col_band % col_count],
                     None => (
                         (col_band % col_count) as f32 * (col_width + col_gap),
