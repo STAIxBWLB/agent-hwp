@@ -1538,9 +1538,16 @@ fn body_marker(
 /// (#880). Three kinds keep the text wrap. A listed one draws its marker there: it takes its number
 /// as the same paragraph with a saved line cache does, while an empty uncached one takes none. One
 /// whose line does not `fit` the rest of the page moves to the next one, which only the wrap does.
-/// One whose pictures have no measured anchor starts them at the line: `fits` is false for it too.
-fn lays_out_empty(para: &Paragraph, marker: Option<&str>, fits: bool) -> bool {
-    para.chars.is_empty() || (fits && marker.is_none() && crate::gso::only_floating_pictures(para))
+/// One with a picture that no anchor places starts it at the line: `fits` is false where the body
+/// has no measured anchor, and `scope` names the pictures the anchor places.
+fn lays_out_empty(
+    para: &Paragraph,
+    marker: Option<&str>,
+    fits: bool,
+    scope: crate::gso::Scope,
+) -> bool {
+    para.chars.is_empty()
+        || (fits && marker.is_none() && crate::gso::only_floating_pictures(para, scope))
 }
 
 fn keep_flags(doc: &Document, para: &Paragraph) -> (bool, bool) {
@@ -1759,7 +1766,12 @@ fn kept_extent(
         .flatten();
     let after = if continues { geom.spacing_bottom } else { 0.0 };
     // A group that does not fit moves to a page where this line does.
-    let empty = lays_out_empty(para, marker, anchors_allowed);
+    let empty = lays_out_empty(
+        para,
+        marker,
+        anchors_allowed,
+        band.anchor(geom, top).scope(),
+    );
     let text_end = if empty {
         top + crate::lineseg::paragraph_metrics(doc, para).advance as f32 / 100.0
     } else {
@@ -2461,7 +2473,10 @@ fn layout_document_pages(
                 let metrics = crate::lineseg::paragraph_metrics(doc, para);
                 let line_top = content_bottom + geom.spacing_top;
                 let fits = single_column && line_top + metrics.height as f32 / 100.0 <= body_bottom;
-                if lays_out_empty(para, marker.as_deref(), fits) {
+                let scope = band_at(col_band, switched_columns, col_width, col_gap)
+                    .anchor(geom, line_top)
+                    .scope();
+                if lays_out_empty(para, marker.as_deref(), fits, scope) {
                     // Design row P14: the line top the flow gives this empty paragraph, before
                     // it advances past it.
                     b20_anchor = b20_anchor_at(line_top, col_band);

@@ -34,7 +34,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - `ahwp render` keeps the height of an empty paragraph that holds only pictures in front of or behind
   the text (#880). It used the height of a text line, so the text after such a paragraph could move in
   a file without saved line positions. Numbered paragraphs are laid out as before, and so are those
-  that follow a column break or several columns in the middle of a section.
+  that follow a column break or several columns in the middle of a section. The same holds in the
+  first of two columns that start in the middle of a section, unless the pictures are placed
+  relative to the paragraph.
 - `ahwp paper build` sizes tables and pictures in a template with columns of unequal width to the
   narrowest column. Before, it left them at their own size in that layout
   ([#935](https://github.com/STAIxBWLB/agent-hwp/issues/935)).

@@ -575,10 +575,11 @@ pub(crate) fn b20_switch_picture(control: &hwp_model::Control) -> bool {
         && object_candidate(control, false, true).is_some_and(|c| left_column_measured(&c.pos))
 }
 
-/// Whether `para` holds nothing but pictures that float in front of or behind the text.
+/// Whether `para` holds nothing but pictures that float in front of or behind the text and that
+/// an anchor of this `scope` places. One it does not place is drawn in the flow, from the line.
 ///
 /// Such a paragraph is as tall as an empty one: rule B20 gives its pictures no flow room.
-pub(crate) fn only_floating_pictures(para: &hwp_model::Paragraph) -> bool {
+pub(crate) fn only_floating_pictures(para: &hwp_model::Paragraph, scope: Scope) -> bool {
     // A paragraph read from HWP5 ends with its break; one read from HWPX has none.
     let chars = match para.chars.as_slice() {
         [
@@ -599,7 +600,7 @@ pub(crate) fn only_floating_pictures(para: &hwp_model::Paragraph) -> bool {
         })
         && para.controls.iter().all(|control| {
             matches!(control, hwp_model::Control::Picture(_))
-                && object_candidate(control, false, false).is_some()
+                && scoped_candidate(control, scope).is_some()
         })
 }
 
