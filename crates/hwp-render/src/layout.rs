@@ -15846,14 +15846,16 @@ mod inline_table_anchor_cursor_tests {
         at(strip + 1) - at(strip)
     }
 
-    /// Gives the last line of the last cell a line spacing of its own.
+    /// Gives every line of the last cell a line spacing of its own.
     fn cell_spacing(doc: &mut Document, strip: usize, kind: u8, value: i32) {
         let mut shape = doc.header.para_shapes[0].clone();
         (shape.line_spacing_type, shape.line_spacing) = (kind, value);
         doc.header.para_shapes.push(shape);
         let id = hwp_model::ParaShapeId(doc.header.para_shapes.len() as u16 - 1);
         let cell = strip_table(doc, strip).cells.last_mut().expect("a cell");
-        cell.paragraphs.last_mut().expect("a line").para_shape = id;
+        for paragraph in &mut cell.paragraphs {
+            paragraph.para_shape = id;
+        }
     }
 
     /// Keeps the first paragraph with the next one, far from the table.
@@ -15989,7 +15991,7 @@ mod inline_table_anchor_cursor_tests {
                 merge_two_rows(doc, strip, 0);
             }),
             ("a merged cell stored taller than its rows", |doc, strip| {
-                merge_two_rows(doc, strip, 3000);
+                merge_two_rows(doc, strip, 20000);
             }),
             ("cell spacing", |doc, strip| {
                 strip_table(doc, strip).cell_spacing = 283;
@@ -16009,6 +16011,20 @@ mod inline_table_anchor_cursor_tests {
                 );
             }),
         ];
+        // The changes reach the measured rows: line spacing between the lines of the cell, and the
+        // merged minimum above the rows it covers.
+        let height = |change: Change| {
+            let (mut doc, strip) = grown_strip_document(1, 4, [283, 283]);
+            change(&mut doc, strip);
+            synthesized_lines(&doc).1[strip].line_height
+        };
+        let [full, close, fixed, within, taller] =
+            [0, 1, 2, 3, 4].map(|case| height(cases[case].1));
+        let plain = height(|_, _| {});
+        assert!(
+            close < full && full < fixed && fixed < plain && within < taller,
+            "setup: {plain} {full} {close} {fixed} {within} {taller}"
+        );
         let wrong: Vec<_> = cases
             .into_iter()
             .flat_map(|(name, change)| {
