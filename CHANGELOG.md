@@ -16,9 +16,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   anchor's line spacing of an inline table that grows past its stored height (#969). The next
   paragraph used to start too high, so the preview could break pages in other places than the
   `.hwp` ahwp writes. This covers tables whose cells hold only text, in documents without notes or
-  keep rules; #997 lists the tables that still have the old line, such as captioned ones.
-  The `.hwp` can still differ where a cell does not use its own margins but stores others than the
-  table's, or stores less width than its column (#1022).
+  keep rules. #997 lists the tables that still have the old line, such as captioned ones and those
+  with a cell that stores other margins or another width than the preview paints.
 
 ## [2.9.0]
 

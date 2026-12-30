@@ -1851,6 +1851,7 @@ fn layout_document_pages(
     let mut pages = Vec::new();
     let mut page_numbers = PageNumberState::new(doc.header.properties.start_numbers[0]);
 
+    let body_keeps = has_body_keeps(doc);
     for (section_index, section) in doc.sections.iter().enumerate() {
         // Index of this section's first page; insert borders into all its pages when the section ends.
         let section_first_page = pages.len();
@@ -2192,8 +2193,9 @@ fn layout_document_pages(
                 .flatten()
                 .or_else(|| visual.map(|(_, height)| height))
                 .map(|height| height as f32 / 100.);
-            // The line of a cacheless inline table that outgrew its stored height (#969).
-            let grown_line = (para.line_segs.is_empty() && notes.is_empty() && !kept)
+            // The line of a cacheless inline table that outgrew its stored height (#969). Notes
+            // in the section and a keep rule anywhere in the body leave it out (#997).
+            let grown_line = (para.line_segs.is_empty() && notes.is_empty() && !body_keeps)
                 .then(|| {
                     crate::lineseg::grown_inline_table_line(
                         doc,
@@ -16112,15 +16114,34 @@ mod inline_table_anchor_cursor_tests {
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
+    /// The advance of the table paragraph of `doc` against the line synthesis gives the same table
+    /// `same`, which stores what its cells are painted with: with the outer margins and the line
+    /// spacing where the rule holds, and where it does not the painted rows or the line of the
+    /// stored height, whichever is taller.
+    fn assert_follows_rule(name: &str, doc: &Document, same: &Document, strip: usize, rule: bool) {
+        let line = synthesized_lines(same).1[strip];
+        let next = para_geometry(doc, &doc.sections[0].paragraphs[strip + 1]);
+        let anchor = para_geometry(doc, &doc.sections[0].paragraphs[strip]);
+        let gap = ((anchor.spacing_bottom + next.spacing_top) * 100.).round() as i32;
+        let expected = if rule {
+            line.line_height + line.line_spacing
+        } else {
+            let stored = &doc.sections[0].paragraphs[strip];
+            let stored = crate::lineseg::inline_table_line_height(stored).expect("a height");
+            (line.line_height - 2 * 283).max(stored + line.line_spacing)
+        };
+        assert_eq!(table_advance(doc, strip), expected + gap, "{name}");
+    }
+
     /// #969: a cell without the own-margin flag has the margins of the table (#878), whatever it
-    /// stores, in its text width and in its row height. The line is that of the same table with
-    /// those margins stored in the cell.
+    /// stores. Cache synthesis measures the stored ones (#1022), so a table with such a cell keeps
+    /// its line (#997), and one whose cell stores what it is painted with follows the rule.
     #[test]
-    fn a_grown_inline_table_line_uses_the_margins_the_cell_is_painted_with() {
+    fn a_grown_inline_table_keeps_its_line_where_a_cell_stores_other_margins_than_painted() {
         const OWN: u32 = hwp_model::Cell::OWN_MARGIN;
         let (small, large) = ([100, 100, 50, 50], [1200, 1200, 700, 700]);
-        let mut lines = Vec::new();
         for (name, flag, table_margins, cell_margins, painted) in [
+            ("clear, as the table", 0, large, large, large),
             ("clear, larger in the cell", 0, small, large, small),
             ("clear, smaller in the cell", 0, large, small, large),
             ("set, larger in the cell", OWN, small, large, large),
@@ -16137,31 +16158,17 @@ mod inline_table_anchor_cursor_tests {
             };
             let (doc, strip) = document(cell_margins);
             let (same, _) = document(painted);
-            let (_, synthesized) = synthesized_lines(&same);
-            let line = synthesized[strip];
-            let next = para_geometry(&doc, &doc.sections[0].paragraphs[strip + 1]);
-            let anchor = para_geometry(&doc, &doc.sections[0].paragraphs[strip]);
-            let gap = ((anchor.spacing_bottom + next.spacing_top) * 100.).round() as i32;
-            assert_eq!(
-                table_advance(&doc, strip),
-                line.line_height + line.line_spacing + gap,
-                "{name}"
-            );
-            lines.push(line.line_height);
+            assert_follows_rule(name, &doc, &same, strip, cell_margins == painted);
         }
-        // Two more lines of text besides the padding: the width follows the margins too.
-        assert_eq!(lines[1], lines[2], "setup");
-        assert_eq!(lines[0], lines[3], "setup");
-        assert!(lines[1] - lines[0] >= 1300 + 2 * 1000, "setup: {lines:?}");
     }
 
     /// #969: a cell can store less width than its column, which the widest cell of the column sets.
     /// Hangul breaks its text at the column width: in a file it saved, a cell of 13571 in a column
-    /// of 23811 has lines of 22794, the column less the padding and the paragraph margins. So the
-    /// table line has the rows of the width the cell is painted with. A merged cell has the sum of
-    /// its columns.
+    /// of 23811 has lines of 22794, the column less the padding and the paragraph margins. Cache
+    /// synthesis breaks it at the stored width (#1022), so a table with such a cell keeps its line
+    /// (#997). A merged cell has the sum of its columns.
     #[test]
-    fn a_grown_inline_table_line_uses_the_width_the_cell_is_painted_with() {
+    fn a_grown_inline_table_keeps_its_line_where_a_cell_stores_less_than_its_column() {
         for (name, span, painted) in [
             ("narrower than its column", 1, 4000),
             ("narrower than its merged columns", 2, 8000),
@@ -16182,17 +16189,9 @@ mod inline_table_anchor_cursor_tests {
                 (doc, strip)
             };
             let (doc, strip) = document(2000);
-            let line = synthesized_lines(&document(painted).0).1[strip];
-            let narrow = synthesized_lines(&doc).1[strip];
-            assert!(narrow.line_height > line.line_height, "setup: {name}");
-            let next = para_geometry(&doc, &doc.sections[0].paragraphs[strip + 1]);
-            let anchor = para_geometry(&doc, &doc.sections[0].paragraphs[strip]);
-            let gap = ((anchor.spacing_bottom + next.spacing_top) * 100.).round() as i32;
-            assert_eq!(
-                table_advance(&doc, strip),
-                line.line_height + line.line_spacing + gap,
-                "{name}"
-            );
+            let (same, _) = document(painted);
+            assert_follows_rule(name, &doc, &same, strip, false);
+            assert_follows_rule(name, &same, &same, strip, true);
         }
     }
 
@@ -16227,7 +16226,7 @@ mod inline_table_anchor_cursor_tests {
     #[test]
     fn a_table_outside_the_measured_case_keeps_its_line() {
         type Change = fn(&mut Document, usize);
-        let excluded: [(&str, Change); 5] = [
+        let excluded: [(&str, Change); 7] = [
             ("line spacing taken from the table", |doc, strip| {
                 let placement = strip_table(doc, strip).placement.as_mut();
                 placement.expect("placement").affect_line_spacing = true;
@@ -16247,7 +16246,47 @@ mod inline_table_anchor_cursor_tests {
                 let cell = strip_table(doc, strip).cells.last_mut().expect("a cell");
                 cell.paragraphs[0].controls.push(Control::Table(nested));
             }),
+            ("a picture that lines measure, in a cell", |doc, strip| {
+                let picture = hwp_model::Picture {
+                    width: hwp_model::HwpUnit(4000),
+                    height: hwp_model::HwpUnit(3000),
+                    treat_as_char: true,
+                    z_order: 0,
+                    vert_offset: 0,
+                    horz_offset: 0,
+                    instance_id: None,
+                    common_data: Vec::new(),
+                    description: None,
+                    crop: None,
+                    flip: 0,
+                    rotation: None,
+                    brightness: 0,
+                    contrast: 0,
+                    effect_flags: 0,
+                    effects_raw: Vec::new(),
+                    placement: None,
+                    caption: None,
+                    bin_ref: hwp_model::BinRef::ItemRef("image".to_string()),
+                    extras: Vec::new(),
+                };
+                let cell = strip_table(doc, strip).cells.last_mut().expect("a cell");
+                let para = &mut cell.paragraphs[0];
+                para.chars = vec![hwp_model::HwpChar::ExtCtrl {
+                    code: hwp_model::ctrl_char::OBJECT,
+                    ctrl_id: *b"gso ",
+                    payload: vec![0; 12],
+                    ctrl_index: Some(0),
+                }];
+                para.controls = vec![Control::Picture(picture)];
+                assert!(crate::lineseg::inline_picture_line_height(para).is_some());
+            }),
             ("a keep rule in the section", keep_rule),
+            ("a keep rule in another section", |doc, strip| {
+                let mut other = doc.clone();
+                keep_rule(&mut other, strip);
+                doc.header = other.header;
+                doc.sections.push(other.sections.remove(0));
+            }),
             ("a note in the section", |doc, _| {
                 let noted = hwp_convert::from_markdown("본문[^1]\n\n[^1]: 각주\n");
                 let paragraph = noted.sections[0]
@@ -16266,13 +16305,17 @@ mod inline_table_anchor_cursor_tests {
                     section_has_keeps(&doc, &doc.sections[0]),
                     !footnote::collect_notes(&doc.sections[0].paragraphs).is_empty()
                 ),
-                (name.contains("keep rule"), name.contains("a note")),
+                (
+                    name == "a keep rule in the section",
+                    name.contains("a note")
+                ),
                 "setup: {name}"
             );
-            let expected = if name == "an object in a cell" {
-                13564
-            } else {
-                7822
+            let expected = match name {
+                "an object in a cell" => 13564,
+                // The picture is 1700 taller than the line of text it replaces.
+                "a picture that lines measure, in a cell" => 7822 + 1700,
+                _ => 7822,
             };
             assert_ne!(expected, grown, "setup: {name}");
             assert_eq!(table_advance(&doc, strip), expected, "{name}");
