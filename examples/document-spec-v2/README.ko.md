@@ -46,3 +46,13 @@ ahwp compose examples/document-spec-v2/shapes.json --report -o shapes.hwp
 ahwp compose examples/document-spec-v2/cell-images.json --report -o cell-images.hwpx
 ahwp compose examples/document-spec-v2/cell-images.json --report -o cell-images.hwp
 ```
+
+## 2.1 떠 있는 그림으로 만든 표지
+
+`cover.json`은 제목 뒤에 용지 전체 크기의 그림을 깔고, 그 위 오른쪽 가장자리에 파란 색인표를 놓는다.
+떠 있는 도형은 한글에서 확인하지 않았으므로 색인표는 도형을 그림으로 저장한다.
+
+```bash
+ahwp compose examples/document-spec-v2/cover.json --report -o cover.hwpx
+ahwp compose examples/document-spec-v2/cover.json --report -o cover.hwp
+```

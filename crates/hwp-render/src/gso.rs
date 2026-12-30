@@ -575,6 +575,35 @@ pub(crate) fn b20_switch_picture(control: &hwp_model::Control) -> bool {
         && object_candidate(control, false, true).is_some_and(|c| left_column_measured(&c.pos))
 }
 
+/// Whether `para` holds nothing but pictures that float in front of or behind the text and that
+/// an anchor of this `scope` places. One it does not place is drawn in the flow, from the line.
+///
+/// Such a paragraph is as tall as an empty one: rule B20 gives its pictures no flow room.
+pub(crate) fn only_floating_pictures(para: &hwp_model::Paragraph, scope: Scope) -> bool {
+    // A paragraph read from HWP5 ends with its break; one read from HWPX has none.
+    let chars = match para.chars.as_slice() {
+        [
+            chars @ ..,
+            hwp_model::HwpChar::CharCtrl(hwp_model::ctrl_char::PARA_BREAK),
+        ] => chars,
+        chars => chars,
+    };
+    !chars.is_empty()
+        && chars.iter().all(|char| {
+            matches!(
+                char,
+                hwp_model::HwpChar::ExtCtrl {
+                    code: hwp_model::ctrl_char::OBJECT,
+                    ..
+                }
+            )
+        })
+        && para.controls.iter().all(|control| {
+            matches!(control, hwp_model::Control::Picture(_))
+                && scoped_candidate(control, scope).is_some()
+        })
+}
+
 /// Whether a native component tree holds a group (SC_CONTAINER, tag 0x56) at any depth.
 fn has_container(records: &[hwp_model::OpaqueRecord]) -> bool {
     records

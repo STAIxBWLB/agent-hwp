@@ -262,29 +262,30 @@ impl PageDef {
 /// 이 정보를 잃으면 writer가 떠 있는(floating) 상수로 덮어써 본문 흐름에서 빠진다.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct GsoPlacement {
-    /// 글자처럼 취급 (attr bit0). 정품 표는 대부분 true(인라인).
+    /// Treated as a character (attr bit 0). Most genuine tables are true (inline).
     pub treat_as_char: bool,
-    /// 줄 간격에 영향 (attr bit2).
+    /// Affects line spacing (attr bit 2).
     pub affect_line_spacing: bool,
-    /// 본문과 어울림(flowWithText) (attr bit13).
+    /// Kept inside the body area, `flowWithText` (attr bit 13).
     pub flow_with_text: bool,
-    /// 앵커/개체 고정(holdAnchorAndSO) — 공통 속성 @36.
+    /// Anchor and object held together, `holdAnchorAndSO` (object-common byte +36).
     pub hold_anchor: bool,
-    /// 세로 위치 기준: 0=PAPER, 1=PAGE, 2=PARA (attr bits3-4).
+    /// Vertical reference: 0=PAPER, 1=PAGE, 2=PARA (attr bits3-4).
     pub vert_rel_to: u8,
-    /// 가로 위치 기준: 0=PAPER, 1=PAGE, 2=COLUMN, 3=PARA (attr bits8-9).
+    /// Horizontal reference: 0=PAPER, 1=PAGE, 2=COLUMN, 3=PARA (attr bits8-9).
     pub horz_rel_to: u8,
-    /// 세로 정렬 (attr bits5-7).
+    /// Vertical alignment (attr bits 5-7).
     pub vert_align: u8,
-    /// 가로 정렬 (attr bits10-12).
+    /// Horizontal alignment (attr bits 10-12).
     pub horz_align: u8,
     pub vert_offset: i32,
     pub horz_offset: i32,
     pub z_order: i32,
-    /// 개체 바깥 경계 너비/높이(HWPUNIT) — hwpx `<hp:sz>`. 병합 셀 합산보다 정확.
+    /// Outer width and height of the object in HWPUNIT (HWPX `<hp:sz>`), more exact than summing
+    /// merged cells.
     pub width: i32,
     pub height: i32,
-    /// 바깥 여백 (왼/오른/위/아래).
+    /// Outer margins: left, right, top, bottom.
     pub out_margins: [u16; 4],
     /// How body text wraps around the object, by name; each format maps its own encoding.
     ///
@@ -295,7 +296,7 @@ pub struct GsoPlacement {
     /// The default is omitted in JSON IR.
     #[serde(default, skip_serializing_if = "TextWrap::is_default")]
     pub text_wrap: TextWrap,
-    /// Explicit settings measured for paragraph-relative SQUARE floating pictures (#705).
+    /// Explicit settings of the placements [`GsoPlacement::supports_picture_settings`] names.
     /// Missing settings leave native bytes and historical writer defaults in place.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picture_settings: Option<PicturePositionSettings>,
@@ -326,12 +327,15 @@ impl Default for PicturePositionSettings {
 }
 
 impl GsoPlacement {
-    /// Only the placement measured in a genuine HWP/HWPX picture pair.
+    /// Only the placements measured in genuine HWP/HWPX picture pairs (#705, #880).
     pub fn supports_picture_settings(&self) -> bool {
         !self.treat_as_char
-            && self.vert_rel_to == 2
-            && self.horz_rel_to == 3
-            && self.text_wrap == TextWrap::Square
+            && matches!(
+                (self.vert_rel_to, self.horz_rel_to, self.text_wrap),
+                (2, 3, TextWrap::Square | TextWrap::TopAndBottom)
+                    | (0, 0, TextWrap::BehindText | TextWrap::InFrontOfText)
+                    | (1, 1, TextWrap::BehindText | TextWrap::InFrontOfText)
+            )
     }
 }
 
