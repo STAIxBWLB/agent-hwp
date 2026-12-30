@@ -3002,6 +3002,114 @@ mod advance_tests {
         assert_eq!(fw.get(1), Some(&2));
         let _ = &mut warns;
     }
+
+    /// #1009: a line starts at the character the text itself breaks at, wherever fields stand. The
+    /// eight WCHARs of each field control have no glyph, so a run must not count across them.
+    #[test]
+    fn line_starts_count_the_controls_between_fields() {
+        use hwp_model::{HwpChar, Paragraph, ctrl_char, ids::CharShapeId};
+        let mut doc = hwp_convert::from_markdown("x\n");
+        let mut store = crate::fonts::tests::isolated_layout_font(&mut doc);
+        let small = doc.header.char_shapes[0].clone();
+        let large = hwp_model::CharShape {
+            base_size: small.base_size * 2,
+            ..small.clone()
+        };
+        doc.header.char_shapes = vec![small, large];
+        let shape = doc.sections[0].paragraphs[0].para_shape;
+        let begin = |id: &[u8; 4]| HwpChar::ExtCtrl {
+            code: ctrl_char::FIELD_START,
+            ctrl_id: *id,
+            payload: vec![0; 12],
+            ctrl_index: None,
+        };
+        let end = HwpChar::InlineCtrl {
+            code: ctrl_char::FIELD_END,
+            payload: vec![0; 12],
+        };
+        // `controls[k]` stand before character k of the text, and the ones past it at the end.
+        let paragraph = |text: &str, styled: usize, controls: &[Vec<HwpChar>]| {
+            let mut para = Paragraph {
+                para_shape: shape,
+                ..Paragraph::default()
+            };
+            let mut at = Vec::new();
+            for (k, c) in text.chars().enumerate() {
+                para.chars
+                    .extend(controls.get(k).into_iter().flatten().cloned());
+                at.push(para.wchar_len());
+                para.chars.push(HwpChar::Text(c));
+            }
+            let rest = controls.get(text.len()).into_iter().flatten();
+            para.chars.extend(rest.cloned());
+            para.char_shape_runs = vec![(0, CharShapeId(0))];
+            if let Some(&start) = at.get(styled) {
+                para.char_shape_runs.push((start, CharShapeId(1)));
+            }
+            (para, at)
+        };
+        let mut starts = |para: &Paragraph, width: i32| -> Vec<u32> {
+            let mut warns = crate::RenderIssueAccumulator::new();
+            super::measure_paragraph(
+                &mut store,
+                &doc,
+                para,
+                super::LineBox::full(&doc, para, width),
+                super::CacheArea::Body(i32::MAX),
+                None,
+                &mut 0,
+                &mut warns,
+            )
+            .0
+            .iter()
+            .map(|line| line.text_start)
+            .collect()
+        };
+        let mut check = |text: &str, styled: usize, controls: &[Vec<HwpChar>], width: i32| {
+            let plain = starts(&paragraph(text, styled, &[]).0, width);
+            let (para, at) = paragraph(text, styled, controls);
+            // The first line opens with the paragraph, controls included.
+            let expected: Vec<u32> = plain
+                .iter()
+                .map(|&k| if k == 0 { 0 } else { at[k as usize] })
+                .collect();
+            assert_eq!(
+                starts(&para, width),
+                expected,
+                "{text:?}, larger from {styled}, controls {:?}, width {width}",
+                controls.iter().map(Vec::len).collect::<Vec<_>>()
+            );
+            expected
+        };
+
+        // The two adjacent fields of the report: 4 and 150 characters.
+        let text = "A".repeat(154);
+        let mut controls = vec![Vec::new(); 155];
+        controls[0] = vec![begin(b"klc%")];
+        controls[4] = vec![end.clone(), begin(b"klc%")];
+        controls[154] = vec![end.clone()];
+        let wrapped = check(&text, 154, &controls, 40_000);
+        assert!(wrapped.len() > 2, "the second field wraps: {wrapped:?}");
+
+        // Every way to put none, one or two controls in the six gaps of a short text (a field with
+        // a hyperlink, three fields in a row, a wrap inside, at the edge of and after a field), with
+        // every style boundary and with spaces that move a break.
+        let choices = [vec![], vec![begin(b"klh%")], vec![end, begin(b"klc%")]];
+        let mut wraps = std::collections::BTreeSet::new();
+        for text in ["AAAAA", "A AA ", " AA A"] {
+            for case in 0..3usize.pow(6) {
+                let controls: Vec<_> = (0..6)
+                    .map(|gap| choices[case / 3usize.pow(gap) % 3].clone())
+                    .collect();
+                for styled in 0..=5 {
+                    for width in [900, 1500, 2700] {
+                        wraps.insert(check(text, styled, &controls, width).len());
+                    }
+                }
+            }
+        }
+        assert!(wraps.contains(&2) && wraps.contains(&3), "{wraps:?}");
+    }
 }
 
 #[cfg(test)]

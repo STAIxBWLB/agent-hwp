@@ -463,6 +463,15 @@ pub fn project_raw_paragraph_list(generic: &mut GenericControl) -> bool {
     {
         records.clear();
         generic.paragraph_lists[0].header_data.clear();
+    } else if matches!(&generic.ctrl_id, b"head" | b"foot")
+        && parent.is_none()
+        && header == 0
+        && end == records.len()
+    {
+        // The only record left would repeat the modeled list header, and a header or footer this
+        // writer synthesized has no raw records to compare it with (#995).
+        records.clear();
+        generic.paragraph_lists[0].header_data[..4].fill(0);
     } else {
         records.drain(header + 1..end);
         records[header].data[..4].fill(0);
@@ -1189,6 +1198,12 @@ fn restore_legacy_note_xmlns(doc: &mut Document) {
     }
 }
 
+/// Whether the writer creates HWP5 records for the pictures and headers of `doc`: always for
+/// another source format, and for an HWP5 source only once it holds a new picture or equation.
+fn synthesizes_pictures(doc: &Document) -> bool {
+    doc.meta.source_format != "hwp5" || has_synthesizable_picture_or_equation(doc, true)
+}
+
 fn materialize_document(
     doc: &Document,
     opts: &WriteOptions,
@@ -1210,8 +1225,7 @@ fn materialize_document(
     // excluding edited HWP5 pictures that already have shape records. Newly inserted pictures with
     // empty extras must be synthesized regardless of origin or strip_unwritable_pictures removes
     // them.
-    let synth_pictures =
-        doc.meta.source_format != "hwp5" || has_synthesizable_picture_or_equation(doc, true);
+    let synth_pictures = synthesizes_pictures(doc);
     // HWPX-origin structured shapes/text boxes (gso_shapes) need HWP5 gso record synthesis to
     // survive stripping, using the same gate logic as picture synthesis.
     let synth_gso = doc.meta.source_format != "hwp5" || has_synthesizable_gso(doc);
@@ -1230,6 +1244,7 @@ fn materialize_document(
         // First synthesize HWP5 shape records (SHAPE_COMPONENT plus picture) for HWPX/Markdown
         // images. Populated extras prevent stripping below.
         if synth_pictures {
+            fill_section_head_foot(&mut d);
             synthesize_pictures(&mut d, &mut report);
         }
         if synth_gso || synth_pictures {
@@ -1258,7 +1273,8 @@ fn materialize_document(
                 set_last_para_flag(&mut section.paragraphs);
             }
             // HWPX round-trips lose ParaShape.attr1 Korean line-breaking/grid bits,
-            // line_spacing_old, border_fill_id, and the first section paragraph's break_type=0x03
+            // line_spacing_old, border_fill_id, the first section paragraph's break_type=0x03 and
+            // the 0x02 of every other paragraph that carries a column definition,
             // because its writer/reader does not serialize/restore them. Inject normal-sample
             // reference values only on the synthesized path. Unmodified HWP5 round-trips skip this
             // path (synthesize=false), preserving the byte-identity gate.
@@ -1275,6 +1291,11 @@ fn materialize_document(
             for section in &mut d.sections {
                 if let Some(p) = section.paragraphs.first_mut() {
                     p.header.break_type |= 0x03;
+                }
+                for p in &mut section.paragraphs {
+                    if p.defines_columns() {
+                        p.header.break_type |= 0x02;
+                    }
                 }
             }
         }
@@ -2804,27 +2825,6 @@ fn synthesize_pictures(doc: &mut Document, warnings: &mut WriteReport) {
     // Merge can renumber a common id while preserving its separate raw picture id.
     let mut inst = InstanceIds::new(doc);
 
-    // Fill empty HWPX-origin header/footer LIST_HEADER values from section PageDef dimensions:
-    // textWidth=body width (drawn paper minus side margins and gutter, unrounded as Hangul saves
-    // it: 45921 for 59528-4252-7087-2268), textHeight=header/footer margin. The
-    // previous work_report-derived template (textHeight=2835, list_attr=0x40) gave the wrong header
-    // height. Leave HWP5 header_data untouched when already populated.
-    for section in &mut doc.sections {
-        if !bin_names.is_empty()
-            && let Some(pg) = section_page_def(section)
-        {
-            let text_width = pg.body_width();
-            for para in &mut section.paragraphs {
-                fill_head_foot_list_header(
-                    para,
-                    text_width,
-                    pg.margin_header.0,
-                    pg.margin_footer.0,
-                );
-            }
-        }
-    }
-
     for section in &mut doc.sections {
         for para in &mut section.paragraphs {
             synth_pictures_para(
@@ -3149,6 +3149,31 @@ fn section_page_def(section: &Section) -> Option<hwp_model::PageDef> {
             Control::SectionDef(sd) => sd.page,
             _ => None,
         })
+}
+
+/// Fills empty HWPX-origin header/footer LIST_HEADER values from section PageDef dimensions, with or
+/// without pictures in the document (#995): textWidth=body width (drawn paper minus side margins and
+/// gutter, unrounded as Hangul saves it: 45921 for 59528-4252-7087-2268), textHeight=header/footer
+/// margin. The previous work_report-derived template (textHeight=2835, list_attr=0x40) gave the
+/// wrong header height. An HWP5 source without new pictures keeps its headers as they are. The
+/// caller's semantic check applies the same projection.
+pub fn fill_section_head_foot(doc: &mut Document) {
+    if !synthesizes_pictures(doc) {
+        return;
+    }
+    for section in &mut doc.sections {
+        let Some(pg) = section_page_def(section) else {
+            continue;
+        };
+        for para in &mut section.paragraphs {
+            fill_head_foot_list_header(
+                para,
+                pg.body_width(),
+                pg.margin_header.0,
+                pg.margin_footer.0,
+            );
+        }
+    }
 }
 
 /// Fills empty head/foot GenericControl LIST_HEADER values from section dimensions: textWidth=body

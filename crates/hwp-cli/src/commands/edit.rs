@@ -5843,6 +5843,15 @@ fn canonicalize_hwp_generic(generic: &mut hwp_model::GenericControl) {
             }
         }
     }
+    if matches!(&generic.ctrl_id, b"head" | b"foot") {
+        // The leading count is derived from the paragraphs, which are compared themselves. The
+        // raw-list projection above clears it on the re-read side only (#995).
+        for list in &mut generic.paragraph_lists {
+            if let Some(count) = list.header_data.get_mut(..4) {
+                count.fill(0);
+            }
+        }
+    }
     // Last: `note_has_redundant_raw_children` above compares the raw bytes with the writer's own
     // emission, ids included, so the ids may only be cleared once that comparison has run.
     clear_raw_paragraph_instance_ids(&mut generic.raw_children);
@@ -6760,6 +6769,9 @@ fn canonical_document(
         let mut id_report = hwp_model::WriteReport::new();
         hwp5::write::prepare_object_instance_ids(&mut canonical, &mut id_report)
             .expect("writer object IDs must be preparable for semantic projection");
+        // The writer states the body width and the header or footer height in the list headers
+        // the source left empty (#995). A list header that says anything else still differs.
+        hwp5::write::fill_section_head_foot(&mut canonical);
     }
     let mut generated_charts = std::collections::BTreeSet::new();
     for section in &mut canonical.sections {
@@ -6773,6 +6785,14 @@ fn canonical_document(
             // write_document materializes section/column marker bits only on this paragraph
             // (genuine-save compatibility rule A13); page/column breaks and unknown bits remain.
             first.header.break_type |= 0x03;
+        }
+        if matches!(target, Some(SemanticTarget::Hwp)) {
+            // It also marks every body paragraph that carries a column definition.
+            for paragraph in &mut section.paragraphs {
+                if paragraph.defines_columns() {
+                    paragraph.header.break_type |= 0x02;
+                }
+            }
         }
         for paragraph in &mut section.paragraphs {
             canonicalize_paragraph(paragraph, target, doc, &mut generated_charts);
@@ -9285,6 +9305,22 @@ mod tests {
                 signature(&changed),
                 signature(&actual),
                 "formatting remains significant"
+            );
+
+            // A re-read list repeats its header in the raw children; change both, as a file would.
+            let mut changed = actual.clone();
+            let g = control(&mut changed, id);
+            let header = g.paragraph_lists[0].header_data.clone();
+            g.paragraph_lists[0].header_data[8] ^= 1;
+            for raw in &mut g.raw_children {
+                if raw.data == header {
+                    raw.data[8] ^= 1;
+                }
+            }
+            assert_ne!(
+                signature(&source),
+                signature(&changed),
+                "the text width of the list remains significant"
             );
 
             let mut changed = actual.clone();

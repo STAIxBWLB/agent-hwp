@@ -159,6 +159,19 @@ fn page_texts(doc: &hwp_model::Document) -> Vec<String> {
         .collect()
 }
 
+/// A note marker is drawn where its anchor stands. Text after the anchor used to join the text
+/// before it, which moved every marker to the end of the run (#1009).
+#[test]
+fn a_note_marker_stands_between_the_texts_around_its_anchor() {
+    let doc = hwp_convert::from_markdown("ab[^1]cd[^2]ef\n\n[^1]: First.\n[^2]: Second.\n");
+    let texts = page_texts(&doc);
+    assert_eq!(
+        texts[..5],
+        ["ab", "1", "cd", "2", "ef"].map(str::to_owned),
+        "{texts:?}"
+    );
+}
+
 /// Rule B19 (#672) on the genuine note structure: a note whose body opens with its own autoNum
 /// (the `kt.hwpx` shape, which markdown import now authors) shows that number, `1)`, and a note
 /// without an autoNum (probe `notes-a`) shows no number and no fixed marker.
@@ -458,9 +471,9 @@ fn text_box_notes_are_drawn(native_hwp: bool) {
         .position(|text| text.trim_end() == "Box")
         .unwrap_or_else(|| panic!("text box label (native_hwp={native_hwp}): {texts:?}"));
     assert_eq!(
-        texts.get(box_label + 1..box_label + 3),
-        Some(["1".to_owned(), "1".to_owned()].as_slice()),
-        "both box note markers (native_hwp={native_hwp}): {texts:?}"
+        texts.get(box_label + 1..box_label + 4),
+        Some(["1".to_owned(), " ".to_owned(), "1".to_owned()].as_slice()),
+        "both box note markers, each at its own anchor (native_hwp={native_hwp}): {texts:?}"
     );
     for note in ["Box footnote", "Box endnote"] {
         assert_eq!(

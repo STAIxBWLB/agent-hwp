@@ -203,9 +203,9 @@ fn column_width_hwp(
     Some((body - i64::from(def.gap) * (count - 1)) / count)
 }
 
-/// The body width of `page` in HWPUNIT: the paper's horizontal extent less the left and right
-/// margins and the gutter, whatever the binding. A negative margin or gutter has no meaning and yields `None`. The sum runs in i64, since every
-/// number comes from the document.
+/// The body width of `page` in HWPUNIT, by the rule the renderer and the line caches use
+/// (`PageDef::body_width`). A negative margin or gutter has no meaning and yields `None`. Margins
+/// wider than the paper give a width of zero or less, which `check_target` refuses.
 pub fn page_body_width(page: &hwp_model::PageDef) -> Option<i64> {
     if [page.margin_left.0, page.margin_right.0, page.gutter.0]
         .iter()
@@ -213,12 +213,7 @@ pub fn page_body_width(page: &hwp_model::PageDef) -> Option<i64> {
     {
         return None;
     }
-    Some(
-        i64::from(page.paper().0)
-            - i64::from(page.margin_left.0)
-            - i64::from(page.margin_right.0)
-            - i64::from(page.gutter.0),
-    )
+    Some(i64::from(page.body_width()))
 }
 
 /// Limit this phase to the body and table cells, and return the width in mm of the text column
@@ -994,6 +989,17 @@ mod tests {
             (bound - 247.0).abs() < 1.0,
             "a 10 mm gutter leaves 257 - 10 = 247 mm, got {bound} mm"
         );
+        // Facing pages and top binding (attr bits 1-2): the renderer and the line caches give the
+        // gutter no room there, so neither does this width.
+        for attr in [2, 4] {
+            let mut page = a4_page(59528, 84189, attr);
+            page.gutter = hwp_model::HwpUnit(2835);
+            let width = width_with(page);
+            assert!(
+                (width - 170.0).abs() < 1.0,
+                "attr {attr}: the renderer draws a 170 mm body, got {width} mm"
+            );
+        }
         let landscape = width_with(a4_page(59528, 84189, 1));
         assert!(
             (landscape - 257.0).abs() < 1.0,

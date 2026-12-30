@@ -90,9 +90,8 @@ A cell there also takes no text larger than the first character of its paragraph
 saved line of the table counts the first size only (#987). Put the larger text first or in a paragraph of its own.
 A `columns` block is allowed only among the body blocks of a section. Table cells, headers, footers and
 the `insert_blocks` operation of `edit` refuse it.
-In a `.hwp`, the first line of a list paragraph leaves out the width of the marker (#1008), and the lines
-after two adjacent fields start too early (#1009). In both cases a line can run past the edge of its
-column. The same happens at the right margin in one column.
+In a `.hwp`, the first line of a list paragraph leaves out the width of the marker, so it can run past the
+edge of its column (#1008). The same happens at the right margin in one column.
 With `gap_mm` 0, `render --layout-json` can report the parts of one paragraph in two columns as one row
 (#1010). The drawn page is right.
 An inline picture as tall as the page body or taller can run past the page bottom in a column (#994).

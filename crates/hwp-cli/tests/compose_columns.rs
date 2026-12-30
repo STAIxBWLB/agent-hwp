@@ -1853,13 +1853,10 @@ fn captions_and_tight_lines_in_a_multi_column_section_are_refused() {
                     }
                 }
             }
-            // A header is laid out across the page. HWP output with a picture there fails its own
-            // check without columns too (#880).
-            if file == "tight.hwpx" || block["type"] != "image" {
-                let mut header = wrap(json!([para("Head"), change(), para("Left")]), false);
-                header["sections"][0]["header"] = json!({"default":[outer]});
-                compose(&dir, &header, file);
-            }
+            // A header is laid out across the page.
+            let mut header = wrap(json!([para("Head"), change(), para("Left")]), false);
+            header["sections"][0]["header"] = json!({"default":[outer]});
+            compose(&dir, &header, file);
             // The layout check also covers a spec that wraps this one.
             let v2 = json!({"version":"2.1","document":
                 wrap(json!([para("Head"), change(), block]), false)});
@@ -2079,13 +2076,11 @@ fn unmeasured_cell_objects_are_refused_in_a_multi_column_section() {
                 }
             }
             // One column takes the same content, and so does a header, which is laid out across
-            // the page. HWP output with a picture there fails its own check without columns (#880).
+            // the page.
             compose(&dir, &spec(json!([para("Head"), twice])), file);
-            if file == "cell.hwpx" || ![shared, afloat].contains(what) {
-                let mut header = spec(json!([para("Head"), change(), para("Left")]));
-                header["sections"][0]["header"] = json!({"default":[once]});
-                compose(&dir, &header, file);
-            }
+            let mut header = spec(json!([para("Head"), change(), para("Left")]));
+            header["sections"][0]["header"] = json!({"default":[once]});
+            compose(&dir, &header, file);
         }
         // The height of an image alone in its paragraph is measured.
         let alone = within(60, &image());
@@ -2581,38 +2576,105 @@ fn a_shape_picture_wider_than_its_column_is_refused() {
     }
 }
 
-/// #881: the header list of a `.hwp` states the width of the body on the drawn page, without the
-/// gutter. Hangul keeps the exact difference there, not the rounded line width.
+/// Converting `.hwpx` to `.hwp` marks the paragraphs that define columns as Hangul and compose do:
+/// both bits on the first paragraph of the section, `0x02` on the later ones (#1007).
+#[test]
+fn a_converted_column_definition_carries_the_column_bit() {
+    let dir = workspace("column-bit");
+    let spec = spec(json!([
+        para("above"), change(), para("left"), para("more"),
+        {"type":"columns","count":1,"gap_mm":0}, para("below")
+    ]));
+    compose(&dir, &spec, "source.hwpx");
+    success(run(
+        &dir,
+        &["convert", "source.hwpx", "-o", "converted.hwp"],
+    ));
+    let marked = |doc: &Document| -> Vec<(bool, u8)> {
+        doc.sections[0]
+            .paragraphs
+            .iter()
+            .map(|p| (p.defines_columns(), p.header.break_type))
+            .collect()
+    };
+    let converted = marked(
+        &hwp5::read_document(&dir.join("converted.hwp"))
+            .unwrap()
+            .document,
+    );
+    let composed = marked(&compose(&dir, &spec, "composed.hwp"));
+    assert_eq!(converted, composed, "converted against composed");
+    assert_eq!(converted[0], (true, 0x03));
+    assert_eq!(
+        converted[1..]
+            .iter()
+            .filter(|p| **p == (true, 0x02))
+            .count(),
+        2,
+        "{converted:?}"
+    );
+    assert!(
+        converted[1..]
+            .iter()
+            .all(|(defines, bits)| *defines || *bits == 0)
+    );
+}
+
+/// #881: the header and footer lists of a `.hwp` state the width of the body on the drawn page,
+/// without the gutter, and the height of their margin. Hangul keeps the exact difference there, not
+/// the rounded line width. A document without a picture states the same values (#995).
 #[test]
 fn a_hwp_header_list_states_the_width_of_the_body() {
     let dir = workspace("header-width");
     image::RgbImage::new(4, 4)
         .save(dir.join("dot.png"))
         .unwrap();
-    for (orientation, width) in [("portrait", 42521), ("landscape", 67182)] {
-        // The writer states the width only for a document with a picture.
-        let image = json!({"type":"image","path":"dot.png","width_mm":10,"height_mm":10});
-        let mut input = spec(json!([para("Body"), image]));
-        input["page"] = json!({"width_mm":210,"height_mm":297,"orientation":orientation,
-            "margin_left_mm":20,"margin_right_mm":20,"gutter_mm":20});
-        input["sections"][0]["header"] = json!({"default":[para("Header")]});
-        let doc = compose(&dir, &input, "header.hwpx");
-        let path = dir.join("header.hwp");
-        hwp5::write_document(&doc, &path, &hwp5::WriteOptions::default()).unwrap();
+    let path = dir.join("header.hwp");
+    // The header and footer list headers of `doc` as its `.hwp` records keep them.
+    let written = |doc: &Document| -> Vec<Vec<u8>> {
+        hwp5::write_document(doc, &path, &hwp5::WriteOptions::default()).unwrap();
         let doc = hwp5::read_document(&path).unwrap().document;
-        let stated: Vec<_> = doc.sections[0]
+        doc.sections[0]
             .paragraphs
             .iter()
             .flat_map(|p| &p.controls)
             .filter_map(|c| match c {
-                Control::Generic(g) if g.ctrl_id == *b"head" => {
-                    Some(&g.paragraph_lists[0].header_data)
+                Control::Generic(g) if matches!(&g.ctrl_id, b"head" | b"foot") => {
+                    Some(g.paragraph_lists[0].header_data.clone())
                 }
                 _ => None,
             })
-            .map(|data| i32::from_le_bytes(data[8..12].try_into().unwrap()))
+            .collect()
+    };
+    for (orientation, width) in [("portrait", 42521), ("landscape", 67182)] {
+        let image = json!({"type":"image","path":"dot.png","width_mm":10,"height_mm":10});
+        let lists = [json!([para("Body"), image]), json!([para("Body")])].map(|blocks| {
+            let mut input = spec(blocks);
+            input["page"] = json!({"width_mm":210,"height_mm":297,"orientation":orientation,
+                "margin_left_mm":20,"margin_right_mm":20,"gutter_mm":20,
+                "margin_header_mm":10,"margin_footer_mm":15});
+            input["sections"][0]["header"] = json!({"default":[para("Header")]});
+            input["sections"][0]["footer"] = json!({"default":[para("One"), para("Two")]});
+            let lists = written(&compose(&dir, &input, "header.hwpx"));
+            // Values that came from a `.hwp` stay as they are.
+            assert_eq!(
+                written(&hwp5::read_document(&path).unwrap().document),
+                lists
+            );
+            lists
+        });
+        assert_eq!(lists[0], lists[1], "{orientation}");
+        let field =
+            |data: &[u8], at: usize| i32::from_le_bytes(data[at..at + 4].try_into().unwrap());
+        let stated: Vec<_> = lists[1]
+            .iter()
+            .map(|data| (data[0], field(data, 8), field(data, 12)))
             .collect();
-        assert_eq!(stated, [width], "{orientation}");
+        assert_eq!(
+            stated,
+            [(1, width, 2835), (2, width, 4252)],
+            "{orientation}"
+        );
     }
 }
 

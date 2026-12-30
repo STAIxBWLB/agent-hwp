@@ -454,7 +454,7 @@ fn shape_range_dynamic(
     table: Option<(usize, f32, f32)>,
     warnings: &mut RenderIssueAccumulator,
 ) -> Vec<InlineItem> {
-    // 1. (문자모양, 언어) 경계로 텍스트 조각 수집
+    // 1. Collect text pieces, split at character shape and language boundaries.
     struct Piece {
         shape_id: u16,
         lang: usize,
@@ -462,7 +462,10 @@ fn shape_range_dynamic(
         start: u32,
     }
     let mut pieces: Vec<Piece> = Vec::new();
-    let mut items: Vec<(usize, InlineItem)> = Vec::new(); // (pieces 삽입 위치, 탭)
+    // Where the last piece's text ends. A run maps its glyphs back to WCHARs by counting from its
+    // start, and items go in front of a piece, so text past any control needs its own piece (#1009).
+    let mut text_end = 0;
+    let mut items: Vec<(usize, InlineItem)> = Vec::new(); // (index of the piece it precedes, item)
     if cursor.pos > range.0 {
         *cursor = CharCursor::default();
     }
@@ -482,7 +485,11 @@ fn shape_range_dynamic(
                     let shape_id = shape_id_at(para, pos);
                     let lang = lang_slot_of(*c);
                     match pieces.last_mut() {
-                        Some(last) if last.shape_id == shape_id && last.lang == lang => {
+                        Some(last)
+                            if last.shape_id == shape_id
+                                && last.lang == lang
+                                && text_end == pos =>
+                        {
                             last.text.push(*c);
                         }
                         _ => pieces.push(Piece {
@@ -492,18 +499,12 @@ fn shape_range_dynamic(
                             start: pos,
                         }),
                     }
+                    text_end = pos + w;
                 }
                 HwpChar::InlineCtrl { code, .. } if *code == ctrl_char::TAB => {
                     items.push((pieces.len(), InlineItem::Tab));
-                    // 탭 뒤는 새 조각으로
-                    pieces.push(Piece {
-                        shape_id: shape_id_at(para, pos + 8),
-                        lang: 0,
-                        text: String::new(),
-                        start: pos + 8,
-                    });
                 }
-                // 각주/미주 앵커: 윗첨자 번호 마커를 본문 위치에 넣는다.
+                // Footnote or endnote anchor: put the superscript number where the anchor stands.
                 HwpChar::ExtCtrl {
                     ctrl_index: Some(ci),
                     ..
@@ -525,12 +526,6 @@ fn shape_range_dynamic(
                             start: pos,
                         },
                     ));
-                    pieces.push(Piece {
-                        shape_id: shape_id_at(para, pos + w),
-                        lang: 0,
-                        text: String::new(),
-                        start: pos + w,
-                    });
                 }
                 HwpChar::ExtCtrl {
                     ctrl_id,
@@ -541,18 +536,10 @@ fn shape_range_dynamic(
                         let equation =
                             crate::equation::measure_inline(store, doc, equation, (pos, pos + w));
                         items.push((pieces.len(), InlineItem::Equation(Box::new(equation))));
-                        // Keep the text after the object out of the preceding glyph run.
-                        pieces.push(Piece {
-                            shape_id: shape_id_at(para, pos + w),
-                            lang: 0,
-                            text: String::new(),
-                            start: pos + w,
-                        });
                     }
                 }
-                // 쪽 자동번호(atno): 같은 머리말/꼬리말 문단도 페이지마다 현재 번호로
-                // 다시 셰이핑한다. 앞뒤 본문 조각이 합쳐져 순서가 뒤바뀌지 않도록
-                // 합성 런 뒤에 빈 조각 경계를 둔다.
+                // Page number (atno): shaped again on every page, so that one header or footer
+                // paragraph shows the current number.
                 HwpChar::ExtCtrl {
                     ctrl_id,
                     ctrl_index: Some(ci),
@@ -584,12 +571,6 @@ fn shape_range_dynamic(
                             },
                         ) {
                             items.push((pieces.len(), InlineItem::Run(run)));
-                            pieces.push(Piece {
-                                shape_id: shape_id_at(para, pos + 8),
-                                lang: 0,
-                                text: String::new(),
-                                start: pos + 8,
-                            });
                         }
                     }
                 }
@@ -615,12 +596,6 @@ fn shape_range_dynamic(
                             auto_number_run(store, doc, para, pos, &text, superscript)
                         {
                             items.push((pieces.len(), InlineItem::Run(run)));
-                            pieces.push(Piece {
-                                shape_id: shape_id_at(para, pos + 8),
-                                lang: 0,
-                                text: String::new(),
-                                start: pos + 8,
-                            });
                         }
                     }
                 }
@@ -638,7 +613,11 @@ fn shape_range_dynamic(
                     let shape_id = shape_id_at(para, pos);
                     let lang = lang_slot_of(c);
                     match pieces.last_mut() {
-                        Some(last) if last.shape_id == shape_id && last.lang == lang => {
+                        Some(last)
+                            if last.shape_id == shape_id
+                                && last.lang == lang
+                                && text_end == pos =>
+                        {
                             last.text.push(c);
                         }
                         _ => pieces.push(Piece {
@@ -648,6 +627,7 @@ fn shape_range_dynamic(
                             start: pos,
                         }),
                     }
+                    text_end = pos + w;
                 }
                 // FW_SPACE (31) gets a fixed 1em advance after relative-size and
                 // width-scaling adjustments, independent of the proportional space glyph.
@@ -655,38 +635,25 @@ fn shape_range_dynamic(
                     let shape = doc.header.char_shapes.get(shape_id_at(para, pos) as usize);
                     if let Some(run) = fw_space_run(store, doc, shape, pos) {
                         items.push((pieces.len(), InlineItem::Run(run)));
-                        pieces.push(Piece {
-                            shape_id: shape_id_at(para, pos + 1),
-                            lang: 0,
-                            text: String::new(),
-                            start: pos + 1,
-                        });
                     }
                 }
-                // 강제 줄바꿈: 같은 문단 안에서 줄을 나눈다(코드블록·shift+enter).
+                // Forced line break: splits the line inside the paragraph (code block, shift+enter).
                 HwpChar::CharCtrl(code) if *code == ctrl_char::LINE_BREAK => {
                     items.push((pieces.len(), InlineItem::LineBreak(pos + 1)));
-                    // 줄바꿈 뒤 텍스트는 새 조각으로(앞 조각에 병합 방지).
-                    pieces.push(Piece {
-                        shape_id: shape_id_at(para, pos + 1),
-                        lang: 0,
-                        text: String::new(),
-                        start: pos + 1,
-                    });
                 }
-                _ => {} // 그 외 컨트롤은 v1 렌더 제외
+                _ => {} // Other controls are not drawn inline.
             }
         }
         pos += w;
     }
 
-    // 2. 조각별 셰이핑
+    // 2. Shape each piece.
     let mut out = Vec::new();
     let mut item_iter = items.into_iter().peekable();
     for (piece_idx, piece) in pieces.into_iter().enumerate() {
         while let Some((at, _)) = item_iter.peek() {
             if *at <= piece_idx {
-                let (_, item) = item_iter.next().expect("peek 확인됨");
+                let (_, item) = item_iter.next().expect("peeked above");
                 out.push(item);
             } else {
                 break;
