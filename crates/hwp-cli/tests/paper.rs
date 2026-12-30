@@ -459,6 +459,7 @@ fn sample_template() -> Document {
             same_width: true,
             gap: 2268,
             widths: Vec::new(),
+            gaps: Vec::new(),
             divider: None,
         }),
         caption: None,
@@ -3287,7 +3288,8 @@ fn paper_build_applies_caption_map_and_right_aligns_equation_numbers() {
         if definition.same_width {
             (body_width - definition.gap * (count - 1)) / count
         } else {
-            *definition.widths.iter().min().unwrap()
+            let columns = definition.placed_columns(body_width).unwrap();
+            columns.iter().map(|(_, width)| *width).min().unwrap()
         }
     });
     let expected_right_edge = (page.margin_left.0 + expected_column_width) as f64 / 100.0;

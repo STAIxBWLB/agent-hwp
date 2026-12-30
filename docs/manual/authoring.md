@@ -530,8 +530,9 @@ column's left edge and ends at its right edge; in `.hwpx` the paragraph that hol
 also drops its left and right margins and indent. A nested table that cannot fit inside its cell
 keeps its width, and the build warns. A table whose own width fits the column, the tables nested in
 it, and the template's own tables keep their widths. Row heights stay minimums, so narrower cells wrap
-more text and Hangul makes the rows taller. Columns of unequal width are not read from the template,
-so the build skips both table and picture sizing in that layout.
+more text and Hangul makes the rows taller. When the template's columns have unequal widths, the
+build sizes tables and pictures to the narrowest of them, because it does not know which column the
+content lands in.
 
 Pass `--bib references.bib` (or a CSL-JSON `.json` file) to resolve Pandoc citations such as
 `[@key]`, `[@a; @b]` and narrative `@key`. The build numbers citations in first-use order and

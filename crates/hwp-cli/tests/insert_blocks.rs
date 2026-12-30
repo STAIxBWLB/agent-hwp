@@ -2582,6 +2582,7 @@ fn columned(fixture: &Fixture, count: u16) -> PathBuf {
             def.same_width = true;
             def.gap = 2835;
             def.widths.clear();
+            def.gaps.clear();
             // The HWP5 writer emits the raw payload, not the model: attr (count in bits 2..10,
             // same-width in bit 12) then the gap (spec table 138 layout, read back by
             // `parse_coldef`), padded to the 12 bytes the writer's own default uses.

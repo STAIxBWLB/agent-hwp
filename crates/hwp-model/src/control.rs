@@ -965,26 +965,71 @@ pub struct GenericControl {
     pub container_box: Option<ContainerBox>,
 }
 
-/// 다단(multi-column) 정의 — COLDEF(`cold`)/hp:colPr. 렌더러가 단 배치·구분선에 사용.
-/// 근거: 한글문서파일형식 5.0 표138/139 + hwplib ControlColumnDefine(bit단위 대조).
+/// A multi-column definition: COLDEF (`cold`) / `hp:colPr`. The renderer places the columns and
+/// their divider from it. Source: 한글문서파일형식 5.0 tables 138/139, checked bit by bit against
+/// hwplib `ControlColumnDefine`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ColumnDef {
-    /// 단 수(1-255).
+    /// Number of columns (1-255).
     pub count: u16,
-    /// 종류: 0 일반, 1 배분, 2 평행.
+    /// Kind: 0 newspaper, 1 balanced, 2 parallel.
     pub kind: u8,
-    /// 방향: 0 왼쪽부터, 1 오른쪽부터, 2 맞쪽.
+    /// Direction: 0 from the left, 1 from the right, 2 facing pages.
     pub direction: u8,
-    /// 단 너비 동일 여부.
+    /// Whether every column has the same width.
     pub same_width: bool,
-    /// 단 간격(HWPUNIT).
+    /// Gap between same-width columns (HWPUNIT). Columns of their own widths use `gaps`.
     pub gap: i32,
-    /// 단별 폭(HWPUNIT). same_width면 비어 있고 렌더러가 균등 분할.
+    /// The stored width of each column when `same_width` is off, otherwise empty. The unit is a
+    /// proportion of [`ColumnDef::WIDTH_BASE`] (32768 = the body width), not HWPUNIT, and the
+    /// numbers are kept as stored: Hangul does not normalise a sum other than 32768 (#935).
+    /// [`ColumnDef::placed_columns`] converts them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub widths: Vec<i32>,
-    /// 단 사이 구분선(없으면 None).
+    /// The stored gap after each column of `widths`, in the same unit.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gaps: Vec<i32>,
+    /// Divider between the columns (`None` when there is none).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub divider: Option<crate::header::BorderLine>,
+}
+
+impl ColumnDef {
+    /// The stored width that equals the whole body width (see [`ColumnDef::widths`]).
+    pub const WIDTH_BASE: i64 = 32768;
+
+    /// The offset from the body's left edge and the width of each column that states its own
+    /// width, in the unit of `body`: `body x stored / 32768`, rounded to the nearest unit. `None`
+    /// for same-width columns and for a definition whose stored numbers do not describe `count`
+    /// columns.
+    ///
+    /// Measured on two Hangul saves with a 42520 HWPUNIT body (#935): 10339 is placed 13416 wide,
+    /// 20682 is placed 26837 wide and 14000 is placed 18167 wide.
+    pub fn placed_columns(&self, body: i32) -> Option<Vec<(i32, i32)>> {
+        let count = usize::from(self.count);
+        if self.same_width
+            || count < 2
+            || self.widths.len() != count
+            || self.gaps.len() != count
+            || self.widths.iter().any(|width| *width <= 0)
+            || self.gaps.iter().any(|gap| *gap < 0)
+        {
+            return None;
+        }
+        // At most 65535 columns of two i32 values, so the running sum stays below 2^48. The
+        // product is widened to i128 because `body` can add another 2^31.
+        let placed = |stored: i64| {
+            let base = i128::from(Self::WIDTH_BASE);
+            i32::try_from((i128::from(body) * i128::from(stored) + base / 2).div_euclid(base)).ok()
+        };
+        let mut left = 0i64;
+        let mut columns = Vec::with_capacity(count);
+        for (width, gap) in self.widths.iter().zip(&self.gaps) {
+            columns.push((placed(left)?, placed(i64::from(*width))?));
+            left += i64::from(*width) + i64::from(*gap);
+        }
+        Some(columns)
+    }
 }
 
 /// An equation script, its common object geometry, and its EQEDIT properties.
@@ -1369,6 +1414,59 @@ pub struct ParagraphList {
     #[serde(with = "hex_bytes")]
     pub header_data: Vec<u8>,
     pub paragraphs: Vec<Paragraph>,
+}
+
+#[cfg(test)]
+mod placed_columns_tests {
+    use super::ColumnDef;
+
+    fn unequal(widths: &[i32], gaps: &[i32]) -> ColumnDef {
+        ColumnDef {
+            count: 2,
+            kind: 0,
+            direction: 0,
+            same_width: false,
+            gap: 0,
+            widths: widths.to_vec(),
+            gaps: gaps.to_vec(),
+            divider: None,
+        }
+    }
+
+    /// The measured Hangul saves of #935: a 42520 HWPUNIT body.
+    #[test]
+    fn stored_widths_are_proportions_of_the_body() {
+        let left = unequal(&[10339, 20682], &[1747, 0]);
+        assert_eq!(
+            left.placed_columns(42520),
+            Some(vec![(0, 13416), (15683, 26837)])
+        );
+        let custom = unequal(&[14000, 26252], &[2268, 0]);
+        assert_eq!(custom.placed_columns(42520).unwrap()[0], (0, 18167));
+    }
+
+    #[test]
+    fn lists_that_do_not_describe_the_columns_are_not_placed() {
+        for (widths, gaps) in [
+            (&[10339][..], &[0][..]),
+            (&[10339, 20682], &[1747]),
+            (&[0, 20682], &[0, 0]),
+            (&[10339, 20682], &[-1, 0]),
+            (&[i32::MIN, 20682], &[0, 0]),
+        ] {
+            assert_eq!(unequal(widths, gaps).placed_columns(42520), None);
+        }
+        let same = ColumnDef {
+            same_width: true,
+            ..unequal(&[10339, 20682], &[1747, 0])
+        };
+        assert_eq!(same.placed_columns(42520), None);
+        assert_eq!(
+            unequal(&[i32::MAX, 1], &[0, 0]).placed_columns(i32::MAX),
+            None,
+            "a width past the i32 range is refused, not wrapped"
+        );
+    }
 }
 
 #[cfg(test)]

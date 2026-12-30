@@ -1659,23 +1659,33 @@ fn write_col_ctrl(out: &mut String, col: Option<&hwp_model::ColumnDef>) {
         ),
         None => ("NEWSPAPER", "LEFT", 1, 1, 0),
     };
-    // GG-17 emits a divider as hp:colLine; otherwise preserve the empty colPr form.
-    match col.and_then(|c| c.divider.as_ref()) {
-        Some(d) => {
-            let _ = write!(
-                out,
-                r##"<hp:ctrl><hp:colPr id="" type="{ty}" layout="{layout}" colCount="{count}" sameSz="{same}" sameGap="{gap}"><hp:colLine type="{}" width="{}" color="{}"/></hp:colPr></hp:ctrl>"##,
-                crate::write::header::edge_and_leader_name(d.line_type),
-                crate::write::header::width_mm_attr(d),
-                note_line_color(d.color),
-            );
+    let mut children = String::new();
+    // GG-17 emits a divider as hp:colLine.
+    if let Some(d) = col.and_then(|c| c.divider.as_ref()) {
+        let _ = write!(
+            children,
+            r##"<hp:colLine type="{}" width="{}" color="{}"/>"##,
+            crate::write::header::edge_and_leader_name(d.line_type),
+            crate::write::header::width_mm_attr(d),
+            note_line_color(d.color),
+        );
+    }
+    // Columns with their own widths follow the divider, as in Hangul's saves (#935). The numbers
+    // go out as stored, whatever they add up to.
+    if let Some(c) = col.filter(|c| !c.same_width) {
+        for (i, width) in c.widths.iter().enumerate() {
+            let gap = c.gaps.get(i).copied().unwrap_or(0);
+            let _ = write!(children, r#"<hp:colSz width="{width}" gap="{gap}"/>"#);
         }
-        None => {
-            let _ = write!(
-                out,
-                r##"<hp:ctrl><hp:colPr id="" type="{ty}" layout="{layout}" colCount="{count}" sameSz="{same}" sameGap="{gap}"/></hp:ctrl>"##,
-            );
-        }
+    }
+    let _ = write!(
+        out,
+        r#"<hp:ctrl><hp:colPr id="" type="{ty}" layout="{layout}" colCount="{count}" sameSz="{same}" sameGap="{gap}""#,
+    );
+    if children.is_empty() {
+        out.push_str("/></hp:ctrl>");
+    } else {
+        let _ = write!(out, ">{children}</hp:colPr></hp:ctrl>");
     }
 }
 

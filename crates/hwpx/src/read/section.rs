@@ -669,9 +669,10 @@ fn capture_element(
 ///
 /// OWPML column types map to NEWSPAPER=0, BALANCED=1, PARALLEL=2;
 /// layouts map to LEFT=0, RIGHT=1, MIRROR=2. GG-17 parses an optional
-/// `<hp:colLine>` child into `ColumnDef.divider`. Per-column `<hp:colSz>`
-/// widths are not collected yet. A start event consumes through the closing
-/// `colPr`, so callers must not traverse that subtree again.
+/// `<hp:colLine>` child into `ColumnDef.divider`. When `sameSz` is 0, each `<hp:colSz>` child
+/// gives one column's width and the gap after it, kept as stored (proportions of 32768, #935).
+/// A start event consumes through the closing `colPr`, so callers must not traverse that subtree
+/// again.
 fn parse_col_pr(
     reader: &mut XmlReader<'_>,
     e: &BytesStart<'_>,
@@ -694,10 +695,10 @@ fn parse_col_pr(
         same_width: attr_u16(e, "sameSz").unwrap_or(1) != 0,
         gap: attr_i32(e, "sameGap").unwrap_or(0),
         widths: Vec::new(),
+        gaps: Vec::new(),
         divider: None,
     };
     if is_start {
-        // Parse colLine semantically; per-column colSz widths remain uncollected.
         loop {
             match next_event(reader)? {
                 Event::Start(c) | Event::Empty(c)
@@ -710,6 +711,12 @@ fn parse_col_pr(
                             .map_or(1, |w| crate::read::header::width_index(&w)),
                         color: attr(&c, "color").map_or(0, |v| parse_color(&v)),
                     });
+                }
+                Event::Start(c) | Event::Empty(c)
+                    if !def.same_width && c.local_name().as_ref().as_bytes() == b"colSz" =>
+                {
+                    def.widths.push(attr_i32(&c, "width").unwrap_or(0));
+                    def.gaps.push(attr_i32(&c, "gap").unwrap_or(0));
                 }
                 Event::End(c) if c.local_name().as_ref().as_bytes() == b"colPr" => break,
                 Event::Eof => break,

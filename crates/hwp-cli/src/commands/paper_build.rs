@@ -1170,7 +1170,8 @@ fn column_width_at(map: &PaperMap, section: usize, paragraph: usize) -> Option<i
     let width = if definition.same_width {
         body_width.checked_sub(definition.gap.checked_mul(count - 1)?)? / count
     } else {
-        *definition.widths.iter().min()?
+        let columns = definition.placed_columns(body_width)?;
+        columns.iter().map(|(_, width)| *width).min()?
     };
     (width > 0).then_some(width)
 }
@@ -2272,6 +2273,20 @@ mod tests {
             Some((body - gap) / 2),
             "the landscape column follows the page height"
         );
+
+        // Columns with their own widths give the narrowest one, as a proportion of the body.
+        let columns = map
+            .sections
+            .iter_mut()
+            .find(|entry| entry.section == section)
+            .map(|entry| &mut entry.columns)
+            .unwrap();
+        let definition = &mut columns.last_mut().unwrap().definition;
+        definition.same_width = false;
+        definition.widths = vec![24576, 8192];
+        definition.gaps = vec![0, 0];
+        let width = column_width_at(&map, section, paragraph).unwrap();
+        assert!((width - body / 4).abs() <= 1, "{width} of a {body} body");
     }
 
     /// The rule is the table's own import width, not the column: a five-column table whose

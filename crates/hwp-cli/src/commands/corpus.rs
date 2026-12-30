@@ -1808,6 +1808,10 @@ impl SemanticProjection {
             for width in &column.widths {
                 self.i64("column.width", i64::from(*width))?;
             }
+            // Only columns of unequal width carry gaps, so other fingerprints stay as they were.
+            for gap in &column.gaps {
+                self.i64("column.width.gap", i64::from(*gap))?;
+            }
             self.bool("column.divider.present", column.divider.is_some())?;
             if let Some(divider) = column.divider {
                 self.u64("column.divider.type", u64::from(divider.line_type))?;
