@@ -20,8 +20,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   ([#893](https://github.com/STAIxBWLB/agent-hwp/issues/893)). JSON IR that wrote
   `inner_margins: [0, 0, 0, 0]` to mean "not stated" now gets zero margins; write Hangul's default
   values instead.
-- A table's `textWrap` is kept instead of being written as TOP_AND_BOTTOM, so a converted table can
-  wrap text differently from 2.8.0. JSON IR always writes `text_wrap` for a table placement, and
+- A table's `textWrap` is kept where the output format can store it, instead of being written as
+  TOP_AND_BOTTOM, so a converted table can wrap text differently from 2.8.0. `.hwp` has no TIGHT or
+  THROUGH: such a table becomes SQUARE there and is reported as `text_wrap_unrepresentable`, so
+  `convert --strict` refuses it. JSON IR always writes `text_wrap` for a table placement, and
   `new --from` refuses an edited wrap inside an object whose source is copied as is, except that
   `.hwpx` output of a table set to TOP_AND_BOTTOM there succeeds with a warning and keeps the source
   wrap ([#802](https://github.com/STAIxBWLB/agent-hwp/issues/802)).
@@ -38,16 +40,23 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   output was kept and the report was not written, so do not run the edit again
   ([#900](https://github.com/STAIxBWLB/agent-hwp/issues/900)).
 - A table row that only merged cells cover is now sized from those cells, as Hangul does, when the
-  cells hold text or a picture alone in its paragraph. Such tables, and the line heights written for
-  them, get shorter, so page counts can drop. When a merged
-  cell covers such a row and none of its rows states `height_mm`, `compose` now stores at least the
-  height of all its rows on the cell, where 2.8.0 stored one row's height per paragraph, so that
-  stored height can grow
+  cells hold text or a picture alone in its paragraph. Such a table can get shorter or taller in the
+  preview, and the line height written for an inline one without a saved line can change, so page
+  counts can change. When a merged cell covers such a row and none of its rows states `height_mm`,
+  `compose` now stores at least the height of all its rows on the cell, where 2.8.0 stored one row's
+  height per paragraph, so that stored height can grow
   ([#1011](https://github.com/STAIxBWLB/agent-hwp/issues/1011)).
 - DocumentSpec accepts `columns` on a section and as a block. A section that uses more than one column
   refuses what `ahwp` cannot place there yet, such as captions, tabs, nested tables in a cell and
   `report_blocks.toc`; the error names the content and the way out
   ([#881](https://github.com/STAIxBWLB/agent-hwp/issues/881)).
+- `compose` now stores a landscape page as Hangul does. 2.8.0 stored the width and height already
+  swapped, which Hangul shows as a portrait page: compose such a document again. The page size of a
+  landscape document converted to DOCX changes too
+  ([#881](https://github.com/STAIxBWLB/agent-hwp/issues/881)).
+- DocumentSpec refuses an explicit `null` where the schema does not allow one, such as a style's
+  `spacing_before_pt`, and names the field. 2.8.0 read it as not stated: leave the field out instead
+  ([#922](https://github.com/STAIxBWLB/agent-hwp/issues/922)).
 - A multi-column `.hwpx` written as `.hwp` keeps its columns instead of becoming one column, and a
   dashed or dotted column divider is no longer swapped between the two formats, so converted files
   and page counts can change ([#876](https://github.com/STAIxBWLB/agent-hwp/issues/876)).
@@ -58,7 +67,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   ([#913](https://github.com/STAIxBWLB/agent-hwp/issues/913), [#840](https://github.com/STAIxBWLB/agent-hwp/issues/840)).
 - `compose` prints its warnings on stderr when neither `--report` nor `--dry-run` is given
   ([#879](https://github.com/STAIxBWLB/agent-hwp/issues/879)). Horizontal bar
-  charts draw their categories from the bottom up, as Hangul does
+  charts draw their categories from the bottom up, as Hangul does, unless the category axis is
+  reversed (`maxMin`); those run from the top down
   ([#938](https://github.com/STAIxBWLB/agent-hwp/issues/938)).
 
 **Added**
@@ -135,9 +145,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   at 10 pt (#1016).
 - Draw a table row that no single-row cell sizes at the height its merged cells leave it, as Hangul
   does (#1011). The preview gave such a row the average height of the other rows, so the table came
-  out too tall and could overlap the text after it. The line that `ahwp` writes for an inline table
-  without a saved line now uses the same row height instead of one line of text. When the rows
-  state no `height_mm`, `ahwp compose` now stores at least the height of all its rows on a merged cell
+  out too tall or too short and could overlap the text after it. The line that `ahwp` writes for an
+  inline table without a saved line now uses the same row height instead of one line of text. When
+  the rows state no `height_mm`, `ahwp compose` now stores at least the height of all its rows on a merged cell
   that covers such a row; it stored one row's height per paragraph before. All of this applies to
   tables whose cells hold text or a picture alone in its paragraph. A table with a nested table, an
   equation, a shape, a chart, another picture, or text that ends in a line break keeps the row
