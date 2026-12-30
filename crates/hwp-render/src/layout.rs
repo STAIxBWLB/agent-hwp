@@ -1787,7 +1787,7 @@ fn kept_extent(
         text_end,
         width,
         (0.0, 0.0),
-        Some(&mut growth),
+        Some((&mut growth, None)),
         anchor.as_ref(),
         None,
         warnings,
@@ -1851,6 +1851,7 @@ fn layout_document_pages(
     let mut pages = Vec::new();
     let mut page_numbers = PageNumberState::new(doc.header.properties.start_numbers[0]);
 
+    let body_keeps = has_body_keeps(doc);
     for (section_index, section) in doc.sections.iter().enumerate() {
         // Index of this section's first page; insert borders into all its pages when the section ends.
         let section_first_page = pages.len();
@@ -2191,6 +2192,21 @@ fn layout_document_pages(
                 })
                 .flatten()
                 .or_else(|| visual.map(|(_, height)| height))
+                .map(|height| height as f32 / 100.);
+            // The line of a cacheless inline table that outgrew its stored height (#969). Notes
+            // in the section and a keep rule anywhere in the body leave it out (#997).
+            let grown_line = (para.line_segs.is_empty() && notes.is_empty() && !body_keeps)
+                .then(|| {
+                    crate::lineseg::grown_inline_table_line(
+                        doc,
+                        para,
+                        (body_width * 100.).round() as i32,
+                        body_box.height_hu,
+                        store,
+                        &mut warnings.scratch(),
+                    )
+                })
+                .flatten()
                 .map(|height| height as f32 / 100.);
             let needed = if para.line_segs.is_empty()
                 && let Some(height) = region_object
@@ -2792,7 +2808,7 @@ fn layout_document_pages(
                         content_bottom,
                         if flowing { col_width } else { body_width },
                         (0.0, 0.0), // Top-level: a non-anchored shape's stored x/y is already page-absolute.
-                        Some(&mut grid_growth),
+                        Some((&mut grid_growth, grown_line)),
                         b20_anchor.as_ref(),
                         Some(&mut split_ctx),
                         warnings,
@@ -5269,7 +5285,7 @@ fn hwp5_text_box_margins(header: &[u8]) -> Option<[u16; 4]> {
 
 /// Column widths in pt exactly as `layout_table` draws them: the widest span-1 cell of each
 /// column over every row, then `derive_col_widths` for columns only spans or nothing define.
-fn table_col_widths(table: &Table, cols: usize, avail_width: f32) -> Vec<f32> {
+pub(crate) fn table_col_widths(table: &Table, cols: usize, avail_width: f32) -> Vec<f32> {
     let mut col_w = vec![0.0f32; cols];
     for cell in &table.cells {
         let c = cell.col as usize;
@@ -5805,7 +5821,8 @@ fn layout_para_objects<'s>(
     nested_origin: (f32, f32),
     // Only a cacheless body paragraph requests the B11 grid measurement.
     // Cached bands use saved geometry and nested lists have no B11 evidence (#410).
-    mut b11_growth: Option<&mut f32>,
+    // The second value is the line of [`crate::lineseg::grown_inline_table_line`], in pt.
+    mut b11_growth: Option<(&mut f32, Option<f32>)>,
     // Rules B20 and B23 (#633): the paragraph's resolved anchor. The two top-level body calls pass
     // it, and the cells and text-box text of such a paragraph receive it with `nested` set
     // (phase B, row Q7). Headers, footers, notes and captions pass `None`. Design row F2 is
@@ -6056,11 +6073,13 @@ fn layout_para_objects<'s>(
                 let measure_table_equations = measure_equations
                     && (split.is_some() || keep_height.is_some())
                     && b20_origin.is_none();
-                let inline_line = b11_growth
+                let stored_line = b11_growth
                     .is_some()
                     .then(|| crate::lineseg::inline_table_line_height(para))
                     .flatten()
                     .map(|h| h as f32 / 100.0);
+                let grown_line = b11_growth.as_ref().and_then(|(_, line)| *line);
+                let inline_line = grown_line.or(stored_line);
                 // Phase B (row Q7): the one decision both cell passes use.
                 let cell_anchor = match (anchor, b20_origin, split.as_deref()) {
                     (None, _, _) => None,
@@ -6104,10 +6123,15 @@ fn layout_para_objects<'s>(
                 // Measure before merging the grid with the empty text line's
                 // cursor, which already includes paragraph spacing. A table
                 // moved whole uses its origin on the destination page.
-                if let (Some(growth), Some(block)) = (b11_growth.as_deref_mut(), inline_line)
+                if let (Some((growth, _)), Some(block)) = (b11_growth.as_mut(), stored_line)
                     && (!table_split || whole)
                 {
-                    *growth = inline_grid_growth(table, final_fragment_top + block, end);
+                    // The painted rows can wrap differently from the measured ones, so a measured
+                    // line gives the growth by itself (#969).
+                    **growth = match grown_line {
+                        Some(line) => line - block,
+                        None => inline_grid_growth(table, final_fragment_top + block, end),
+                    };
                 }
                 equation_row_growth += grew;
                 if let Some(ctx) = split.as_deref_mut() {
@@ -15599,9 +15623,10 @@ mod inline_table_anchor_cursor_tests {
     }
 
     fn anchors_of(doc: &Document) -> BodyAnchors {
-        let mut store = crate::FontStore::new_isolated();
+        let mut doc = doc.clone();
+        let mut store = crate::fonts::tests::isolated_layout_font(&mut doc);
         let mut warnings = crate::RenderIssueAccumulator::new();
-        synthesized_body_anchors(doc, &mut store, &mut warnings)
+        synthesized_body_anchors(&doc, &mut store, &mut warnings)
     }
 
     /// Rule B11 (#644) on the cacheless layout cursor, for a strip that stays on its page: the
@@ -15728,6 +15753,588 @@ mod inline_table_anchor_cursor_tests {
             moved_by_the_table,
             "no filler count moved the table whole while its text line would have fit"
         );
+    }
+
+    /// The table of the strip paragraph.
+    fn strip_table(doc: &mut Document, strip: usize) -> &mut Table {
+        doc.sections[0].paragraphs[strip]
+            .controls
+            .iter_mut()
+            .find_map(|control| match control {
+                Control::Table(table) => Some(table),
+                _ => None,
+            })
+            .expect("the strip table")
+    }
+
+    /// A strip whose last cell holds `lines` one-line paragraphs, so its rows outgrow the stored
+    /// object height, with outer top and bottom margins.
+    fn grown_strip_document(filler: usize, lines: usize, margins: [u16; 2]) -> (Document, usize) {
+        let (mut doc, strip) = strip_document(filler);
+        let table = strip_table(&mut doc, strip);
+        let placement = table.placement.as_mut().expect("placement");
+        placement.out_margins[2..].copy_from_slice(&margins);
+        let cell = &mut table.cells.last_mut().expect("a cell").paragraphs;
+        let line = cell[0].clone();
+        cell.resize(lines, line);
+        (doc, strip)
+    }
+
+    /// The body height of `doc`, and the first line of every body paragraph in the caches
+    /// `ahwp` writes for it.
+    fn synthesized_lines(doc: &Document) -> (i32, Vec<hwp_model::LineSeg>) {
+        let page = doc.sections[0]
+            .section_def()
+            .and_then(|def| def.page.as_ref())
+            .expect("page");
+        let body = crate::lineseg::body_box(page, page.height.0).height_hu;
+        let mut doc = doc.clone();
+        let mut store = crate::fonts::tests::isolated_layout_font(&mut doc);
+        crate::lineseg::synthesize_linesegs(
+            &mut doc,
+            &mut store,
+            &mut crate::RenderIssueAccumulator::new(),
+        );
+        let lines = doc.sections[0]
+            .paragraphs
+            .iter()
+            .map(|para| *para.line_segs.first().expect("a synthesized line"))
+            .collect();
+        (body, lines)
+    }
+
+    /// Where the preview puts the table or the paragraph after it elsewhere than the synthesized
+    /// cache does, over filler counts that cross the page bottom, where the table moves whole. A
+    /// text line that starts within one line of the page bottom is left out: there the two paths
+    /// differ without any table.
+    fn cache_differences(name: &str, document: impl Fn(usize) -> (Document, usize)) -> Vec<String> {
+        let mut wrong = Vec::new();
+        let (mut same_page, mut moved) = (0, 0);
+        for filler in 1..35 {
+            let (doc, strip) = document(filler);
+            let (body, lines) = synthesized_lines(&doc);
+            let anchors = anchors_of(&doc);
+            let at = |i| anchors.slot(0, i).expect("body anchor").v_pos;
+            let next_differs =
+                lines[strip + 1].v_pos + 1900 <= body && at(strip + 1) != lines[strip + 1].v_pos;
+            if at(strip) != lines[strip].v_pos || next_differs {
+                wrong.push(format!(
+                    "{name}, filler={filler}: {:?}, with the cache {:?}",
+                    (at(strip), at(strip + 1)),
+                    (lines[strip].v_pos, lines[strip + 1].v_pos)
+                ));
+            }
+            if at(strip) == 0 {
+                moved += 1;
+            } else if at(strip + 1) > at(strip) {
+                same_page += 1;
+            }
+        }
+        assert!(
+            same_page > 0 && moved > 0,
+            "{name}: {same_page} on the page, {moved} moved"
+        );
+        wrong
+    }
+
+    /// The distance from the start of the table line to the paragraph after it.
+    fn table_advance(doc: &Document, strip: usize) -> i32 {
+        let anchors = anchors_of(doc);
+        let at = |i| anchors.slot(0, i).expect("anchor").v_pos;
+        at(strip + 1) - at(strip)
+    }
+
+    /// Gives every line of the last cell a line spacing of its own.
+    fn cell_spacing(doc: &mut Document, strip: usize, kind: u8, value: i32) {
+        let mut shape = doc.header.para_shapes[0].clone();
+        (shape.line_spacing_type, shape.line_spacing) = (kind, value);
+        doc.header.para_shapes.push(shape);
+        let id = hwp_model::ParaShapeId(doc.header.para_shapes.len() as u16 - 1);
+        let cell = strip_table(doc, strip).cells.last_mut().expect("a cell");
+        for paragraph in &mut cell.paragraphs {
+            paragraph.para_shape = id;
+        }
+    }
+
+    /// Keeps the first paragraph with the next one, far from the table.
+    fn keep_rule(doc: &mut Document, _: usize) {
+        let mut shape = doc.header.para_shapes[0].clone();
+        shape.attr1 |= 1 << 17;
+        doc.header.para_shapes.push(shape);
+        doc.sections[0].paragraphs[0].para_shape =
+            hwp_model::ParaShapeId(doc.header.para_shapes.len() as u16 - 1);
+    }
+
+    /// #969: the outer top and bottom margins belong to the line of a table that outgrew its
+    /// stored height, so a paragraph after it starts at the same place with and without the
+    /// synthesized cache.
+    #[test]
+    fn a_grown_inline_table_keeps_its_outer_margins_in_the_line() {
+        let wrong: Vec<_> = [[0, 0], [283, 283], [1000, 2000]]
+            .into_iter()
+            .flat_map(|margins| {
+                cache_differences(&format!("margins={margins:?}"), |filler| {
+                    grown_strip_document(filler, 4, margins)
+                })
+            })
+            .collect();
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// #969: the first two tables Hangul saved in `s912-a.hwp` (local), stored 1700 tall with
+    /// margins of 283 and grown to 16282 and 19482, have 16848 and 20048 lines.
+    #[test]
+    fn a_grown_inline_table_line_has_the_height_hangul_saved() {
+        for (rows, saved) in [(16282, Some(16848)), (19482, Some(20048)), (1700, None)] {
+            let (mut doc, strip) = grown_strip_document(1, 1, [283, 283]);
+            let table = strip_table(&mut doc, strip);
+            table.placement.as_mut().expect("placement").height = 1700;
+            for cell in &mut table.cells {
+                cell.height = hwp_model::HwpUnit(rows);
+            }
+            let line = crate::lineseg::grown_inline_table_line(
+                &doc,
+                &doc.sections[0].paragraphs[strip],
+                42520,
+                65000,
+                &mut crate::FontStore::new_isolated(),
+                &mut crate::RenderIssueAccumulator::new(),
+            );
+            assert_eq!(line, saved, "rows of {rows}");
+        }
+    }
+
+    /// #969: the fit is decided in HWPUNIT, as synthesis decides it: a line that ends exactly at
+    /// the body bottom stays, and one unit more moves the table.
+    #[test]
+    fn a_grown_inline_table_that_ends_at_the_body_bottom_stays_on_the_page() {
+        let mut wrong = Vec::new();
+        for lines in 2..6 {
+            for filler in 2..30 {
+                let (doc, strip) = grown_strip_document(filler, lines, [283, 283]);
+                let (body, cached) = synthesized_lines(&doc);
+                let at = anchors_of(&doc).slot(0, strip).expect("anchor").v_pos;
+                let grid = cached[strip].line_height - 566;
+                let bottom = u16::try_from(body - at - grid - 283).expect("a bottom margin");
+                for (extra, moves) in [(0, false), (1, true)] {
+                    let (doc, _) = grown_strip_document(filler, lines, [283, bottom + extra]);
+                    let anchors = anchors_of(&doc);
+                    if anchors.slot(0, strip).expect("anchor").starts_page != moves {
+                        wrong.push(format!("lines={lines}, filler={filler}, extra={extra}"));
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// #969: no saved file shows a line whose margins do not fit the page body, so there the
+    /// margins neither move the table nor push the paragraph after it.
+    #[test]
+    fn a_grown_inline_table_whose_margins_do_not_fit_the_body_keeps_its_stored_line() {
+        let (bare, strip) = grown_strip_document(1, 29, [0, 0]);
+        let (body, cached) = synthesized_lines(&bare);
+        let grid = cached[strip].line_height;
+        assert!(
+            grid + cached[strip].v_pos < body && grid + 6000 > body,
+            "the probe must fit without its margins only: grid={grid}, body={body}"
+        );
+        let (doc, _) = grown_strip_document(1, 29, [3000, 3000]);
+        let (bare, anchors) = (anchors_of(&bare), anchors_of(&doc));
+        let at = |a: &BodyAnchors, i| a.slot(0, i).expect("anchor").v_pos;
+        assert_eq!(at(&anchors, strip), at(&bare, strip));
+        assert!(!anchors.slot(0, strip).expect("anchor").starts_page);
+        let below = at(&anchors, strip) + grid..at(&anchors, strip) + grid + 6000;
+        let next = at(&anchors, strip + 1);
+        assert!(below.contains(&next), "{next} is not in {below:?}");
+    }
+
+    /// #969: the line comes from the rows cache synthesis measures, so the preview agrees with the
+    /// cache also where the painted rows are not those rows.
+    #[test]
+    fn a_grown_inline_table_line_follows_the_measured_rows() {
+        type Change = fn(&mut Document, usize);
+        /// Adds a second row and merges the first column over both, stored `extra` HWPUNIT taller
+        /// than the two rows.
+        fn merge_two_rows(doc: &mut Document, strip: usize, extra: i32) {
+            let table = strip_table(doc, strip);
+            assert!(
+                table.rows == 1 && table.cells.len() > 1,
+                "setup: one row of cells"
+            );
+            let row = table.cells.iter().skip(1).map(|cell| cell.height.0).max();
+            let second: Vec<_> = table.cells[1..]
+                .iter()
+                .map(|cell| hwp_model::Cell {
+                    row: 1,
+                    ..cell.clone()
+                })
+                .collect();
+            table.cells.extend(second);
+            table.rows = 2;
+            table.cells[0].row_span = 2;
+            table.cells[0].height.0 = row.expect("a cell") * 2 + extra;
+        }
+        let cases: [(&str, Change); 8] = [
+            ("100% line spacing in a cell", |doc, strip| {
+                cell_spacing(doc, strip, 0, 100);
+            }),
+            ("lines closer than their height", |doc, strip| {
+                cell_spacing(doc, strip, 0, 99);
+            }),
+            ("a fixed line spacing", |doc, strip| {
+                cell_spacing(doc, strip, 1, 3200);
+            }),
+            ("a merged cell within its rows", |doc, strip| {
+                merge_two_rows(doc, strip, 0);
+            }),
+            ("a merged cell stored taller than its rows", |doc, strip| {
+                merge_two_rows(doc, strip, 20000);
+            }),
+            ("cell spacing", |doc, strip| {
+                strip_table(doc, strip).cell_spacing = 283;
+            }),
+            ("a row without a stored height", |doc, strip| {
+                for cell in &mut strip_table(doc, strip).cells {
+                    cell.height = hwp_model::HwpUnit(0);
+                }
+            }),
+            ("a cell that ends in a line break", |doc, strip| {
+                let cell = strip_table(doc, strip).cells.last_mut().expect("a cell");
+                let last = cell.paragraphs.last_mut().expect("a line");
+                let at = last.chars.len();
+                last.chars.insert(
+                    at,
+                    hwp_model::HwpChar::CharCtrl(hwp_model::ctrl_char::LINE_BREAK),
+                );
+            }),
+        ];
+        // The changes reach the measured rows: line spacing between the lines of the cell, and the
+        // merged minimum above the rows it covers.
+        let height = |change: Change| {
+            let (mut doc, strip) = grown_strip_document(1, 4, [283, 283]);
+            change(&mut doc, strip);
+            synthesized_lines(&doc).1[strip].line_height
+        };
+        let [full, close, fixed, within, taller] =
+            [0, 1, 2, 3, 4].map(|case| height(cases[case].1));
+        let plain = height(|_, _| {});
+        assert!(
+            close < full && full < fixed && fixed < plain && within < taller,
+            "setup: {plain} {full} {close} {fixed} {within} {taller}"
+        );
+        let wrong: Vec<_> = cases
+            .into_iter()
+            .flat_map(|(name, change)| {
+                cache_differences(name, |filler| {
+                    let (mut doc, strip) = grown_strip_document(filler, 4, [283, 283]);
+                    change(&mut doc, strip);
+                    (doc, strip)
+                })
+            })
+            .collect();
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// One cell of the given width and left and right padding, its row and object stored 1700 tall,
+    /// with one paragraph for each text. A `\n` is a line break.
+    fn one_cell_document(
+        filler: usize,
+        (width, padding): (i32, u16),
+        margins: [u16; 2],
+        texts: &[&str],
+    ) -> (Document, usize) {
+        let (mut doc, strip) = grown_strip_document(filler, texts.len(), margins);
+        let table = strip_table(&mut doc, strip);
+        table.cells.drain(..table.cells.len() - 1);
+        table.cols = 1;
+        table.placement.as_mut().expect("placement").height = 1700;
+        table.placement.as_mut().expect("placement").width = width;
+        let cell = &mut table.cells[0];
+        (cell.col, cell.width.0, cell.height.0) = (0, width, 1700);
+        table.inner_margins = [padding, padding, 141, 141];
+        cell.margins = table.inner_margins;
+        let shapes = cell.paragraphs.iter().flat_map(|p| &p.char_shape_runs);
+        let shapes: Vec<_> = shapes.map(|(_, id)| id.0 as usize).collect();
+        for (paragraph, text) in cell.paragraphs.iter_mut().zip(texts) {
+            paragraph.chars = text
+                .chars()
+                .map(|c| match c {
+                    '\n' => hwp_model::HwpChar::CharCtrl(hwp_model::ctrl_char::LINE_BREAK),
+                    c => hwp_model::HwpChar::Text(c),
+                })
+                .collect();
+        }
+        for id in shapes {
+            doc.header.char_shapes[id].base_size = 1000;
+        }
+        (doc, strip)
+    }
+
+    /// #969: painting wraps these cells into another number of lines than synthesis: a cell
+    /// narrower than one line height wraps `AA`, and a break at the end of a paragraph paints no
+    /// line. The table line has the rows synthesis measures.
+    #[test]
+    fn a_grown_inline_table_line_does_not_come_from_the_painted_rows() {
+        for (name, size, margins, texts, line) in [
+            ("narrow", (1920, 510), [400, 600], &["A", "AA"][..], 3882),
+            (
+                "trailing break",
+                (20000, 510),
+                [283, 283],
+                &["A\nB\n"][..],
+                5048,
+            ),
+        ] {
+            let (doc, strip) = one_cell_document(1, size, margins, texts);
+            // The bottom border, against that of the same cell with one line, which stays 1700 tall.
+            let bottom = |texts| {
+                let (mut doc, _) = one_cell_document(1, size, margins, texts);
+                let mut store = crate::fonts::tests::isolated_layout_font(&mut doc);
+                let pages =
+                    layout_document(&doc, &mut store, &mut crate::RenderIssueAccumulator::new())
+                        .pages;
+                let commands = pages[0].items.iter().flat_map(|item| match item {
+                    Item::Path { commands, .. } => commands.as_slice(),
+                    _ => &[],
+                });
+                commands.fold(f32::MIN, |bottom, command| match command {
+                    PathCmd::MoveTo(_, y) | PathCmd::LineTo(_, y) => bottom.max(*y),
+                    _ => bottom,
+                })
+            };
+            let painted = 1700 + ((bottom(texts) - bottom(&["1"])) * 100.).round() as i32;
+            let measured = line - i32::from(margins[0]) - i32::from(margins[1]);
+            assert_ne!(painted, measured, "setup: the painted rows of {name}");
+            let (_, lines) = synthesized_lines(&doc);
+            assert_eq!(lines[strip].line_height, line, "{name}");
+            let next = para_geometry(&doc, &doc.sections[0].paragraphs[strip + 1]);
+            let anchor = para_geometry(&doc, &doc.sections[0].paragraphs[strip]);
+            let gap = ((anchor.spacing_bottom + next.spacing_top) * 100.).round() as i32;
+            assert_eq!(
+                table_advance(&doc, strip),
+                line + lines[strip].line_spacing + gap,
+                "{name}"
+            );
+        }
+        let wrong: Vec<_> = [
+            cache_differences("narrow", |filler| {
+                one_cell_document(filler, (1920, 510), [400, 600], &["A", "AA"])
+            }),
+            cache_differences("trailing break", |filler| {
+                one_cell_document(filler, (20000, 510), [283, 283], &["A\nB\n"])
+            }),
+        ]
+        .concat();
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// The advance of the table paragraph of `doc` against the line synthesis gives the same table
+    /// `same`, which stores what its cells are painted with: with the outer margins and the line
+    /// spacing where the rule holds, and where it does not the painted rows or the line of the
+    /// stored height, whichever is taller.
+    fn assert_follows_rule(name: &str, doc: &Document, same: &Document, strip: usize, rule: bool) {
+        let line = synthesized_lines(same).1[strip];
+        let next = para_geometry(doc, &doc.sections[0].paragraphs[strip + 1]);
+        let anchor = para_geometry(doc, &doc.sections[0].paragraphs[strip]);
+        let gap = ((anchor.spacing_bottom + next.spacing_top) * 100.).round() as i32;
+        let expected = if rule {
+            line.line_height + line.line_spacing
+        } else {
+            let stored = &doc.sections[0].paragraphs[strip];
+            let stored = crate::lineseg::inline_table_line_height(stored).expect("a height");
+            (line.line_height - 2 * 283).max(stored + line.line_spacing)
+        };
+        assert_eq!(table_advance(doc, strip), expected + gap, "{name}");
+    }
+
+    /// #969: a cell without the own-margin flag has the margins of the table (#878), whatever it
+    /// stores. Cache synthesis measures the stored ones (#1022), so a table with such a cell keeps
+    /// its line (#997), and one whose cell stores what it is painted with follows the rule.
+    #[test]
+    fn a_grown_inline_table_keeps_its_line_where_a_cell_stores_other_margins_than_painted() {
+        const OWN: u32 = hwp_model::Cell::OWN_MARGIN;
+        let (small, large) = ([100, 100, 50, 50], [1200, 1200, 700, 700]);
+        for (name, flag, table_margins, cell_margins, painted) in [
+            ("clear, as the table", 0, large, large, large),
+            ("clear, larger in the cell", 0, small, large, small),
+            ("clear, smaller in the cell", 0, large, small, large),
+            ("set, larger in the cell", OWN, small, large, large),
+            ("set, smaller in the cell", OWN, large, small, small),
+        ] {
+            let document = |stored| {
+                let texts = ["AAAA", "AAAA"];
+                let (mut doc, strip) = one_cell_document(1, (4000, 0), [283, 283], &texts);
+                let table = strip_table(&mut doc, strip);
+                table.inner_margins = table_margins;
+                table.cells[0].margins = stored;
+                table.cells[0].list_attr = table.cells[0].list_attr & !OWN | flag;
+                (doc, strip)
+            };
+            let (doc, strip) = document(cell_margins);
+            let (same, _) = document(painted);
+            assert_follows_rule(name, &doc, &same, strip, cell_margins == painted);
+        }
+    }
+
+    /// #969: a cell can store less width than its column, which the widest cell of the column sets.
+    /// Hangul breaks its text at the column width: in a file it saved, a cell of 13571 in a column
+    /// of 23811 has lines of 22794, the column less the padding and the paragraph margins. Cache
+    /// synthesis breaks it at the stored width (#1022), so a table with such a cell keeps its line
+    /// (#997). A merged cell has the sum of its columns.
+    #[test]
+    fn a_grown_inline_table_keeps_its_line_where_a_cell_stores_less_than_its_column() {
+        for (name, span, painted) in [
+            ("narrower than its column", 1, 4000),
+            ("narrower than its merged columns", 2, 8000),
+        ] {
+            let document = |width| {
+                let texts = ["AAAAAA", "AAAAAA", "AAAAAA"];
+                let (mut doc, strip) = one_cell_document(1, (4000, 0), [283, 283], &texts);
+                let table = strip_table(&mut doc, strip);
+                (table.rows, table.cols) = (2, 2);
+                let mut lower = table.cells[0].clone();
+                (lower.row, lower.col_span, lower.width.0) = (1, span, width);
+                table.cells[0].row = 0;
+                table.cells[0].paragraphs.truncate(1);
+                let mut right = table.cells[0].clone();
+                right.col = 1;
+                table.cells.push(right);
+                table.cells.push(lower);
+                (doc, strip)
+            };
+            let (doc, strip) = document(2000);
+            let (same, _) = document(painted);
+            assert_follows_rule(name, &doc, &same, strip, false);
+            assert_follows_rule(name, &same, &same, strip, true);
+        }
+    }
+
+    /// #969: an edit clears the saved line of one paragraph. A table paragraph without a saved line
+    /// follows the rule also where its neighbours keep theirs; one with a saved line keeps it.
+    #[test]
+    fn a_grown_inline_table_without_its_saved_line_follows_the_rule_among_saved_lines() {
+        let (bare, strip) = grown_strip_document(3, 4, [283, 283]);
+        let mut saved = bare.clone();
+        crate::lineseg::synthesize_linesegs(
+            &mut saved,
+            &mut crate::FontStore::new_isolated(),
+            &mut crate::RenderIssueAccumulator::new(),
+        );
+        let mut mixed = saved.clone();
+        mixed.sections[0].paragraphs[strip].line_segs.clear();
+        mixed.sections[0].paragraphs[strip + 1].line_segs.clear();
+        for doc in [&bare, &mixed] {
+            // The painted bottom of 7822, the margins of 566 and the line spacing of 600.
+            assert_eq!(table_advance(doc, strip), 8988);
+        }
+
+        // 100 units taller than the rule: only the saved line can give this advance.
+        let before = table_advance(&saved, strip);
+        saved.sections[0].paragraphs[strip].line_segs[0].line_height += 100;
+        saved.sections[0].paragraphs[strip + 1].line_segs[0].v_pos += 100;
+        assert_eq!(table_advance(&saved, strip), before + 100);
+    }
+
+    /// #969: after these tables the next paragraph starts where it started before the rule, at the
+    /// bottom of the painted rows, without the outer margins and the line spacing (#997).
+    #[test]
+    fn a_table_outside_the_measured_case_keeps_its_line() {
+        type Change = fn(&mut Document, usize);
+        let excluded: [(&str, Change); 7] = [
+            ("line spacing taken from the table", |doc, strip| {
+                let placement = strip_table(doc, strip).placement.as_mut();
+                placement.expect("placement").affect_line_spacing = true;
+            }),
+            ("a caption", |doc, strip| {
+                strip_table(doc, strip).caption = Some(hwp_model::Caption {
+                    side: CaptionSide::Bottom,
+                    direction: hwp_model::CaptionDirection::Horizontal,
+                    gap: 850,
+                    width: None,
+                    last_width: 0,
+                    paragraphs: Vec::new(),
+                });
+            }),
+            ("an object in a cell", |doc, strip| {
+                let nested = strip_table(doc, strip).clone();
+                let cell = strip_table(doc, strip).cells.last_mut().expect("a cell");
+                cell.paragraphs[0].controls.push(Control::Table(nested));
+            }),
+            ("a picture that lines measure, in a cell", |doc, strip| {
+                let picture = hwp_model::Picture {
+                    width: hwp_model::HwpUnit(4000),
+                    height: hwp_model::HwpUnit(3000),
+                    treat_as_char: true,
+                    z_order: 0,
+                    vert_offset: 0,
+                    horz_offset: 0,
+                    instance_id: None,
+                    common_data: Vec::new(),
+                    description: None,
+                    crop: None,
+                    flip: 0,
+                    rotation: None,
+                    brightness: 0,
+                    contrast: 0,
+                    effect_flags: 0,
+                    effects_raw: Vec::new(),
+                    placement: None,
+                    caption: None,
+                    bin_ref: hwp_model::BinRef::ItemRef("image".to_string()),
+                    extras: Vec::new(),
+                };
+                let cell = strip_table(doc, strip).cells.last_mut().expect("a cell");
+                let para = &mut cell.paragraphs[0];
+                para.chars = vec![hwp_model::HwpChar::ExtCtrl {
+                    code: hwp_model::ctrl_char::OBJECT,
+                    ctrl_id: *b"gso ",
+                    payload: vec![0; 12],
+                    ctrl_index: Some(0),
+                }];
+                para.controls = vec![Control::Picture(picture)];
+                assert!(crate::lineseg::inline_picture_line_height(para).is_some());
+            }),
+            ("a keep rule in the section", keep_rule),
+            ("a keep rule in another section", |doc, strip| {
+                let mut other = doc.clone();
+                keep_rule(&mut other, strip);
+                doc.header = other.header;
+                doc.sections.push(other.sections.remove(0));
+            }),
+            ("a note in the section", |doc, _| {
+                let noted = hwp_convert::from_markdown("본문[^1]\n\n[^1]: 각주\n");
+                let paragraph = noted.sections[0]
+                    .paragraphs
+                    .iter()
+                    .find(|p| !footnote::collect_notes(std::slice::from_ref(p)).is_empty());
+                doc.sections[0].paragraphs[1] = paragraph.expect("a paragraph with a note").clone();
+            }),
+        ];
+        for (name, change) in excluded {
+            let (mut doc, strip) = grown_strip_document(3, 4, [283, 283]);
+            let grown = table_advance(&doc, strip);
+            change(&mut doc, strip);
+            assert_eq!(
+                (
+                    section_has_keeps(&doc, &doc.sections[0]),
+                    !footnote::collect_notes(&doc.sections[0].paragraphs).is_empty()
+                ),
+                (
+                    name == "a keep rule in the section",
+                    name.contains("a note")
+                ),
+                "setup: {name}"
+            );
+            let expected = match name {
+                "an object in a cell" => 13564,
+                // The picture is 1700 taller than the line of text it replaces.
+                "a picture that lines measure, in a cell" => 7822 + 1700,
+                _ => 7822,
+            };
+            assert_ne!(expected, grown, "setup: {name}");
+            assert_eq!(table_advance(&doc, strip), expected, "{name}");
+        }
     }
 }
 
