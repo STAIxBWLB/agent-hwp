@@ -54,8 +54,6 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   equal columns. `ahwp render` does not draw these widths yet: saved lines are placed as if the
   columns were equal, and a document without saved lines is laid out at the full text width
   ([#935](https://github.com/STAIxBWLB/agent-hwp/issues/935)).
-- Writing `.hwp` now warns about a column kind or direction the format cannot hold instead of
-  changing it silently ([#935](https://github.com/STAIxBWLB/agent-hwp/issues/935)).
 - `ahwp render --layout-json` reports the parts of a paragraph in two columns as one row per column
   when the columns have no gap. Before, parts that touched were joined into one row
   ([#1010](https://github.com/STAIxBWLB/agent-hwp/issues/1010)).
@@ -65,6 +63,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - Converting to `.hwp` reports `text_wrap_unrepresentable` once for a table whose stored object data
   is too short to hold its text wrap
   ([#981](https://github.com/STAIxBWLB/agent-hwp/issues/981)).
+- Writing `.hwp` now warns about a column kind or direction the format cannot hold instead of
+  changing it silently ([#935](https://github.com/STAIxBWLB/agent-hwp/issues/935)).
 
 ## [2.9.0]
 
