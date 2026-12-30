@@ -4,7 +4,8 @@
 //! producing black bars, blank content or corruption. One-line-per-paragraph synthesis
 //! causes overlap and collapsed heights in multiline paragraphs and long table cells.
 //! Measure character widths with font shaping (shape_range), wrap greedily at body width,
-//! and generate one PARA_LINE_SEG per line. Body v_pos is page-relative; cell v_pos is cumulative.
+//! and generate one PARA_LINE_SEG per line. Body v_pos starts at the page or
+//! column region. Cell v_pos is cumulative.
 //!
 //! Accurate wrapping requires the same font as Hangul (HCR Batang).
 
@@ -139,6 +140,45 @@ fn uncached_inline_table_line_height(para: &Paragraph, body_height: i32) -> Opti
     uncached_inline_table_height(table).filter(|&height| height <= body_height)
 }
 
+/// Use the same #954 row and caption measurement as the writer before a
+/// column change. HWPX may have no nested lines yet. Measure those on a
+/// temporary anchor, keeping saved cell lines and the document unchanged.
+pub(crate) fn region_table_height(
+    doc: &Document,
+    para: &Paragraph,
+    width: i32,
+    height: i32,
+    store: &mut FontStore,
+    warnings: &mut RenderIssueAccumulator,
+) -> Option<i32> {
+    let (table, _) = inline_table_anchor(para)?;
+    let mut measured;
+    let anchor = if table
+        .cells
+        .iter()
+        .flat_map(|c| &c.paragraphs)
+        .chain(table.caption.iter().flat_map(|c| &c.paragraphs))
+        .any(|p| p.line_segs.is_empty())
+    {
+        measured = para.clone();
+        fill_nested(
+            &mut measured,
+            ListBody {
+                width,
+                measured: false,
+            },
+            doc,
+            store,
+            warnings,
+            ListCaches::KeepMeasured,
+        );
+        &measured
+    } else {
+        para
+    };
+    uncached_inline_table_line_height(anchor, height)
+}
+
 /// The height an inline table without a saved line takes in its line (#954): the sum of its rows,
 /// each as tall as its stored cells or its text, the cell spacing counted once per row plus one,
 /// the table's own outer top and bottom margins, and a one-line caption above or below with its
@@ -176,18 +216,39 @@ pub(crate) fn uncached_inline_table_height(table: &Table) -> Option<i32> {
     )
 }
 
-/// Whether a cell holds an object whose height its synthesized lines do not include: a nested
-/// table, a shape, an equation, or a picture other than the one [`inline_picture_line_height`]
-/// measures.
-fn holds_unmeasured_object(table: &Table) -> bool {
-    table.cells.iter().flat_map(|c| &c.paragraphs).any(|para| {
-        para.controls.iter().any(|control| match control {
-            Control::Table(_) => true,
-            Control::Picture(_) => inline_picture_line_height(para).is_none(),
-            Control::Generic(g) => matches!(&g.ctrl_id, b"gso " | b"eqed"),
-            Control::SectionDef(_) => false,
-        })
+/// The first object of a cell paragraph whose height its synthesized lines do not include: a
+/// nested table, a chart, an equation, a drawing of a `.hwp`, or a picture other than the one
+/// [`inline_picture_line_height`] measures. Compose refuses such an object in a section with
+/// several columns, where the next region would start inside the table (#881, #1000).
+pub fn unmeasured_cell_object(para: &Paragraph) -> Option<&Control> {
+    para.controls.iter().find(|control| match control {
+        Control::Table(_) => true,
+        Control::Picture(_) => inline_picture_line_height(para).is_none(),
+        // ponytail: a chart of an `.hwpx` has its own id, and so do its shapes, which this does not
+        // see. Compose puts no shape in a cell; add the shape ids with the row heights of #1000.
+        Control::Generic(g) => g.chart.is_some() || matches!(&g.ctrl_id, b"gso " | b"eqed"),
+        Control::SectionDef(_) => false,
     })
+}
+
+/// Whether a cell holds an object of [`unmeasured_cell_object`]. Cells the renderer leaves out
+/// ([`in_columns`]) do not count.
+fn holds_unmeasured_object(table: &Table) -> bool {
+    let mut cells = table.cells.iter().filter(|cell| in_columns(table, cell));
+    cells.any(|cell| {
+        let mut paragraphs = cell.paragraphs.iter();
+        paragraphs.any(|para| unmeasured_cell_object(para).is_some())
+    })
+}
+
+/// Whether a cell paragraph holds an object other than the picture [`inline_picture_line_height`]
+/// measures. The object character stands for all of them: tables, charts, equations, shapes and
+/// form fields have no common control id.
+fn has_unmeasured_object(para: &Paragraph) -> bool {
+    para.chars.iter().any(|c| {
+        matches!(c, hwp_model::HwpChar::ExtCtrl { code, .. }
+            if *code == hwp_model::ctrl_char::OBJECT)
+    }) && inline_picture_line_height(para).is_none()
 }
 
 /// The body height of a section's pages in HWPUNIT, at least 1.
@@ -195,7 +256,7 @@ fn section_body_height(section: &Section) -> i32 {
     section
         .section_def()
         .and_then(|d| d.page.as_ref())
-        .map_or(75686, |pg| body_box(pg, pg.height.0).height_hu)
+        .map_or(75686, |pg| body_box(pg, pg.paper().1).height_hu)
         .max(1)
 }
 
@@ -679,6 +740,109 @@ fn synthesize_linesegs_with_prepass_page_limit(
     )
 }
 
+/// Body offsets stay relative to the active region. Both columns on the
+/// switch page share a reduced height. The first column on a new page
+/// regains the full body (B22, #789 jtv3, and the #881 return control).
+#[derive(Default)]
+struct ColumnPage {
+    count: u16,
+    column: u16,
+    top: i32,
+    bottom: i32,
+}
+
+impl ColumnPage {
+    fn start_region(&mut self, count: u16) {
+        self.top = crate::layout::region_origin(
+            (self.bottom > self.top).then_some(self.bottom),
+            self.bottom,
+        );
+        self.bottom = self.top;
+        self.count = count;
+        self.column = 0;
+    }
+
+    // A retained line does not go through fit(). Its flags or a restart
+    // of the stored vertical positions mark the same boundaries as layout.
+    // `opened` says that the paragraph header (a break or a column definition)
+    // already opened the column of the first line, so its column flag marks
+    // that same boundary. A page flag still moves a region to the next page.
+    fn replay(
+        &mut self,
+        lines: &[LineSeg],
+        opened: bool,
+        mut previous: Option<i32>,
+        table_height: Option<i32>,
+    ) {
+        for (i, line) in lines.iter().enumerate() {
+            // In one column a second zero follows a line that filled the page.
+            if line.flags & 1 != 0 {
+                self.next_page();
+            } else if (line.flags & 2 != 0 && !(opened && i == 0))
+                || previous.is_some_and(|v| {
+                    line.v_pos < v || (line.v_pos == v && (self.count > 1 || v == 0))
+                })
+            {
+                self.next_column();
+            }
+            self.record_line(line, table_height);
+            previous = Some(line.v_pos);
+        }
+    }
+
+    // The B11 line keeps its stored object height after a cell grows.
+    // Both retained and rewritten anchors must clear the measured grid and
+    // caption (#954), excluding line spacing, paragraph spacing and flow padding.
+    fn record_line(&mut self, line: &LineSeg, table_height: Option<i32>) {
+        let extent = table_height.map_or(line.line_height, |h| h.max(line.line_height));
+        self.bottom = self
+            .bottom
+            .max(self.top.saturating_add(line.v_pos).saturating_add(extent));
+    }
+
+    fn next_page(&mut self) {
+        self.column = 0;
+        self.top = 0;
+        self.bottom = 0;
+    }
+
+    fn next_column(&mut self) -> bool {
+        self.column += 1;
+        if self.column < self.count {
+            return false;
+        }
+        self.next_page();
+        true
+    }
+
+    /// Move an intact line or table. If even an empty column in the
+    /// remaining space is too short, skip to the next page.
+    fn fit(&mut self, v: &mut i32, height: i32, body: i32) -> bool {
+        let available = body.saturating_sub(self.top);
+        if v.saturating_add(height) <= available {
+            return false;
+        }
+        if height > available && self.top > 0 {
+            self.next_page();
+            *v = 0;
+            return true;
+        }
+        if *v > 0 {
+            *v = 0;
+            return self.next_column();
+        }
+        false
+    }
+
+    /// Hangul's flow-hangul-saved.hwp keeps 0x60000 on natural resets
+    /// (paragraphs 11 and 19). Only a forced skip of the remaining
+    /// columns needs a page marker, since a reset would imply one column.
+    fn fit_for_cache(&mut self, v: &mut i32, height: i32, body: i32) -> bool {
+        let forced = self.top > 0 && height > body.saturating_sub(self.top);
+        self.fit(v, height, body) && forced
+    }
+}
+
 fn synthesize_linesegs_inner(
     doc: &mut Document,
     store: &mut FontStore,
@@ -718,9 +882,7 @@ fn synthesize_linesegs_inner(
             let width = section
                 .section_def()
                 .and_then(|d| d.page.as_ref())
-                .map_or(42520, |pg| {
-                    pg.width.0 - pg.margin_left.0 - pg.margin_right.0
-                });
+                .map_or(42520, |pg| pg.body_width());
             let body = ListBody {
                 width,
                 measured: has_measured_body(&snap.sections[si]),
@@ -763,22 +925,27 @@ fn synthesize_linesegs_inner(
         let page = snap.sections[si]
             .section_def()
             .and_then(|d| d.page.as_ref());
-        let body_width = page.map_or(42520, |pg| {
-            pg.width
-                .0
-                .saturating_sub(pg.margin_left.0)
-                .saturating_sub(pg.margin_right.0)
-        });
-        // B13: the measured paragraph geometry is for a portrait, single-column body with
-        // zero gutter. Keep other page geometries on their existing path.
+        let body_width = page.map_or(42520, |pg| pg.body_width());
+        // B13: the measured paragraph geometry is for a single-column body. A binding gutter and
+        // a rotated page keep the rounding (#881, rule 07 "Page body: orientation and gutter").
         let measured_body = has_measured_body(&snap.sections[si]);
-        let measured_body_width = measured_body.then(|| body_width.div_euclid(4) * 4);
+        let measured_body_width =
+            single_column(&snap.sections[si]).then(|| body_width.div_euclid(4) * 4);
         // Body height excludes the top/bottom margins and, as of #423, the header/footer bands:
         // the same box `layout_document_pages` draws in. Genuine multipage caches are
         // page-relative: body vertpos resets on every page, and its maximum 59668 is below body
         // height. Without resetting, accumulated v_pos can greatly exceed page height (such as
         // 354408), which Hangul flags as corruption.
         let content_h = section_body_height(&snap.sections[si]);
+        // In the Hangul save for #881 (BodyText/Section0, paragraphs 2, 11 and 13),
+        // PARA_LINE_SEG restarts at v_pos 0 on each COLDEF and explicit column break.
+        // With 49324 HU available and a 2268 HU gap, both columns store seg_width
+        // 23528 and col_start 0. The one-column return restores 49324. The journal
+        // resave starts its switch at 150 HU, the new paragraph's space-before.
+        let mut region =
+            crate::layout::flowing_columns(&snap.sections[si], body_width as f32 / 100.0)
+                .then(ColumnPage::default);
+        let mut column_width = None;
         let mut v_pos = 0i32;
         let native_mode = native.is_some() && !use_fragment_flow;
         let mut keep_body_suffix = native_mode;
@@ -800,6 +967,50 @@ fn synthesize_linesegs_inner(
                 .and_then(|section| section.get(pi))
                 .copied();
             let unchanged = source.is_some_and(|s| s.unchanged && s.original.is_some());
+            let src = &snap.sections[si].paragraphs[pi];
+            let explicit_break = src.header.break_type & 0x04 != 0;
+            let definition = region
+                .as_ref()
+                .and_then(|_| crate::layout::body_column_definition(src));
+            let column_break = region.is_some() && src.header.break_type & 0x08 != 0;
+            let anchor = section_anchors.and_then(|prepass| prepass.slot(si, pi));
+            if let Some(page) = &mut region {
+                if explicit_break || anchor.is_some_and(|a| a.starts_page) {
+                    page.next_page();
+                } else if column_break {
+                    page.next_column();
+                }
+            }
+            if let Some(page) = &mut region
+                && let Some(def) = definition
+            {
+                page.start_region(def.count);
+                let count = i32::from(def.count.max(1));
+                // The #881 picture, chart and hyperlink saves round each
+                // line box down to 4 HU (22960 in columns, 48188 on return).
+                column_width = Some(
+                    (body_width.saturating_sub(def.gap.saturating_mul(count - 1)) / count)
+                        .div_euclid(4)
+                        * 4,
+                );
+            }
+            let opened = explicit_break
+                || column_break
+                || definition.is_some()
+                || anchor.is_some_and(|a| a.starts_page);
+            let replay_previous = if region.is_some() && pi > 0 && !opened {
+                doc.sections[si].paragraphs[pi - 1]
+                    .line_segs
+                    .last()
+                    .map(|line| line.v_pos)
+            } else {
+                None
+            };
+            let mut replay = |page: &mut ColumnPage, current: &Paragraph| {
+                let height =
+                    region_table_height(&snap, current, body_width, content_h, store, warnings);
+                page.replay(&current.line_segs, opened, replay_previous, height);
+            };
             if keep_body_suffix && unchanged {
                 let original = source
                     .and_then(|s| s.original)
@@ -808,6 +1019,9 @@ fn synthesize_linesegs_inner(
                     doc.sections[si].paragraphs[pi].line_segs = original.line_segs.clone();
                     v_pos = saved_body_cursor(&doc.sections[si].paragraphs[pi], sp_bottom)
                         .expect("nonempty source cache");
+                    if let Some(page) = &mut region {
+                        replay(page, &doc.sections[si].paragraphs[pi]);
+                    }
                     native.as_mut().expect("native mode").kept.push((si, pi));
                     continue;
                 }
@@ -826,6 +1040,9 @@ fn synthesize_linesegs_inner(
                 {
                     let current = &mut doc.sections[si].paragraphs[pi];
                     current.line_segs = translated_native_lines(original, delta);
+                    if let Some(page) = &mut region {
+                        replay(page, current);
+                    }
                     let last = current.line_segs.last().expect("nonempty source cache");
                     let line_cursor = last
                         .v_pos
@@ -846,7 +1063,6 @@ fn synthesize_linesegs_inner(
                 // resumes ordinary synthesis. Later unchanged records cannot re-enable this run.
                 floating_delta = None;
             }
-            let explicit_break = snap.sections[si].paragraphs[pi].header.break_type & 0x04 != 0;
             // A seeded paragraph continues the flow a caller measured before it, so an edited
             // document's re-synthesized suffix begins where its kept prefix ends (#462) instead
             // of at a section-top cursor that contradicts the kept caches. An explicit page
@@ -860,7 +1076,7 @@ fn synthesize_linesegs_inner(
             {
                 v_pos = seed.v_pos_hu;
             }
-            if explicit_break {
+            if definition.is_some() || explicit_break || column_break {
                 v_pos = 0;
             }
             if pi > 0 || !hosts_floating_body_object(&snap.sections[si].paragraphs[pi]) {
@@ -912,10 +1128,15 @@ fn synthesize_linesegs_inner(
                     .then(|| inline_table_line_height(current))
                     .flatten()
             });
-            let fit_total = uncached_block
+            let visual = region.as_ref().and_then(|_| column_visual(src));
+            let fit_total = visual
+                .map(|(_, h)| h)
+                .or(uncached_block)
                 .unwrap_or_else(|| inline_fit.map_or(table_total, |block| table_total.max(block)));
             // Other table blocks retain the existing whole-table page-fit fallback.
-            if section_anchors.is_none()
+            let mut force_page = false;
+            if region.is_none()
+                && section_anchors.is_none()
                 && fit_total > 0
                 && v_pos > 0
                 && v_pos.saturating_add(fit_total) > content_h
@@ -924,12 +1145,15 @@ fn synthesize_linesegs_inner(
             }
             // A table anchor's cache starts at the incoming cursor after the preceding paragraph.
             // Genuine first-paragraph sample: body advance 1600, then table-anchor v_pos=1600.
-            let anchor = section_anchors.and_then(|prepass| prepass.slot(si, pi));
             if let Some(anchor) = anchor {
                 v_pos = anchor.v_pos;
             }
+            if let Some(page) = &mut region
+                && fit_total > 0
+            {
+                force_page = page.fit_for_cache(&mut v_pos, fit_total, content_h);
+            }
             let anchor_v = v_pos;
-            let src = &snap.sections[si].paragraphs[pi];
             let mut segs = if let Some(source) = floating_source {
                 let original = native_floating_host(source).expect("matched floating host");
                 let delta = anchor_v.saturating_sub(original.line_segs[0].v_pos);
@@ -945,21 +1169,25 @@ fn synthesize_linesegs_inner(
                 ));
                 lines
             } else {
-                let line_width = measured_body_width.map_or(body_width, |width| {
-                    let Some(shape) = snap.header.para_shapes.get(src.para_shape.0 as usize) else {
-                        return width;
-                    };
-                    // Paragraph shape margins are stored in twice HWPUNIT.
-                    width
-                        .saturating_sub(shape.margin_left.max(0) / 2)
-                        .saturating_sub(shape.margin_right.max(0) / 2)
-                });
+                let line_width = column_width
+                    .or(measured_body_width)
+                    .map_or(body_width, |width| {
+                        let Some(shape) = snap.header.para_shapes.get(src.para_shape.0 as usize)
+                        else {
+                            return width;
+                        };
+                        // Paragraph shape margins are stored in twice HWPUNIT.
+                        width
+                            .saturating_sub(shape.margin_left.max(0) / 2)
+                            .saturating_sub(shape.margin_right.max(0) / 2)
+                    });
                 synthesize_paragraph(
                     store,
                     &snap,
                     &mut doc.sections[si].paragraphs[pi],
                     LineBox::full(&snap, src, line_width),
                     CacheArea::Body(content_h),
+                    region.as_mut(),
                     &mut v_pos,
                     warnings,
                 )
@@ -968,6 +1196,11 @@ fn synthesize_linesegs_inner(
             // compute_linesegs may advance less than its serialized cache can express: FIXED
             // spacing below the base (or 0) must not gain the cache's base-height floor (#509).
             // A translated floating host instead uses the stored line advance above (#590).
+            if let Some((_, height)) = visual
+                && let [line] = segs.as_mut_slice()
+            {
+                raise_visual_line(line, height, &mut v_pos);
+            }
             let mut line_cursor = v_pos;
             // Rule B11 (#644): a paragraph holding only an inline table saves one line as tall as
             // the table object block, keeping the paragraph's line spacing, and the next paragraph
@@ -1000,7 +1233,7 @@ fn synthesize_linesegs_inner(
                     0
                 };
             }
-            if anchor.is_some_and(|anchor| anchor.starts_page)
+            if (force_page || anchor.is_some_and(|anchor| anchor.starts_page))
                 && let Some(first) = segs.first_mut()
             {
                 // HWP 5.0 §4.3.4 (PARA_LINE_SEG): bit0 marks the first line of a page.
@@ -1021,6 +1254,16 @@ fn synthesize_linesegs_inner(
             } else {
                 body_cursor(anchor_v, line_cursor, table_total, sp_bottom)
             };
+            // B11 replaces the anchor line height after wrapping. Measure
+            // that final height, without paragraph or line spacing (#881 C).
+            if let Some(page) = &mut region
+                && let Some(line) = segs.last()
+            {
+                let height = uncached_block.or_else(|| {
+                    uncached_inline_table_line_height(&doc.sections[si].paragraphs[pi], content_h)
+                });
+                page.record_line(line, height);
+            }
             doc.sections[si].paragraphs[pi].line_segs = segs;
             if keep_body_suffix {
                 if unchanged {
@@ -1166,14 +1409,18 @@ pub(crate) fn has_measured_body(section: &hwp_model::Section) -> bool {
         .section_def()
         .and_then(|d| d.page.as_ref())
         .is_some_and(|pg| pg.attr & 1 == 0 && pg.gutter.0 == 0)
-        && !section
-            .paragraphs
-            .iter()
-            .flat_map(|p| &p.controls)
-            .any(|control| {
-                matches!(control, Control::Generic(g)
-                    if g.column_def.as_ref().is_some_and(|columns| columns.count != 1))
-            })
+        && single_column(section)
+}
+
+fn single_column(section: &hwp_model::Section) -> bool {
+    !section
+        .paragraphs
+        .iter()
+        .flat_map(|p| &p.controls)
+        .any(|control| {
+            matches!(control, Control::Generic(g)
+                if g.column_def.as_ref().is_some_and(|columns| columns.count != 1))
+        })
 }
 
 /// The section body a nested list belongs to.
@@ -1432,6 +1679,7 @@ pub(crate) fn synthesize_drawing_text(
                     para,
                     line_box,
                     CacheArea::Nested,
+                    None,
                     &mut 0,
                     warnings,
                 );
@@ -1541,7 +1789,8 @@ fn fill_list(
         } else {
             LineBox::full(snap, para, width)
         };
-        let mut segs = synthesize_paragraph(store, snap, para, line_box, area, &mut v, warnings);
+        let mut segs =
+            synthesize_paragraph(store, snap, para, line_box, area, None, &mut v, warnings);
         if matches!(area, CacheArea::Cell) {
             raise_inline_picture_line(para, &mut segs, &mut v);
         }
@@ -1567,6 +1816,10 @@ pub(crate) fn raise_inline_picture_line(para: &Paragraph, segs: &mut [LineSeg], 
     let Some(height) = inline_picture_line_height(para) else {
         return;
     };
+    raise_visual_line(seg, height, v);
+}
+
+fn raise_visual_line(seg: &mut LineSeg, height: i32, v: &mut i32) {
     if height <= seg.line_height {
         return;
     }
@@ -1575,6 +1828,47 @@ pub(crate) fn raise_inline_picture_line(para: &Paragraph, segs: &mut [LineSeg], 
     seg.text_height = height;
     seg.baseline_gap = ((i64::from(height) * 85 + 50) / 100) as i32;
     *v = v.saturating_add(grow);
+}
+
+/// Standalone column visuals measured in the Hangul 12.30 picture,
+/// chart and right-column return probes (#881). A definition can precede
+/// the object in its paragraph. Text and captions need different geometry.
+pub(crate) fn column_visual(para: &Paragraph) -> Option<(i32, i32)> {
+    let mut objects = para
+        .controls
+        .iter()
+        .filter(|c| !matches!(&c.ctrl_id(), b"cold" | b"pgnp" | b"nwno"));
+    let object = objects.next()?;
+    if objects.next().is_some() || para.line_segs.len() > 1 {
+        return None;
+    }
+    match object {
+        Control::Picture(p) if p.width.0 > 0 => {
+            Some((p.width.0, inline_picture_line_height(para)?))
+        }
+        Control::Generic(g) if g.caption.is_none() => {
+            let chart = g.chart.as_ref()?;
+            let b = &chart.placement;
+            (chart.data.is_some()
+                && b.treat_as_char
+                && !b.affect_line_spacing
+                && b.width > 0
+                && b.height > 0
+                && b.out_margins == [0; 4]
+                && !has_visual_siblings(para))
+            .then_some((b.width, b.height))
+        }
+        _ => None,
+    }
+}
+
+fn has_visual_siblings(para: &Paragraph) -> bool {
+    para.chars.iter().any(|c| match c {
+        hwp_model::HwpChar::Text(_) => true,
+        hwp_model::HwpChar::CharCtrl(code) => *code == hwp_model::ctrl_char::LINE_BREAK,
+        hwp_model::HwpChar::InlineCtrl { code, .. } => *code == hwp_model::ctrl_char::TAB,
+        _ => false,
+    })
 }
 
 /// Height of the one inline picture a cell paragraph holds alone, for [`raise_inline_picture_line`].
@@ -1588,12 +1882,7 @@ pub(crate) fn inline_picture_line_height(para: &Paragraph) -> Option<i32> {
     if pictures.next().is_some()
         || !picture.treat_as_char
         || picture.caption.is_some()
-        || para.chars.iter().any(|c| match c {
-            hwp_model::HwpChar::Text(_) => true,
-            hwp_model::HwpChar::CharCtrl(code) => *code == hwp_model::ctrl_char::LINE_BREAK,
-            hwp_model::HwpChar::InlineCtrl { code, .. } => *code == hwp_model::ctrl_char::TAB,
-            _ => false,
-        })
+        || has_visual_siblings(para)
         || para.controls.iter().any(|c| {
             !matches!(c, Control::Picture(_))
                 && !matches!(&c.ctrl_id(), b"cold" | b"pgnp" | b"nwno")
@@ -1649,9 +1938,83 @@ pub(crate) fn table_height(table: &Table) -> i32 {
     table_rows_height(table, false).saturating_add(TABLE_BLOCK_PADDING)
 }
 
+/// Whether the text of `cell` ends in a forced line break. The synthesized lines count the empty
+/// line after it and the preview of a cell without saved lines does not. Tells it from the
+/// characters alone, so a file and its converted copy agree: a control after the break does not
+/// count as text, and neither does a field without a value (#1013).
+fn ends_in_line_break(cell: &hwp_model::Cell) -> bool {
+    let chars = cell.paragraphs.last().map_or(&[][..], |para| &para.chars);
+    chars
+        .iter()
+        .rev()
+        .find_map(|c| match c {
+            HwpChar::Text(_) => Some(false),
+            HwpChar::CharCtrl(hwp_model::ctrl_char::PARA_BREAK) => None,
+            HwpChar::CharCtrl(code) => Some(*code == hwp_model::ctrl_char::LINE_BREAK),
+            HwpChar::InlineCtrl { code, .. } if *code == hwp_model::ctrl_char::TAB => Some(false),
+            _ => None,
+        })
+        .unwrap_or(false)
+}
+
+/// Rows that only the stored heights of merged cells size: no single-row cell starts there, and a
+/// merged cell with a stored height covers them. Hangul starts such a row at 0 and lets the merged
+/// cells grow it by their end row (#1011). Cells outside the table's columns do not count.
+///
+/// None in a table with a cell that the preview and the synthesized lines measure differently
+/// ([`has_unmeasured_object`], [`ends_in_line_break`]). Its rows keep the fallback height, which
+/// `ahwp compose` relies on too when it stores the heights of merged cells.
+// ponytail: remove the content condition when both measurements agree on such a cell (#1013).
+pub fn merged_only_rows(table: &Table) -> Vec<bool> {
+    let mut rows = covered_rows(table);
+    let measured_differently = |cell: &hwp_model::Cell| {
+        ends_in_line_break(cell) || cell.paragraphs.iter().any(has_unmeasured_object)
+    };
+    let mut cells = table.cells.iter().filter(|cell| in_columns(table, cell));
+    if rows.contains(&true) && cells.any(measured_differently) {
+        rows.fill(false);
+    }
+    rows
+}
+
+/// Whether a cell ends in a forced line break in a table where only merged cells cover a row. The
+/// synthesized line of such a table can be lower than its grid (#1013), so compose refuses it in a
+/// section with several columns, where the next region would start inside the table (#881).
+pub fn line_break_beside_merged_rows(table: &Table) -> bool {
+    let mut cells = table.cells.iter().filter(|cell| in_columns(table, cell));
+    covered_rows(table).contains(&true) && cells.any(ends_in_line_break)
+}
+
+/// The rows of [`merged_only_rows`] whatever the cells hold.
+fn covered_rows(table: &Table) -> Vec<bool> {
+    let mut rows = vec![false; usize::from(table.rows)];
+    let cells = || table.cells.iter().filter(|cell| in_columns(table, cell));
+    for cell in cells().filter(|cell| cell.row_span > 1) {
+        let end = (usize::from(cell.row) + usize::from(cell.row_span)).min(rows.len());
+        if let Some(covered) = rows.get_mut(usize::from(cell.row)..end)
+            && cell.height.0 > 0
+        {
+            covered.fill(true);
+        }
+    }
+    for cell in cells().filter(|cell| cell.row_span <= 1) {
+        if let Some(row) = rows.get_mut(usize::from(cell.row)) {
+            *row = false;
+        }
+    }
+    rows
+}
+
+/// Whether the renderer draws `cell`: one that starts outside the table's columns is left out, so
+/// it sizes no row either.
+fn in_columns(table: &Table, cell: &hwp_model::Cell) -> bool {
+    cell.col < table.cols.max(1)
+}
+
 /// The sum of the row heights of [`table_height`], without the padding. With `stored_floor` a row
-/// is at least as tall as the stored height of its single-row cells, and a merged cell needs at
-/// least its own stored height (#954).
+/// is at least as tall as the stored height of its single-row cells, a merged cell needs at
+/// least its own stored height (#954), [`merged_only_rows`] start at 0 (#1011), and cells the
+/// renderer leaves out ([`in_columns`]) size nothing.
 fn table_rows_height(table: &Table, stored_floor: bool) -> i32 {
     // Maximum cell height per row (rowH), indexed by Cell.row.
     let mut row_heights = vec![0i32; usize::from(table.rows)];
@@ -1659,7 +2022,7 @@ fn table_rows_height(table: &Table, stored_floor: bool) -> i32 {
     let mut merged = Vec::new();
     for cell in &table.cells {
         let r = usize::from(cell.row);
-        if r >= row_heights.len() {
+        if r >= row_heights.len() || (stored_floor && !in_columns(table, cell)) {
             continue;
         }
         // The cell line block is that of its last paragraph alone. fill_nested accumulates
@@ -1682,12 +2045,21 @@ fn table_rows_height(table: &Table, stored_floor: bool) -> i32 {
     }
     merged.sort_unstable();
     let mut merged = merged.into_iter().peekable();
-    // Rows containing only row_span>1 cells have zero height; use one fallback line to prevent overlap.
+    let merged_only = if stored_floor {
+        merged_only_rows(table)
+    } else {
+        Vec::new()
+    };
+    // Any other row without a height gets one fallback line to prevent overlap.
     let fallback = 141 + 1000 + 141; // Top margin + one line (lh) + bottom margin, using genuine defaults.
     // `tops[r]` is where row r starts; the last entry is the height of all rows.
     let mut tops = vec![0i32];
     for (row, &height) in row_heights.iter().enumerate() {
-        let height = if height > 0 { height } else { fallback };
+        let height = if height > 0 || merged_only.get(row) == Some(&true) {
+            height
+        } else {
+            fallback
+        };
         let mut bottom = tops[row].saturating_add(height);
         while let Some((_, first, needed)) = merged.next_if(|&(end, ..)| end == row + 1) {
             bottom = bottom.max(tops[first].saturating_add(needed));
@@ -1738,6 +2110,23 @@ pub(crate) struct ParagraphMetrics {
     pub height: i32,
     pub advance: i32,
     pub baseline_gap: i32,
+}
+
+/// Whether the paragraph holds a character larger than its first one. Its saved lines are as tall as
+/// the first character ([`paragraph_metrics`]), while the preview draws each line as tall as its
+/// largest one (#987).
+pub fn outgrows_first_size(doc: &Document, para: &Paragraph) -> bool {
+    let size = |id: hwp_model::CharShapeId| {
+        let shape = doc.header.char_shapes.get(usize::from(id.0));
+        shape.map_or(1000, |shape| shape.base_size)
+    };
+    let length = para.wchar_len();
+    let mut runs = para.char_shape_runs.iter();
+    let Some(&(_, first)) = runs.next() else {
+        return false;
+    };
+    // The run after the last character shapes only the paragraph's end.
+    runs.any(|&(from, id)| from < length && size(id) > size(first))
 }
 
 pub(crate) fn paragraph_metrics(doc: &Document, para: &Paragraph) -> ParagraphMetrics {
@@ -1796,6 +2185,7 @@ pub(crate) fn compute_box_linesegs(
         para,
         list_line_box(doc, para, width),
         area,
+        None,
         v,
         warnings,
     )
@@ -1976,12 +2366,14 @@ fn page_number_em(doc: &Document, para: &Paragraph, index: usize, pos: u32) -> O
 }
 
 /// Return line geometry and tab placements without modifying the source paragraph.
+#[allow(clippy::too_many_arguments)]
 fn measure_paragraph(
     store: &mut FontStore,
     doc: &Document,
     para: &Paragraph,
     line_box: LineBox,
     area: CacheArea,
+    region: Option<&mut ColumnPage>,
     v_pos: &mut i32,
     warnings: &mut RenderIssueAccumulator,
 ) -> (Vec<LineSeg>, Vec<HwpChar>, Vec<TabSegment>) {
@@ -2000,6 +2392,7 @@ fn measure_paragraph(
         para,
         line_box,
         height,
+        region,
         area.measures_tab_origin(),
         v_pos,
         &items,
@@ -2010,17 +2403,19 @@ fn measure_paragraph(
 
 /// Only install new tab controls when rebuilding this paragraph's line cache.
 /// Native paragraphs whose existing lines are kept or translated bypass this path.
+#[allow(clippy::too_many_arguments)]
 fn synthesize_paragraph(
     store: &mut FontStore,
     doc: &Document,
     para: &mut Paragraph,
     line_box: LineBox,
     area: CacheArea,
+    region: Option<&mut ColumnPage>,
     v_pos: &mut i32,
     warnings: &mut RenderIssueAccumulator,
 ) -> Vec<LineSeg> {
     let (lines, tabs, fields) =
-        measure_paragraph(store, doc, para, line_box, area, v_pos, warnings);
+        measure_paragraph(store, doc, para, line_box, area, region, v_pos, warnings);
     // shape_range emits one Tab per inline tab in source order. Replacing
     // eight WCHARs with eight WCHARs leaves every text and style offset intact.
     if !tabs.is_empty() {
@@ -2202,6 +2597,7 @@ fn compute_linesegs_from_items(
     para: &Paragraph,
     line_box: LineBox,
     body_height: Option<i32>,
+    mut region: Option<&mut ColumnPage>,
     measured_list: bool,
     v_pos: &mut i32,
     items: &[InlineItem],
@@ -2249,14 +2645,25 @@ fn compute_linesegs_from_items(
     // can break the last line of a page differently. No local genuine sample
     // breaks a paragraph at the body bottom, so neither rule is established:
     // the cache keeps the block its own saved fields define (#423).
-    let place = |segs: &mut Vec<LineSeg>, v_pos: &mut i32, start: u32| {
-        if let Some(height) = body_height
-            && *v_pos > 0
-            && (*v_pos).saturating_add(base) > height
-        {
-            *v_pos = 0;
+    let mut place = |segs: &mut Vec<LineSeg>, v_pos: &mut i32, start: u32| {
+        let mut force_page = false;
+        if let Some(height) = body_height {
+            if let Some(page) = region.as_deref_mut() {
+                // Record each completed line before advancing columns or
+                // pages. The caller records the last line after B11 sizing.
+                if let Some(previous) = segs.last() {
+                    page.record_line(previous, None);
+                }
+                force_page = page.fit_for_cache(v_pos, base, height);
+            } else if *v_pos > 0 && v_pos.saturating_add(base) > height {
+                *v_pos = 0;
+            }
         }
-        segs.push(make(start, *v_pos));
+        let mut line = make(start, *v_pos);
+        if force_page {
+            line.flags |= 1;
+        }
+        segs.push(line);
         *v_pos = (*v_pos).saturating_add(line_advance);
     };
 
@@ -2484,6 +2891,7 @@ mod advance_tests {
             &para,
             super::LineBox::full(&doc, &para, (room * 100.0).floor() as i32),
             super::CacheArea::Body(i32::MAX),
+            None,
             &mut v,
             &mut warns,
         )
@@ -2514,6 +2922,7 @@ mod advance_tests {
                 &para,
                 super::LineBox::full(&doc, &para, 2500),
                 body_height,
+                None,
                 true,
                 &mut 0,
                 &items,
@@ -2575,6 +2984,7 @@ mod advance_tests {
                 &para,
                 super::LineBox::full(&doc, &para, width),
                 super::CacheArea::Body(i32::MAX),
+                None,
                 &mut v,
                 &mut warns,
             )
@@ -3860,4 +4270,25 @@ mod inline_picture_line_tests {
         with_equation.controls.push(equation());
         assert_eq!(inline_picture_line_height(&with_equation), None);
     }
+}
+
+#[test]
+fn column_fit_reports_only_actual_page_changes() {
+    let mut page = ColumnPage {
+        count: 2,
+        top: 1000,
+        ..Default::default()
+    };
+    let mut v = 8000;
+    assert!(!page.fit(&mut v, 2000, 10000));
+    assert_eq!((page.column, v), (1, 0));
+    v = 8000;
+    assert!(
+        page.fit(&mut v, 2000, 10000),
+        "last column wraps to a new page"
+    );
+    assert_eq!((page.column, page.top, v), (0, 0, 0));
+    page.start_region(1);
+    v = 8000;
+    assert!(page.fit(&mut v, 3000, 10000), "single column also wraps");
 }

@@ -95,6 +95,7 @@ fn scan_blocks(blocks: &[BlockSpec], found: &mut Referenced) -> Result<(), Strin
                 return Err("차트 블록은 compose에서 지원됩니다. chart 블록을 포함한 HWPX 문서를 합성하세요".into());
             }
             BlockSpec::Equation { .. } => found.equations = true,
+            BlockSpec::Columns(_) => return Err("단 변경은 compose의 구역 본문에서만 지원합니다. insert_blocks 요청에서 columns 블록을 제거하세요".into()),
             BlockSpec::Image { .. } => found.images = true,
             BlockSpec::Break {
                 kind: BreakKind::Page | BreakKind::Column,
@@ -202,16 +203,9 @@ fn column_width_hwp(
 }
 
 /// The body width of `page` in HWPUNIT: the paper's horizontal extent less the left and right
-/// margins and the gutter. PAGE_DEF attr bit 0 rotates the paper, so the horizontal extent is
-/// `height`; `hwp-render` reads it the same way (layout.rs, "Landscape (PAGE_DEF attr bit0)").
-/// A negative margin or gutter has no meaning and yields `None`. The sum runs in i64, since every
+/// margins and the gutter, whatever the binding. A negative margin or gutter has no meaning and yields `None`. The sum runs in i64, since every
 /// number comes from the document.
 pub fn page_body_width(page: &hwp_model::PageDef) -> Option<i64> {
-    let paper = if page.attr & 1 != 0 {
-        page.height.0
-    } else {
-        page.width.0
-    };
     if [page.margin_left.0, page.margin_right.0, page.gutter.0]
         .iter()
         .any(|v| *v < 0)
@@ -219,7 +213,7 @@ pub fn page_body_width(page: &hwp_model::PageDef) -> Option<i64> {
         return None;
     }
     Some(
-        i64::from(paper)
+        i64::from(page.paper().0)
             - i64::from(page.margin_left.0)
             - i64::from(page.margin_right.0)
             - i64::from(page.gutter.0),
@@ -517,6 +511,7 @@ pub fn apply_classified(
         sections: vec![SectionSpec {
             id: None,
             page: None,
+            columns: None,
             header: None,
             footer: None,
             page_number: None,

@@ -375,7 +375,8 @@ fn header(paragraphs: Vec<Paragraph>) -> GenericControl {
 }
 
 /// #912 was measured on a portrait single-column section without a gutter. Other page geometries
-/// keep the prior header cache.
+/// keep the prior header line boxes, in the body width of that page (#881): Hangul stores the
+/// rotated body width as the header's `textWidth`, and the header is drawn after the gutter.
 #[test]
 fn headers_of_unmeasured_page_geometries_keep_prior_nested_cache_geometry() {
     for case in ["portrait", "landscape", "gutter", "columns"] {
@@ -390,10 +391,17 @@ fn headers_of_unmeasured_page_geometries_keep_prior_nested_cache_geometry() {
                 _ => None,
             })
             .expect("page");
-        let width = page.width.0 - page.margin_left.0 - page.margin_right.0;
+        let margins = page.margin_left.0 + page.margin_right.0;
+        let mut width = page.width.0 - margins;
         match case {
-            "landscape" => page.attr |= 1,
-            "gutter" => page.gutter = HwpUnit(1000),
+            "landscape" => {
+                page.attr |= 1;
+                width = page.height.0 - margins;
+            }
+            "gutter" => {
+                page.gutter = HwpUnit(1000);
+                width -= 1000;
+            }
             _ => {}
         }
         if case == "columns" {

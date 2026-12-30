@@ -1559,6 +1559,39 @@ fn ge_b5_슬롯_없으면_기본상수_불변() {
     assert!(version.contains(&format!(r##"appVersion="{}""##, env!("CARGO_PKG_VERSION"))));
 }
 
+/// #881: only a page bound on the left gives its gutter room beside the body, so the binding must
+/// survive the read and the write.
+#[test]
+fn page_binding_survives_read_and_write() {
+    for (gutter_type, bits, body) in [
+        ("LEFT_ONLY", 0, 42520),
+        ("LEFT_RIGHT", 2, 48189),
+        ("TOP_BOTTOM", 4, 48189),
+    ] {
+        let xml = format!(
+            r##"<hs:sec xmlns:hs="http://www.hancom.co.kr/hwpml/2011/section" xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph"><hp:p id="1" paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0"><hp:secPr><hp:pagePr landscape="WIDELY" width="59528" height="84188" gutterType="{gutter_type}"><hp:margin header="4252" footer="4252" gutter="5669" left="5669" right="5670" top="5668" bottom="4252"/></hp:pagePr></hp:secPr></hp:run></hp:p></hs:sec>"##
+        );
+        let (section, _) = hwpx::read::section::parse_section(&xml).unwrap();
+        let page = section.section_def().unwrap().page.unwrap();
+        assert_eq!(
+            (page.attr, page.body_width()),
+            (bits, body),
+            "{gutter_type}"
+        );
+        let out = hwpx::write::section::write_section(
+            &hwp_model::Document::default(),
+            &section,
+            false,
+            &mut hwpx::write::section::BinCollector::default(),
+            &mut Vec::new(),
+        );
+        assert!(
+            out.contains(&format!(r#"gutterType="{gutter_type}""#)),
+            "{gutter_type}"
+        );
+    }
+}
+
 /// GC-5: pass through unparsed hp:secPr children, including grid/startNum/visibility/
 /// lineNumberShape/footNotePr/pageBorderFill.
 ///

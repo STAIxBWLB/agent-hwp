@@ -167,7 +167,7 @@ Preview text는 재생성한다. `META-INF/*`는 여전히 IR 읽기 경로가 �
 
 | 요소 | 읽는 속성 | IR 대상 | 상태 | 근거 |
 |---|---|---|---|---|
-| `pagePr` | width, height, landscape | `PageDef`(크기·attr bit0) | 부분파싱 | :335 |
+| `pagePr` | width, height, landscape, gutterType | `PageDef`(크기·attr bit0-2) | 부분파싱 | :335 |
 | `margin` | left/right/top/bottom/header/footer/gutter | `PageDef` 여백 | 의미파싱 | :344 |
 | *그 외*(grid/startNum/visibility/footNotePr/endNotePr/pageBorderFill/lineNumberShape) | — | — | **skip(무시)** | :353 `_ => {}` |
 
@@ -178,7 +178,7 @@ Preview text는 재생성한다. `META-INF/*`는 여전히 IR 읽기 경로가 �
 | `fieldBegin` | (type→id) / 3 | type, name, 자식 Command | `Generic`+CTRL_DATA(0x0057), `type="MEMO"`는 `subList` 본문과 함께 원본 그대로 보관하고 재방출([07](07-hangul-compat-rules.ko.md) L2), `type="CROSSREF"`는 `editable="0"`, 고정 `fieldid="628650598"`, 한글이 기록하는 여덟 매개변수(`Fiexde`, `Prop`, `Command`, `RefPath`, `RefType`, `RefContentType`, `RefHyperLink`, `RefOpenType`)를 기록(#831) | 의미파싱 | :516 |
 | `fieldEnd` | — / 4 | (LIFO 매칭) | `InlineCtrl(4)` 역순 ctrl_id | 의미파싱 | :550 |
 | `bookmark` | `bokm` / 22 | name | `Generic`+이름 CTRL_DATA | 의미파싱 | :562 |
-| `colPr` | `cold` / 2 | type, layout, colCount, sameSz, sameGap | `Generic{column_def}` | 부분파싱(colSz/colLine 미수집) | :586 → `parse_col_pr` :377 |
+| `colPr` | `cold` / 2 | type, layout, colCount, sameSz, sameGap | `Generic{column_def}` | 부분파싱(`colLine`은 읽음, `colSz` 미수집) | `parse_col_pr` |
 | `header` | `head` / 16 | applyPageType, id + subList | `Generic`+8B 페이로드 | 의미파싱 | :587 → `head_foot_data` :399 |
 | `footer` | `foot` / 16 | applyPageType, id + subList | `Generic`+8B 페이로드 | 의미파싱 | :588 |
 | `footNote` | `fn  ` / 17 | (subList) | `Generic` | 부분파싱(페이로드 없음) | :589 |
@@ -384,7 +384,7 @@ IR엔 값이 있으나(hwp5로는 나감) hwpx write가 상수/근사로 눌러 
 | charPr `emboss`/`engrave` | attr bit13/14 | ✅ 켜진 것만 방출 | **해소(2026-07-15)** | `:266,:271` ↔ 동상 |
 | charPr `supscript`/`subscript` | attr bit15/16 | ✅ 켜진 것만 방출 | **해소(2026-07-15)** | `:234,:239` ↔ 동상 |
 | `hh:underline shape` | type/**shape**/color 해석(IR `underline_shape` 신설) | ✅ `underline_shape` 기반(0=SOLID) | **해소(2026-07-15)** | `:204` ↔ 동상 |
-| colPr `colSz`/`colLine`(단별폭·구분선) | 미수집(등폭 가정) | 값 방출하나 단별폭 없음 | 불균등 단·구분선 손실 | `parse_col_pr :377` ↔ `write_col_ctrl :473` |
+| colPr `colSz`(단별폭) | 미수집(등폭 가정) | 단별폭을 쓰지 않음 | 불균등 단 손실. 구분선(`colLine`)은 읽고 씀 | `parse_col_pr` ↔ `write_col_ctrl` |
 | `hc:gradation angle`·중심·step | angle·centerX/Y·step(IR `GradientSpec`) | HWPX 왕복에서 IR 기반(`gr.angle_deg`, `gr.center_x`, `gr.center_y`, `gr.step`) | **왕복 해소(2026-08-19, GE-α6)**: PR #115가 파싱한 중심·단계를 방출하며 Phase 1에서 한글 확인(FIDL-01, 정답지와 변환물 모두 선형 페이드). 렌더는 미해소: `shape_draw.rs:62-66`이 radial·angle·stop만 display gradient에 전달하여 centerX/Y·step이 렌더에 반영되지 않음. 범위 주의: gradation `type`은 이 행에 포함하지 않으며 여전히 근사(비-LINEAR 값은 RADIAL로 축약) | `parse_gradation` ↔ `write_shape_element` |
 | `hp:pagePr landscape` | attr bit0 | default_sec_pr에서 재방출 | 보존(단 secPr 다른 상수와 함께) | `:340` ↔ `:453` |
 | numbering `paraHead` 형식 | template/start/numFormat 수집 | ✅ `numbering_levels` 기반(없으면 기존 상수) | **해소(2026-07-15)** — 다중 번호정의 itemCnt 뭉개짐도 함께 수정 | `:333` ↔ `write_numberings` |
@@ -494,4 +494,4 @@ IR엔 값이 있으나(hwp5로는 나감) hwpx write가 상수/근사로 눌러 
 - header: beginNum/compatibleDocument/docOption/linkinfo/autoSpacing 등 미매칭 요소(`:510`).
 
 **read만 해석·write 손실(범주 (b)):** charPr의 shadow·outline·emboss·engrave·supscript·subscript,
-  underline shape, colPr 단별폭·구분선, gradation type과 중심·step 렌더, numbering 번호형식, tab 정의.
+  underline shape, colPr 단별폭, gradation type과 중심·step 렌더, numbering 번호형식, tab 정의.

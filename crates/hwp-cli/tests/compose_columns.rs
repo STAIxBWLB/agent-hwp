@@ -1,0 +1,2645 @@
+//! #881: authored column bands and full-width restoration in both native formats.
+#[path = "common/temp_path.rs"]
+mod temp_path;
+use hwp_model::{Control, Document};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    path::Path,
+    process::{Command, Output},
+};
+use temp_path::TempPath;
+
+fn workspace(name: &str) -> TempPath {
+    let dir = TempPath::new("columns", name);
+    fs::create_dir_all(&*dir).unwrap();
+    dir
+}
+
+fn run(dir: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_ahwp"))
+        .current_dir(dir)
+        .args(args)
+        .output()
+        .unwrap()
+}
+#[track_caller]
+fn success(out: Output) {
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+fn compose(dir: &Path, spec: &Value, file: &str) -> Document {
+    fs::write(dir.join("spec.json"), spec.to_string()).unwrap();
+    for dry in [true, false] {
+        let mut args = vec!["compose", "spec.json", "-o", file, "--report"];
+        if dry {
+            args.push("--dry-run");
+        }
+        success(run(dir, &args));
+    }
+    let path = dir.join(file);
+    if file.ends_with(".hwp") {
+        hwp5::read_document(&path).unwrap().document
+    } else {
+        hwpx::read_document(&path).unwrap().document
+    }
+}
+
+fn para(text: &str) -> Value {
+    json!({"type":"paragraph","runs":[{"type":"text","text":text}]})
+}
+
+fn spec(blocks: Value) -> Value {
+    json!({"version":"1.0","page":{"width_mm":210,"height_mm":210},"sections":[{"blocks":blocks}]})
+}
+
+fn change() -> Value {
+    json!({"type":"columns","count":2,"gap_mm":8,"divider":{"style":"solid","width_mm":0.12,"color":"#123456"}})
+}
+
+fn table(n: usize, w: u32, h: u32) -> Value {
+    json!({"type":"table","placement":"inline","columns":vec![json!({"width_mm":w});n],
+ "rows":[{"height_mm":h,"cells":(1..=n).map(|day|json!({"blocks":[para(&day.to_string())]})).collect::<Vec<_>>()}]})
+}
+
+fn definitions(doc: &Document) -> Vec<&hwp_model::ColumnDef> {
+    doc.sections[0]
+        .paragraphs
+        .iter()
+        .flat_map(|p| &p.controls)
+        .filter_map(|c| match c {
+            Control::Generic(g) => g.column_def.as_ref(),
+            _ => None,
+        })
+        .collect()
+}
+
+fn calendar() -> Value {
+    table(7, 20, 50)
+}
+
+fn layout_rows(dir: &Path, file: &str) -> Value {
+    success(run(
+        dir,
+        &[
+            "render",
+            file,
+            "-o",
+            "out.pdf",
+            "--layout-json",
+            "rows.json",
+        ],
+    ));
+    serde_json::from_slice(&fs::read(dir.join("rows.json")).unwrap()).unwrap()
+}
+
+// Hard line breaks put a single paragraph across two columns on the same
+// page regardless of glyph widths. Its two boxes must not span the gutter.
+fn check_fragments(dir: &Path, file: &str) {
+    let mut runs = vec![json!({"type":"text","text":"A"})];
+    for _ in 1..40 {
+        runs.extend([
+            json!({"type":"line_break"}),
+            json!({"type":"text","text":"A"}),
+        ]);
+    }
+    let mut input = spec(json!([{"type":"paragraph","runs":runs}]));
+    input["sections"][0]["columns"] = json!({"count":2,"gap_mm":8});
+    compose(dir, &input, file);
+    let layout = layout_rows(dir, file);
+    let rows: Vec<_> = layout["pages"][0]["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["source_chars"].is_object())
+        .collect();
+    assert_eq!(rows.len(), 2, "{file} {rows:?}");
+    assert_eq!(rows[0]["id"], rows[1]["id"]);
+    for row in &rows {
+        assert!(
+            row["box"]["y1"].as_f64().unwrap() <= 190.0 * 72.0 / 25.4 + 1.0,
+            "{file} {row:?}"
+        );
+    }
+    // The hard break between the fragments is not painted. Every A
+    // (even source offset) belongs to exactly one range in reading order.
+    let ranges: Vec<_> = rows
+        .iter()
+        .map(|row| {
+            let range = &row["source_chars"];
+            range["start"].as_u64().unwrap()..range["end"].as_u64().unwrap()
+        })
+        .collect();
+    assert_eq!(ranges[0].start, 0);
+    assert_eq!(ranges[0].end + 1, ranges[1].start, "{file} {rows:?}");
+    assert_eq!(ranges[1].end, 79);
+    assert_eq!(ranges[1].start % 2, 0);
+    assert!(
+        rows[0]["box"]["x1"].as_f64().unwrap() < 290.0
+            && rows[1]["box"]["x0"].as_f64().unwrap() > 305.0,
+        "{file} {rows:?}"
+    );
+}
+
+fn check_newsletter(dir: &Path, file: &str, long: bool) {
+    let input = spec(json!([
+        para("Cover"), {"type":"break","kind":"page"},
+        para("Masthead"), table(1,140,12),
+        change(), para("Left"), table(1,65,if long{105}else{32}),
+        {"type":"break","kind":"column"}, para("Right"), table(1,65,16),
+        {"type":"columns","count":1}, calendar(), para("Closing")
+    ]));
+    let doc = compose(dir, &input, file);
+    let defs = definitions(&doc);
+    let two = defs
+        .iter()
+        .find(|d| d.count == 2)
+        .expect("missing two columns");
+    assert!(two.same_width && two.gap == 2268);
+    let line = two.divider.as_ref().unwrap();
+    assert_eq!((line.line_type, line.width, line.color), (1, 1, 0x563412));
+    assert_eq!(defs.last().unwrap().count, 1);
+    if file.ends_with(".hwp") {
+        let paras = &doc.sections[0].paragraphs;
+        let page = paras[0]
+            .controls
+            .iter()
+            .find_map(|ctrl| match ctrl {
+                Control::SectionDef(s) => s.page,
+                _ => None,
+            })
+            .unwrap();
+        let body = page.width.0 - page.margin_left.0 - page.margin_right.0;
+        // Hangul 12.30 saves 22960 and 48188 for these two boxes.
+        let narrow = ((body - two.gap) / 2).div_euclid(4) * 4;
+        let body = body.div_euclid(4) * 4;
+        let mut resets = Vec::new();
+        for p in &paras[1..] {
+            if p.header.break_type & (2 | 8) != 0 {
+                let first = p.line_segs.first().expect("missing native cache");
+                assert_eq!(first.v_pos, 0, "{:?}", p.own_text());
+                resets.push(first.seg_width);
+            }
+        }
+        assert_eq!(resets, [narrow, narrow, body]);
+    }
+    let right = doc.sections[0]
+        .paragraphs
+        .iter()
+        .find(|p| p.own_text() == "Right")
+        .unwrap();
+    assert_eq!(
+        right.header.break_type & 8,
+        8,
+        "column break must start the right paragraph"
+    );
+    let texts: Vec<_> = doc.sections[0]
+        .paragraphs
+        .iter()
+        .map(|p| p.own_text())
+        .filter(|s| !s.is_empty())
+        .collect();
+    assert_eq!(texts, ["Cover", "Masthead", "Left", "Right", "Closing"]);
+    let layout = layout_rows(dir, file);
+    // Keep every fragment, even when a segment ID occurs more than once.
+    let tables: Vec<_> = layout["pages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|page| {
+            page["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|r| r["kind"] == "table")
+                .map(move |r| (page["page"].as_u64().unwrap(), &r["box"]))
+        })
+        .collect();
+    assert_eq!(tables.len(), 4, "{file}: {tables:?}");
+    let [(p, kpi), (l, left), (r, right), (c, cal)] = tables[..] else {
+        unreachable!()
+    };
+    // The CLI layout report and SVG use system fonts. Keep exact pagination
+    // in the golden run and check region order and geometry on every host.
+    assert!(p <= l && l <= r && r <= c, "{file}: {tables:?}");
+    if std::env::var("HWP_GOLDEN").as_deref() == Ok("1") {
+        assert_eq!(
+            (p, l, r, c),
+            (2, 2, 2, if long { 3 } else { 2 }),
+            "{file}: {tables:?}"
+        );
+    }
+    let x = |b: &Value, k: &str| b[k].as_f64().unwrap();
+    let mid = 105.0 * 72.0 / 25.4;
+    let half_gap = 4.0 * 72.0 / 25.4;
+    // The id of a body paragraph row is `<hash>.<section>.<paragraph>`. Each named paragraph is
+    // drawn once, whole, inside its own column and above the table that follows it.
+    let line = |text: &str| {
+        let index = doc.sections[0]
+            .paragraphs
+            .iter()
+            .position(|p| p.own_text() == text)
+            .unwrap();
+        let rows: Vec<_> = layout["pages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|page| {
+                page["rows"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|r| {
+                        let id: Vec<_> = r["id"].as_str().unwrap().split('.').collect();
+                        id[1..] == ["0", index.to_string().as_str()]
+                    })
+                    .map(move |r| (page["page"].as_u64().unwrap(), r))
+            })
+            .collect();
+        let [(page, row)] = rows[..] else {
+            panic!("{file} {text}: {rows:?}")
+        };
+        // A column definition before the text takes 8 characters.
+        let at = |k: &str| row["source_chars"][k].as_u64().unwrap() as usize;
+        assert_eq!(at("end") - at("start"), text.len(), "{file} {text}: {row}");
+        (page, &row["box"])
+    };
+    let [masthead, left_text, right_text, closing] =
+        ["Masthead", "Left", "Right", "Closing"].map(line);
+    let margin = 20.0 * 72.0 / 25.4;
+    for ((_, b), from, to) in [
+        (left_text, margin, mid - half_gap),
+        (right_text, mid + half_gap, 2.0 * mid - margin),
+    ] {
+        assert!(
+            (x(b, "x0") - from).abs() < 1.0 && x(b, "x1") <= to + 1.0,
+            "{file}: {b}"
+        );
+    }
+    for (before, after) in [
+        (masthead, (p, kpi)),
+        ((p, kpi), left_text),
+        (left_text, (l, left)),
+        ((p, kpi), right_text),
+        (right_text, (r, right)),
+        ((c, cal), closing),
+    ] {
+        assert!(
+            before.0 < after.0
+                || before.0 == after.0 && x(before.1, "y1") <= x(after.1, "y0") + 1.0,
+            "{file}: {before:?} {after:?}"
+        );
+    }
+    assert!(
+        x(kpi, "x1") > mid
+            && x(left, "x1") <= mid - half_gap + 1.0
+            && x(right, "x0") >= mid + half_gap - 1.0,
+        "{tables:?}"
+    );
+    assert!(
+        (p < l || x(kpi, "y1") <= x(left, "y0") + 1.0) && (l < r || x(left, "y1") > x(right, "y1")),
+        "{tables:?}"
+    );
+    assert!(x(cal, "x0") < mid && x(cal, "x1") > mid && (x(cal, "x0") - x(kpi, "x0")).abs() < 1.0);
+    let svg = hwp_render::render_document_svg(&doc, &Default::default());
+    let dividers: Vec<_> = svg.pages[l as usize - 1]
+        .lines()
+        .filter(|s| s.contains("stroke=\"#123456\""))
+        .collect();
+    assert_eq!(dividers.len(), 1, "{file} {dividers:?}");
+    let coords: Vec<f64> = dividers[0]
+        .split_once("d=\"M")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap()
+        .split([' ', 'L'])
+        .map(|s| s.parse().unwrap())
+        .collect();
+    assert!((coords[0] - mid).abs() < 1.0 && (coords[2] - mid).abs() < 1.0);
+    assert!(
+        (p < l || coords[1] >= x(kpi, "y1") - 1.0) && coords[3] >= x(left, "y1") - 1.0,
+        "{coords:?} {tables:?}"
+    );
+    if c == l {
+        assert!(
+            coords[3] <= x(cal, "y0") + 1.0 && x(left, "y1") <= x(cal, "y0") + 1.0,
+            "{coords:?} {tables:?}"
+        );
+    }
+}
+
+#[test]
+fn unequal_columns_end_above_the_calendar() {
+    let dir = workspace("bands");
+    for file in ["bands.hwpx", "bands.hwp"] {
+        for long in [false, true] {
+            check_newsletter(&dir, file, long);
+        }
+    }
+}
+
+fn refused(dir: &Path, input: &Value, file: &str, expected: &str) {
+    fs::write(dir.join("spec.json"), input.to_string()).unwrap();
+    fs::write(dir.join(file), b"original").unwrap();
+    for dry in [true, false] {
+        let mut args = vec!["compose", "spec.json", "-o", file, "--report"];
+        if dry {
+            args.push("--dry-run");
+        }
+        let out = run(dir, &args);
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && error.contains(expected),
+            "{file} {expected}: {error}"
+        );
+        if expected == "layout_overflow" {
+            assert!(error.contains("column") && error.contains("81"), "{error}");
+        }
+        assert_eq!(fs::read(dir.join(file)).unwrap(), b"original");
+    }
+}
+
+#[test]
+fn wide_objects_are_checked_against_the_current_column() {
+    let dir = workspace("width");
+    image::RgbImage::new(14, 1)
+        .save(dir.join("band.png"))
+        .unwrap();
+    let image = json!({"type":"image","path":"band.png","width_mm":140,"height_mm":10});
+    let chart = json!({"type":"chart","width_mm":140,"height_mm":20,"data":{"kind":"bar","categories":["A"],"series":[{"name":"S","values":[1]}]}});
+    for file in ["width.hwpx", "width.hwp"] {
+        for obj in [calendar(), image.clone(), chart.clone()] {
+            if file.ends_with(".hwp") && obj["type"] == "chart" {
+                continue;
+            }
+            let mut input = spec(
+                json!([para("Head"),change(),para("Left"),{"type":"break","kind":"column"},para("Right"),obj]),
+            );
+            refused(&dir, &input, file, "layout_overflow");
+            input["sections"][0]["blocks"]
+                .as_array_mut()
+                .unwrap()
+                .insert(5, json!({"type":"columns","count":1}));
+            compose(&dir, &input, file);
+        }
+    }
+}
+
+#[test]
+fn width_refusals_name_the_next_step() {
+    let dir = workspace("width-next-step");
+    image::RgbImage::new(14, 1)
+        .save(dir.join("band.png"))
+        .unwrap();
+    let image = json!({"type":"image","path":"band.png","width_mm":140,"height_mm":10});
+    let mut width = calendar();
+    width["width_mm"] = json!(140);
+    let mut margins = table(1, 80, 10);
+    margins["outer_margin_mm"] = json!(5);
+    let chart = json!({"type":"chart","width_mm":140,"height_mm":20,"data":{"kind":"bar","categories":["A"],"series":[{"name":"S","values":[1]}]}});
+    for (object, path, steps) in [
+        (
+            image.clone(),
+            ".width_mm",
+            &["reduce width_mm to fit or place the image in a wider column"][..],
+        ),
+        (
+            json!({"type":"paragraph","runs":[image]}),
+            ".runs[0].width_mm",
+            &["reduce width_mm to fit or place the image in a wider column"],
+        ),
+        (
+            chart,
+            ".width_mm",
+            &["reduce width_mm to fit or place the chart in a wider column"],
+        ),
+        (
+            margins,
+            ".outer_margin_mm",
+            &[
+                "reduce the left and right margins or the column widths, or place the table in a wider column",
+            ],
+        ),
+        (
+            width,
+            ".width_mm",
+            &[
+                "reduce the column widths to fit or place the table in a wider column",
+                "reduce width_mm and the column widths to fit or place the table in a wider column",
+            ],
+        ),
+    ] {
+        let input = spec(json!([para("Head"), change(), object]));
+        fs::write(dir.join("spec.json"), input.to_string()).unwrap();
+        let out = run(
+            &dir,
+            &["compose", "spec.json", "-o", "next.hwpx", "--dry-run"],
+        );
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{path}");
+        assert!(
+            error.contains(&format!("blocks[2]{path}")),
+            "{path}: {error}"
+        );
+        for step in steps {
+            assert!(error.contains(step), "{path}: {error}");
+        }
+    }
+}
+
+#[test]
+fn section_counts_and_explicit_limits() {
+    let dir = workspace("section");
+    let mut input = spec(json!([para("One"), para("Two")]));
+    for file in ["section.hwpx", "section.hwp"] {
+        for count in 1..=4 {
+            input["sections"][0]["columns"] = json!({"count":count});
+            let doc = compose(&dir, &input, file);
+            let defs = definitions(&doc);
+            assert_eq!(defs.last().unwrap().count, count);
+        }
+        let mut bands = spec(json!([table(1, 30, 8)]));
+        bands["sections"][0]["columns"] = json!({"count":4,"gap_mm":6});
+        let blocks = bands["sections"][0]["blocks"].as_array_mut().unwrap();
+        for _ in 1..4 {
+            blocks.extend([json!({"type":"break","kind":"column"}), table(1, 30, 8)]);
+        }
+        let doc = compose(&dir, &bands, file);
+        assert_eq!(definitions(&doc)[0].gap, 1701);
+        let rows = layout_rows(&dir, file);
+        let boxes: Vec<_> = rows["pages"][0]["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["kind"] == "table")
+            .map(|row| &row["box"])
+            .collect();
+        assert_eq!(boxes.len(), 4, "{file} {boxes:?}");
+        for (i, b) in boxes.iter().enumerate() {
+            let expected = (20.0 + 44.0 * i as f64) * 72.0 / 25.4;
+            assert!(
+                (b["x0"].as_f64().unwrap() - expected).abs() < 1.0,
+                "{file} {boxes:?}"
+            );
+        }
+        check_fragments(&dir, file);
+        for (value, key) in [
+            (json!({"count":0}), "count"),
+            (json!({"count":5}), "count"),
+            (json!({"count":3,"gap_mm":90}), "gap_mm"),
+            (json!({"count":2,"widths_mm":[40,110]}), "widths_mm"),
+            (
+                json!({"count":2,"divider":{"style":"solid","width_mm":0.13,"color":"#000000"}}),
+                "width_mm",
+            ),
+        ] {
+            input["sections"][0]["columns"] = value;
+            refused(&dir, &input, file, key);
+        }
+        // The dedicated diagnostic, not the unknown-field error, which names the key as well.
+        let widths = json!({"count":2,"widths_mm":[40,110]});
+        let mut section = spec(json!([para("A")]));
+        section["sections"][0]["columns"] = widths.clone();
+        let mut block = widths;
+        block["type"] = json!("columns");
+        for (input, path) in [
+            (section, "$.sections[0].columns.widths_mm"),
+            (
+                spec(json!([para("A"), block])),
+                "$.sections[0].blocks[1].widths_mm",
+            ),
+        ] {
+            for expected in ["unsupported_column_widths", path] {
+                refused(&dir, &input, file, expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn leading_definition_shifts_field_and_style_boundaries() {
+    let dir = workspace("offsets");
+    for file in ["styled.hwpx", "styled.hwp"] {
+        for mask in 0..8 {
+            let mut runs: Vec<_> = ["A ", "😀", " B"]
+                .iter()
+                .enumerate()
+                .map(|(i, t)| json!({"type":"text","text":t,"bold":mask&(1<<i)!=0}))
+                .collect();
+            runs.insert(
+                1,
+                json!({"type":"hyperlink","text":"Link","url":"https://example.org/"}),
+            );
+            let p = json!({"type":"paragraph","runs":runs});
+            let base = compose(&dir, &spec(json!([para("Head"), p])), file);
+            let changed = compose(&dir, &spec(json!([para("Head"), change(), p])), file);
+            let a = base.sections[0].paragraphs.last().unwrap();
+            let b = changed.sections[0].paragraphs.last().unwrap();
+            assert_eq!(b.own_text(), "A Link😀 B");
+            assert_eq!(b.own_text(), a.own_text());
+            assert_eq!(b.wchar_len(), a.wchar_len() + 8);
+            assert_eq!(hwp_convert::list_fields(&changed)[0].value, "Link");
+            for i in 0..a.wchar_len() {
+                let shape = |p: &hwp_model::Paragraph, k| {
+                    p.char_shape_runs
+                        .iter()
+                        .rfind(|(at, _)| *at <= k)
+                        .map(|r| r.1)
+                };
+                assert_eq!(shape(a, i), shape(b, i + 8), "{file} {mask} {i}");
+            }
+        }
+    }
+}
+
+#[test]
+fn omitted_columns_keep_the_legacy_bytes() {
+    let dir = workspace("legacy");
+    let input: Value = serde_json::from_str(include_str!(
+        "../../../examples/document-spec-v1/basic.json"
+    ))
+    .unwrap();
+    // compose_typography pins this example's portable streams and entries.
+    // Compare entire files on the same host, including the font-dependent
+    // HWP preview and the OS-dependent HWPX zip headers.
+    let mut explicit = input.clone();
+    explicit["sections"][0]["columns"] = json!({"count":1});
+    for file in ["basic.hwpx", "basic.hwp"] {
+        compose(&dir, &input, file);
+        let baseline = fs::read(dir.join(file)).unwrap();
+        compose(&dir, &explicit, file);
+        assert_eq!(baseline, fs::read(dir.join(file)).unwrap());
+    }
+}
+
+#[test]
+fn single_switch_with_full_width_table_survives_reopen() {
+    let dir = workspace("single");
+    let input = spec(
+        json!([table(1,140,15),change(),para("Left"),{"type":"break","kind":"column"},para("Right")]),
+    );
+    for file in ["single.hwpx", "single.hwp"] {
+        let doc = compose(&dir, &input, file);
+        let layout = layout_rows(&dir, file);
+        let rows: Vec<_> = layout["pages"][0]["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| {
+                r["kind"] == "para"
+                    && r["source_chars"].is_object()
+                    && r["id"].as_str().unwrap().matches('.').count() == 2
+            })
+            .collect();
+        assert_eq!(rows.len(), 2, "{file} {rows:?}");
+        assert!(
+            rows[0]["box"]["x1"].as_f64().unwrap() < 290.0
+                && rows[1]["box"]["x0"].as_f64().unwrap() > 305.0,
+            "{file} {rows:?}"
+        );
+        let svg = hwp_render::render_document_svg(&doc, &Default::default());
+        assert!(svg.pages[0].contains("stroke=\"#123456\""));
+    }
+}
+
+#[test]
+fn first_column_page_reserves_the_prefix_then_restores_the_full_height() {
+    let dir = workspace("height");
+    for single in [false, true] {
+        let mut blocks = vec![para("Heading"); 9];
+        blocks.push(change());
+        if single {
+            let mut runs = vec![json!({"type":"text","text":"X"})];
+            for _ in 1..115 {
+                runs.extend([
+                    json!({"type":"line_break"}),
+                    json!({"type":"text","text":"X"}),
+                ]);
+            }
+            blocks.push(json!({"type":"paragraph","runs":runs}));
+        } else {
+            blocks.extend(vec![para("X"); 115]);
+        }
+        let doc = compose(&dir, &spec(Value::Array(blocks)), "spill.hwp");
+        let section = &doc.sections[0];
+        let page = section.section_def().unwrap().page.unwrap();
+        let height = page.height.0
+            - page.margin_top.0
+            - page.margin_bottom.0
+            - page.margin_header.0
+            - page.margin_footer.0;
+        let (prefix, body) = section.paragraphs.split_at(10);
+        let last = prefix.last().unwrap().line_segs.last().unwrap();
+        // Design rule B22 measures 1136 HU after the last full-width line.
+        let top = last.v_pos + last.line_height + 1136;
+        let mut prev = -1;
+        let mut band = 0;
+        let mut used_full = false;
+        let mut lines = 0;
+        for line in body.iter().flat_map(|p| &p.line_segs) {
+            if line.v_pos <= prev {
+                band += 1;
+            }
+            let end = line.v_pos + line.line_height;
+            let limit = if band < 2 { height - top } else { height };
+            assert!(
+                end <= limit,
+                "single={single} band={band} line {lines} ends at {end}, available {limit}"
+            );
+            used_full |= band >= 2 && end > height - top;
+            prev = line.v_pos;
+            lines += 1;
+        }
+        assert!(
+            used_full && lines >= 115,
+            "later columns must reclaim the prefix space"
+        );
+        let layout = layout_rows(&dir, "spill.hwp");
+        let mut right = false;
+        let mut later = false;
+        for page_rows in layout["pages"].as_array().unwrap() {
+            for row in page_rows["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|r| r["source_chars"].is_object())
+            {
+                let x = row["box"]["x0"].as_f64().unwrap();
+                let y = row["box"]["y1"].as_f64().unwrap();
+                let bottom = page.height.0 - page.margin_bottom.0 - page.margin_footer.0;
+                assert!(
+                    y <= f64::from(bottom) / 100.0 + 1.0,
+                    "single={single} {row:?}"
+                );
+                if page_rows["page"] == 1 {
+                    right |= x > 305.0;
+                } else {
+                    later |= x < 290.0;
+                }
+            }
+        }
+        assert!(
+            right && later,
+            "expected right column and continuation page"
+        );
+    }
+}
+
+fn divider_origin(doc: &Document) -> Option<f32> {
+    divider_origins(doc).first().copied()
+}
+
+/// The top of every column divider on the first page, from the body top.
+fn divider_origins(doc: &Document) -> Vec<f32> {
+    use hwp_render::display::{Item, PathCmd};
+    let mut fonts = hwp_render::FontStore::new_isolated();
+    let list = hwp_render::layout::layout_document(doc, &mut fonts, &mut Default::default());
+    let page = doc.sections[0].section_def().unwrap().page.unwrap();
+    let center = page.width.0 as f32 / 200.;
+    list.pages[0]
+        .items
+        .iter()
+        .filter_map(|item| {
+            if let Item::Path {
+                commands,
+                stroke: Some(_),
+                ..
+            } = item
+                && let [PathCmd::MoveTo(x, y), PathCmd::LineTo(x2, end)] = commands.as_slice()
+                && (*x - center).abs() < 0.1
+                && x == x2
+            {
+                return Some(
+                    y.min(*end) - (page.margin_top.0 + page.margin_header.0) as f32 / 100.,
+                );
+            }
+            None
+        })
+        .collect()
+}
+
+#[test]
+fn region_matrix_uses_geometry_for_every_source() {
+    use hwp_cli::document_spec::{SpecInputFormat, compile_spec, parse_spec};
+    let dir = workspace("matrix");
+    let mut failures = Vec::new();
+    for shape in ["switch", "return", "start"] {
+        for prefix in ["text", "table", "cacheless"] {
+            for explicit in [false, true] {
+                let first = if prefix == "table" {
+                    table(1, 40, 10)
+                } else {
+                    para("Heading")
+                };
+                let mut blocks = vec![first];
+                if shape != "start" {
+                    blocks.push(change());
+                }
+                blocks.push(para("Left"));
+                if explicit {
+                    blocks.push(json!({"type":"break","kind":"column"}));
+                }
+                blocks.push(para("Right"));
+                if shape == "return" {
+                    blocks.extend([json!({"type":"columns","count":1}), para("Tail")]);
+                }
+                let mut input = spec(Value::Array(blocks));
+                if shape == "start" {
+                    let mut cols = change();
+                    cols.as_object_mut().unwrap().remove("type");
+                    input["sections"][0]["columns"] = cols;
+                }
+                let parsed = parse_spec(&input.to_string(), SpecInputFormat::Json).unwrap();
+                for (file, other) in [
+                    ("matrix.hwp", "converted.hwpx"),
+                    ("matrix.hwpx", "converted.hwp"),
+                ] {
+                    let compiled = compile_spec(&parsed, &dir, &dir.join(file), false, false, &[])
+                        .unwrap()
+                        .document;
+                    let reopened = compose(&dir, &input, file);
+                    // Model a foreign producer without any application metadata.
+                    let mut foreign = reopened.clone();
+                    foreign.meta = Default::default();
+                    foreign.metadata = Default::default();
+                    if prefix == "cacheless" {
+                        for p in &mut foreign.sections[0].paragraphs {
+                            p.line_segs.clear();
+                        }
+                    }
+                    let foreign_file = if file.ends_with(".hwp") {
+                        hwp5::write_document(
+                            &foreign,
+                            &dir.join("source.hwp"),
+                            &Default::default(),
+                        )
+                        .unwrap();
+                        "source.hwp"
+                    } else {
+                        hwpx::write_document(&foreign, &dir.join("source.hwpx")).unwrap();
+                        "source.hwpx"
+                    };
+                    success(run(&dir, &["convert", foreign_file, "-o", other]));
+                    let converted = if other.ends_with(".hwp") {
+                        hwp5::read_document(&dir.join(other)).unwrap().document
+                    } else {
+                        hwpx::read_document(&dir.join(other)).unwrap().document
+                    };
+                    for (source, doc) in [
+                        ("spec", compiled),
+                        ("reopened", reopened),
+                        ("foreign", foreign),
+                        ("converted", converted),
+                    ] {
+                        let actual = divider_origin(&doc);
+                        let expected = if shape == "start" {
+                            Some(0.)
+                        } else {
+                            doc.sections[0].paragraphs[1]
+                                .line_segs
+                                .last()
+                                .map(|l| (l.v_pos + l.line_height + 1136) as f32 / 100.)
+                        };
+                        if actual.is_none()
+                            || actual
+                                .zip(expected)
+                                .is_some_and(|(a, b)| (a - b).abs() > 0.02)
+                        {
+                            failures.push(format!("{shape} {prefix} break={explicit} {file} {source} {actual:?} vs {expected:?}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// A body with no saved lines draws each region where its synthesized cache puts it: 1136 HU
+/// below the last line box, without that line's spacing. The region matrix has no expected
+/// value for a cacheless source, so the two paths are compared here. Texts of one, two and
+/// three lines, an empty paragraph, and a two-column region that ends in a return.
+#[test]
+fn cacheless_regions_open_where_their_synthesized_lines_do() {
+    let dir = workspace("cacheless-origin");
+    let mut failures = Vec::new();
+    let lines = |n: usize| {
+        let mut runs = Vec::new();
+        for _ in 1..n {
+            runs.push(json!({"type":"text","text":"Line"}));
+            runs.push(json!({"type":"line_break"}));
+        }
+        runs.push(json!({"type":"text","text":"Last"}));
+        json!({"type":"paragraph","runs":runs})
+    };
+    for (name, before) in [
+        ("one line", lines(1)),
+        ("two lines", lines(2)),
+        ("three lines", lines(3)),
+        ("empty", para("")),
+    ] {
+        for returns in [false, true] {
+            let mut blocks = vec![before.clone(), change(), para("Left"), para("Left")];
+            if returns {
+                blocks.extend([
+                    json!({"type":"columns","count":1}),
+                    para("Middle"),
+                    change(),
+                    para("Last"),
+                ]);
+            }
+            let cached = compose(&dir, &spec(Value::Array(blocks)), "origin.hwp");
+            let mut plain = cached.clone();
+            for p in &mut plain.sections[0].paragraphs {
+                p.line_segs.clear();
+            }
+            let (want, got) = (divider_origins(&cached), divider_origins(&plain));
+            if want.len() != 1 + usize::from(returns)
+                || got.len() != want.len()
+                || want.iter().zip(&got).any(|(a, b)| (a - b).abs() > 0.02)
+            {
+                failures.push(format!("{name} returns={returns}: {got:?} vs {want:?}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn grown_and_captioned_tables_clear_the_next_region() {
+    let dir = workspace("table-extent");
+    let mut errors = Vec::new();
+    for grown in [true, false] {
+        let mut block = table(1, 140, 10);
+        if grown {
+            block["rows"][0]["cells"][0]["blocks"] = json!(vec![para("Line"); 7]);
+        }
+        let input = spec(json!([block, change(), para("Left")]));
+        // Compose refuses a caption here, but other files have one, so take the captioned table of
+        // a one-column document.
+        block["caption"] = json!({"text":"Caption"});
+        let captioned = spec(json!([block]));
+        let [cached, plain] = ["extent.hwp", "extent.hwpx"].map(|file| {
+            let mut doc = compose(&dir, &input, file);
+            if !grown {
+                let donor = compose(&dir, &captioned, file);
+                doc.sections[0].paragraphs[1] = donor.sections[0].paragraphs[1].clone();
+            }
+            doc
+        });
+        let anchor = &cached.sections[0].paragraphs[1];
+        let table = anchor
+            .controls
+            .iter()
+            .find_map(|c| match c {
+                Control::Table(t) => Some(t),
+                _ => None,
+            })
+            .unwrap();
+        let cell = &table.cells[0];
+        let last = cell.paragraphs.last().unwrap().line_segs.last().unwrap();
+        let margins: [u16; 4] = std::array::from_fn(|i| {
+            if cell.margins[i] == u16::MAX {
+                table.inner_margins[i]
+            } else {
+                cell.margins[i]
+            }
+        });
+        let row = cell
+            .height
+            .0
+            .max(last.v_pos + last.line_height + i32::from(margins[2]) + i32::from(margins[3]));
+        let caption = table.caption.as_ref().map_or(0, |cap| {
+            cap.gap + cap.paragraphs[0].line_segs[0].line_height
+        });
+        let outer = table.placement.as_ref().unwrap().out_margins;
+        let height = row + caption + i32::from(outer[2]) + i32::from(outer[3]);
+        let line = &anchor.line_segs[0];
+        let expected = (line.v_pos + height + 1136) as f32 / 100.;
+        if line.line_height < height {
+            errors.push(format!(
+                "grown={grown} line {} < {height}",
+                line.line_height
+            ));
+        }
+        // A saved anchor may still hold the height before cell growth or a caption.
+        let mut stale = cached.clone();
+        let old = &mut stale.sections[0].paragraphs[1].line_segs[0];
+        old.line_height = cell.height.0;
+        old.text_height = cell.height.0;
+        old.baseline_gap = cell.height.0 * 85 / 100;
+        for (format, doc) in [("HWP", &cached), ("HWPX", &plain), ("retained", &stale)] {
+            let actual = divider_origin(doc).unwrap();
+            if (actual - expected).abs() > 0.03 {
+                errors.push(format!(
+                    "{format} grown={grown} divider {actual} expected {expected}"
+                ));
+            }
+        }
+    }
+    assert!(errors.is_empty(), "{errors:?}");
+}
+
+#[test]
+fn native_column_prefix_positions_the_edited_suffix() {
+    use hwp_render::lineseg::{
+        BodyFlow, BodySeed, NativeBodyCache, synthesize_native_linesegs_seeded,
+    };
+    let dir = workspace("prefix");
+    let input = spec(
+        json!([para("Title"),change(),para("Left"),para("More"),{"type":"break","kind":"column"},para("Right"),para("End")]),
+    );
+    let original = compose(&dir, &input, "prefix.hwp");
+    let paras = &original.sections[0].paragraphs;
+    assert_eq!(paras.len(), 6);
+    let width = paras[2].line_segs[0].seg_width;
+    assert!(width < paras[1].line_segs[0].seg_width);
+    let mut errors = vec![];
+    for edit in 3..6 {
+        for seeded in [false, true] {
+            let mut doc = original.clone();
+            let p = &mut doc.sections[0].paragraphs[edit];
+            p.chars.insert(0, hwp_model::HwpChar::Text('A'));
+            let source: Vec<_> = paras
+                .iter()
+                .enumerate()
+                .map(|(i, p)| NativeBodyCache {
+                    original: Some(p),
+                    unchanged: i != edit,
+                    floating_original: None,
+                    successor_v_pos: None,
+                })
+                .collect();
+            let seed = BodySeed {
+                section: 0,
+                paragraph: edit,
+                v_pos_hu: hwp_render::lineseg::saved_body_cursor(
+                    &paras[edit - 1],
+                    original.header.para_shapes[paras[edit - 1].para_shape.0 as usize]
+                        .spacing_bottom
+                        / 2,
+                )
+                .unwrap(),
+            };
+            let flow = BodyFlow {
+                seeds: if seeded {
+                    std::slice::from_ref(&seed)
+                } else {
+                    &[]
+                },
+                preserve_nested: true,
+            };
+            let kept = synthesize_native_linesegs_seeded(
+                &mut doc,
+                &mut hwp_render::FontStore::new_isolated(),
+                &mut Default::default(),
+                &flow,
+                &[source],
+            );
+            assert!(kept.starts_with(&(0..edit).map(|i| (0, i)).collect::<Vec<_>>()));
+            for (i, p) in doc.sections[0].paragraphs.iter().enumerate().skip(edit) {
+                let l = p.line_segs[0];
+                let want = paras[i].line_segs[0];
+                if (l.seg_width, l.v_pos) != (width, want.v_pos) {
+                    errors.push((edit, seeded, i, l.seg_width, l.v_pos, width, want.v_pos));
+                }
+            }
+        }
+    }
+    assert!(errors.is_empty(), "{errors:?}");
+}
+
+/// #881: a kept paragraph can carry a column break in its header and the column flag on its
+/// first saved line. Both mark one boundary, so the edited suffix must not move with the flag.
+#[test]
+fn a_retained_column_break_with_a_line_flag_counts_once() {
+    use hwp_model::HwpChar::{CharCtrl, Text};
+    use hwp_model::paragraph::ctrl_char;
+    use hwp_render::lineseg::{BodyFlow, NativeBodyCache, synthesize_native_linesegs_seeded};
+    let dir = workspace("prefix-flag");
+    for count in [2, 3] {
+        let mut blocks = vec![para("Head"); 15];
+        blocks.extend([
+            json!({"type":"columns","count":count,"gap_mm":8}),
+            para("Left"),
+            json!({"type":"break","kind":"column"}),
+            para("Right"),
+        ]);
+        blocks.extend(vec![para("X"); 120]);
+        let original = compose(&dir, &spec(Value::Array(blocks)), "flag.hwp");
+        let right = original.sections[0]
+            .paragraphs
+            .iter()
+            .position(|p| p.header.break_type & 0x08 != 0)
+            .expect("a column break");
+        let positions = |flag: u32| {
+            let mut original = original.clone();
+            original.sections[0].paragraphs[right].line_segs[0].flags &= !3;
+            original.sections[0].paragraphs[right].line_segs[0].flags |= flag;
+            let mut doc = original.clone();
+            // A second line, so no later saved position fits again.
+            doc.sections[0].paragraphs[right + 1]
+                .chars
+                .splice(0..0, [Text('A'), CharCtrl(ctrl_char::LINE_BREAK)]);
+            let source = original.sections[0]
+                .paragraphs
+                .iter()
+                .enumerate()
+                .map(|(i, p)| NativeBodyCache {
+                    original: Some(p),
+                    unchanged: i != right + 1,
+                    floating_original: None,
+                    successor_v_pos: None,
+                })
+                .collect();
+            let kept = synthesize_native_linesegs_seeded(
+                &mut doc,
+                &mut hwp_render::FontStore::new_isolated(),
+                &mut Default::default(),
+                &BodyFlow {
+                    seeds: &[],
+                    preserve_nested: true,
+                },
+                &[source],
+            );
+            assert!(kept.contains(&(0, right)), "{count}: the break is kept");
+            doc.sections[0].paragraphs[right + 1..]
+                .iter()
+                .flat_map(|p| &p.line_segs)
+                .map(|l| (l.v_pos, l.flags))
+                .collect::<Vec<_>>()
+        };
+        let plain = positions(0);
+        assert!(
+            plain.windows(2).any(|w| w[1].0 < w[0].0),
+            "{count}: the suffix fills its column"
+        );
+        assert_eq!(positions(2), plain, "{count} columns");
+    }
+}
+
+#[test]
+fn column_fields_keep_the_divider_and_line_width() {
+    let dir = workspace("fields");
+    for file in ["fields.hwpx", "fields.hwp"] {
+        for run in [
+            json!({"type":"hyperlink","text":"Link","url":"https://example.org/"}),
+            json!({"type":"field","name":"title","value":"Here"}),
+        ] {
+            let input = spec(
+                json!([para("Title"), change(),{"type":"paragraph","runs":[run]},para("More")]),
+            );
+            let doc = compose(&dir, &input, file);
+            assert!(divider_origin(&doc).is_some(), "{file} {run}");
+            if file.ends_with(".hwp") {
+                let ps = &doc.sections[0].paragraphs;
+                assert!(ps[2].line_segs[0].seg_width < ps[1].line_segs[0].seg_width);
+            }
+        }
+    }
+}
+
+#[test]
+fn column_objects_without_flow_geometry_are_diagnosed() {
+    let dir = workspace("support");
+    image::RgbImage::new(14, 1)
+        .save(dir.join("band.png"))
+        .unwrap();
+    for file in ["unsupported.hwpx", "unsupported.hwp"] {
+        for object in [
+            json!({"type":"equation","script":"x"}),
+            json!({"type":"image","path":"band.png","width_mm":30,"height_mm":10,"placement":"floating"}),
+            json!({"type":"paragraph","runs":[{"type":"text","text":"Mixed"},{"type":"image","path":"band.png","width_mm":30,"height_mm":10}]}),
+        ] {
+            let input = spec(json!([para("Head"), change(), object]));
+            refused(&dir, &input, file, "column layout");
+        }
+    }
+}
+
+#[test]
+fn measured_column_visual_lines() {
+    let dir = workspace("visual");
+    image::RgbImage::new(14, 1)
+        .save(dir.join("band.png"))
+        .unwrap();
+    for (chart, height, gap, next) in [(false, 8504, 7228, 11304), (true, 11339, 9638, 14139)] {
+        for v2 in [false, true] {
+            for file in ["visual.hwpx", "visual.hwp"] {
+                if chart && file.ends_with(".hwp") {
+                    continue;
+                }
+                let object = if chart {
+                    json!({"type":"chart","width_mm":70,"height_mm":40,"data":{"kind":"bar","categories":["A","B"],"series":[{"name":"S","values":[1,2]}]}})
+                } else {
+                    json!({"type":"image","path":"band.png","width_mm":60,"height_mm":30})
+                };
+                let mut input = spec(
+                    json!([para("Title"),change(),para("Left"),object,para("Next"),{"type":"break","kind":"column"},para("Right"),{"type":"columns","count":1},para("End")]),
+                );
+                if v2 {
+                    input["sections"][0]["blocks"][3] = para("");
+                    let content = if chart {
+                        json!({"type":"chart","data":object["data"]})
+                    } else {
+                        json!({"type":"image","path":"band.png"})
+                    };
+                    input = json!({"version":"2.1","document":input,"visuals":[{"id":"visual","location":{"section":0,"paragraph":3},"alt":"Visual","width_mm":object["width_mm"],"height_mm":object["height_mm"],"content":content}]});
+                }
+                let mut doc = compose(&dir, &input, file);
+                assert!(divider_origin(&doc).is_some(), "{file} {chart} {v2}");
+                if file.ends_with(".hwpx") {
+                    hwp_render::lineseg::synthesize_linesegs(
+                        &mut doc,
+                        &mut hwp_render::FontStore::new_isolated(),
+                        &mut Default::default(),
+                    );
+                }
+                let ps = &doc.sections[0].paragraphs;
+                let line = ps[3].line_segs[0];
+                assert_eq!(
+                    (
+                        line.v_pos,
+                        line.line_height,
+                        line.text_height,
+                        line.baseline_gap,
+                        line.line_spacing,
+                        line.seg_width
+                    ),
+                    (1900, height, height, gap, 600, 22960),
+                    "{file} {chart} {v2}"
+                );
+                assert_eq!(ps[4].line_segs[0].v_pos, next);
+                if v2 {
+                    input["visuals"][0]["width_mm"] = json!(90);
+                    refused(&dir, &input, file, "column layout");
+                }
+                for ctrl in &mut doc.sections[0].paragraphs[3].controls {
+                    match ctrl {
+                        Control::Picture(p) => {
+                            p.placement.get_or_insert_with(Default::default).out_margins[0] = 1
+                        }
+                        Control::Generic(g) if g.chart.is_some() => {
+                            g.chart.as_mut().unwrap().placement.out_margins[0] = 1
+                        }
+                        _ => {}
+                    }
+                }
+                assert_eq!(
+                    hwp_render::layout::unsupported_column_paragraph(&doc.sections[0], |_, w| w
+                        + 4),
+                    Some((3, false))
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn right_column_picture_precedes_a_full_width_return() {
+    let dir = workspace("right-image");
+    image::RgbImage::new(14, 1)
+        .save(dir.join("band.png"))
+        .unwrap();
+    let input = spec(
+        json!([para("Title"),change(),para("Left"),{"type":"break","kind":"column"},para("Right"),{"type":"image","path":"band.png","width_mm":60,"height_mm":30},{"type":"columns","count":1},para("End")]),
+    );
+    for file in ["right.hwp", "right.hwpx"] {
+        let mut doc = compose(&dir, &input, file);
+        assert!(divider_origin(&doc).is_some());
+        if file.ends_with(".hwpx") {
+            hwp_render::lineseg::synthesize_linesegs(
+                &mut doc,
+                &mut hwp_render::FontStore::new_isolated(),
+                &mut Default::default(),
+            );
+        }
+        let line = doc.sections[0].paragraphs[5].line_segs[0];
+        assert_eq!((line.v_pos, line.seg_width), (0, 48188));
+    }
+}
+
+#[test]
+fn grown_native_anchor_reserves_space_for_both_columns() {
+    use hwp_render::lineseg::{BodyFlow, NativeBodyCache, synthesize_native_linesegs_seeded};
+    let dir = workspace("native-grown");
+    let mut blocks = vec![table(1, 140, 10), change()];
+    blocks.extend(vec![para("X"); 100]);
+    let mut original = compose(&dir, &spec(Value::Array(blocks)), "native.hwp");
+    let mut failures = Vec::new();
+    // First grow the cell, then edit the paragraph after the retained anchor.
+    for edit in [1, 2] {
+        let mut doc = original.clone();
+        let section = &mut doc.sections[0];
+        let page = section.section_def().unwrap().page.unwrap();
+        let body = page.height.0
+            - page.margin_top.0
+            - page.margin_bottom.0
+            - page.margin_header.0
+            - page.margin_footer.0;
+        if edit == 1 {
+            let t = section.paragraphs[1]
+                .controls
+                .iter_mut()
+                .find_map(|c| {
+                    if let Control::Table(t) = c {
+                        Some(t)
+                    } else {
+                        None
+                    }
+                })
+                .unwrap();
+            let mut p = t.cells[0].paragraphs[0].clone();
+            p.line_segs.clear();
+            t.cells[0].paragraphs = vec![p; 8];
+        } else {
+            section.paragraphs[edit]
+                .chars
+                .push(hwp_model::HwpChar::Text('A'));
+        }
+        let source = original.sections[0]
+            .paragraphs
+            .iter()
+            .enumerate()
+            .map(|(i, p)| NativeBodyCache {
+                original: Some(p),
+                unchanged: i != edit,
+                floating_original: None,
+                successor_v_pos: None,
+            })
+            .collect();
+        let kept = synthesize_native_linesegs_seeded(
+            &mut doc,
+            &mut hwp_render::FontStore::new_isolated(),
+            &mut Default::default(),
+            &BodyFlow {
+                seeds: &[],
+                preserve_nested: true,
+            },
+            &[source],
+        );
+        assert_eq!(kept.contains(&(0, 1)), edit == 2);
+        let paragraphs = &doc.sections[0].paragraphs;
+        let line = paragraphs[1].line_segs[0];
+        let t = paragraphs[1]
+            .controls
+            .iter()
+            .find_map(|c| {
+                if let Control::Table(t) = c {
+                    Some(t)
+                } else {
+                    None
+                }
+            })
+            .unwrap();
+        let cell = &t.cells[0];
+        let last = cell.paragraphs.last().unwrap().line_segs.last().unwrap();
+        let margins: [u16; 4] = std::array::from_fn(|i| {
+            if cell.margins[i] == u16::MAX {
+                t.inner_margins[i]
+            } else {
+                cell.margins[i]
+            }
+        });
+        let outer = t.placement.as_ref().unwrap().out_margins;
+        let grown = last.v_pos
+            + last.line_height
+            + i32::from(margins[2])
+            + i32::from(margins[3])
+            + i32::from(outer[2])
+            + i32::from(outer[3]);
+        assert!(grown > line.line_height, "{grown} vs {}", line.line_height);
+        let top = line.v_pos + grown + 1136;
+        let mut previous = -1;
+        let mut column = 0;
+        for l in paragraphs[2..].iter().flat_map(|p| &p.line_segs) {
+            if l.v_pos <= previous {
+                column += 1;
+            }
+            previous = l.v_pos;
+            let bottom = if column < 2 { top } else { 0 } + l.v_pos + l.line_height;
+            if bottom > body {
+                failures.push((edit, column, bottom, body));
+                break;
+            }
+        }
+        original = doc;
+    }
+    assert!(
+        failures.is_empty(),
+        "line past body bottom (edited paragraph, column, bottom, body): {failures:?}"
+    );
+}
+
+/// Rows of a rendered file as (page, body paragraph index, x0, y0, y1).
+fn paragraph_boxes(dir: &Path, file: &str) -> Vec<(usize, usize, f64, f64, f64)> {
+    let layout = layout_rows(dir, file);
+    let mut out = vec![];
+    for (page, p) in layout["pages"].as_array().unwrap().iter().enumerate() {
+        for row in p["rows"].as_array().unwrap() {
+            let id: Vec<_> = row["id"].as_str().unwrap().split('.').collect();
+            if row["kind"] == "para" && id.len() == 3 {
+                let at = |key: &str| row["box"][key].as_f64().unwrap();
+                out.push((
+                    page + 1,
+                    id[2].parse().unwrap(),
+                    at("x0"),
+                    at("y0"),
+                    at("y1"),
+                ));
+            }
+        }
+    }
+    out
+}
+
+fn synthesized(mut doc: Document) -> Document {
+    if doc.sections[0].paragraphs[0].line_segs.is_empty() {
+        hwp_render::lineseg::synthesize_linesegs(
+            &mut doc,
+            &mut hwp_render::FontStore::new_isolated(),
+            &mut Default::default(),
+        );
+    }
+    doc
+}
+
+/// #881: a full-width region that opens near the page bottom holds one line, and the next line
+/// is the first of the following page. Both are saved at `v_pos` 0 and only the advance of the
+/// line before (its height and spacing) tells the two apart.
+#[test]
+fn a_full_width_return_near_the_page_bottom_wraps_where_the_cache_does() {
+    use hwp_render::lineseg::{BodyFlow, NativeBodyCache, synthesize_native_linesegs_seeded};
+    let dir = workspace("return-wrap");
+    let mut wrapped = 0;
+    let mut errors = vec![];
+    for step in 0..4 {
+        let mut strip = table(1, 60, 1);
+        strip["rows"][0]["height_mm"] = json!(225. + 0.5 * f64::from(step));
+        let mut input = spec(json!([
+            para("Title"),
+            {"type":"columns","count":2,"gap_mm":8},
+            strip,
+            {"type":"break","kind":"column"},
+            para("Right"),
+            {"type":"columns","count":1},
+            para("E0"),
+            para("E1"),
+            para("E2"),
+            para("E3")
+        ]));
+        input["page"]["height_mm"] = json!(297);
+        let original = compose(&dir, &input, "return.hwp");
+        let paras = &original.sections[0].paragraphs;
+        let first = paras.len() - 4;
+        let saved: Vec<_> = paras[first..]
+            .iter()
+            .map(|p| p.line_segs[0].v_pos)
+            .collect();
+        if saved[0] != 0 || saved[1] != 0 {
+            continue;
+        }
+        wrapped += 1;
+        let pages: Vec<_> = paragraph_boxes(&dir, "return.hwp")
+            .into_iter()
+            .filter(|row| row.1 >= first)
+            .map(|row| row.0)
+            .collect();
+        if pages[0] + 1 != pages[1] || pages[1..] != [pages[1]; 3] {
+            errors.push(format!("{step} render: pages {pages:?}, saved {saved:?}"));
+        }
+        for edit in first + 2..paras.len() {
+            let mut doc = original.clone();
+            doc.sections[0].paragraphs[edit]
+                .chars
+                .insert(0, hwp_model::HwpChar::Text('A'));
+            let source = paras
+                .iter()
+                .enumerate()
+                .map(|(i, p)| NativeBodyCache {
+                    original: Some(p),
+                    unchanged: i != edit,
+                    floating_original: None,
+                    successor_v_pos: None,
+                })
+                .collect();
+            synthesize_native_linesegs_seeded(
+                &mut doc,
+                &mut hwp_render::FontStore::new_isolated(),
+                &mut Default::default(),
+                &BodyFlow {
+                    seeds: &[],
+                    preserve_nested: true,
+                },
+                &[source],
+            );
+            let edited: Vec<_> = doc.sections[0].paragraphs[first..]
+                .iter()
+                .map(|p| p.line_segs[0].v_pos)
+                .collect();
+            if edited != saved {
+                errors.push(format!(
+                    "{step} edit {edit}: {edited:?}, expected {saved:?}"
+                ));
+            }
+        }
+    }
+    assert!(wrapped > 0, "no height reaches the wrap");
+    assert!(errors.is_empty(), "{errors:#?}");
+}
+
+/// #881: a hard break in a full-width paragraph of a section with columns advances one line,
+/// not two, whether the lines come from a cache or not.
+#[test]
+fn a_full_width_hard_break_advances_one_line() {
+    let dir = workspace("full-width-break");
+    let two = json!({"type":"paragraph","runs":[
+        {"type":"text","text":"Mast"},{"type":"line_break"},{"type":"text","text":"Two"}
+    ]});
+    let input = spec(json!([
+        two, change(), para("Left"), {"type":"break","kind":"column"}, para("Right"),
+        {"type":"columns","count":1}, two, para("End")
+    ]));
+    for file in ["break.hwpx", "break.hwp"] {
+        let doc = compose(&dir, &input, file);
+        let boxes = paragraph_boxes(&dir, file);
+        // Paragraph 0 only carries the section definition.
+        for index in [1, 4] {
+            let rows: Vec<_> = boxes.iter().filter(|row| row.1 == index).collect();
+            let top = rows.iter().map(|r| r.3).fold(f64::MAX, f64::min);
+            let bottom = rows.iter().map(|r| r.4).fold(0., f64::max);
+            // Two 10 pt lines 16 pt apart: less than two and a half advances in total.
+            assert!(
+                (20. ..34.).contains(&(bottom - top)),
+                "{file} {index}: {rows:?}"
+            );
+        }
+        // The region opens one line advance lower than under a one-line title.
+        let mut single = input.clone();
+        single["sections"][0]["blocks"][0] = para("Mast");
+        let above = divider_origin(&compose(&dir, &single, &format!("one-{file}"))).unwrap();
+        let origin = divider_origin(&doc).unwrap();
+        assert!(
+            (origin - above - 16.).abs() < 0.02,
+            "{file}: {above} {origin}"
+        );
+    }
+}
+
+/// #881: the body of a rotated page or a page with a binding gutter. The line widths are what
+/// Hangul 12.30.0 saved for the same pages (rule 07, "Page body width").
+#[test]
+fn page_orientation_and_gutter_set_the_body_and_column_width() {
+    let dir = workspace("page-body");
+    for (orientation, gutter, one, two, paper, left) in [
+        ("portrait", 0, 48188, 22960, [59528, 84189], 20.),
+        ("portrait", 20, 42520, 20124, [59528, 84189], 40.),
+        ("landscape", 0, 72848, 35288, [59528, 84189], 20.),
+        ("landscape", 20, 67180, 32456, [59528, 84189], 40.),
+    ] {
+        for file in ["page.hwpx", "page.hwp", "plain.hwpx", "plain.hwp"] {
+            let case = format!("{orientation} {gutter} {file}");
+            let plain = file.starts_with("plain");
+            let mut input = if plain {
+                spec(json!([para("Head"), para("Body")]))
+            } else {
+                spec(
+                    json!([para("Head"), change(), para("Left"), {"type":"break","kind":"column"}, para("Right")]),
+                )
+            };
+            input["page"] = json!({"width_mm":210,"height_mm":297,"orientation":orientation,"gutter_mm":gutter});
+            let doc = synthesized(compose(&dir, &input, file));
+            let page = doc.sections[0].section_def().unwrap().page.unwrap();
+            // Hangul stores the portrait extent and marks the rotation with the attribute.
+            assert_eq!([page.width.0, page.height.0], paper, "{case}");
+            assert_eq!(page.attr & 1 == 1, orientation == "landscape", "{case}");
+            let widths: Vec<_> = doc.sections[0]
+                .paragraphs
+                .iter()
+                .map(|p| p.line_segs[0].seg_width)
+                .collect();
+            let want = if plain {
+                vec![one; 3]
+            } else {
+                vec![one, one, two, two]
+            };
+            assert_eq!(widths, want, "{case}");
+
+            // WordprocessingML stores the extent as drawn.
+            success(run(&dir, &["convert", file, "-o", &format!("{file}.docx")]));
+            let mut docx =
+                zip::ZipArchive::new(fs::File::open(dir.join(format!("{file}.docx"))).unwrap())
+                    .unwrap();
+            let body = std::io::read_to_string(docx.by_name("word/document.xml").unwrap()).unwrap();
+            let size = if orientation == "landscape" {
+                r#"<w:pgSz w:w="16837" w:h="11905" w:orient="landscape"/>"#
+            } else {
+                r#"<w:pgSz w:w="11905" w:h="16837"/>"#
+            };
+            assert!(body.contains(size), "{case}: {body}");
+
+            let layout = layout_rows(&dir, file);
+            let size = |key: &str| layout["pages"][0][key].as_f64().unwrap();
+            assert_eq!(
+                size("width_pt") > size("height_pt"),
+                orientation == "landscape",
+                "{case}"
+            );
+            let pt = |mm: f64| mm / 25.4 * 72.;
+            let boxes = paragraph_boxes(&dir, file);
+            assert!(
+                (boxes[0].2 - pt(left)).abs() < 1.5,
+                "{case}: the body starts at {left} mm: {boxes:?}"
+            );
+            if !plain {
+                let right = pt(left) + (f64::from(two) + 2268.) / 100.;
+                assert!(
+                    (boxes.last().unwrap().2 - right).abs() < 1.5,
+                    "{case}: the right column starts at {right}: {boxes:?}"
+                );
+            }
+        }
+    }
+}
+
+/// #881: a visual is checked against the width a column really has: without the gutter, along
+/// the rotated paper, and without rejecting an exact fit for a rounding difference of 1 HWPUNIT.
+#[test]
+fn column_visuals_are_checked_against_the_usable_width() {
+    let dir = workspace("usable-width");
+    image::RgbImage::new(14, 1)
+        .save(dir.join("band.png"))
+        .unwrap();
+    for (page, count, gap, fits, wide) in [
+        (json!({"width_mm":210,"height_mm":297}), 4, 6, 38., 38.5),
+        (
+            json!({"width_mm":210,"height_mm":297,"gutter_mm":20}),
+            2,
+            8,
+            71.,
+            76.,
+        ),
+        (
+            json!({"width_mm":210,"height_mm":297,"orientation":"landscape"}),
+            2,
+            8,
+            124.5,
+            125.5,
+        ),
+        (
+            json!({"width_mm":210,"height_mm":297,"orientation":"landscape","gutter_mm":20}),
+            2,
+            8,
+            114.5,
+            115.5,
+        ),
+    ] {
+        for v2 in [false, true] {
+            for file in ["fit.hwpx", "fit.hwp"] {
+                let build = |width: f64| {
+                    let object =
+                        json!({"type":"image","path":"band.png","width_mm":width,"height_mm":10});
+                    let mut input = spec(json!([
+                        para("Head"),
+                        {"type":"columns","count":count,"gap_mm":gap},
+                        if v2 { para("") } else { object }
+                    ]));
+                    input["page"] = page.clone();
+                    if v2 {
+                        input = json!({"version":"2.1","document":input,"visuals":[{
+                            "id":"visual","location":{"section":0,"paragraph":2},"alt":"Visual",
+                            "width_mm":width,"height_mm":10,
+                            "content":{"type":"image","path":"band.png"}}]});
+                    }
+                    input
+                };
+                compose(&dir, &build(fits), file);
+                refused(
+                    &dir,
+                    &build(wide),
+                    file,
+                    if v2 { "column layout" } else { "wide" },
+                );
+            }
+        }
+    }
+}
+
+/// #881 AC7: a table of contents and section strips insert objects that a section with columns
+/// does not place yet (#984), so compose refuses the combination by name.
+#[test]
+fn report_blocks_with_columns_are_refused_by_name() {
+    let dir = workspace("report-blocks");
+    let heading = json!({"type":"paragraph","style":"개요 2","runs":[{"type":"text","text":"H"}]});
+    let two = json!({"type":"columns","count":2,"gap_mm":8});
+    let mut leading = spec(json!([heading, para("Left")]));
+    leading["sections"][0]["columns"] = json!({"count":2,"gap_mm":8});
+    let later = spec(json!([heading, two, para("Left")]));
+    let mut second = spec(json!([heading]));
+    second["sections"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"blocks":[para("Head"), two, para("Left")]}));
+    let one = spec(json!([heading, {"type":"columns","count":1}, para("Body")]));
+    for block in ["toc", "section_strips"] {
+        let wrap = |document: &Value| {
+            let mut document = document.clone();
+            document["styles"] = json!({"개요 2":{},"본문":{}});
+            json!({"version":"2.0","document":document,"report_blocks":{block:true}})
+        };
+        for file in ["blocks.hwpx", "blocks.hwp"] {
+            for document in [&leading, &later, &second] {
+                refused(
+                    &dir,
+                    &wrap(document),
+                    file,
+                    &format!("$.report_blocks.{block}"),
+                );
+                refused(&dir, &wrap(document), file, "single-column");
+                refused(&dir, &wrap(document), file, "a multi-column section yet");
+            }
+            compose(&dir, &wrap(&one), file);
+        }
+    }
+}
+
+/// #881: a table that does not fit below the left column's text but fits the empty right column
+/// goes there, as the synthesized cache of the `.hwp` file does, and not to the next page.
+#[test]
+fn a_table_too_tall_for_the_left_column_uses_the_right_one() {
+    let dir = workspace("table-column");
+    for file in ["table.hwp", "table.hwpx"] {
+        let mut right = Vec::new();
+        for lines in 14..=19 {
+            let mut blocks = vec![para("Title"), change()];
+            blocks.extend((0..lines).map(|i| para(&format!("L{i}"))));
+            blocks.extend([table(1, 40, 21), para("End")]);
+            compose(&dir, &spec(json!(blocks)), file);
+            let layout = layout_rows(&dir, file);
+            let pages = layout["pages"].as_array().unwrap();
+            // System fonts set the page count, so only the golden run checks it.
+            if std::env::var("HWP_GOLDEN").as_deref() == Ok("1") {
+                assert_eq!(pages.len(), 1, "{file} after {lines} lines");
+            }
+            let rows = pages[0]["rows"].as_array().unwrap();
+            let at = |row: &Value, edge: &str| row["box"][edge].as_f64().unwrap();
+            let table = rows.iter().find(|row| row["kind"] == "table").unwrap();
+            // All the text before the table stays in the left column. The paragraph after a table
+            // on the left may already start the right one.
+            let index = |row: &Value| -> usize {
+                let id = row["id"].as_str().unwrap();
+                id.split('.').nth(2).unwrap().parse().unwrap()
+            };
+            assert!(
+                rows.iter()
+                    .filter(|row| index(row) < index(table))
+                    .all(|row| at(row, "x0") < 297.),
+                "{file} after {lines} lines"
+            );
+            right.push(at(table, "x0") > 297.);
+        }
+        // The two formats differ by the space above the full-width title, so the first table that
+        // moves is not the same one. Each moves within this range.
+        assert!(right.is_sorted(), "{file}: {right:?}");
+        assert_eq!((right[0], right[5]), (false, true), "{file}: {right:?}");
+    }
+}
+
+/// #881: a kept group cannot follow a column change yet, so the rule is refused by name, whether it
+/// comes from the block or from a style and wherever the section turns multi-column.
+#[test]
+fn keep_rules_in_a_multi_column_section_are_refused_by_name() {
+    let dir = workspace("keep-rules");
+    let with = |mut block: Value, rule: &str, value: bool| {
+        block[rule] = json!(value);
+        block
+    };
+    let mut styled = para("Styled");
+    styled["style"] = json!("Child");
+    let mut cases = vec![
+        (
+            with(table(1, 40, 10), "keep_with_next", true),
+            "keep_with_next",
+        ),
+        (styled.clone(), "keep_lines"),
+    ];
+    for rule in ["keep_with_next", "keep_lines"] {
+        cases.push((with(para("Kept"), rule, true), rule));
+    }
+    let wrap = |blocks: Value, leading: bool| {
+        let mut input = spec(blocks);
+        input["styles"] = json!({"Parent":{"keep_lines":true},"Child":{"based_on":"Parent"}});
+        if leading {
+            input["sections"][0]["columns"] = json!({"count":2,"gap_mm":8});
+        }
+        input
+    };
+    for file in ["keep.hwpx", "keep.hwp"] {
+        for (block, rule) in &cases {
+            let mut outer = table(1, 60, 20);
+            outer["rows"][0]["cells"][0]["blocks"] = json!([para("Cell"), block]);
+            let cell = ".rows[0].cells[0].blocks[1]";
+            for (input, path) in [
+                (wrap(json!([block, change(), para("Left")]), false), "0]"),
+                (wrap(json!([para("Head"), change(), block]), false), "2]"),
+                (wrap(json!([para("Left"), block]), true), "1]"),
+                (
+                    wrap(json!([outer, change(), para("Left")]), false),
+                    &format!("0]{cell}"),
+                ),
+                (
+                    wrap(json!([para("Left"), outer]), true),
+                    &format!("1]{cell}"),
+                ),
+            ] {
+                refused(&dir, &input, file, &format!("$.sections[0].blocks[{path}"));
+                refused(
+                    &dir,
+                    &input,
+                    file,
+                    &format!("{rule} cannot be combined with the multi-column layout"),
+                );
+                refused(&dir, &input, file, &format!("Set {rule} to false"));
+            }
+            // Another section may keep its rule, and one column takes it as before.
+            let mut other = wrap(json!([para("Head"), change(), para("Left")]), false);
+            other["sections"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"blocks":[block, para("End")]}));
+            compose(&dir, &other, file);
+        }
+        let off = with(styled.clone(), "keep_lines", false);
+        compose(
+            &dir,
+            &wrap(json!([off, change(), para("Left")]), false),
+            file,
+        );
+    }
+}
+
+/// #881: the next region would start over a line closer than its own height, and a caption is not
+/// measured, so compose refuses both by name wherever the section turns multi-column.
+#[test]
+fn captions_and_tight_lines_in_a_multi_column_section_are_refused() {
+    let dir = workspace("tight-lines");
+    image::RgbImage::new(14, 1)
+        .save(dir.join("band.png"))
+        .unwrap();
+    let caption = |mut block: Value, caption: Value| {
+        block["caption"] = caption;
+        (
+            block,
+            "a caption cannot be combined with the multi-column layout",
+            "Remove caption from this block",
+        )
+    };
+    let image = || json!({"type":"image","path":"band.png","width_mm":30,"height_mm":10});
+    let english = json!({"text":"표 1","caption_en":"Table 1"});
+    let styled = |style: &str| {
+        let mut block = para("Styled");
+        block["style"] = json!(style);
+        block
+    };
+    let cases = [
+        caption(table(1, 40, 10), json!({"text":"표 1"})),
+        caption(table(1, 40, 10), english.clone()),
+        caption(image(), json!({"text":"그림 1"})),
+        caption(image(), english),
+        (
+            styled("Child"),
+            "line_height_percent below 100 cannot be combined with the multi-column layout",
+            "Set line_height_percent to 100 or more",
+        ),
+    ];
+    let wrap = |blocks: Value, leading: bool| {
+        let mut input = spec(blocks);
+        input["styles"] = json!({
+            "Parent":{"line_height_percent":99},"Child":{"based_on":"Parent"},
+            "Full":{"line_height_percent":100}
+        });
+        if leading {
+            input["sections"][0]["columns"] = json!({"count":2,"gap_mm":8});
+        }
+        input
+    };
+    for file in ["tight.hwpx", "tight.hwp"] {
+        for (block, reason, remedy) in &cases {
+            // The rule reaches a block in a table cell, which grows the row the same way.
+            let mut outer = table(1, 60, 20);
+            outer["rows"][0]["cells"][0]["blocks"] = json!([para("Cell"), block]);
+            for (block, cell) in [(block, ""), (&outer, ".rows[0].cells[0].blocks[1]")] {
+                for (input, at) in [
+                    (wrap(json!([block, change(), para("Left")]), false), 0),
+                    (wrap(json!([para("Head"), change(), block]), false), 2),
+                    (wrap(json!([para("Left"), block]), true), 1),
+                    (
+                        wrap(
+                            json!([para("Head"), {"type":"break","kind":"section"}, change(), block]),
+                            false,
+                        ),
+                        3,
+                    ),
+                ] {
+                    let path = format!("$.sections[0].blocks[{at}]{cell}");
+                    for expected in [*reason, *remedy, path.as_str()] {
+                        refused(&dir, &input, file, expected);
+                    }
+                }
+            }
+            // A header is laid out across the page. HWP output with a picture there fails its own
+            // check without columns too (#880).
+            if file == "tight.hwpx" || block["type"] != "image" {
+                let mut header = wrap(json!([para("Head"), change(), para("Left")]), false);
+                header["sections"][0]["header"] = json!({"default":[outer]});
+                compose(&dir, &header, file);
+            }
+            // The layout check also covers a spec that wraps this one.
+            let v2 = json!({"version":"2.1","document":
+                wrap(json!([para("Head"), change(), block]), false)});
+            refused(&dir, &v2, file, reason);
+            // Another section takes the block as before.
+            let mut other = wrap(json!([para("Head"), change(), para("Left")]), false);
+            other["sections"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"blocks":[block, para("End")]}));
+            compose(&dir, &other, file);
+        }
+        compose(
+            &dir,
+            &wrap(json!([styled("Full"), change(), para("Left")]), false),
+            file,
+        );
+    }
+}
+
+/// #881: compose does not know which stop a tab reaches, and the leader of one past the line is
+/// drawn over the next column. A section with several columns refuses every tab in its text.
+#[test]
+fn tabs_are_refused_in_a_multi_column_section() {
+    let dir = workspace("tabs");
+    let tabbed = |style: &str| {
+        let mut block = para("Name\tPage");
+        block["style"] = json!(style);
+        block
+    };
+    let input = |blocks: Value, columns: bool| {
+        let mut input = spec(blocks);
+        input["styles"] = json!({
+            "Plain":{},
+            "Stops":{"tab_stops":[{"position_mm":40,"align":"right","leader":"solid"}]}
+        });
+        if columns {
+            input["sections"][0]["columns"] = json!({"count":2,"gap_mm":8});
+        }
+        input
+    };
+    let in_cell = |width: u32, block: Value| {
+        let mut outer = table(1, width, 20);
+        outer["rows"][0]["cells"][0]["blocks"] = json!([para("Cell"), block]);
+        outer
+    };
+    let field = json!({"type":"field","name":"total","value":"Name\tPage"});
+    let mut untabbed = para("Name");
+    untabbed["style"] = json!("Stops");
+    for file in ["tabs.hwpx", "tabs.hwp"] {
+        for (block, cell) in [
+            (para("Name\tPage"), ""),
+            (tabbed("Plain"), ""),
+            (tabbed("Stops"), ""),
+            (field.clone(), ""),
+            (in_cell(60, tabbed("Stops")), ".rows[0].cells[0].blocks[1]"),
+            (
+                in_cell(60, in_cell(40, para("Name\tPage"))),
+                ".rows[0].cells[0].blocks[1].rows[0].cells[0].blocks[1]",
+            ),
+        ] {
+            // Columns for the whole section, after the block and before it.
+            for (blocks, columns, at) in [
+                (json!([para("Head"), block]), true, 1),
+                (json!([block, change(), para("Left")]), false, 0),
+                (json!([para("Head"), change(), block]), false, 2),
+            ] {
+                for expected in [
+                    "a tab character cannot be combined",
+                    "Remove the tab from the text of this block",
+                    &format!("$.sections[0].blocks[{at}]{cell}"),
+                ] {
+                    refused(&dir, &input(blocks.clone(), columns), file, expected);
+                }
+            }
+        }
+        // Stops without a tab in the text, a header, which is laid out across the page, and
+        // sections in one column keep composing.
+        let mut accepted = input(json!([untabbed, in_cell(60, untabbed.clone())]), true);
+        accepted["sections"][0]["header"] = json!({"default":[tabbed("Stops")]});
+        accepted["sections"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"blocks":[tabbed("Stops"), in_cell(60, tabbed("Stops")), field]}));
+        compose(&dir, &accepted, file);
+    }
+}
+
+/// #881: an image wider than its table cell reaches the text of the next column. A section in one
+/// column and a header take it as before.
+#[test]
+fn a_cell_image_wider_than_its_cell_is_refused_in_a_multi_column_section() {
+    let dir = workspace("cell-image");
+    image::RgbImage::new(6, 1)
+        .save(dir.join("band.png"))
+        .unwrap();
+    // Without a row height or cell formatting, only the column layout checks the cell width.
+    let plain = |n: usize, width: u32| {
+        let mut block = table(n, width, 15);
+        block["rows"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("height_mm");
+        block
+    };
+    let holder = |width: f32| {
+        let mut block = plain(2, 40);
+        block["rows"][0]["cells"][1]["blocks"] =
+            json!([{"type":"image","path":"band.png","width_mm":width,"height_mm":10}]);
+        block
+    };
+    let nested = |width: f32| {
+        let mut block = plain(1, 80);
+        let mut inner = plain(1, 40);
+        inner["rows"][0]["cells"][0]["blocks"] =
+            holder(width)["rows"][0]["cells"][1]["blocks"].clone();
+        block["rows"][0]["cells"][0]["blocks"] = json!([inner]);
+        block
+    };
+    for file in ["cell.hwpx", "cell.hwp"] {
+        for (block, cell) in [
+            (holder(60.0), ".rows[0].cells[1].blocks[0]"),
+            (
+                nested(60.0),
+                ".rows[0].cells[0].blocks[0].rows[0].cells[0].blocks[0]",
+            ),
+        ] {
+            for (blocks, at) in [
+                (json!([para("Head"), change(), block]), 2),
+                (json!([block, change(), para("Left")]), 0),
+            ] {
+                let path = format!("$.sections[0].blocks[{at}]{cell}.width_mm");
+                refused(&dir, &spec(blocks.clone()), file, "column width 36.40 mm");
+                refused(&dir, &spec(blocks), file, &path);
+            }
+            compose(&dir, &spec(json!([para("Head"), block])), file);
+        }
+        // The usable width of a 40 mm cell leaves out the 1.8 mm margins of its sides.
+        compose(
+            &dir,
+            &spec(json!([para("Head"), change(), holder(36.0)])),
+            file,
+        );
+    }
+    // A header is laid out across the page.
+    let mut header = spec(json!([para("Head"), change(), para("Left")]));
+    header["sections"][0]["header"] = json!({"default":[holder(60.0)]});
+    compose(&dir, &header, "cell.hwpx");
+}
+
+/// #881 AC11: the row height leaves these objects out, so the next region would start inside the
+/// table (#1000). Compose refuses them by name in a cell at any depth.
+#[test]
+fn unmeasured_cell_objects_are_refused_in_a_multi_column_section() {
+    let dir = workspace("cell-objects");
+    image::RgbImage::new(4, 4)
+        .save(dir.join("dot.png"))
+        .unwrap();
+    let text = || json!({"type":"text","text":"Mixed"});
+    let image = || json!({"type":"image","path":"dot.png","width_mm":20,"height_mm":45});
+    let equation = json!({"type":"equation","script":"a over b","width_mm":20,"height_mm":45});
+    let runs = |runs: Value| json!({"type":"paragraph","runs":runs});
+    let chart = json!({"type":"chart","width_mm":30,"height_mm":45,"data":{"kind":"bar",
+        "categories":["A"],"series":[{"name":"S","values":[1]}]}});
+    let within = |width: u32, block: &Value| {
+        let mut outer = table(1, width, 10);
+        outer["rows"][0]["cells"][0]["blocks"] = json!([para("Cell"), block]);
+        outer
+    };
+    let shared = "an image that shares a table cell paragraph with text or another object";
+    let own = "Give each image in the cell a paragraph of its own";
+    let mut floating = image();
+    floating["placement"] = json!("floating");
+    let afloat = "a floating image in a table cell";
+    let inline = "Set placement to inline on this image";
+    let formula = "an equation in a table cell";
+    let single = "Move it to a single-column section";
+    let cases = [
+        (
+            table(1, 30, 45),
+            "a table inside a table cell",
+            "Move it out of the cell",
+        ),
+        (chart, "a chart or drawing in a table cell", "Move it out"),
+        (equation.clone(), formula, single),
+        (runs(json!([text(), equation])), formula, single),
+        (runs(json!([text(), image()])), shared, own),
+        (runs(json!([image(), image()])), shared, own),
+        (floating, afloat, inline),
+    ];
+    for file in ["cell.hwpx", "cell.hwp"] {
+        for (object, what, remedy) in &cases {
+            // No `.hwp` holds a chart, with or without columns.
+            if object["type"] == "chart" && file == "cell.hwp" {
+                continue;
+            }
+            let once = within(60, object);
+            let twice = within(70, &once);
+            let inner = ".rows[0].cells[0].blocks[1]";
+            let deep = format!("{inner}{inner}");
+            for (block, cell) in [(&once, inner), (&twice, deep.as_str())] {
+                // Columns for the whole section, after the block and before it.
+                for (blocks, columns, at) in [
+                    (json!([para("Head"), block]), true, 1),
+                    (json!([block, change(), para("Left")]), false, 0),
+                    (json!([para("Head"), change(), block]), false, 2),
+                ] {
+                    let mut input = spec(blocks);
+                    if columns {
+                        input["sections"][0]["columns"] = json!({"count":2,"gap_mm":8});
+                    }
+                    let message = format!("{what} cannot be combined with the multi-column layout");
+                    let path = format!("\"$.sections[0].blocks[{at}]{cell}\"");
+                    for expected in [message.as_str(), remedy, path.as_str()] {
+                        refused(&dir, &input, file, expected);
+                    }
+                }
+            }
+            // One column takes the same content, and so does a header, which is laid out across
+            // the page. HWP output with a picture there fails its own check without columns (#880).
+            compose(&dir, &spec(json!([para("Head"), twice])), file);
+            if file == "cell.hwpx" || ![shared, afloat].contains(what) {
+                let mut header = spec(json!([para("Head"), change(), para("Left")]));
+                header["sections"][0]["header"] = json!({"default":[once]});
+                compose(&dir, &header, file);
+            }
+        }
+        // The height of an image alone in its paragraph is measured.
+        let alone = within(60, &image());
+        compose(&dir, &spec(json!([alone, change(), alone])), file);
+    }
+}
+
+/// #881 AC11: the synthesized line of a table can be lower than its grid when only merged cells
+/// cover a row and a cell ends in a line break (#1013). Compose refuses the two together.
+#[test]
+fn a_cell_line_break_beside_merged_rows_is_refused_in_a_multi_column_section() {
+    let dir = workspace("cell-line-break");
+    let ends = |runs: Value| json!([{"type":"paragraph","runs":runs}]);
+    let text = json!({"type":"text","text":"Cell"});
+    let line = json!({"type":"line_break"});
+    let broken = ends(json!([text, line]));
+    let inside = ends(json!([text, line, text]));
+    let cell = |span: u32, blocks: &Value| json!({"row_span":span,"blocks":blocks});
+    // The middle row holds the start of a merged cell and the end of another, and nothing else.
+    let staggered = |blocks: &Value| {
+        let plain = json!([para("Cell")]);
+        json!({"type":"table","placement":"inline","columns":[{"width_mm":30},{"width_mm":30}],
+            "rows":[{"height_mm":10,"cells":[cell(2, blocks), cell(1, &plain)]},
+                {"height_mm":10,"cells":[cell(2, &plain)]},
+                {"height_mm":10,"cells":[cell(1, &plain)]}]})
+    };
+    // The same cell and break, with a cell of its own in every row.
+    let mut own_rows = staggered(&broken);
+    own_rows["rows"][1]["cells"][0]["row_span"] = json!(1);
+    own_rows["rows"][2]["cells"] = json!([cell(1, &broken), cell(1, &broken)]);
+    let what = "a line break at the end of a cell in a table with a row where every cell is merged";
+    for file in ["break.hwpx", "break.hwp"] {
+        let block = staggered(&broken);
+        for (blocks, columns, at) in [
+            (json!([para("Head"), block]), true, 1),
+            (json!([block, change(), para("Left")]), false, 0),
+            (json!([para("Head"), change(), block]), false, 2),
+        ] {
+            let mut input = spec(blocks);
+            if columns {
+                input["sections"][0]["columns"] = json!({"count":2,"gap_mm":8});
+            }
+            let message = format!("{what} cannot be combined with the multi-column layout");
+            let path = format!("\"$.sections[0].blocks[{at}]\"");
+            let remedy = "Remove the line break, or give each row a cell with row_span 1";
+            for expected in [message.as_str(), remedy, path.as_str()] {
+                refused(&dir, &input, file, expected);
+            }
+        }
+        // One column and a header take the table, and columns take each half of the pair.
+        compose(&dir, &spec(json!([para("Head"), block])), file);
+        let mut header = spec(json!([para("Head"), change(), para("Left")]));
+        header["sections"][0]["header"] = json!({"default":[block]});
+        compose(&dir, &header, file);
+        for table in [&staggered(&inside), &own_rows] {
+            compose(&dir, &spec(json!([table, change(), table])), file);
+        }
+    }
+}
+
+/// #881 AC12: the saved line of a table counts the first character size of a cell paragraph only
+/// (#987), so larger text after it would let the next region start inside the table.
+#[test]
+fn larger_text_later_in_a_cell_paragraph_is_refused_in_a_multi_column_section() {
+    let dir = workspace("cell-mixed-sizes");
+    let run = |text: &str, size: f64| json!({"type":"text","text":text,"font_size_pt":size});
+    let paragraph = |runs: Value| json!({"type":"paragraph","runs":runs});
+    let grown = paragraph(json!([run("small ", 10.0), run("large", 24.0)]));
+    let after_break = paragraph(json!([run("a", 10.0), {"type":"line_break"}, run("b", 12.0)]));
+    let sorted = paragraph(json!([run("large ", 24.0), run("small", 10.0)]));
+    let alone = paragraph(json!([run("large", 24.0)]));
+    let holding = |blocks: Value| {
+        let mut table = table(1, 60, 10);
+        table["rows"][0]["cells"][0]["blocks"] = blocks;
+        table
+    };
+    let what = "text larger than the first character of its paragraph in a table cell";
+    for file in ["mixed.hwpx", "mixed.hwp"] {
+        for first in [&grown, &after_break] {
+            let block = holding(json!([para("Cell"), first]));
+            for (blocks, columns, at) in [
+                (json!([para("Head"), block]), true, 1),
+                (json!([block, change(), para("Left")]), false, 0),
+                (json!([para("Head"), change(), block]), false, 2),
+            ] {
+                let mut input = spec(blocks);
+                if columns {
+                    input["sections"][0]["columns"] = json!({"count":2,"gap_mm":8});
+                }
+                let message = format!("{what} cannot be combined with the multi-column layout");
+                let path = format!("\"$.sections[0].blocks[{at}].rows[0].cells[0].blocks[1]\"");
+                let remedy = "Put the larger text first or in a paragraph of its own";
+                for expected in [message.as_str(), remedy, path.as_str()] {
+                    refused(&dir, &input, file, expected);
+                }
+            }
+            // One column takes the cell.
+            compose(&dir, &spec(json!([para("Head"), block])), file);
+        }
+        // Both remedies compose, and so does the paragraph outside a table.
+        let kept = holding(json!([sorted, para("Cell"), alone]));
+        compose(&dir, &spec(json!([grown, kept, change(), kept])), file);
+    }
+}
+
+/// #881 AC12: a field or link that opens a cell paragraph has the size of its own text from its
+/// start, so it is no larger text after a smaller first character.
+#[test]
+fn a_leading_field_in_a_cell_sets_the_size_of_its_line() {
+    let dir = workspace("cell-leading-field");
+    let field = json!({"type":"field","name":"who","value":"Name"});
+    let styled = |mut value: Value, style: &str| {
+        value["style"] = json!(style);
+        value
+    };
+    let paragraph = |runs: Value| json!({"type":"paragraph","runs":runs});
+    let link = json!({"type":"hyperlink","text":"Link","url":"https://example.org/"});
+    let text = json!({"type":"text","text":" x"});
+    let large = json!({"type":"text","text":" x","font_size_pt":24});
+    let page = |blocks: Value| {
+        let mut table = table(1, 60, 10);
+        table["rows"][0]["cells"][0]["blocks"] = blocks;
+        let mut input = spec(json!([para("Head"), table, change(), para("Left")]));
+        input["styles"] = json!({"big":{"font_size_pt":24},"small":{"font_size_pt":7}});
+        input
+    };
+    for file in ["field.hwpx", "field.hwp"] {
+        for (block, size) in [
+            (styled(field.clone(), "big"), 2400),
+            (paragraph(json!([styled(field.clone(), "big"), text])), 2400),
+            // A link takes the size of the default text.
+            (styled(paragraph(json!([link, text])), "small"), 1000),
+        ] {
+            let doc = compose(&dir, &page(json!([block])), file);
+            let cells = doc.sections[0].paragraphs.iter().flat_map(|p| &p.controls);
+            let table = cells
+                .filter_map(|c| match c {
+                    Control::Table(table) => Some(table),
+                    _ => None,
+                })
+                .next()
+                .unwrap();
+            let held = &table.cells[0].paragraphs[0];
+            let (at, shape) = held.char_shape_runs[0];
+            let base = doc.header.char_shapes[usize::from(shape.0)].base_size;
+            assert_eq!((at, base), (0, size), "{file}: {block}");
+        }
+        // Text that really grows after the field is still refused.
+        for runs in [json!([field, large]), json!([link, large])] {
+            let input = page(json!([paragraph(runs)]));
+            refused(&dir, &input, file, "text larger than the first character");
+        }
+    }
+}
+
+/// #881 AC11: the same rule covers an image that spec 2.1 places in a cell paragraph.
+#[test]
+fn a_cell_visual_beside_text_is_refused_in_a_multi_column_section() {
+    let dir = workspace("cell-visual");
+    image::RgbImage::new(4, 4)
+        .save(dir.join("dot.png"))
+        .unwrap();
+    let page = |text: &str, columns: bool| {
+        let mut photos = table(1, 60, 10);
+        photos["id"] = json!("photos");
+        photos["rows"][0]["cells"][0]["blocks"] = json!([para(text)]);
+        let mut blocks = vec![para("Head"), photos];
+        if columns {
+            blocks.extend([change(), para("Left")]);
+        }
+        let visual = |id: &str, location: Value| {
+            json!({"id":id,"location":location,"alt":"Dot","width_mm":30,"height_mm":45,
+                "content":{"type":"image","path":"dot.png"}})
+        };
+        blocks.push(para(""));
+        let last = blocks.len() - usize::from(columns);
+        json!({"version":"2.1","document":spec(json!(blocks)),"visuals":[
+            visual("body", json!({"section":0,"paragraph":last})),
+            visual("photo", json!({"section":0,
+                "cell":{"table":"photos","row":0,"column":0,"paragraph":0}}))]})
+    };
+    for file in ["visual.hwpx", "visual.hwp"] {
+        for expected in [
+            "visual \\\"photo\\\": an image that shares a table cell paragraph",
+            "multi-column layout of $.sections[0]",
+            "Give each image in the cell a paragraph of its own",
+            "\"$.visuals[1].location.cell\"",
+        ] {
+            refused(&dir, &page("Mixed", true), file, expected);
+        }
+        compose(&dir, &page("Mixed", false), file);
+        compose(&dir, &page("", true), file);
+    }
+}
+
+/// #881: a refused visual is named by its index, its id and its section.
+#[test]
+fn a_visual_wider_than_its_column_is_named() {
+    let dir = workspace("visual-name");
+    image::RgbImage::new(4, 4)
+        .save(dir.join("dot.png"))
+        .unwrap();
+    let visual = |id: &str, section: usize, width: u32| {
+        json!({"id":id,"location":{"section":section,"paragraph":2},"alt":"Dot",
+            "width_mm":width,"height_mm":20,"content":{"type":"image","path":"dot.png"}})
+    };
+    let mut document = spec(json!([para("Head"), para("")]));
+    document["sections"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"blocks":[para("Head"), para("")],"columns":{"count":2,"gap_mm":8}}));
+    let input = json!({"version":"2.1","document":document,
+        "visuals":[visual("whole", 0, 120), visual("chart", 1, 120)]});
+    for file in ["name.hwpx", "name.hwp"] {
+        for expected in [
+            "\"$.visuals[1]\"",
+            "visual \\\"chart\\\" in $.sections[1]",
+            "column layout",
+        ] {
+            refused(&dir, &input, file, expected);
+        }
+    }
+}
+
+/// #881: a `columns` block changes the body only. The shared block schema also admits it in cells,
+/// headers and footers, where content after it must not hide it.
+#[test]
+fn a_columns_block_outside_the_body_is_refused() {
+    let dir = workspace("columns-context");
+    let blocks = json!([change(), para("After")]);
+    let mut cell = table(1, 60, 10);
+    cell["rows"][0]["cells"][0]["blocks"] = blocks.clone();
+    let mut cases = vec![(spec(json!([cell])), "blocks[0].rows[0].cells[0].blocks[0]")];
+    for (part, path) in [
+        ("header", "header.default[0]"),
+        ("footer", "footer.default[0]"),
+    ] {
+        let mut input = spec(json!([para("Body")]));
+        input["sections"][0][part] = json!({"default":blocks});
+        cases.push((input, path));
+    }
+    for file in ["context.hwpx", "context.hwp"] {
+        for (input, path) in &cases {
+            for expected in [
+                "unsupported_context",
+                "place column changes in the section body",
+                path,
+            ] {
+                refused(&dir, input, file, expected);
+            }
+        }
+    }
+}
+
+/// #881: the width an image can take in a cell is the one the writer saves, whatever the rounding
+/// of the merged columns adds up to, wherever the span starts and whether or not the row states a
+/// height.
+#[test]
+fn an_image_in_a_merged_cell_follows_the_saved_cell_width() {
+    let dir = workspace("merged-cell");
+    image::RgbImage::new(6, 1)
+        .save(dir.join("band.png"))
+        .unwrap();
+    // The cell spans `n` columns after `before` others, and two rows when there are others.
+    let page = |(before, n): (usize, usize), width: f64, units: Option<i32>, height: bool| {
+        let rows = if before == 0 { 1 } else { 2 };
+        let mut cell = json!({"col_span":n,"row_span":rows,"blocks":[para("Cell")]});
+        if let Some(units) = units {
+            let mm = f64::from(units) * 25.4 / 7200.0;
+            cell["blocks"] =
+                json!([{"type":"image","path":"band.png","width_mm":mm,"height_mm":10}]);
+        }
+        let mut cells = vec![json!({"blocks":[para("Left")]}); before];
+        let mut table_rows = vec![json!({"cells":cells}); rows];
+        cells.push(cell);
+        table_rows[0]["cells"] = json!(cells);
+        if height {
+            for row in &mut table_rows {
+                row["height_mm"] = json!(20);
+            }
+        }
+        let block = json!({"type":"table","placement":"inline",
+            "columns":vec![json!({"width_mm":width}); before + n],"rows":table_rows});
+        spec(json!([para("Head"), change(), block]))
+    };
+    for file in ["merged.hwpx", "merged.hwp"] {
+        for (span, width) in [
+            ((0, 1), 40.0),
+            ((0, 3), 13.33),
+            ((0, 8), 10.0),
+            ((0, 16), 5.0),
+            ((0, 13), 6.13),
+            ((1, 7), 10.0),
+            ((2, 13), 5.0),
+        ] {
+            let saved = compose(&dir, &page(span, width, None, false), file);
+            let usable = saved.sections[0]
+                .paragraphs
+                .iter()
+                .flat_map(|p| &p.controls)
+                .find_map(|c| match c {
+                    Control::Table(table) => {
+                        let cell = &table.cells[span.0];
+                        assert_eq!(usize::from(cell.col_span), span.1);
+                        let [left, right, ..] = table.cell_margins(cell);
+                        Some(cell.width.0 - i32::from(left) - i32::from(right))
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            for height in [false, true] {
+                // The width checks of spec 1.0 allow one HWPUNIT more.
+                compose(&dir, &page(span, width, Some(usable + 1), height), file);
+                let input = page(span, width, Some(usable + 2), height);
+                let path = format!(".rows[0].cells[{}].blocks[0].width_mm", span.0);
+                refused(&dir, &input, file, &path);
+            }
+        }
+    }
+}
+
+/// #881: a column width far below zero is reported, and the padding taken from it does not overflow.
+#[test]
+fn an_out_of_range_column_width_in_a_padded_table_is_refused() {
+    let dir = workspace("negative-width");
+    for file in ["negative.hwpx", "negative.hwp"] {
+        let mut block = table(1, 40, 10);
+        block["columns"][0]["width_mm"] = json!(-1e12);
+        block["rows"][0]["cells"][0]["padding_mm"] = json!(1);
+        let input = spec(json!([para("Head"), change(), block]));
+        refused(
+            &dir,
+            &input,
+            file,
+            "$.sections[0].blocks[2].columns[0].width_mm",
+        );
+    }
+}
+
+/// #881: a floating table in a cell turns the column layout off just as one in the body does.
+#[test]
+fn a_floating_table_is_refused_at_any_depth_of_a_multi_column_section() {
+    let dir = workspace("floating-cell");
+    let mut floating = table(1, 40, 10);
+    floating["placement"] = json!("floating");
+    let mut outer = table(1, 60, 20);
+    outer["rows"][0]["cells"][0]["blocks"] = json!([para("Cell"), floating]);
+    for file in ["float.hwpx", "float.hwp"] {
+        for (block, cell) in [(&floating, ""), (&outer, ".rows[0].cells[0].blocks[1]")] {
+            for (blocks, at) in [
+                (json!([para("Head"), change(), block]), 2),
+                (json!([block, change(), para("Left")]), 0),
+            ] {
+                let input = spec(blocks);
+                for expected in [
+                    "a floating table cannot be combined with the multi-column layout",
+                    "Set placement to inline",
+                    &format!("\"$.sections[0].blocks[{at}]{cell}\""),
+                ] {
+                    refused(&dir, &input, file, expected);
+                }
+            }
+            compose(&dir, &spec(json!([para("Head"), block])), file);
+        }
+    }
+}
+
+/// #881: 52.4 mm in a 52.4 mm column differ in the last `f32` digit only.
+#[test]
+fn a_visual_as_wide_as_its_column_fits() {
+    let dir = workspace("exact-fit");
+    image::RgbImage::new(4, 4)
+        .save(dir.join("dot.png"))
+        .unwrap();
+    let image = |w: f32| json!({"type":"image","path":"dot.png","width_mm":w,"height_mm":20});
+    let sized = |w: f32| {
+        let mut value = table(1, 40, 20);
+        value["columns"][0]["width_mm"] = json!(w);
+        value
+    };
+    let run_image = |w: f32| json!({"type":"paragraph","runs":[image(w)]});
+    let page = |block: Value| {
+        let columns = json!({"type":"columns","count":3,"gap_mm":6.4});
+        let mut input = spec(json!([para("Head"), columns, para("Left"), block]));
+        input["page"] =
+            json!({"width_mm":210,"height_mm":297,"margin_left_mm":20,"margin_right_mm":20});
+        input
+    };
+    for file in ["fit.hwpx", "fit.hwp"] {
+        for block in [image(52.4), sized(52.4), run_image(52.4)] {
+            compose(&dir, &page(block), file);
+        }
+        for block in [image(52.5), sized(52.5), run_image(52.5)] {
+            refused(&dir, &page(block), file, "52.40 mm; reduce");
+        }
+        // A visual of a 2.x spec follows the same limit.
+        for (width, fits) in [(52.4, true), (52.41, false)] {
+            let input = json!({"version":"2.1","document":page(para("")),"visuals":[{
+                "id":"visual","location":{"section":0,"paragraph":3},"alt":"Visual",
+                "width_mm":width,"height_mm":20,
+                "content":{"type":"image","path":"dot.png"}}]});
+            if fits {
+                compose(&dir, &input, file);
+            } else {
+                refused(&dir, &input, file, "column layout");
+            }
+        }
+    }
+}
+
+/// #881: a picture, a table and a 2.x visual take the same widths, up to one HWPUNIT over the
+/// column of the spec. The compiled column can be narrower, since the paper, the margins and the
+/// gaps are rounded on their own.
+#[test]
+fn every_visual_follows_one_width_limit() {
+    let dir = workspace("one-limit");
+    image::RgbImage::new(4, 4)
+        .save(dir.join("dot.png"))
+        .unwrap();
+    let page = |width: f64, height: f64, margin: f64, gutter: f64| json!({"width_mm":width,"height_mm":height,"margin_left_mm":margin,"margin_right_mm":margin,"gutter_mm":gutter});
+    let mut wide = page(300., 200., 20., 0.);
+    wide["orientation"] = json!("landscape");
+    for (index, (page, count, gap, column)) in [
+        (page(190., 297., 14., 10.), 2, 12., 70.),
+        (page(210., 297., 20., 0.), 3, 6.2, (170. - 12.4) / 3.),
+        (page(210., 297., 20., 0.), 4, 6.2, (170. - 18.6) / 4.),
+        (page(200., 280., 17.3, 7.1), 2, 5.3, (158.3 - 5.3) / 2.),
+        // The local conversion of the 2.x visuals gave some lengths over 119.7 mm one more.
+        (wide, 2, 3.52, 128.24),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let limit = (column / 25.4 * 7200_f64).round() + 1.;
+        for over in -2..=2 {
+            let width = (limit + f64::from(over)) * 25.4 / 7200.;
+            let content = json!({"type":"image","path":"dot.png"});
+            let mut image = content.clone();
+            image["width_mm"] = json!(width);
+            image["height_mm"] = json!(20);
+            let mut sized = table(1, 40, 20);
+            sized["columns"][0]["width_mm"] = json!(width);
+            for (kind, object) in [("image", image), ("table", sized), ("visual", para(""))] {
+                let mut input = spec(json!([
+                    para("Head"),
+                    {"type":"columns","count":count,"gap_mm":gap},
+                    object
+                ]));
+                input["page"] = page.clone();
+                if kind == "visual" {
+                    input = json!({"version":"2.1","document":input,"visuals":[{
+                        "id":"visual","location":{"section":0,"paragraph":2},"alt":"Visual",
+                        "width_mm":width,"height_mm":20,"content":content}]});
+                }
+                fs::write(dir.join("spec.json"), input.to_string()).unwrap();
+                // Only a 2.x visual is built differently for the two formats.
+                let files: &[&str] = match kind {
+                    "visual" => &["one.hwpx", "one.hwp"],
+                    _ => &["one.hwpx"],
+                };
+                for file in files {
+                    let out = run(&dir, &["compose", "spec.json", "-o", file, "--dry-run"]);
+                    let error = String::from_utf8_lossy(&out.stderr);
+                    let case = format!("page {index} {kind} {file} {over}: {error}");
+                    assert_eq!(out.status.success(), over <= 0, "{case}");
+                    assert!(over <= 0 || error.contains(" mm"), "{case}");
+                }
+            }
+        }
+    }
+}
+
+/// #881: the picture of a drawing shape also covers its outline, so it can be wider than the
+/// width of the shape. The column check measures the picture.
+#[test]
+fn a_shape_picture_wider_than_its_column_is_refused() {
+    let dir = workspace("shape-picture");
+    for (width, fits) in [(78, true), (81, false)] {
+        let input = json!({"version":"2.1",
+            "document":spec(json!([para("Head"), change(), para("")])),
+            "visuals":[{"id":"visual","location":{"section":0,"paragraph":2},"alt":"Visual",
+                "width_mm":width,"height_mm":20,
+                "policy":{"hwp":"force_visual_fallback","hwpx":"force_visual_fallback"},
+                "content":{"type":"shape","kind":"rect",
+                    "border":{"style":"solid","color":"#000000","width_mm":2.0}}}]});
+        for file in ["shape.hwpx", "shape.hwp"] {
+            if fits {
+                compose(&dir, &input, file);
+            } else {
+                refused(&dir, &input, file, "81.00 mm column layout");
+            }
+        }
+    }
+}
+
+/// #881: the header list of a `.hwp` states the width of the body on the drawn page, without the
+/// gutter. Hangul keeps the exact difference there, not the rounded line width.
+#[test]
+fn a_hwp_header_list_states_the_width_of_the_body() {
+    let dir = workspace("header-width");
+    image::RgbImage::new(4, 4)
+        .save(dir.join("dot.png"))
+        .unwrap();
+    for (orientation, width) in [("portrait", 42521), ("landscape", 67182)] {
+        // The writer states the width only for a document with a picture.
+        let image = json!({"type":"image","path":"dot.png","width_mm":10,"height_mm":10});
+        let mut input = spec(json!([para("Body"), image]));
+        input["page"] = json!({"width_mm":210,"height_mm":297,"orientation":orientation,
+            "margin_left_mm":20,"margin_right_mm":20,"gutter_mm":20});
+        input["sections"][0]["header"] = json!({"default":[para("Header")]});
+        let doc = compose(&dir, &input, "header.hwpx");
+        let path = dir.join("header.hwp");
+        hwp5::write_document(&doc, &path, &hwp5::WriteOptions::default()).unwrap();
+        let doc = hwp5::read_document(&path).unwrap().document;
+        let stated: Vec<_> = doc.sections[0]
+            .paragraphs
+            .iter()
+            .flat_map(|p| &p.controls)
+            .filter_map(|c| match c {
+                Control::Generic(g) if g.ctrl_id == *b"head" => {
+                    Some(&g.paragraph_lists[0].header_data)
+                }
+                _ => None,
+            })
+            .map(|data| i32::from_le_bytes(data[8..12].try_into().unwrap()))
+            .collect();
+        assert_eq!(stated, [width], "{orientation}");
+    }
+}
+
+/// #881: a tall picture without a keep rule moves to the next column. A keep rule in another
+/// section must not turn that into a kept group that is too tall.
+#[test]
+fn a_keep_rule_elsewhere_does_not_reject_a_tall_column_picture() {
+    let dir = workspace("unrelated-keep");
+    image::RgbImage::new(4, 4)
+        .save(dir.join("dot.png"))
+        .unwrap();
+    let image = json!({"type":"image","path":"dot.png","width_mm":60,"height_mm":160});
+    let mut input = spec(json!([
+        para("Head"),
+        change(),
+        para("Left"),
+        image,
+        para("End")
+    ]));
+    input["page"] = json!({"width_mm":210,"height_mm":210});
+    let mut kept = para("Kept");
+    kept["keep_lines"] = json!(true);
+    input["sections"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"blocks":[kept]}));
+    for file in ["tall.hwpx", "tall.hwp"] {
+        compose(&dir, &input, file);
+    }
+}

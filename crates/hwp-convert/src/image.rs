@@ -693,6 +693,44 @@ mod tests {
         assert_eq!(image_pixel_size(&bmp), Some((50, 40)));
     }
 
+    /// The width of an image without a stated size is capped for the text it joins, not for the
+    /// wider body of a landscape cover before it (#881).
+    #[test]
+    fn a_natural_image_after_a_landscape_cover_keeps_the_portrait_width() {
+        let mut doc = crate::from_markdown::from_markdown("표지");
+        let mut body = crate::from_markdown::from_markdown("사진: 여기");
+        let page = doc.sections[0].paragraphs[0]
+            .controls
+            .iter_mut()
+            .find_map(|c| match c {
+                Control::SectionDef(sd) => sd.page.as_mut(),
+                _ => None,
+            })
+            .expect("PageDef");
+        page.attr |= 1;
+        let portrait = page.width.0 - page.margin_left.0 - page.margin_right.0;
+        assert!(page.body_width() > portrait);
+        doc.sections.append(&mut body.sections);
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+        png.extend(900u32.to_be_bytes());
+        png.extend(300u32.to_be_bytes());
+        png.extend([0u8; 8]);
+        let path = std::env::temp_dir().join(format!("hwp-img-cover-{}.png", std::process::id()));
+        std::fs::write(&path, &png).unwrap();
+        let inserted = insert_image(&mut doc, "사진:", &path, ImageSize::Natural);
+        std::fs::remove_file(&path).unwrap();
+        inserted.unwrap();
+        let picture = doc.sections[1].paragraphs[0]
+            .controls
+            .iter()
+            .find_map(|c| match c {
+                Control::Picture(p) => Some(p),
+                _ => None,
+            })
+            .expect("Picture");
+        assert_eq!(picture.width.0, portrait);
+    }
+
     /// insert_image creates a Picture and BinStream with a valid anchor link.
     #[test]
     fn 이미지_삽입_구조() {

@@ -9,6 +9,51 @@
 `hwp_cli::document_spec_v2` is their closed Rust/serde implementation. The v2 `document` property
 contains a DocumentSpec v1 body.
 
+The renderer and HWP line cache use the same body geometry for equal, left-to-right
+newspaper columns. At a mid-page change, the new region starts 1136 HWPUNIT below the
+lowest line bottom across the preceding columns, including an inline table's line.
+The shared #954 calculation includes row growth, outer margins and a one-line caption
+above or below. A saved anchor that predates the growth cannot shorten this extent.
+Trailing spacing does not enter that measurement. Later pages start at the body top.
+The Hangul 12.30 saves and PDF exports for #881 cover text and standalone inline tables,
+explicit column breaks, overflow and a return to full width. The same rule applies with
+complete body line records or with all body lines laid out from scratch. Partial caches
+and other objects retain the existing measured layout rules and fallback. Neither the
+application stamp nor the source format establishes layout geometry.
+Retained native paragraphs replay their column definitions, breaks and saved line positions
+before an edited suffix is measured. Hyperlinks and click-here fields flow with their display
+text. Compose checks the controls again after inserting v2 visuals. It refuses a table of
+contents or section strips together with a multi-column section (#984). It also refuses line
+spacing below 100 percent there, because the start of the next region does not count it (#881), and
+table and image captions, because their width and lines are not measured (#1004), and tab
+characters in the text, because the place a tab reaches is not measured and the leader of a stop past
+the line would cross the next column (#1006). These refusals and the one for keep rules include blocks in table
+cells. In a cell of such a section it also refuses a table, a chart, an equation, a floating image, and an
+image that shares its paragraph with text or another object, whether the block or a 2.1 visual puts it there: the row height
+leaves them out, so the next region would start inside the table (#1000). A line break at the end of a cell is refused too when
+only merged cells cover a row of the table: the synthesized line of such a table can be lower than its grid
+(#1013). In any cell there, text larger than the first character of its paragraph is refused as well, because the
+synthesized line counts the first size only (#987). Known limits: an inline picture as tall as the page body or taller (#994), a page move right
+after the return to one column (#998), the start of a region after paragraphs with line spacing other
+than 160 percent in the `.hwpx` preview (#1005), and the position of text, tables and pictures at the end of a
+column or page in a multi-column section, with the paragraph after a tall picture with space before
+it or trailing line breaks (#1000), and in `.hwp` the paragraph after a table with wrapped text in a cell
+narrower than 1440 HWPUNIT, in one column too (#1013). In `.hwp`, the first saved line of a
+list leaves out the marker width (#1008) and saved line starts after adjacent fields are too early (#1009),
+so such lines can pass the edge of the column; one column has both defects too. With no gap, the layout JSON
+can join the parts of a paragraph in two columns into one row (#1010).
+A standalone, sized inline picture or HWPX chart without a caption or outer margins
+that is taller than the text line of its paragraph uses its own height for the line and
+85 percent of that height for the baseline. A smaller one keeps the text line.
+Hangul 12.30 saved the 60 by 30 mm picture and 70 by 40 mm chart in #881 at
+1900 HWPUNIT with heights 8504 and 11339, baseline offsets 7228 and 9638 and
+line spacing 600. The next lines start at 11304 and 14139. Saved widths round
+down to a multiple of four (22960 in two columns, 48188 on return). An unsupported
+control that would disable column flow fails composition.
+When Hangul balances columns before another definition without an explicit column break,
+the renderer follows saved positions but fills columns sequentially without them, so
+pagination can differ (GC-6).
+
 Version 2 intentionally freezes only visual operations that the writers and post-write verifier can
 prove:
 
@@ -131,7 +176,11 @@ carriage return, and fit 65,535 UTF-16 code units. Text-box content has the same
 Version 2 supports `inline` placement only. Multiple objects at one paragraph location retain visual
 array order through paragraph control order; inline z-order is canonically zero in both HWP and HWPX.
 `location.paragraph` counts the paragraphs of the compiled section. Paragraph 0 holds the section
-settings, so the first block of a section is paragraph 1.
+settings, so the first block of a section is paragraph 1. A `columns` block has no paragraph of its
+own: it belongs to the paragraph of the content after it. The same holds for a column break where the
+section has several columns and a content block follows directly. Any other column break takes a
+paragraph: one before another break or a `columns` block, one at the end of the section, and one where
+the section has a single column. A page break always takes one.
 
 ## Images in table cells in 2.1
 

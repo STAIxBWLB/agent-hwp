@@ -861,6 +861,8 @@ fn sect_pr_xml(page: Option<&hwp_model::PageDef>) -> String {
     };
     // PageDef is HWPUNIT (not 2×) — twips is ×0.2.
     let tw = |v: i32| (i64::from(v) / 5).max(0);
+    // WordprocessingML stores the extent as drawn, also for a landscape page.
+    let (width, height) = page.paper();
     let orient = if page.attr & 1 != 0 {
         " w:orient=\"landscape\""
     } else {
@@ -869,8 +871,8 @@ fn sect_pr_xml(page: Option<&hwp_model::PageDef>) -> String {
     format!(
         "<w:sectPr><w:pgSz w:w=\"{}\" w:h=\"{}\"{orient}/>\
          <w:pgMar w:top=\"{}\" w:right=\"{}\" w:bottom=\"{}\" w:left=\"{}\" w:header=\"{}\" w:footer=\"{}\" w:gutter=\"{}\"/></w:sectPr>",
-        tw(page.width.0),
-        tw(page.height.0),
+        tw(width),
+        tw(height),
         tw(page.margin_top.0),
         tw(page.margin_right.0),
         tw(page.margin_bottom.0),

@@ -217,6 +217,46 @@ pub struct PageDef {
     pub attr: u32,
 }
 
+/// The drawn page. Files store the portrait extent of a landscape page and set attr bit 0: every
+/// landscape section Hangul saved in the local corpus does, and Hangul 12.30.0 draws a page whose
+/// extent was stored already swapped as a portrait page (#881, rule 07 "Page body: orientation and gutter").
+impl PageDef {
+    /// Paper width and height as drawn.
+    pub fn paper(&self) -> (i32, i32) {
+        if self.attr & 1 != 0 {
+            (self.height.0, self.width.0)
+        } else {
+            (self.width.0, self.height.0)
+        }
+    }
+
+    /// Distance from the left paper edge to the body. Hangul 12.30.0 puts the gutter of a page
+    /// bound on the left there, for portrait and landscape paper alike.
+    pub fn body_left(&self) -> i32 {
+        self.margin_left.0.saturating_add(self.left_gutter())
+    }
+
+    /// Width between the side margins of the drawn page, without the left gutter: 42521 for A4
+    /// with 5669 margins and a 5669 gutter, 67182 for the same page in landscape. Hangul writes
+    /// this value to a header or footer list, and rounds it down to a multiple of 4 for a line.
+    pub fn body_width(&self) -> i32 {
+        self.paper()
+            .0
+            .saturating_sub(self.body_left())
+            .saturating_sub(self.margin_right.0)
+    }
+
+    // ponytail: facing pages and top binding (attr bits 1-2) were not measured, so their gutter
+    // takes no room yet. Measure them in Hangul before extending this.
+    fn left_gutter(&self) -> i32 {
+        if self.attr & 6 == 0 {
+            self.gutter.0.max(0)
+        } else {
+            0
+        }
+    }
+}
+
 /// 개체 공통 속성(gso common)의 배치 정보 — hwpx `<hp:pos>`/`<hp:sz>`/`<hp:outMargin>`/
 /// `zOrder`에서 읽어 hwp5 CTRL_HEADER 40바이트 공통 속성으로 합성한다. hwpx 출신 표가
 /// 이 정보를 잃으면 writer가 떠 있는(floating) 상수로 덮어써 본문 흐름에서 빠진다.

@@ -59,14 +59,20 @@ DocumentSpec
     ├── page override
     ├── header/footer: default, first, odd, even 블록 배열
     ├── page_number
+    ├── columns -> count, gap_mm, divider
     └── blocks[]
         ├── paragraph -> runs[]
         ├── table -> columns[] + rows[].cells[].blocks[]
         ├── image
         ├── equation
         ├── field
+        ├── columns -> count, gap_mm, divider
         └── break: page | column | section
 ```
+
+구역의 `columns`는 본문을 너비가 같은 1~4개 단으로 나눈다. 본문의 `columns` 블록은 다음 내용
+문단부터 단 설정을 교체한다. 표·이미지·차트는 현재 단 너비를 기준으로 검사한다. 1단으로 돌아가면
+가장 긴 단 아래에서 본문 전체 너비를 다시 사용한다. [작성 안내서](../manual/authoring.ko.md)를 참고한다.
 
 문단 run은 `text`·`hyperlink`·`field`·`equation`·`image`·`line_break`다.
 `hyperlink` run에는 공백 이외의 문자를 포함하는 한 줄짜리 표시 문구 `text`와 HTTPS 절대 주소 `url`이 필요하다.
@@ -107,6 +113,10 @@ PNG·JPEG·GIF·BMP만 허용한다. `height_mm`을 생략하면 컴파일러가
 행에는 최소 높이 `height_mm`, `header`, `cell_defaults`를 지정한다. 각 속성은 셀, 행, 표
 순으로 우선하며 각 테두리도 독립적으로 결정한다. 새 필드는 선택 사항이다. 구버전은
 새 필드를 거부하므로 구버전용 명세에서는 생략한다. 새 필드가 없는 명세의 출력 바이트는 유지된다.
+다만 모든 셀이 병합된 행이 있는 표는 예외다. 그 행에 걸친 병합 셀은 이제 적어도 걸친 행 높이의
+합을 저장한다(#1011). 이런 행에는 자체 최소 높이가 없다. 그 행의 `height_mm`는 병합 셀의 높이에
+더해지며, 이웃 행이 글 때문에 높아지면 그만큼 줄어들 수 있다. 셀에 글과 문단에 혼자 있는 그림 말고
+다른 내용이 있거나 줄바꿈으로 끝나는 글이 있는 표는 기존 바이트를 유지한다(#1013).
 
 - `fill`에는 단색 `#RRGGBB` 또는 상속한 배경색을 지우는 `none`을 쓴다. `vertical_align`은
   `top`, `middle`, `bottom` 중 하나다. `padding_mm`과 `outer_margin_mm`은 값 하나 또는
@@ -162,12 +172,13 @@ Picture description 모델이 있어야 한다.
 
 ## 호환성
 
-DocumentSpec 1.0은 표 서식(#878), 글자 및 문단 서식(#882), 쪽 나눔(#884)을 선택 필드로 지원한다.
+DocumentSpec 1.0은 표 서식(#878), 글자 및 문단 서식(#882), 쪽 나눔(#884), 단(#881)을 선택 필드로 지원한다.
 스타일과 텍스트 런에는 `char_width_percent`와 `letter_spacing_percent`를 지정할 수 있다.
 스타일에는 `indent_first_line_mm`와 `tab_stops`도 지정할 수 있다.
 문단과 스타일에는 `keep_with_next`와 `keep_lines`를 지정할 수 있다. 상속한 `true`를 해제하려면
 `false`를 명시한다. 표마다 `placement`를 지정할 수 있고, 글자처럼 취급하는 표는
-`keep_with_next`를 표가 속한 문단에 적용한다. 이전 버전의 리더는 이 필드를 사용한 명세를 거부할 수 있다.
+`keep_with_next`를 표가 속한 문단에 적용한다. `columns` 블록은 단 구성을 바꾼다.
+다단 구역은 문단 묶음 규칙, 100% 미만 줄간격, 표와 그림의 캡션을 거부한다. 이전 버전의 리더는 이 필드를 사용한 명세를 거부할 수 있다.
 
 그 밖에 v1 리더가 거부할 필드를 추가할 때는 새 스키마 버전을 명시한다.
 기존 v1 필드의 의미는 유지한다. 이후 버전에는 별도 Rust variant와 스키마 파일을 쓴다.
