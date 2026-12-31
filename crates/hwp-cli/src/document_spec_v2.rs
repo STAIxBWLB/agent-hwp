@@ -2128,7 +2128,8 @@ mod tests {
     #[test]
     fn equal_files_under_two_names_are_held_once() {
         let dir = std::env::temp_dir().join(format!("ahwp-equal-assets-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        // Not `create_dir_all`: a directory another program left there is not this test's to remove.
+        std::fs::create_dir(&dir).unwrap();
         for name in ["one.png", "two.png"] {
             std::fs::write(dir.join(name), b"equal bytes").unwrap();
         }
