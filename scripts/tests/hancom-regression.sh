@@ -52,6 +52,9 @@ run_gate_relative_paths() {
   printf '%s' "$status"
 }
 
+# The path and hash of every file that `current` in destination $1 serves.
+served_files() { (cd -P "$1/current/" && find . -type f -exec shasum -a 256 {} + | sort); }
+
 # The expected-case manifest as the gate itself declares it, so the coverage
 # assertion below checks the real list rather than a copy that can drift.
 expected_cases() {
@@ -178,17 +181,15 @@ fi
 
 # --- 3. a failed rerun leaves the previous generation untouched --------------
 before_target="$(readlink "$dest/current")"
-before_hash="$(shasum -a 256 "$index" | awk '{print $1}')"
-before_count="$(find "$dest/current" -type f | wc -l | tr -d ' ')"
+before_files="$(served_files "$dest")"
 status="$(run_gate "$dest" STUB_EARLY_EXIT=3)"
 after_target="$(readlink "$dest/current")"
-after_hash="$(shasum -a 256 "$index" | awk '{print $1}')"
-after_count="$(find "$dest/current" -type f | wc -l | tr -d ' ')"
+after_files="$(served_files "$dest")"
 if [[ "$status" == '1' && "$before_target" == "$after_target" \
-  && "$before_hash" == "$after_hash" && "$before_count" == "$after_count" ]]; then
+  && "$before_files" == *"$INDEX_NAME"* && "$before_files" == "$after_files" ]]; then
   pass 'a failed rerun leaves the previous generation byte-identical'
 else
-  fail 'failed rerun' "status=$status target $before_target -> $after_target, index $before_hash -> $after_hash, files $before_count -> $after_count"
+  fail 'failed rerun' "status=$status target $before_target -> $after_target, files: $(diff <(echo "$before_files") <(echo "$after_files") | head -4)"
 fi
 if compgen -G "$dest/.staging-*" >/dev/null; then
   fail 'failed rerun' 'a staging directory was left behind'
@@ -242,6 +243,7 @@ published_destination() { # name
   first="$(readlink "$late/current")"
   first="${first%/}"
   echo 'observed' >"$late/current/receipts/kept.txt"
+  first_files="$(served_files "$late")"
   sleep 1
 }
 generations_in() { find "$1" -mindepth 1 -maxdepth 1 -name 'gen-*' | wc -l | tr -d ' '; }
@@ -250,7 +252,8 @@ nothing_published() { # title, status
   local extra
   extra="$(find "$late" -mindepth 1 -maxdepth 1 ! -name current ! -name "$first" | wc -l | tr -d ' ')"
   if [[ "$2" == '1' && "$(readlink "$late/current")" == "$first" \
-    && -f "$late/current/receipts/kept.txt" && "$extra" == '0' ]] \
+    && "$first_files" == *receipts/kept.txt* && "$(served_files "$late")" == "$first_files" \
+    && "$extra" == '0' ]] \
     && grep -F 'could not be switched; nothing was published' "$late.log" >/dev/null; then
     pass "$1"
   else
@@ -337,6 +340,24 @@ else
   fail 'failed lookup' "status=$status current=$(readlink "$late/current")"
 fi
 
+# Every look at `current` failing at once is not the same as `current` being absent.
+published_destination unreadable
+patched="$ROOT/unreadable-gate.sh"
+# The name is longer than any file system takes, so -ef, -L and -e all fail.
+sed 's/^serves() {$/&\
+  local CURRENT="$DEST\/$(printf "%0300d" 0)\/current"/' "$GATE" >"$patched"
+status=0
+env HWP_BIN="$STUB_HWP" HWP_REGRESSION_GENERATOR="$STUB_GEN" HWP_REGRESSION_REPO="$REPO" \
+  bash "$patched" "$late" >"$late.log" 2>&1 || status=$?
+if cmp -s "$GATE" "$patched"; then
+  fail 'unreadable current' 'the line this check changes is not in the script'
+elif [[ "$status" == '4' && "$(readlink "$late/current")" != "$first" \
+  && -f "$late/current/$INDEX_NAME" && -f "$late/$first/receipts/kept.txt" ]]; then
+  pass 'a current that cannot be looked up exits 4 and removes no generation'
+else
+  fail 'unreadable current' "status=$status current=$(readlink "$late/current")"
+fi
+
 # The status is about `current`, not about whoever reads the output.
 late="$ROOT/reader"
 mkdir -p "$late"
@@ -417,7 +438,54 @@ else
   fail 'prune' "status=$status generations $(generations_in "$late")"
 fi
 
+# Only what the script published is a generation: not a link beside it, not a folder of the owner.
+published_destination foreign
+ln -s current "$late/gen-latest"
+mkdir "$late/gen-drafts" "$late/gen-00000000T000000Z"
+echo 'mine' >"$late/gen-drafts/note.txt"
+status="$(run_gate "$late")"
+if [[ "$status" == '3' && "$(readlink "$late/current")" != "$first" \
+  && -f "$late/$first/receipts/kept.txt" ]]; then
+  pass 'a link to current does not hide the previous generation'
+else
+  fail 'alias of current' "status=$status previous generation $first: $(ls "$late" | tr '\n' ' ')"
+fi
+if [[ -f "$late/gen-drafts/note.txt" && -L "$late/gen-latest" \
+  && ! -e "$late/gen-00000000T000000Z" ]]; then
+  pass 'a prune leaves gen-* entries the script did not create'
+else
+  fail 'foreign gen-* entry' "left: $(ls "$late" | tr '\n' ' ')"
+fi
+
 # --- 3d. a destination this script cannot use ----------------------------------
+# A refusal leaves no temporary directory either. The stub lists what `mktemp` made, because
+# the one of macOS ignores TMPDIR.
+stub_command mktemp 'made="$("$real" "$@")" || exit
+echo "$made" >>"${0%/*}/made"; echo "$made"; exit'
+MKTEMP_DIR="$STUB_DIR"
+no_temporary_left() { # title
+  local made left=0
+  while IFS= read -r made; do
+    [[ ! -e "$made" ]] || { left=1; rmdir "$made"; }
+  done < <(cat "$MKTEMP_DIR/made" 2>/dev/null)
+  if [[ "$left" -eq 0 ]]; then
+    pass "$1 leaves no temporary directory"
+  else
+    fail "$1" 'a temporary directory was left behind'
+  fi
+}
+late="$ROOT/no-staging"
+mkdir -p "$late"
+stub_command mkdir 'case "$*" in */.staging-*) exit 1 ;; esac'
+status="$(run_gate "$late" PATH="$STUB_DIR:$MKTEMP_DIR:$PATH")"
+if [[ "$status" == '2' && -z "$(ls -A "$late")" ]] \
+  && grep -F 'choose a directory you can write to' "$late.log" >/dev/null; then
+  pass 'a destination that takes no new directory is refused with exit 2'
+else
+  fail 'no staging' "expected exit 2, got $status"
+fi
+no_temporary_left 'a destination that takes no new directory'
+
 mkfifo "$ROOT/pipe-destination"
 exec 8<>"$ROOT/pipe-destination" # an open for reading would wait for a writer
 echo 'mine' >"$ROOT/file-destination"
@@ -435,13 +503,14 @@ dest="$ROOT/through"
 mkdir -p "$dest/gen-run/receipts" "$dest/elsewhere"
 for target in gen-run/receipts gen-run/../elsewhere; do
   ln -s "$target" "$dest/current"
-  status="$(run_gate "$dest")"
+  status="$(run_gate "$dest" PATH="$MKTEMP_DIR:$PATH")"
   if [[ "$status" == '2' && "$(readlink "$dest/current")" == "$target" ]] \
     && grep -F 'does not manage' "$dest.log" >/dev/null; then
     pass "a current link to $target is refused"
   else
     fail "link to $target" "status=$status current=$(readlink "$dest/current")"
   fi
+  no_temporary_left "a refused link to $target"
   rm "$dest/current"
 done
 

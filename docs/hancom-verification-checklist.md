@@ -50,7 +50,9 @@ removed, so a rerun never leaves a stale index, a mixed generation or an orphan 
 the script looks at `current` itself to decide what was published, and it removes a generation only
 when `current` demonstrably serves another one. The previous generation is kept (the owner may have
 written receipts into it); anything older is removed, unless `current` pointed at no generation
-when the run published. A run says so when it removes nothing for that reason.
+when the run published. A run says so when it removes nothing for that reason. Only a directory
+named by the script (`gen-<timestamp>`) is ever removed; a link or a folder of your own beside it
+stays.
 
 One run at a time can use a destination; a second one is refused. The lock leaves no file behind, so
 there is nothing to clean up after an interrupted run.

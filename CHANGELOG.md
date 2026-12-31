@@ -111,7 +111,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   generation on every run; a second run used to leave it on the old one. It removes a generation only
   when `current` demonstrably serves another, refuses a destination another run is using, exits 4
   when it cannot confirm what `current` serves, and parses under the bash 3.2 of macOS
-  ([#1040](https://github.com/STAIxBWLB/agent-hwp/issues/1040)).
+  ([#1040](https://github.com/STAIxBWLB/agent-hwp/issues/1040)). A prune removes only directories
+  with a name the script makes, never a link or another `gen-*` folder beside them, and a destination
+  that takes no new directory is refused with exit 2
+  ([#1042](https://github.com/STAIxBWLB/agent-hwp/issues/1042)).
 - Reading `.hwpx` skips elements inside a table's `hp:inMargin`, and keeps an empty paragraph that a
   table cell writes as a self-closing `hp:p`
   ([#991](https://github.com/STAIxBWLB/agent-hwp/issues/991)).

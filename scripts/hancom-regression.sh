@@ -259,7 +259,6 @@ except OSError as error:
 ' "$DEST" || exit 2
 
 set -e
-WORK="$(mktemp -d)"
 
 # --- generation directory and publish target ---------------------------------
 # The whole bundle is built inside one fresh generation directory and published
@@ -294,17 +293,25 @@ elif [[ -e "$CURRENT" ]]; then
   exit 2
 fi
 
-mkdir "$GEN"   # no -p: a colliding generation directory is an error, not a merge
+# No -p: a colliding generation directory is an error, not a merge.
+mkdir "$GEN" || {
+  echo "no directory can be created in the destination: $DEST" >&2
+  echo "Check its permissions and the free space, or choose a directory you can write to." >&2
+  exit 2
+}
+WORK=""
 STAGE="$GEN"   # every artifact is generated straight into the new generation
 
 # Does `current` serve generation $1? 0: yes. 1: proven not to. 2: cannot tell.
-# A generation is deleted on the answer 1, so that one needs proof: `current` is absent,
-# or it resolves to a directory of another name. A false -ef alone also means a failed lookup.
+# A generation is deleted on the answer 1, so that one needs proof: the destination lists no
+# `current`, or it resolves to a directory of another name. A false -ef, -L or -e is no proof,
+# because a failed lookup reads the same.
 serves() {
-  local target
+  local target names
   [[ -d "$1" ]] || return 2
   [[ "$CURRENT" -ef "$1" ]] && return 0
-  [[ ! -L "$CURRENT" && ! -e "$CURRENT" ]] && return 1
+  names="$(ls -A "$DEST" 2>/dev/null)" || return 2
+  [[ $'\n'"$names"$'\n' == *$'\n'"${CURRENT##*/}"$'\n'* ]] || return 1
   target="$(cd -P "$CURRENT/" 2>/dev/null && pwd -P)" || return 2
   [[ -n "$target" && "${target##*/}" != "${1##*/}" ]] && return 1
   return 2
@@ -323,6 +330,8 @@ cleanup() {
   fi
 }
 trap cleanup EXIT
+# After the trap, so that no exit leaves it behind.
+WORK="$(mktemp -d)" || { echo "no temporary directory can be created; check TMPDIR." >&2; exit 2; }
 
 # --- certification font set --------------------------------------------------
 # certify renders only with the font files its policy pins in
@@ -1139,7 +1148,8 @@ fi
 # Pruning keeps the generation `current` serves now, so find it before the swap.
 PREVIOUS=""
 for candidate in "$DEST"/gen-*; do
-  if [[ -d "$candidate" && "$CURRENT" -ef "$candidate" ]]; then
+  # A symlink beside it can serve the same directory, and would follow `current` after the swap.
+  if [[ -d "$candidate" && ! -L "$candidate" && "$CURRENT" -ef "$candidate" ]]; then
     PREVIOUS="$candidate"
   fi
 done
@@ -1190,6 +1200,8 @@ GEN_FINAL=""   # published: no longer an orphan, whatever a later look at `curre
 # Without a generation before it, any of the others may be the one with the receipts.
 unpruned=0
 for stale in "$DEST"/gen-*; do
+  # Only what this script itself published: a real directory with a name it makes.
+  [[ -d "$stale" && ! -L "$stale" && "${stale##*/}" =~ ^gen-[0-9]{8}T[0-9]{6}Z$ ]] || continue
   [[ "$stale" != "$DEST/$GEN_NAME" ]] || continue
   if [[ -z "$PREVIOUS" ]]; then
     unpruned=$((unpruned + 1))
