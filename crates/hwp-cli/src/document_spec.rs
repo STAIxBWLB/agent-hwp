@@ -910,12 +910,20 @@ impl BodySources {
     }
 }
 
+/// The words of a column refusal in front of the section it names.
+pub(crate) const COLUMN_REFUSAL: &str = "cannot be combined with the multi-column layout of ";
+
 /// What a section with several columns refuses, and what to do about it.
 type ColumnRefusal = (&'static str, &'static str);
 
-pub(crate) fn column_refusal_message(section: usize, (what, remedy): ColumnRefusal) -> String {
+/// `root` is where the spec holds the body: `$` in 1.0 and `$.document` in 2.x.
+pub(crate) fn column_refusal_message(
+    root: &str,
+    section: usize,
+    (what, remedy): ColumnRefusal,
+) -> String {
     format!(
-        "{what} cannot be combined with the multi-column layout of $.sections[{section}] yet. {remedy}, or make the section single-column"
+        "{what} {COLUMN_REFUSAL}{root}.sections[{section}] yet. {remedy}, or make the section single-column"
     )
 }
 
@@ -2923,7 +2931,9 @@ impl Validator<'_> {
                     let [left, right, ..] = cell.margins(row, cell_defaults.as_deref());
                     hwpunit_to_mm_f32(writable_cell_width(span, left, right).max(0))
                 } else if self.body_width_override.is_some() {
-                    // Preserve the original insertion threshold for specs without formatting.
+                    // Preserve the original insertion threshold for specs without formatting. The
+                    // branch below does so in a body of one column: a plain table there holds an
+                    // image up to the body width, unlike a 2.1 visual in the same cell.
                     let span_mm: f32 = span.iter().map(|c| c.width_mm).sum();
                     let margin = i32::from(hwp_model::control::DEFAULT_CELL_MARGINS[0]);
                     (span_mm - 2.0 * hwpunit_to_mm_f32(margin)).max(0.0)
@@ -3680,7 +3690,7 @@ impl<'a> BlockCompiler<'a> {
         {
             return Err(ComposeError::Compile {
                 path: path.into(),
-                message: column_refusal_message(section, refusal),
+                message: column_refusal_message("$", section, refusal),
             });
         }
         Ok(paragraphs)
@@ -4541,6 +4551,9 @@ impl<'a> BlockCompiler<'a> {
     }
 }
 
+/// The start of a chart label warning, in front of the spec path it names.
+pub(crate) const CHART_LABEL_POSITION: &str = "chart_label_position: ";
+
 /// Report the actual placement before normalization loses the authored position.
 pub(crate) fn report_chart_positions(
     data: &hwp_model::ChartData,
@@ -4552,7 +4565,7 @@ pub(crate) fn report_chart_positions(
         if position != labels.position {
             let field = series.map(|i| format!(".series[{i}]")).unwrap_or_default();
             warnings.push(format!(
-                "chart_label_position: {path}{field}.data_labels.position {} -> {}",
+                "{CHART_LABEL_POSITION}{path}{field}.data_labels.position {} -> {}",
                 serde_json::json!(labels.position),
                 serde_json::json!(position)
             ));

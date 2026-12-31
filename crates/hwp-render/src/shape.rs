@@ -1167,7 +1167,8 @@ pub fn shape_plain(
     italic: bool,
 ) -> Option<ShapedRun> {
     let cs = CharShape {
-        base_size: (size_pt * 100.0) as i32,
+        // Rounded: 8.4 pt is a little less than 840 hundredths in f32.
+        base_size: (size_pt * 100.0).round() as i32,
         ratios: [100; LANG_COUNT],
         rel_sizes: [100; LANG_COUNT],
         attr: u32::from(italic), // bit0 = 기울임(수식 변수 이탤릭)

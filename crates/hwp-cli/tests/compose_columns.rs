@@ -375,41 +375,88 @@ fn body_issues_of_a_v2_spec_point_under_document() {
     image::RgbImage::new(14, 1)
         .save(dir.join("band.png"))
         .unwrap();
+    // A name of the author stays as written, also when it looks like a path.
     let mut unknown = para("Styled");
-    unknown["style"] = json!("missing");
-    let wide = json!({"type":"image","path":"band.png","width_mm":140,"height_mm":10});
+    unknown["style"] = json!("$.sections[0]");
+    let picture =
+        |width: u32| json!({"type":"image","path":"band.png","width_mm":width,"height_mm":10});
+    let mut captioned = picture(30);
+    captioned["caption"] = json!({"text":"그림 1"});
     let mut kept = para("Kept");
     kept["keep_with_next"] = json!(true);
     kept["keep_lines"] = json!(true);
     let mut too_tall = spec(json!(vec![kept; 40]));
     too_tall["page"] = json!({"width_mm":100,"height_mm":120});
-    // Validation, compilation and layout each report through their own path.
-    for (stage, body, code, place) in [
+    // The break makes a second composed section out of the one entry of the spec.
+    let mut after_break = too_tall.clone();
+    let blocks = after_break["sections"][0]["blocks"].as_array_mut().unwrap();
+    blocks.splice(
+        0..0,
+        [para("Head"), json!({"type":"break","kind":"section"})],
+    );
+    // Validation, compilation and layout each report through their own path. The last two columns
+    // are the place in a 1.0 spec and in a 2.x body, and what the message has to say.
+    for (stage, body, code, places, reasons) in [
         (
             "validation",
             spec(json!([para("Head"), unknown])),
             "unknown_reference",
-            ".sections[0].blocks[1]",
+            [
+                "$.sections[0].blocks[1]",
+                "$.document.sections[0].blocks[1]",
+            ],
+            ["style \\\"$.sections[0]\\\" does not exist"; 2],
+        ),
+        (
+            "validation in columns",
+            spec(json!([para("Head"), change(), picture(140)])),
+            "layout_overflow",
+            [
+                "$.sections[0].blocks[2]",
+                "$.document.sections[0].blocks[2]",
+            ],
+            [""; 2],
         ),
         (
             "compilation",
-            spec(json!([para("Head"), change(), wide])),
-            "layout_overflow",
-            ".sections[0].blocks[2]",
+            spec(json!([para("Head"), change(), captioned])),
+            "compile_error",
+            [
+                "$.sections[0].blocks[2]",
+                "$.document.sections[0].blocks[2]",
+            ],
+            [
+                "layout of $.sections[0] yet",
+                "layout of $.document.sections[0] yet",
+            ],
         ),
         (
             "layout",
             too_tall,
             "keep_group_too_tall",
-            ".sections[0].paragraphs[1]",
+            [
+                "$.sections[0].paragraphs[1]",
+                "$.document.sections[0].blocks[0]",
+            ],
+            ["", "sections[0].paragraphs[1]"],
+        ),
+        (
+            "layout after a section break",
+            after_break,
+            "keep_group_too_tall",
+            [
+                "$.sections[1].paragraphs[1]",
+                "$.document.sections[0].blocks[2]",
+            ],
+            ["", "sections[1].paragraphs[1]"],
         ),
     ] {
         let nested = json!({"version":"2.1","document":body.clone(),"visuals":[]});
         for file in ["out.hwpx", "out.hwp"] {
             for dry in [true, false] {
-                for (input, root, other) in [
-                    (&body, "$", "$.document"),
-                    (&nested, "$.document", "$.sections"),
+                for (input, place, reason) in [
+                    (&body, places[0], reasons[0]),
+                    (&nested, places[1], reasons[1]),
                 ] {
                     fs::write(dir.join("spec.json"), input.to_string()).unwrap();
                     let mut args = vec!["compose", "spec.json", "-o", file];
@@ -418,12 +465,12 @@ fn body_issues_of_a_v2_spec_point_under_document() {
                     }
                     let out = run(&dir, &args);
                     let err = String::from_utf8_lossy(&out.stderr);
-                    assert_eq!(out.status.code(), Some(1), "{stage} {root}: {err}");
+                    assert_eq!(out.status.code(), Some(1), "{stage} {place}: {err}");
                     assert!(
                         err.contains(code)
-                            && err.contains(&format!("{root}{place}"))
-                            && !err.contains(other),
-                        "{stage} {root}: {err}"
+                            && err.contains(&format!("\"{place}"))
+                            && err.contains(reason),
+                        "{stage} {place}: {err}"
                     );
                 }
             }

@@ -375,8 +375,6 @@ fn an_image_wider_than_the_padded_cell_is_refused() {
     refused(&dir, &fit(20.1), "layout_overflow", "$.visuals[0].width_mm");
 }
 
-/// A cell that states no padding of its own has the table's, whatever the reader makes of the
-/// table's value: the width check follows `Table::cell_margins`, not the stored cell bytes.
 /// A spanned cell is as wide as its rounded columns (2 x 5669), one unit less than a 40 mm picture
 /// (11339). The image block of the body and the picture placed by `visuals` allow the same unit.
 #[test]
@@ -414,6 +412,48 @@ fn a_picture_is_fitted_to_a_spanned_cell_alike_in_both_forms() {
     }
 }
 
+/// The exception: an image block in a table without any formatting, in a body of one column, keeps
+/// the limit such specs always had, the body width. A 2.1 visual there is held to the cell.
+#[test]
+fn an_image_block_of_a_plain_table_is_held_to_the_body_width() {
+    let dir = workspace("plain-table");
+    let inside = 2 * hu(20.0) - 2 * i32::from(hwp_model::control::DEFAULT_CELL_MARGINS[0]);
+    let mm = |units: i32| f64::from(units) * 25.4 / 7200.0;
+    for (width, placed_fits, block_fits) in [
+        (mm(inside + 1), true, true),
+        (mm(inside + 2), false, true),
+        // Wider than any body on the default page.
+        (205.0, false, false),
+    ] {
+        let mut visual = image("v", "Photo", 1, 0, 0);
+        visual["width_mm"] = json!(width);
+        let mut placed = spec(vec![visual]);
+        let table = &mut placed["document"]["sections"][0]["blocks"][1];
+        table["columns"] = json!([{"width_mm": 20}, {"width_mm": 20}, {"width_mm": 30}]);
+        table["rows"][1]["cells"][0]["blocks"] = json!([text("")]);
+        let mut block = placed["document"].clone();
+        block["sections"][0]["blocks"][1]["rows"][1]["cells"][0]["blocks"] = json!([
+            {"type": "image", "path": "photo.png", "width_mm": width, "height_mm": 12}
+        ]);
+        for (form, input, fits) in [
+            ("visual", &placed, placed_fits),
+            ("block", &block, block_fits),
+        ] {
+            for target in FORMATS {
+                for dry in [true, false] {
+                    let result = compose(&dir, input, target, dry);
+                    let error = String::from_utf8_lossy(&result.stderr);
+                    let case = format!("{form}, {target}, {width} mm, dry={dry}: {error}");
+                    assert_eq!(result.status.success(), fits, "{case}");
+                    assert!(fits || error.contains("layout_overflow"), "{case}");
+                }
+            }
+        }
+    }
+}
+
+/// A cell that states no padding of its own has the table's, whatever the reader makes of the
+/// table's value: the width check follows `Table::cell_margins`, not the stored cell bytes.
 #[test]
 fn the_padding_a_cell_inherits_counts_against_the_image() {
     let dir = workspace("inherited-padding");

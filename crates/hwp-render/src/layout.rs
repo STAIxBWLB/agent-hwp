@@ -11948,7 +11948,8 @@ mod cached_equation_flow_tests {
             };
             items.iter().filter_map(size).collect()
         };
-        for own in [700, 1000, 2400] {
+        // 8.4 pt is a little less than 840 hundredths in f32.
+        for own in [700, 840, 1000, 2400] {
             for shape in &mut doc.header.char_shapes {
                 shape.base_size = own;
             }
@@ -11970,37 +11971,40 @@ mod cached_equation_flow_tests {
                 let body: Vec<f32> = list.pages.iter().flat_map(|p| sizes(&p.items)).collect();
                 assert_eq!(body, expected, "body, {own}, saved line: {saved}");
 
-                let mut page = PageList {
-                    width_pt: 400.0,
-                    height_pt: 400.0,
-                    items: Vec::new(),
-                };
-                layout_box_para_iter(
-                    &doc,
-                    &mut fonts,
-                    &mut page,
-                    std::iter::once((&doc.sections[0].paragraphs[at], BoxParaSelection::All)),
-                    20.0,
-                    30.0,
-                    300.0,
-                    &mut warnings,
-                    Some(&mut crate::list::ListState::default()),
-                    None,
-                    0,
-                    None,
-                    None,
-                    None,
-                    BoxTextKind::Cell,
-                    true,
-                    None,
-                    &[],
-                    None,
-                );
-                assert_eq!(
-                    sizes(&page.items),
-                    expected,
-                    "cell, {own}, saved line: {saved}"
-                );
+                // A cell without saved lines gets measured ones; a text box is wrapped instead.
+                for (kind, name) in [(BoxTextKind::Cell, "cell"), (BoxTextKind::TextBox, "box")] {
+                    let mut page = PageList {
+                        width_pt: 400.0,
+                        height_pt: 400.0,
+                        items: Vec::new(),
+                    };
+                    layout_box_para_iter(
+                        &doc,
+                        &mut fonts,
+                        &mut page,
+                        std::iter::once((&doc.sections[0].paragraphs[at], BoxParaSelection::All)),
+                        20.0,
+                        30.0,
+                        300.0,
+                        &mut warnings,
+                        Some(&mut crate::list::ListState::default()),
+                        None,
+                        0,
+                        None,
+                        None,
+                        None,
+                        kind,
+                        true,
+                        None,
+                        &[],
+                        None,
+                    );
+                    assert_eq!(
+                        sizes(&page.items),
+                        expected,
+                        "{name}, {own}, saved line: {saved}"
+                    );
+                }
             }
         }
     }

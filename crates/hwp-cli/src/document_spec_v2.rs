@@ -426,7 +426,7 @@ pub fn compile_spec_v2_with_fonts(
     let mut warnings: Vec<String> = base_report
         .warnings
         .iter()
-        .map(|warning| sections_under_document(warning))
+        .map(|warning| path_under_document(warning, document_spec::CHART_LABEL_POSITION))
         .collect();
     let mut chart_fonts = hwp_render::ChartFonts::new(font_files);
     let mut reports = Vec::with_capacity(spec.visuals.len());
@@ -730,27 +730,26 @@ fn refuse_report_blocks_in_columns(
 /// The 1.0 compiler names a place from the root of its own document, which a 2.x spec holds under
 /// `document`.
 fn under_document(mut error: ComposeError) -> ComposeError {
-    let place = |path: &mut String, message: &mut String| {
-        if let Some(rest) = path.strip_prefix('$') {
-            *path = format!("$.document{rest}");
+    let place = |path: &mut String| {
+        if path.starts_with('$') {
+            path.insert_str(1, ".document");
         }
-        *message = sections_under_document(message);
     };
     match &mut error {
-        ComposeError::Validation { issues } => {
-            for issue in issues {
-                place(&mut issue.path, &mut issue.message);
-            }
+        ComposeError::Validation { issues } => issues.iter_mut().for_each(|i| place(&mut i.path)),
+        ComposeError::Compile { path, message } => {
+            place(path);
+            *message = path_under_document(message, document_spec::COLUMN_REFUSAL);
         }
-        ComposeError::Compile { path, message } => place(path, message),
         ComposeError::Parse { .. } | ComposeError::Asset { .. } => {}
     }
     error
 }
 
-/// The same for a section named inside a message.
-fn sections_under_document(message: &str) -> String {
-    message.replace("$.sections[", "$.document.sections[")
+/// The same for the path right after `lead` in a message. Any other `$` can be part of a name the
+/// author chose, so it stays.
+fn path_under_document(message: &str, lead: &str) -> String {
+    message.replacen(&format!("{lead}$."), &format!("{lead}$.document."), 1)
 }
 
 /// The column checks of the 1.0 body for a visual just attached, which the body did not hold yet.
@@ -792,8 +791,7 @@ fn refuse_visual_in_columns(
                 document_spec::cell_object_refusal(&table.cells[cell].paragraphs[paragraph])
             });
         if let Some(refusal) = refusal {
-            let message =
-                sections_under_document(&document_spec::column_refusal_message(from, refusal));
+            let message = document_spec::column_refusal_message("$.document", from, refusal);
             return Err(compile_error(
                 format!("{path}.location.cell"),
                 format!("visual {id:?}: {message}"),
