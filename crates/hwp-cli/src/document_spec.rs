@@ -1087,8 +1087,10 @@ static V2_RULES: std::sync::LazyLock<serde_json::Value> = std::sync::LazyLock::n
     let index = json!({"type": "integer", "minimum": 0, "maximum": i64::MAX});
     let cell = json!({"type": "object", "properties": {"row": index, "column": index,
         "paragraph": index}, "additionalProperties": true});
+    let story = json!({"type": "object", "properties": {"paragraph": index},
+        "additionalProperties": true});
     let location = json!({"type": "object", "properties": {"section": index, "paragraph": index,
-        "cell": cell}, "additionalProperties": true});
+        "cell": cell, "header": story, "footer": story}, "additionalProperties": true});
     let placement = json!({"properties": {"z_order": index}, "additionalProperties": true});
     let visual = json!({"type": ["object", "null"],
         "properties": {"location": location, "placement": placement, "content": content},

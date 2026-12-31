@@ -438,38 +438,54 @@ pub(super) fn stored(visual: &VisualSpec) -> Option<hwp_model::GsoPlacement> {
     })
 }
 
-/// Whether two visuals are on one page for certain, whatever the layout does.
+/// Whether two visuals are on one page for certain, whatever the layout does, given the odd and
+/// even pages each is on.
 ///
 /// Body visuals are when they share the anchor paragraph: the pages of different paragraphs are
-/// known after layout only. A header or footer meets one shown on the same pages or on all of them,
-/// and a body visual only when it is the section's one header or footer.
+/// known after layout only. A header or footer meets one with a page in common, and a body visual
+/// only when it is on odd and even pages alike.
 fn share_a_page(
-    document: &hwp_model::Document,
-    this: ResolvedLocation,
-    other: ResolvedLocation,
+    (this, this_pages): (ResolvedLocation, [bool; 2]),
+    (other, other_pages): (ResolvedLocation, [bool; 2]),
 ) -> bool {
-    let only_variant = |ctrl_id| {
-        document.sections[this.section]
-            .paragraphs
-            .iter()
-            .flat_map(|paragraph| &paragraph.controls)
-            .all(|control| {
-                [HeaderFooterPages::Odd, HeaderFooterPages::Even]
-                    .into_iter()
-                    .all(|pages| header_footer(control, ctrl_id, pages).is_none())
-            })
-    };
+    let story = |location: ResolvedLocation| matches!(location.place, Place::HeaderFooter { .. });
     this.section == other.section
-        && match (this.place, other.place) {
-            (Place::HeaderFooter { pages: a, .. }, Place::HeaderFooter { pages: b, .. }) => {
-                a == b || a == HeaderFooterPages::Default || b == HeaderFooterPages::Default
-            }
-            (Place::HeaderFooter { ctrl_id, pages, .. }, _)
-            | (_, Place::HeaderFooter { ctrl_id, pages, .. }) => {
-                pages == HeaderFooterPages::Default && only_variant(ctrl_id)
-            }
-            _ => this.paragraph == other.paragraph,
+        && match (story(this), story(other)) {
+            (true, true) => (0..2).any(|parity| this_pages[parity] && other_pages[parity]),
+            (true, false) => this_pages == [true; 2],
+            (false, true) => other_pages == [true; 2],
+            (false, false) => this.paragraph == other.paragraph,
         }
+}
+
+/// The odd and even pages each visual's header or footer is shown on: the default one leaves the
+/// pages that have their own to that one. Body visuals count as on both.
+fn shown_pages(
+    document: &hwp_model::Document,
+    placed: &[(usize, &VisualSpec, ResolvedLocation, FloatingBox)],
+) -> Vec<[bool; 2]> {
+    let mut own = std::collections::BTreeMap::new();
+    placed
+        .iter()
+        .map(|(_, _, location, _)| match location.place {
+            Place::HeaderFooter { ctrl_id, pages, .. } => match pages {
+                HeaderFooterPages::Odd => [true, false],
+                HeaderFooterPages::Even => [false, true],
+                HeaderFooterPages::Default => {
+                    *own.entry((location.section, ctrl_id)).or_insert_with(|| {
+                        [HeaderFooterPages::Odd, HeaderFooterPages::Even].map(|pages| {
+                            document.sections[location.section]
+                                .paragraphs
+                                .iter()
+                                .flat_map(|paragraph| &paragraph.controls)
+                                .all(|control| header_footer(control, ctrl_id, pages).is_none())
+                        })
+                    })
+                }
+            },
+            _ => [true; 2],
+        })
+        .collect()
 }
 
 /// Overlap on a shared page needs the consent of both visuals. A visual reports its first conflict
@@ -490,12 +506,15 @@ pub(super) fn validate_overlap(
         Place::HeaderFooter { ctrl_id, .. } => Some(ctrl_id),
         _ => None,
     };
+    let pages = shown_pages(document, placed);
     for (position, (index, visual, location, area)) in placed.iter().enumerate() {
-        for (_, earlier, earlier_location, earlier_area) in &placed[..position] {
+        for (at, (_, earlier, earlier_location, earlier_area)) in
+            placed[..position].iter().enumerate()
+        {
             let (Some(this), Some(other)) = (floating(visual), floating(earlier)) else {
                 continue;
             };
-            if !share_a_page(document, *location, *earlier_location)
+            if !share_a_page((*location, pages[position]), (*earlier_location, pages[at]))
                 || by_paragraph(&this) != by_paragraph(&other)
                 || !area.overlaps(earlier_area)
             {

@@ -4421,15 +4421,13 @@ impl Furniture<'_> {
                 doc,
                 store,
                 page,
-                &without_furniture_pictures(doc, paragraphs),
+                paragraphs,
                 left,
                 top,
                 width,
                 warnings,
-                if self.measured {
-                    BoxTextKind::HeaderFooter
-                } else {
-                    BoxTextKind::Other
+                BoxTextKind::Furniture {
+                    measured: self.measured,
                 },
                 page_number,
             );
@@ -4503,44 +4501,6 @@ fn furniture_picture<'a>(
     };
     let plan = crate::gso::furniture_plan(control, paper, area)?;
     Some((pic, doc.resolve_bin(&pic.bin_ref)?, plan))
-}
-
-/// The paragraphs of a header or footer without the pictures [`Furniture::render_pictures`] draws.
-/// The anchor characters stay, so every text position holds.
-fn without_furniture_pictures<'a>(
-    doc: &Document,
-    paragraphs: &'a [Paragraph],
-) -> std::borrow::Cow<'a, [Paragraph]> {
-    let drawn = |control: &Control| {
-        furniture_picture(doc, control, (0.0, 0.0), (0.0, 0.0, 0.0, 0.0)).is_some()
-    };
-    if !paragraphs
-        .iter()
-        .any(|para| para.controls.iter().any(drawn))
-    {
-        return paragraphs.into();
-    }
-    let mut paragraphs = paragraphs.to_vec();
-    for para in &mut paragraphs {
-        let mut kept = 0;
-        let indices: Vec<Option<u32>> = para
-            .controls
-            .iter()
-            .map(|control| {
-                (!drawn(control)).then(|| {
-                    kept += 1;
-                    kept - 1
-                })
-            })
-            .collect();
-        for ch in &mut para.chars {
-            if let HwpChar::ExtCtrl { ctrl_index, .. } = ch {
-                *ctrl_index = ctrl_index.and_then(|i| *indices.get(i as usize)?);
-            }
-        }
-        para.controls.retain(|control| !drawn(control));
-    }
-    paragraphs.into()
 }
 
 fn measure_note_height(
@@ -5127,9 +5087,12 @@ fn inline_table_right_margin_hu(table: &Table) -> Option<u16> {
 /// previous position.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BandCarrier {
-    /// No measured band: a text box, header, footer, note, caption or container, and any column of
-    /// a multi-column body.
+    /// No measured band: a text box, note, caption or container, and any column of a multi-column
+    /// body.
     Off,
+    /// A header or footer: no measured band either, and [`Furniture::render_pictures`] has already
+    /// drawn its floating pictures.
+    Furniture,
     /// The one-column body column the probes measured.
     Body,
     /// A table cell, whose probes carried no paragraph margin of their own.
@@ -5170,7 +5133,7 @@ fn inline_table_band_shift(
     grid_width: f32,
     carrier: BandCarrier,
 ) -> f32 {
-    if carrier == BandCarrier::Off {
+    if matches!(carrier, BandCarrier::Off | BandCarrier::Furniture) {
         return 0.0;
     }
     // A caption is laid out beside the object rectangle (`place_caption_items`), so a side caption
@@ -6392,6 +6355,10 @@ fn layout_para_objects<'s>(
                     }
                 }
             }
+            Control::Picture(_)
+                if band_carrier == BandCarrier::Furniture
+                    && furniture_picture(doc, control, (0.0, 0.0), (0.0, 0.0, 0.0, 0.0))
+                        .is_some() => {}
             Control::Picture(pic) => {
                 let (w, h) = (pic.width.to_pt() as f32, pic.height.to_pt() as f32);
                 if w <= 0.0 || h <= 0.0 {
@@ -9269,7 +9236,10 @@ enum BoxParaSelection {
 #[derive(Clone, Copy)]
 enum BoxTextKind {
     Cell,
-    HeaderFooter,
+    /// A header or footer. `measured`: its cache-less list gets synthesized lines, as a cell's.
+    Furniture {
+        measured: bool,
+    },
     TextBox,
     Other,
 }
@@ -9418,7 +9388,8 @@ fn layout_box_para_iter<'a>(
     let mut uncached_next_v = v_origin;
     // A mixed list still uses its saved cache and existing flow-floor contract.
     // Only wholly cache-less lists receive ephemeral synthesized geometry.
-    let synthesize_uncached = (cell_paragraphs || matches!(text_kind, BoxTextKind::HeaderFooter))
+    let synthesize_uncached = (cell_paragraphs
+        || matches!(text_kind, BoxTextKind::Furniture { measured: true }))
         && paras.clone().all(|(para, _)| para.line_segs.is_empty());
     // Enumerated before the `Empty` skip: the index is the paragraph's own position in the
     // cell, which is what the envelope's path component for it is.
@@ -9447,7 +9418,7 @@ fn layout_box_para_iter<'a>(
                 page.height_pt,
                 notes,
             ),
-            BoxTextKind::HeaderFooter | BoxTextKind::Other => None,
+            BoxTextKind::Furniture { .. } | BoxTextKind::Other => None,
         };
         let inline_shape = inline_table.as_ref().map(InlineTable::shape);
         let mut synthesized;
@@ -9887,10 +9858,10 @@ fn layout_box_para_iter<'a>(
                 inline_table.as_ref().map(|table| table.index),
                 // The nested probe measured a cell; a text box's inner band is unmeasured, so
                 // headers, footers, notes, captions and containers keep today's placement.
-                if matches!(text_kind, BoxTextKind::Cell) {
-                    BandCarrier::Cell
-                } else {
-                    BandCarrier::Off
+                match text_kind {
+                    BoxTextKind::Cell => BandCarrier::Cell,
+                    BoxTextKind::Furniture { .. } => BandCarrier::Furniture,
+                    BoxTextKind::TextBox | BoxTextKind::Other => BandCarrier::Off,
                 },
                 None,
             );

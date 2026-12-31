@@ -1555,12 +1555,21 @@ fn an_unsupported_header_or_footer_visual_says_what_is_supported() {
                 "{message}"
             );
         }
-        refused(
-            &dir,
-            &one(furniture_image("photo", field, "default", json!("inline"))),
-            "unsupported_placement",
-            "$.visuals[0].placement",
-        );
+        let inline = furniture_image("photo", field, "default", json!("inline"));
+        let mut omitted = inline.clone();
+        omitted.as_object_mut().unwrap().remove("placement");
+        for visual in [inline, omitted] {
+            let message = refused(
+                &dir,
+                &one(visual),
+                "unsupported_placement",
+                "$.visuals[0].placement",
+            );
+            assert!(
+                message.contains("paper or page with behind_text"),
+                "{message}"
+            );
+        }
         let message = refused(
             &dir,
             &one(furniture_image("photo", field, "even", behind())),
@@ -1650,6 +1659,65 @@ fn a_header_picture_overlaps_what_shares_its_page() {
         assert_eq!(pictures(&document).len(), 1, "{target}");
         assert_eq!(furniture_pictures(&document, 0, b"head").len(), 1);
     }
+}
+
+/// The default header is shown on the pages without a header of their own, so its picture meets
+/// only what is on those pages.
+#[test]
+fn a_header_picture_overlaps_nothing_on_the_pages_of_another_variant() {
+    let dir = workspace("furniture-variants");
+    let at = || placement("paper", "behind_text", 30.0, 60.0);
+    let on = |id: &str, field: &str, pages: &str| furniture_image(id, field, pages, at());
+    let path = "$.visuals[1].placement";
+    let only_odd = |first, second| {
+        let mut spec = furniture_spec(&["default"], vec![first, second]);
+        spec["document"]["sections"][0]["header"]["odd"] = json!([text("Odd head")]);
+        spec
+    };
+    let only_odd_in_both = |first, second| furniture_spec(&["default", "odd"], vec![first, second]);
+    for target in FORMATS {
+        // Both parities have their own header: the default one is on no page.
+        let hidden = furniture_spec(
+            &["default", "odd", "even"],
+            vec![on("all", "header", "default"), on("odd", "header", "odd")],
+        );
+        let document = composed(&dir, &hidden, target);
+        assert_eq!(furniture_pictures(&document, 0, b"head").len(), 2);
+        // The default header is on the even pages alone.
+        composed(
+            &dir,
+            &only_odd_in_both(on("all", "header", "default"), on("odd", "header", "odd")),
+            target,
+        );
+        composed(
+            &dir,
+            &only_odd_in_both(on("all", "header", "default"), on("odd", "footer", "odd")),
+            target,
+        );
+        // Whether the body picture is on such a page is not known before layout.
+        composed(
+            &dir,
+            &only_odd(image("body", at()), on("all", "header", "default")),
+            target,
+        );
+    }
+    // The odd header does not take the default footer off the odd pages.
+    refused(
+        &dir,
+        &only_odd(on("odd", "header", "odd"), on("all", "footer", "default")),
+        "visual_overlap",
+        path,
+    );
+    // Both defaults are left on the even pages.
+    refused(
+        &dir,
+        &only_odd_in_both(
+            on("all", "header", "default"),
+            on("foot", "footer", "default"),
+        ),
+        "visual_overlap",
+        path,
+    );
 }
 
 /// A header or footer draws its pictures apart from its text, so the rule for a body paragraph with

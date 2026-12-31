@@ -1191,7 +1191,7 @@ fn validate_header_footer_use(
             "unsupported_placement",
             format!("{path}.placement"),
             format!(
-                "a visual in a {name} needs a floating placement. Write an inline image as a block of the {name} itself"
+                "a visual in a {name} needs a floating placement. Supported there: paper or page with behind_text. Write an inline image as a block of the {name} itself"
             ),
         ));
     }
@@ -2544,7 +2544,7 @@ mod tests {
             ),
             (
                 include_bytes!("../../../schemas/document-spec-v2.schema.json").as_slice(),
-                "05beff5918f015e293498146648bb600edd85da786c1aa2102139248a9b4167b",
+                "42d9ce2aaf8c9f86dfbc50d545fc39a04eb4cf3bad7eb9503450f45311c9b02a",
             ),
             (
                 include_bytes!("../../../schemas/document-report-v2.schema.json").as_slice(),

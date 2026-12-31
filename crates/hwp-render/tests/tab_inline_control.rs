@@ -1,7 +1,7 @@
 //! Check cached HWP5 tabs against measured native rules and renderer advances (#902).
 use hwp_model::{
-    Caption, CaptionDirection, CaptionSide, Control, Document, GenericControl, HwpChar, Paragraph,
-    ParagraphList, TabDef, TabItem,
+    BinRef, BinStream, Caption, CaptionDirection, CaptionSide, Control, Document, GenericControl,
+    GsoPlacement, HwpChar, HwpUnit, Paragraph, ParagraphList, Picture, TabDef, TabItem, TextWrap,
 };
 use hwp_render::{
     FontStore, RenderIssueAccumulator,
@@ -784,4 +784,96 @@ fn third_tab_uses_the_drawn_gap_when_an_equation_skips_a_stop() {
         &[0, 1],
         "third tab reached the default grid"
     );
+}
+
+/// A picture placed on the page from a header or footer is drawn apart from the text, so the line
+/// it is anchored in keeps its tab gap and its height.
+fn check_floating_picture_leaves_the_line(host: &[u8; 4]) {
+    let mut fonts = FontStore::new();
+    let line = |doc: &Document, index: usize| match &doc.sections[0].paragraphs[0].controls[index] {
+        Control::Generic(g) => g.paragraph_lists[0].paragraphs[0].line_segs.clone(),
+        _ => unreachable!(),
+    };
+    for kind in [1, 2, 3] {
+        // The renderer alone sizes the equation, so it places the tab again after the line is
+        // built, for the paragraph it was given.
+        let (mut plain, index) = page_line(host, kind, 100, &[1000], "", "");
+        let Control::Generic(g) = &mut plain.sections[0].paragraphs[0].controls[index] else {
+            unreachable!()
+        };
+        let para = &mut g.paragraph_lists[0].paragraphs[0];
+        let mut equation = generic(*b"eqed");
+        equation.equation = Some(Box::new(hwp_model::Equation {
+            script: "x+y".into(),
+            inline: true,
+            width: 0,
+            height: 0,
+            ..hwp_model::Equation::authored()
+        }));
+        let equation = anchor(para, 11, Control::Generic(equation));
+        para.chars.push(equation);
+        let mut pictured = plain.clone();
+        pictured.bin_streams.push(BinStream {
+            name: "float-image".to_string(),
+            data: vec![0; 16],
+        });
+        let Control::Generic(g) = &mut pictured.sections[0].paragraphs[0].controls[index] else {
+            unreachable!()
+        };
+        let para = &mut g.paragraph_lists[0].paragraphs[0];
+        let picture = Control::Picture(Picture {
+            instance_id: None,
+            common_data: Vec::new(),
+            width: HwpUnit(6_000),
+            height: HwpUnit(6_000),
+            treat_as_char: false,
+            z_order: 0,
+            vert_offset: 1_000,
+            horz_offset: 1_000,
+            description: None,
+            crop: None,
+            flip: 0,
+            rotation: None,
+            brightness: 0,
+            contrast: 0,
+            effect_flags: 0,
+            effects_raw: Vec::new(),
+            placement: Some(GsoPlacement {
+                vert_offset: 1_000,
+                horz_offset: 1_000,
+                text_wrap: TextWrap::BehindText,
+                ..Default::default()
+            }),
+            caption: None,
+            bin_ref: BinRef::ItemRef("float-image".to_string()),
+            extras: Vec::new(),
+        });
+        let picture = anchor(para, 11, picture);
+        para.chars.push(picture);
+
+        let expected = page_gap(&mut plain, index, &mut fonts);
+        let gap = page_gap(&mut pictured, index, &mut fonts);
+        assert_eq!(gap, expected, "tab gap, host {host:?}, kind {kind}");
+        let (with, without) = (line(&pictured, index), line(&plain, index));
+        assert_eq!(with.len(), 1);
+        assert_eq!(
+            (with[0].line_height, with[0].v_pos, with[0].baseline_gap),
+            (
+                without[0].line_height,
+                without[0].v_pos,
+                without[0].baseline_gap
+            ),
+            "line, host {host:?}, kind {kind}"
+        );
+    }
+}
+
+#[test]
+fn a_floating_header_picture_leaves_the_tabs_of_its_line() {
+    check_floating_picture_leaves_the_line(b"head");
+}
+
+#[test]
+fn a_floating_footer_picture_leaves_the_tabs_of_its_line() {
+    check_floating_picture_leaves_the_line(b"foot");
 }
