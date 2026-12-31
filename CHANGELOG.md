@@ -60,8 +60,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - Reading `.hwpx` skips elements inside a table's `hp:inMargin`, and keeps an empty paragraph that a
   table cell writes as a self-closing `hp:p`
   ([#991](https://github.com/STAIxBWLB/agent-hwp/issues/991)).
-- Converting to `.hwp` reports `text_wrap_unrepresentable` once for a table whose stored object data
-  is too short to hold its text wrap
+- Converting to `.hwp` reports `text_wrap_unrepresentable` once for a table that has a text wrap but
+  whose stored object data is too short to hold it, also when `.hwp` has no code for that wrap
   ([#981](https://github.com/STAIxBWLB/agent-hwp/issues/981)).
 - Writing `.hwp` now warns about a column kind or direction the format cannot hold instead of
   changing it silently ([#935](https://github.com/STAIxBWLB/agent-hwp/issues/935)).

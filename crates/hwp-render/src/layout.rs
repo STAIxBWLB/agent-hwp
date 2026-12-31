@@ -2665,7 +2665,7 @@ fn layout_document_pages(
                             layers.bg_inserted(bg_slice_insert, inserted);
                             bg_first_slice = false;
                         }
-                        if flowing && band != col_band && opens_page.is_none() && i > 0 {
+                        if band != col_band && opens_page.is_none() && i > 0 {
                             rec.next_column(section_index, para_index, para, &page);
                         }
                         if let Some(cut) = opens_page {
@@ -11360,6 +11360,59 @@ mod cached_equation_flow_tests {
         );
         // Two lines still fit the empty right column of the first page.
         assert_eq!(position(true, 15), (1, 65));
+    }
+
+    /// The planner of a measured one-to-two-column switch moves a long paragraph's own lines into
+    /// the right column of the same page, so the paragraph has one row per column there too
+    /// (#1010).
+    #[test]
+    fn a_paragraph_split_by_the_measured_switch_has_one_row_per_column() {
+        let mut doc = hwp_convert::from_markdown("A\n\nA");
+        let mut fonts = crate::fonts::tests::isolated_layout_font(&mut doc);
+        let paras = &mut doc.sections[0].paragraphs;
+        assert_eq!(paras.len(), 2);
+        for (para, count) in paras.iter_mut().zip([1, 2]) {
+            para.line_segs.clear();
+            para.controls
+                .push(Control::Generic(hwp_model::GenericControl {
+                    ctrl_id: *b"cold",
+                    column_def: Some(keep_columns(count)),
+                    data: Vec::new(),
+                    paragraph_lists: Vec::new(),
+                    extras: Vec::new(),
+                    raw_children: Vec::new(),
+                    gso_shapes: Vec::new(),
+                    equation: None,
+                    caption: None,
+                    hwpx_raw_xml: None,
+                    chart: None,
+                    container_box: None,
+                }));
+        }
+        paras[1].header.break_type |= 0x04;
+        paras[1].chars = (0..60)
+            .flat_map(|_| [HwpChar::Text('A'), HwpChar::CharCtrl(10)])
+            .chain([HwpChar::Text('A')])
+            .collect();
+        assert!(measured_two_column_switch(&doc.sections[0]).is_some());
+
+        let mut warnings = RenderIssueAccumulator::new();
+        let (_, map) = layout_document_with_segments(&doc, &mut fonts, &mut warnings);
+        let rows: Vec<_> = map
+            .rows
+            .iter()
+            .filter(|row| row.kind == crate::segment_map::kind::PARA && row.id.ends_with(".0.1"))
+            .map(|row| {
+                let chars = row.chars.expect("a drawn part");
+                (row.page, row.bbox.expect("a drawn part"), chars)
+            })
+            .collect();
+        let [left, right, ..] = rows.as_slice() else {
+            panic!("one row per column: {rows:?}");
+        };
+        assert_eq!(left.0, right.0, "one page: {rows:?}");
+        assert!(left.1.x1 < right.1.x0, "side by side: {rows:?}");
+        assert!(left.2.end <= right.2.start, "no shared text: {rows:?}");
     }
 
     #[test]

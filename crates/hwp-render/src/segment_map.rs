@@ -737,7 +737,7 @@ impl SegmentRecorder {
     ) {
         self.end_segment(page);
         self.begin_paragraph(section, para_index, para, page);
-        if let Some(open) = self.open.last() {
+        if let Some(open) = self.open.last().filter(|open| !open.dropped) {
             self.column_spans.insert(open.uid);
         }
     }
@@ -2462,6 +2462,13 @@ mod tests {
         // Spans are empty here, exactly as they are just after a section resolve.
         assert!(rec.spans.is_empty());
         rec.begin_paragraph(0, 0, &para, &page_with(0));
+        for _ in 0..3 {
+            rec.next_column(0, 0, &para, &page_with(0));
+        }
+        assert!(
+            rec.column_spans.is_empty(),
+            "a dropped span leaves nothing behind"
+        );
         rec.end_segment(&page_with(1));
         rec.resolve(&[page_with(1)]);
         let map = rec.finish();

@@ -709,7 +709,7 @@ fn elements_inside_a_table_margin_pair_are_skipped() {
   <hp:p><hp:run><hp:tbl rowCnt="1" colCnt="1">
     <hp:sz width="5000" height="1000"/>
     <hp:inMargin left="100" right="200" top="30" bottom="40">{inside}</hp:inMargin>
-    <hp:tr><hp:tc><hp:subList><hp:p/></hp:subList><hp:cellAddr colAddr="0" rowAddr="0"/>
+    <hp:tr><hp:tc><hp:subList><hp:p></hp:p></hp:subList><hp:cellAddr colAddr="0" rowAddr="0"/>
       <hp:cellSz width="5000" height="1000"/></hp:tc></hp:tr>
   </hp:tbl></hp:run></hp:p>
 </hs:sec>"##
