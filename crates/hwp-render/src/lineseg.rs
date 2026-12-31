@@ -3367,7 +3367,7 @@ mod tests {
             rows: 1,
             cols: 1,
             cell_spacing: 0,
-            inner_margins: [0; 4],
+            inner_margins: [141; 4],
             row_cell_counts: vec![1],
             border_fill: BorderFillId::default(),
             table_tail: Vec::new(),
