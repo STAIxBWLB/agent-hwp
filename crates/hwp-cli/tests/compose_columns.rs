@@ -1,4 +1,6 @@
 //! #881: authored column bands and full-width restoration in both native formats.
+#[path = "../../hwp-render/tests/support/font.rs"]
+mod font;
 #[path = "common/temp_path.rs"]
 mod temp_path;
 use hwp_model::{Control, Document};
@@ -1337,6 +1339,32 @@ fn grown_native_anchor_reserves_space_for_both_columns() {
     );
 }
 
+/// The paragraph boxes of a document laid out with only the fonts of `dir`, as (page, body
+/// paragraph index, top, bottom).
+fn fixture_boxes(document: &Document, dir: &Path) -> Vec<(usize, usize, f64, f64)> {
+    let mut fonts = hwp_render::FontStore::new_isolated();
+    fonts.load_dir(dir);
+    let (_, map) = hwp_render::layout::layout_document_with_segments(
+        document,
+        &mut fonts,
+        &mut Default::default(),
+    );
+    map.rows
+        .iter()
+        .filter(|row| row.kind == hwp_render::segment_map::kind::PARA)
+        .filter_map(|row| {
+            let id: Vec<_> = row.id.split('.').collect();
+            let bbox = row.bbox.filter(|_| id.len() == 3)?;
+            Some((
+                row.page,
+                id[2].parse().unwrap(),
+                f64::from(bbox.y0),
+                f64::from(bbox.y1),
+            ))
+        })
+        .collect()
+}
+
 /// Rows of a rendered file as (page, body paragraph index, x0, y0, y1).
 fn paragraph_boxes(dir: &Path, file: &str) -> Vec<(usize, usize, f64, f64, f64)> {
     let layout = layout_rows(dir, file);
@@ -2645,32 +2673,35 @@ fn a_keep_rule_elsewhere_does_not_reject_a_tall_column_picture() {
 }
 
 /// #994: in a one-column section a hard break advances the pitch of its saved line and nothing more,
-/// so both formats keep the lines at their saved distance and break the page at the same line.
+/// so both formats keep the lines at their saved distance and break the page at the same line. The
+/// lines use a synthetic face, so the boxes do not depend on the fonts of the host.
 #[test]
 fn hard_breaks_keep_the_saved_pitch_in_one_column() {
     const LINES: usize = 46;
     let dir = workspace("one-column-breaks");
-    let mut runs = vec![json!({"type":"text","text":"Line"})];
+    let family = "HWP Layout Fixture";
+    fs::write(dir.join("fixture.ttf"), font::weight_font(family, 400)).unwrap();
+    let mut runs = vec![json!({"type":"text","text":"AAAA"})];
     for _ in 1..LINES {
         runs.push(json!({"type":"line_break"}));
-        runs.push(json!({"type":"text","text":"Line"}));
+        runs.push(json!({"type":"text","text":"AAAA"}));
     }
     for percent in [80, 100, 160] {
         let mut input = spec(json!([{"type":"paragraph","style":"a","runs":runs}]));
-        input["styles"] = json!({"a":{"font_size_pt":10,"line_height_percent":percent}});
+        input["styles"] =
+            json!({"a":{"font_family":family,"font_size_pt":10,"line_height_percent":percent}});
         for side in ["top", "bottom", "left", "right"] {
             input["page"][format!("margin_{side}_mm")] = json!(20);
         }
         let pitch = f64::from(percent) / 10.;
         let mut formats = vec![];
         for file in ["break.hwpx", "break.hwp"] {
-            compose(&dir, &input, file);
             // One box per page: the lines of the paragraph on that page.
-            let boxes: Vec<_> = paragraph_boxes(&dir, file)
+            let boxes: Vec<_> = fixture_boxes(&compose(&dir, &input, file), &dir)
                 .into_iter()
                 .filter(|row| row.1 == 1)
                 .collect();
-            let drawn: f64 = boxes.iter().map(|row| row.4 - row.3).sum();
+            let drawn: f64 = boxes.iter().map(|row| row.3 - row.2).sum();
             let saved = (LINES - boxes.len()) as f64 * pitch + boxes.len() as f64 * 10.;
             // Each page's box also holds up to 2.5 pt of leading. The defect added a whole line for
             // each break.
@@ -2690,7 +2721,7 @@ fn hard_breaks_keep_the_saved_pitch_in_one_column() {
                 && hwpx
                     .iter()
                     .zip(hwp)
-                    .all(|(a, b)| { a.0 == b.0 && ((a.4 - a.3) - (b.4 - b.3)).abs() < 3. }),
+                    .all(|(a, b)| { a.0 == b.0 && ((a.3 - a.2) - (b.3 - b.2)).abs() < 3. }),
             "{percent}%: {hwpx:?} and {hwp:?}"
         );
     }
@@ -2783,8 +2814,24 @@ fn an_inline_picture_that_fits_an_empty_page_moves_there() {
         }
     }
     // 5 mm before the paragraph: 154 mm still fits the body with it, 156 mm fits only without it.
-    for (height, moves) in [(154, true), (156, false)] {
-        let mut blocks: Vec<_> = (0..6).map(|_| para("Line")).collect();
+    // The two columns of the first page are about 152 mm high and hold 145 mm with the space.
+    // Without lines and space, the picture follows the only line of its page.
+    for (columns, lines, space_mm, height, target) in [
+        (1, 6, 5, 154, Some((1, false))),
+        (1, 6, 5, 156, None),
+        (2, 6, 5, 145, Some((0, true))),
+        (2, 6, 5, 150, Some((1, false))),
+        (2, 0, 5, 150, Some((1, false))),
+        (2, 6, 5, 154, Some((1, false))),
+        (2, 6, 5, 156, None),
+        (2, 6, 5, 160, None),
+        (1, 0, 0, 160, Some((1, false))),
+    ] {
+        let mut blocks = vec![];
+        if columns == 2 {
+            blocks.push(json!({"type":"columns","count":2,"gap_mm":8}));
+        }
+        blocks.extend((0..lines).map(|_| para("Line")));
         blocks.push(json!({"type":"image","path":"p.gif","width_mm":40,"height_mm":height}));
         blocks.push(para("After"));
         let mut input = spec(json!(blocks));
@@ -2800,7 +2847,7 @@ fn an_inline_picture_that_fits_an_empty_page_moves_there() {
             [document.sections[0].paragraphs[picture].para_shape.0 as usize]
             .clone();
         // Stored at twice the distance.
-        shape.spacing_top = 2 * 1417;
+        shape.spacing_top = 2 * space_mm * 7200 / 254 * 10;
         document.sections[0].paragraphs[picture].para_shape.0 =
             document.header.para_shapes.len() as _;
         document.header.para_shapes.push(shape);
@@ -2810,11 +2857,13 @@ fn an_inline_picture_that_fits_an_empty_page_moves_there() {
         let saved = synthesized(document.clone());
         assert!(!saved.sections[0].paragraphs[picture].line_segs.is_empty());
         for (form, document) in [("without saved lines", document), ("saved lines", saved)] {
-            let name = format!("{form}, {height} mm after a space");
-            let ((page, _, top, bottom), reported) = drawn_picture(&document, &name);
+            let name = format!(
+                "{form}, {columns} column(s), {lines} lines, {height} mm after {space_mm} mm"
+            );
+            let ((page, x, top, bottom), reported) = drawn_picture(&document, &name);
             assert_eq!(
-                (page > 0, reported),
-                (moves, !moves),
+                ((page, x > 74. * 72. / 25.4), reported),
+                (target.unwrap_or((0, false)), target.is_none()),
                 "{name}: {top} {bottom}"
             );
         }

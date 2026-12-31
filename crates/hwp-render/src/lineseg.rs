@@ -903,9 +903,17 @@ impl ColumnPage {
     /// Hangul's flow-hangul-saved.hwp keeps 0x60000 on natural resets
     /// (paragraphs 11 and 19). Only a forced skip of the remaining
     /// columns needs a page marker, since a reset would imply one column.
-    fn fit_for_cache(&mut self, v: &mut i32, height: i32, body: i32) -> bool {
-        let forced = self.top > 0 && height > body.saturating_sub(self.top);
-        self.fit(v, height, body) && forced
+    /// `space_before` is part of `v` and also counts in an empty column.
+    fn fit_for_cache(&mut self, v: &mut i32, height: i32, space_before: i32, body: i32) -> bool {
+        let available = body.saturating_sub(self.top);
+        let overflows = v.saturating_add(height) > available;
+        if overflows && self.top > 0 && height.saturating_add(space_before) > available {
+            self.next_page();
+            *v = 0;
+            return true;
+        }
+        self.fit(v, height, body);
+        false
     }
 }
 
@@ -1195,13 +1203,9 @@ fn synthesize_linesegs_inner(
                     .flatten()
             });
             // A picture or chart that fits no page is placed like its text line, so it changes page
-            // only when not even that line fits (#994). The preview without saved
-            // lines keeps the space before at a page top, so in one column it counts here too.
-            let space_before = if region.is_none() {
-                list_space_before(&snap, src)
-            } else {
-                0
-            };
+            // only when not even that line fits (#994). The preview without saved lines keeps the
+            // space before at the top of a page or column, so it counts here too.
+            let space_before = list_space_before(&snap, src);
             let visual = column_visual(src)
                 .filter(|&(_, height)| height.saturating_add(space_before) <= content_h);
             let fit_total = visual
@@ -1226,7 +1230,9 @@ fn synthesize_linesegs_inner(
             if let Some(page) = &mut region
                 && fit_total > 0
             {
-                force_page = page.fit_for_cache(&mut v_pos, fit_total, content_h);
+                // The preview keeps the space before a picture at a column top (#994).
+                let space_before = visual.map_or(0, |_| space_before);
+                force_page = page.fit_for_cache(&mut v_pos, fit_total, space_before, content_h);
             }
             let anchor_v = v_pos;
             let mut segs = if let Some(source) = floating_source {
@@ -2731,7 +2737,7 @@ fn compute_linesegs_from_items(
                 if let Some(previous) = segs.last() {
                     page.record_line(previous, None);
                 }
-                force_page = page.fit_for_cache(v_pos, base, height);
+                force_page = page.fit_for_cache(v_pos, base, 0, height);
             } else if *v_pos > 0 && v_pos.saturating_add(base) > height {
                 *v_pos = 0;
             }

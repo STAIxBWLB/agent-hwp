@@ -2243,13 +2243,12 @@ fn layout_document_pages(
             };
             let visual = crate::lineseg::column_visual(para);
             // No page holds this picture or chart, whether its line is saved or placed here.
-            // In one column the space before counts, except above a line saved at the page top.
-            let space_before =
-                if flowing || para.line_segs.first().is_some_and(|line| line.v_pos == 0) {
-                    0
-                } else {
-                    crate::lineseg::list_space_before(doc, para)
-                };
+            // The space before counts, except above a line saved at the top of a page or column.
+            let space_before = if para.line_segs.first().is_some_and(|line| line.v_pos == 0) {
+                0
+            } else {
+                crate::lineseg::list_space_before(doc, para)
+            };
             if let Some((_, height)) = visual
                 && height.saturating_add(space_before) > body_box.height_hu
             {
@@ -3088,8 +3087,9 @@ fn layout_document_pages(
                 // A one-column return can fit just one line on the first
                 // page. A second zero then starts a page without a flag. The cache
                 // decided that with the line and paragraph spacing, so do not measure
-                // the fit again.
-                let return_wrap = flowing && col_count == 1 && seg.v_pos == 0;
+                // the fit again. The same holds for a picture or chart that does not fit below
+                // the only line of a page (#994).
+                let return_wrap = (flowing || visual.is_some()) && col_count == 1 && seg.v_pos == 0;
                 let (saved_boundary, saved_page_break) = if seg.flags & 0x3 != 0 {
                     (true, seg.flags & 0x1 != 0)
                 } else if (seg.v_pos < prev_v_pos
