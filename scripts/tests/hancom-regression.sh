@@ -308,6 +308,68 @@ else
   fail 'dangling current' "status=$status generations $before -> $(generations_in "$late")"
 fi
 
+# An interrupted first publication leaves generations and no link. Any of them may hold receipts.
+published_destination unlinked
+rm "$late/current"
+mkdir "$late/gen-00000000T000000Z"
+status="$(run_gate "$late")"
+if [[ "$status" == '3' && -f "$late/current/$INDEX_NAME" && "$(generations_in "$late")" == '3' \
+  && -f "$late/$first/receipts/kept.txt" ]] \
+  && grep -F 'no old generation was removed' "$late.log" >/dev/null; then
+  pass 'generations without a current link are all kept'
+else
+  fail 'absent current' "status=$status generations $(generations_in "$late")"
+fi
+
+# A failed look at the two directories reads as "not the same one" in the shell.
+published_destination lookup
+patched="$ROOT/lookup-gate.sh"
+sed 's/^  \[\[ "$CURRENT" -ef "$1" \]\] && return 0$/  false \&\& return 0/' "$GATE" >"$patched"
+status=0
+env HWP_BIN="$STUB_HWP" HWP_REGRESSION_GENERATOR="$STUB_GEN" HWP_REGRESSION_REPO="$REPO" \
+  bash "$patched" "$late" >"$late.log" 2>&1 || status=$?
+if cmp -s "$GATE" "$patched"; then
+  fail 'failed lookup' 'the line this check breaks is not in the script'
+elif [[ "$status" == '4' && "$(readlink "$late/current")" != "$first" \
+  && -f "$late/current/$INDEX_NAME" && -f "$late/$first/receipts/kept.txt" ]]; then
+  pass 'a failed lookup of current exits 4 and removes no generation'
+else
+  fail 'failed lookup' "status=$status current=$(readlink "$late/current")"
+fi
+
+# The status is about `current`, not about whoever reads the output.
+late="$ROOT/reader"
+mkdir -p "$late"
+env HWP_BIN="$STUB_HWP" HWP_REGRESSION_GENERATOR="$STUB_GEN" \
+  bash "$GATE" "$late" 2>"$late.log" | head -n 4 >/dev/null
+status="${PIPESTATUS[0]}"
+if [[ "$status" == '3' && -f "$late/current/$INDEX_NAME" ]]; then
+  pass 'a reader that stops early does not change the status'
+else
+  fail 'early reader' "expected exit 3, got $status"
+fi
+
+late="$ROOT/no-reader"
+mkdir -p "$late"
+mkfifo "$ROOT/diagnostics"
+command cat "$ROOT/diagnostics" >/dev/null &
+reader_pid=$!
+stub_command python3 'if [[ "${!#}" == */current ]]; then
+  "$real" "$@"; rm "${!#}"; ln -s gen-missing "${!#}"
+  kill -9 '"$reader_pid"'
+  sleep 0.5
+  exit 0
+fi'
+status=0
+env HWP_BIN="$STUB_HWP" HWP_REGRESSION_GENERATOR="$STUB_GEN" PATH="$STUB_DIR:$PATH" \
+  bash "$GATE" "$late" >"$late.log" 2>"$ROOT/diagnostics" || status=$?
+wait "$reader_pid" 2>/dev/null || true
+if [[ "$status" == '4' && "$(generations_in "$late")" == '1' ]]; then
+  pass 'an unknown publication exits 4 although nobody reads the diagnostics'
+else
+  fail 'lost diagnostics' "status=$status generations $(generations_in "$late")"
+fi
+
 # Names from a failed command must not decide what is deleted, first publication included.
 for tool in basename readlink; do
   if [[ "$tool" == basename ]]; then
@@ -355,7 +417,35 @@ else
   fail 'prune' "status=$status generations $(generations_in "$late")"
 fi
 
-# --- 3d. one run at a time per destination -------------------------------------
+# --- 3d. a destination this script cannot use ----------------------------------
+mkfifo "$ROOT/pipe-destination"
+exec 8<>"$ROOT/pipe-destination" # an open for reading would wait for a writer
+echo 'mine' >"$ROOT/file-destination"
+for kind in pipe file; do
+  status="$(run_gate "$ROOT/$kind-destination")"
+  if [[ "$status" == '2' ]] && grep -F 'not a directory' "$ROOT/$kind-destination.log" >/dev/null; then
+    pass "a $kind as the destination is refused with exit 2"
+  else
+    fail "$kind destination" "expected exit 2, got $status"
+  fi
+done
+exec 8>&-
+
+dest="$ROOT/through"
+mkdir -p "$dest/gen-run/receipts" "$dest/elsewhere"
+for target in gen-run/receipts gen-run/../elsewhere; do
+  ln -s "$target" "$dest/current"
+  status="$(run_gate "$dest")"
+  if [[ "$status" == '2' && "$(readlink "$dest/current")" == "$target" ]] \
+    && grep -F 'does not manage' "$dest.log" >/dev/null; then
+    pass "a current link to $target is refused"
+  else
+    fail "link to $target" "status=$status current=$(readlink "$dest/current")"
+  fi
+  rm "$dest/current"
+done
+
+# --- 3e. one run at a time per destination -------------------------------------
 dest="$ROOT/locked"
 mkdir -p "$dest"
 python3 -I -c '

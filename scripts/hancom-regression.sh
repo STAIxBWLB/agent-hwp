@@ -169,7 +169,11 @@ if [[ "$DEST_REAL" == "$REPO_REAL" || "$DEST_REAL" == "$REPO_REAL/"* ]]; then
   exit 2
 fi
 DEST="$DEST_REAL"
-mkdir -p "$DEST"
+if ! mkdir -p "$DEST" || [[ ! -d "$DEST" ]]; then
+  echo "the destination is not a directory this run can create or use: $DEST" >&2
+  echo "Choose a directory you can write to." >&2
+  exit 2
+fi
 
 # --- binary resolution -------------------------------------------------------
 # The release binary, or an executable the caller took explicit responsibility
@@ -236,7 +240,10 @@ print(json.dumps({
 # One run at a time per destination, or one run could prune what another has just
 # published. The lock belongs to descriptor 9, so it leaves no file behind and the
 # kernel drops it once this run and every command it started have ended.
-exec 9<"$DEST" || exit 2
+exec 9<"$DEST" || {
+  echo "the destination cannot be read: $DEST. Check its permissions, then run again." >&2
+  exit 2
+}
 python3 -I -c '
 import fcntl
 import sys
@@ -244,9 +251,11 @@ import sys
 try:
     fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
 except BlockingIOError:
-    raise SystemExit("another run is using this destination: " + sys.argv[1])
+    raise SystemExit("another run is using this destination: " + sys.argv[1]
+                     + ". Wait until it ends, or choose another destination.")
 except OSError as error:
-    raise SystemExit("the destination cannot be locked: %s: %s" % (sys.argv[1], error))
+    raise SystemExit("the destination cannot be locked: %s: %s. Choose one on a local disk."
+                     % (sys.argv[1], error))
 ' "$DEST" || exit 2
 
 set -e
@@ -268,15 +277,17 @@ GEN_FINAL=""
 # else (a real directory, a symlink aimed somewhere else) is refused rather
 # than absorbed, so a rerun can never merge into unmanaged contents.
 if [[ -L "$CURRENT" ]]; then
-  current_target="$(readlink "$CURRENT")" || { echo "$CURRENT could not be read." >&2; exit 2; }
-  case "$current_target" in
-    gen-*/|gen-*) ;;
-    *)
-      echo "$CURRENT is a symlink to '$current_target', which this script does not manage." >&2
-      echo "Move it aside, or choose an empty destination." >&2
-      exit 2
-      ;;
-  esac
+  current_target="$(readlink "$CURRENT")" || {
+    echo "$CURRENT could not be read." >&2
+    echo "Check the link and its permissions, or choose an empty destination." >&2
+    exit 2
+  }
+  # One name beside the link: a path through a generation is not a generation.
+  if [[ "${current_target%/}" != gen-* || "${current_target%/}" == */* ]]; then
+    echo "$CURRENT is a symlink to '$current_target', which this script does not manage." >&2
+    echo "Move it aside, or choose an empty destination." >&2
+    exit 2
+  fi
 elif [[ -e "$CURRENT" ]]; then
   echo "$CURRENT exists and is not a symlink managed by this script." >&2
   echo "Move it aside, or choose an empty destination." >&2
@@ -287,13 +298,15 @@ mkdir "$GEN"   # no -p: a colliding generation directory is an error, not a merg
 STAGE="$GEN"   # every artifact is generated straight into the new generation
 
 # Does `current` serve generation $1? 0: yes. 1: proven not to. 2: cannot tell.
-# Shell builtins only: the output of a failed command would read as "no", and a
-# generation is deleted on that answer.
+# A generation is deleted on the answer 1, so that one needs proof: `current` is absent,
+# or it resolves to a directory of another name. A false -ef alone also means a failed lookup.
 serves() {
+  local target
   [[ -d "$1" ]] || return 2
   [[ "$CURRENT" -ef "$1" ]] && return 0
-  [[ -d "$CURRENT/" ]] && return 1
   [[ ! -L "$CURRENT" && ! -e "$CURRENT" ]] && return 1
+  target="$(cd -P "$CURRENT/" 2>/dev/null && pwd -P)" || return 2
+  [[ -n "$target" && "${target##*/}" != "${1##*/}" ]] && return 1
   return 2
 }
 
@@ -1114,7 +1127,7 @@ for directory in ([os.path.join(gen, "fonts")] if font_manifest != "none" else [
 # second rename lands, every reader still sees the previous generation whole.
 GEN_NAME="gen-$GEN_STAMP"
 if [[ -e "$DEST/$GEN_NAME" || -L "$DEST/$GEN_NAME" ]]; then
-  echo "generation already exists: $DEST/$GEN_NAME; nothing was published." >&2
+  echo "generation already exists: $DEST/$GEN_NAME; nothing was published. Run again." >&2
   exit 1
 fi
 
@@ -1125,11 +1138,11 @@ for candidate in "$DEST"/gen-*; do
     PREVIOUS="$candidate"
   fi
 done
-PRUNE=true
-if [[ -z "$PREVIOUS" ]] && [[ -L "$CURRENT" || -e "$CURRENT" ]]; then
-  PRUNE=false
-fi
 
+# From here on the exit status says what `current` serves, so every exit names its status:
+# a failing command must not end the run, nor a reader of its output that has gone away.
+set +e
+trap '' PIPE
 # A signal between the two renames would run cleanup while the helper is still at work.
 trap '' INT TERM HUP
 GEN_FINAL="$DEST/$GEN_NAME"
@@ -1152,16 +1165,16 @@ served=0
 serves "$GEN_FINAL" || served=$?
 if [[ "$served" -eq 1 ]] || [[ ! -e "$GEN_FINAL" && -d "$GEN" ]]; then
   echo "$CURRENT could not be switched; nothing was published." >&2
+  echo "Check the free space and the permissions of $DEST, then run again." >&2
   exit 1
 fi
 if [[ "$served" -ne 0 || ! -f "$CURRENT/$INDEX_NAME" ]]; then
-  echo "cannot confirm which generation $CURRENT serves; the new one is $GEN_FINAL." >&2
-  echo 'No generation was removed. Check the link by hand before using the set.' >&2
   GEN_FINAL=""   # keep it: cleanup may read `current` again and decide otherwise
+  echo "cannot confirm which generation $CURRENT serves; the new one is $DEST/$GEN_NAME." >&2
+  echo 'No generation was removed. Check the link by hand before using the set.' >&2
   exit 4
 fi
-# Published. Statuses 1 and 4 say otherwise, so no later failure may end the run.
-set +e
+GEN_FINAL=""   # published: no longer an orphan, whatever a later look at `current` says
 [[ "$swap_status" -eq 0 ]] \
   || echo "warning: the switch reported status $swap_status, but $CURRENT serves the new generation." >&2
 
@@ -1169,20 +1182,25 @@ set +e
 # have written receipts into the previous generation, and losing those to a
 # rerun would destroy real observations. Anything older is removed, so the
 # destination never accumulates orphan artifacts.
-if [[ "$PRUNE" == true ]]; then
-  for stale in "$DEST"/gen-*; do
-    if [[ -n "$PREVIOUS" ]]; then
-      # An unreadable previous generation must not make its own entry look stale.
-      [[ -d "$PREVIOUS" && "$stale" != "$PREVIOUS" && ! "$stale" -ef "$PREVIOUS" ]] || continue
-    fi
-    state=0
-    serves "$stale" || state=$?
-    [[ "$state" -eq 1 ]] || continue
-    rm -rf "$stale" \
-      || echo "warning: the old generation $stale could not be removed; remove it by hand." >&2
-  done
-else
+# Without a generation before it, any of the others may be the one with the receipts.
+unpruned=0
+for stale in "$DEST"/gen-*; do
+  [[ "$stale" != "$DEST/$GEN_NAME" ]] || continue
+  if [[ -z "$PREVIOUS" ]]; then
+    unpruned=$((unpruned + 1))
+    continue
+  fi
+  # An unreadable previous generation must not make its own entry look stale.
+  [[ -d "$PREVIOUS" && "$stale" != "$PREVIOUS" && ! "$stale" -ef "$PREVIOUS" ]] || continue
+  state=0
+  serves "$stale" || state=$?
+  [[ "$state" -eq 1 ]] || continue
+  rm -rf "$stale" \
+    || echo "warning: the old generation $stale could not be removed; remove it by hand." >&2
+done
+if [[ "$unpruned" -gt 0 ]]; then
   echo "warning: $CURRENT served no generation this run could find, so no old generation was removed." >&2
+  echo "Remove the ones you do not need by hand; look for receipts in them first." >&2
 fi
 
 echo
