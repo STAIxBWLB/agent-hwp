@@ -12727,28 +12727,43 @@ fn tab_segment_width(items: &[InlineItem]) -> f32 {
 }
 
 /// The accumulated `x_advance` up to (not including) the first glyph whose source contains a
-/// decimal separator (`.`), in the text that opens the segment. That text is the first run, with the
-/// runs of the same font and size that a control such as a field end cut from it: `12` and `.5` of
-/// 12.5. A run that starts where the last one ended has another style or script and is not searched.
-/// `None` when there is no separator, or the segment doesn't start with a run at all; the tab arm
-/// then falls back to right-tab placement, per a decimal tab with no decimal value.
+/// decimal separator (`.`), in the text that opens the segment. That text is the first run, with
+/// the runs that continue it: those of the same font and size that a control such as a field end
+/// cut from it, and, while there are only digits, signs and grouping commas, the rest of the
+/// number in any style (`12` and `.5` of 12.5). A number generated for a control is not part of
+/// either. `None` when there is no separator, or the segment doesn't start with a run at all; the
+/// tab arm then falls back to right-tab placement, per a decimal tab with no decimal value.
 fn leading_decimal_offset(items: &[InlineItem]) -> Option<f32> {
+    let of_number = |source: &String| {
+        source
+            .chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, '+' | '-' | '\u{2212}' | ','))
+    };
     let mut before = 0.0;
+    let mut number = true;
     let mut last: Option<&crate::shape::ShapedRun> = None;
     for item in items {
         let InlineItem::Run(run) = item else {
             return None;
         };
+        let sources = crate::shape::glyph_source_sequences(run);
+        let dot = sources.iter().position(|source| source.contains('.'));
+        number &= sources[..dot.unwrap_or(sources.len())]
+            .iter()
+            .all(of_number);
         if let Some(last) = last {
-            let end = last.start_wchar + last.text.encode_utf16().count() as u32;
-            let same_font = std::sync::Arc::ptr_eq(&last.font, &run.font);
-            if run.start_wchar == end || !same_font || last.size_pt != run.size_pt {
+            let cut = run.start_wchar != last.end_wchar()
+                && std::sync::Arc::ptr_eq(&last.font, &run.font)
+                && last.size_pt == run.size_pt;
+            if run.source_wchars.is_some() || !(cut || number) {
                 return None;
             }
         }
-        let sources = crate::shape::glyph_source_sequences(run);
-        if let Some(dot) = sources.iter().position(|source| source.contains('.')) {
+        if let Some(dot) = dot {
             return Some(before + run.glyphs[..dot].iter().map(|g| g.x_advance).sum::<f32>());
+        }
+        if run.source_wchars.is_some() {
+            return None;
         }
         before += run.width_pt;
         last = Some(run);
@@ -12996,6 +13011,7 @@ mod justify_tests {
             width_pt: advs.iter().sum(),
             text: text.to_string(),
             start_wchar: 0,
+            source_wchars: None,
             fw_space: false,
         })
     }
@@ -13702,6 +13718,7 @@ pub(crate) mod tab_width_tests {
             width_pt,
             text: String::new(),
             start_wchar: 0,
+            source_wchars: None,
             fw_space: false,
         })
     }
@@ -15164,6 +15181,7 @@ mod decor_tests {
             glyphs,
             text: text.to_string(),
             start_wchar: 0,
+            source_wchars: None,
             fw_space: false,
         }
     }

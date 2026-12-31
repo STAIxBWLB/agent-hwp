@@ -1373,11 +1373,7 @@ fn char_range(page: &PageList, own: &[usize]) -> Option<CharRange> {
                 skip_until = index.saturating_add(1).saturating_add(*draw_items);
                 (*start, *end)
             }
-            Some(Item::Glyphs { run, .. }) => {
-                let start = run.start_wchar;
-                let end = start.saturating_add(run.text.encode_utf16().count() as u32);
-                (start, end)
-            }
+            Some(Item::Glyphs { run, .. }) => (run.start_wchar, run.end_wchar()),
             _ => continue,
         };
         range = Some(match range {
@@ -1889,6 +1885,58 @@ mod tests {
         }
     }
 
+    /// A note marker's digits are not characters of the paragraph: a range that ends with one
+    /// ends after its eight-WCHAR anchor, for one digit and for two (#1009). Every line but the
+    /// last ends with a marker, so this holds at every page end wherever the pages break.
+    #[test]
+    fn a_range_ending_with_a_note_marker_ends_after_its_anchor() {
+        use hwp_model::HwpChar;
+        let mut markdown = String::from("Start\n\n");
+        for number in 1..=120 {
+            markdown.push_str(&format!("x[^{number}]"));
+        }
+        markdown.push_str("\n\nlast[^121]\n");
+        for number in 1..=121 {
+            markdown.push_str(&format!("\n[^{number}]: Note.\n"));
+        }
+        let mut doc = hwp_convert::from_markdown(&markdown);
+        let is_note =
+            |ch: &HwpChar| matches!(ch, HwpChar::ExtCtrl { ctrl_id, .. } if ctrl_id == b"fn  ");
+        let para = &mut doc.sections[0].paragraphs[1];
+        para.line_segs.clear();
+        para.chars = para
+            .chars
+            .iter()
+            .flat_map(|ch| {
+                let line_end = is_note(ch).then_some(HwpChar::CharCtrl(10));
+                std::iter::once(ch.clone()).chain(line_end)
+            })
+            .collect();
+        let mut anchor_ends = std::collections::HashSet::new();
+        let mut at = 0;
+        for ch in &doc.sections[0].paragraphs[1].chars {
+            at += ch.wchar_width();
+            if is_note(ch) {
+                anchor_ends.insert(at);
+            }
+        }
+        assert_eq!(anchor_ends.len(), 120);
+        let last = doc.sections[0].paragraphs[2].wchar_len();
+        let (_, map) = lay_out(&doc);
+        let rows = rows_of(&map, kind::PARA);
+        let of = |index: usize| {
+            let id = format!(".0.{index}");
+            let ends = rows.iter().filter(|row| row.id.ends_with(&id));
+            ends.map(|row| row.chars.unwrap().end).collect::<Vec<_>>()
+        };
+        let ends = of(1);
+        assert!(ends.len() > 1, "the paragraph crosses a page: {ends:?}");
+        for end in ends {
+            assert!(anchor_ends.contains(&end), "{end} is inside a note anchor");
+        }
+        assert_eq!(of(2), [last]);
+    }
+
     /// A bookmark is invisible by design, so it has no box — and no zero-extent rectangle is
     /// invented for it either (D-08a).
     #[test]
@@ -2214,6 +2262,7 @@ mod tests {
                 width_pt: 10.0,
                 text: text.into(),
                 start_wchar,
+                source_wchars: None,
                 fw_space: false,
             },
         }

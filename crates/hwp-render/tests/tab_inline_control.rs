@@ -596,6 +596,69 @@ fn a_field_inside_a_number_keeps_the_separator_at_the_stop() {
     assert_eq!(page_gap(&mut linked, index, &mut fonts), expected);
 }
 
+/// The number goes on across a change of style, with or without a field around its first part
+/// (#1009): a 12 pt `12` and a 10 pt `.5` still put the separator at the stop, in the saved gap
+/// and in the preview. A style change after a word ends the search as before.
+#[test]
+fn a_style_change_inside_a_number_keeps_the_separator_at_the_stop() {
+    /// Where the separator is drawn, before any gap is saved.
+    fn dot_x(doc: &Document, fonts: &mut FontStore) -> f32 {
+        let list =
+            hwp_render::layout::layout_document(doc, fonts, &mut RenderIssueAccumulator::new());
+        list.pages[0]
+            .items
+            .iter()
+            .find_map(|item| match item {
+                hwp_render::display::Item::Glyphs { x, run, .. } => {
+                    let dot = run.text.find('.')?;
+                    Some(x + run.glyphs[..dot].iter().map(|g| g.x_advance).sum::<f32>())
+                }
+                _ => None,
+            })
+            .expect("the separator is drawn")
+    }
+    let mut fonts = FontStore::new();
+    let mut line = |text: &str, styled: bool, field: bool| {
+        let (mut doc, index) = page_line(b"body", 3, 100, &[], text, "");
+        let mut large = doc.header.char_shapes[0].clone();
+        large.base_size = 1200;
+        doc.header.char_shapes[0].base_size = 1000;
+        let id = hwp_model::CharShapeId(doc.header.char_shapes.len() as u16);
+        doc.header.char_shapes.push(large);
+        let para = &mut doc.sections[0].paragraphs[1];
+        let mut dot = 1 + text.find('.').unwrap();
+        if field {
+            let start = anchor(para, 3, Control::Generic(generic(*b"%hlk")));
+            para.chars.insert(1, start);
+            let end = HwpChar::InlineCtrl {
+                code: 4,
+                payload: vec![0; 12],
+            };
+            para.chars.insert(dot + 1, end);
+            dot += 2;
+        }
+        para.char_shape_runs = vec![(0, id)];
+        if styled {
+            let at = para.chars[..dot].iter().map(HwpChar::wchar_width).sum();
+            para.char_shape_runs.push((at, hwp_model::CharShapeId(0)));
+        }
+        let preview = dot_x(&doc, &mut fonts);
+        (page_gap(&mut doc, index, &mut fonts), preview)
+    };
+    let (gap, preview) = line("12.5", false, false);
+    for field in [false, true] {
+        let (styled_gap, styled_preview) = line("12.5", true, field);
+        assert_eq!(styled_gap, gap, "saved gap, field: {field}");
+        assert!(
+            (styled_preview - preview).abs() < 0.01,
+            "preview, field: {field}: {styled_preview} != {preview}"
+        );
+    }
+    let (word_gap, _) = line("ab.5", true, false);
+    let (whole_gap, _) = line("ab.5", false, false);
+    assert!(word_gap < whole_gap, "{word_gap} {whole_gap}");
+}
+
 #[test]
 fn centered_tab_looks_only_at_text_on_its_cached_line() {
     let mut doc = body(2);

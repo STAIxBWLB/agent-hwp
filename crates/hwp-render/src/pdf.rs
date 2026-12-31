@@ -1267,6 +1267,7 @@ mod tests {
             glyphs,
             text: text.to_string(),
             start_wchar: 0,
+            source_wchars: None,
             fw_space: false,
         }
     }

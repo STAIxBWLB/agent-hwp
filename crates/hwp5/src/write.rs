@@ -2590,9 +2590,10 @@ fn degrade_hwpx_gso_list(paras: &mut Vec<Paragraph>, warnings: &mut WriteReport)
                         let before = l.paragraphs.len();
                         degrade_hwpx_gso_list(&mut l.paragraphs, warnings);
                         // The list header was filled before the text box added its paragraphs.
-                        if l.paragraphs.len() != before && l.header_data.len() >= 2 {
-                            let count = l.paragraphs.len() as u16;
-                            l.header_data[..2].copy_from_slice(&count.to_le_bytes());
+                        if l.paragraphs.len() != before
+                            && let Some(count) = l.header_data.get_mut(..4)
+                        {
+                            count.copy_from_slice(&list_paragraph_count(l.paragraphs.len()));
                         }
                     }
                 }
@@ -3176,7 +3177,8 @@ pub fn fill_section_head_foot(doc: &mut Document) {
 
 /// Fills the empty LIST_HEADER values of the headers and footers of `para`, in nested lists too.
 /// Leaves already populated HWP5-origin header_data untouched. The HWPX reader fills 8-byte control
-/// data (page scope plus ID); without any, 4 bytes keep the control from being stripped.
+/// data (page scope plus ID); without any, 4 bytes keep a control that has a paragraph list from
+/// being stripped. One without a list has nothing to write and stays as it is.
 fn fill_head_foot_list_header(para: &mut Paragraph, page: Option<&hwp_model::PageDef>) {
     for control in &mut para.controls {
         if let Some(caption) = semantic_caption_mut(control) {
@@ -3202,7 +3204,7 @@ fn fill_head_foot_list_header(para: &mut Paragraph, page: Option<&hwp_model::Pag
             b"foot" => page.map(|page| page.margin_footer.0),
             _ => continue,
         };
-        if g.data.is_empty() {
+        if g.data.is_empty() && !g.paragraph_lists.is_empty() {
             g.data = vec![0; 4];
         }
         for list in &mut g.paragraph_lists {
@@ -3210,8 +3212,7 @@ fn fill_head_foot_list_header(para: &mut Paragraph, page: Option<&hwp_model::Pag
                 continue;
             }
             let mut lh = hex_to_bytes(HEADER_LIST_HEADER_TEMPLATE);
-            let npara = list.paragraphs.len().max(1) as u16;
-            lh[0..2].copy_from_slice(&npara.to_le_bytes());
+            lh[..4].copy_from_slice(&list_paragraph_count(list.paragraphs.len()));
             if let (Some(page), Some(margin)) = (page, margin) {
                 lh[4..8].copy_from_slice(&0u32.to_le_bytes()); // list_attr=0, as in genuine headers.
                 lh[8..12].copy_from_slice(&page.body_width().to_le_bytes());
@@ -5818,9 +5819,17 @@ fn generic_list_header(ctrl_id: [u8; 4], list: &hwp_model::ParagraphList) -> Vec
 /// Native or custom nonempty headers remain owned by their source document.
 pub fn synthesized_note_list_header(paragraph_count: usize) -> Vec<u8> {
     let mut header = hex_to_bytes(HEADER_LIST_HEADER_TEMPLATE);
-    let count = paragraph_count.max(1) as u16;
-    header[0..2].copy_from_slice(&count.to_le_bytes());
+    header[..4].copy_from_slice(&list_paragraph_count(paragraph_count));
     header
+}
+
+/// The leading paragraph count of a LIST_HEADER, a signed 32-bit integer. A list without
+/// paragraphs states 1, the least a reader takes. A larger number than the field holds states its
+/// maximum, which no reader finds in the file, instead of a small wrong count.
+fn list_paragraph_count(paragraphs: usize) -> [u8; 4] {
+    i32::try_from(paragraphs.max(1))
+        .unwrap_or(i32::MAX)
+        .to_le_bytes()
 }
 
 /// Whether a note's or header/footer's raw subtree is exactly the serialized modeled view. The
@@ -8632,6 +8641,40 @@ mod tests {
                 1,
             )]
         );
+    }
+
+    /// A LIST_HEADER starts with a signed 32-bit paragraph count (#995). Two bytes of it stated 1
+    /// for a header of 65,537 paragraphs, and the third and fourth byte kept the old number.
+    #[test]
+    fn a_list_header_states_its_paragraph_count_in_four_bytes() {
+        for (paragraphs, stated) in [(0, 1), (1, 1), (65_536, 65_536), (65_537, 65_537)] {
+            let count = |header: &[u8]| i32::from_le_bytes(header[..4].try_into().unwrap());
+            assert_eq!(count(&synthesized_note_list_header(paragraphs)), stated);
+            let mut host = Paragraph::default();
+            host.controls
+                .push(Control::Generic(hwp_model::GenericControl {
+                    ctrl_id: *b"head",
+                    data: Vec::new(),
+                    paragraph_lists: vec![hwp_model::ParagraphList {
+                        header_data: Vec::new(),
+                        paragraphs: vec![Paragraph::default(); paragraphs],
+                    }],
+                    extras: Vec::new(),
+                    raw_children: Vec::new(),
+                    gso_shapes: Vec::new(),
+                    equation: None,
+                    column_def: None,
+                    caption: None,
+                    hwpx_raw_xml: None,
+                    chart: None,
+                    container_box: None,
+                }));
+            fill_head_foot_list_header(&mut host, None);
+            let Control::Generic(head) = &host.controls[0] else {
+                unreachable!()
+            };
+            assert_eq!(count(&head.paragraph_lists[0].header_data), stated);
+        }
     }
 
     #[test]

@@ -63,6 +63,9 @@ pub struct ShapedRun {
     pub text: String,
     /// 이 런의 첫 글자 WCHAR 위치 (줄바꿈 시 글리프→WCHAR 매핑용 — lineseg 합성).
     pub start_wchar: u32,
+    /// The WCHARs of the control a generated text stands for (a note marker, a page or caption
+    /// number), whose digits are not characters of the paragraph. `None` when `text` is the source.
+    pub source_wchars: Option<u32>,
     /// True for the run that carries a FW_SPACE (31) control. It is shaped from a literal space,
     /// so its source text alone cannot tell it from an ordinary space (rule B12 covers only the
     /// latter).
@@ -70,6 +73,13 @@ pub struct ShapedRun {
 }
 
 impl ShapedRun {
+    /// The source position after the last character, or after the control, this run draws.
+    pub fn end_wchar(&self) -> u32 {
+        let text = || self.text.encode_utf16().count() as u32;
+        self.start_wchar
+            .saturating_add(self.source_wchars.unwrap_or_else(text))
+    }
+
     /// Returns the shadow offset in points.
     ///
     /// Nonzero `shadow_gap` values are percentages of the font size following
@@ -135,6 +145,11 @@ impl ShapedRun {
             width_pt,
             text,
             start_wchar: self.start_wchar + wchar_offset,
+            // The last part of a generated text ends where its control ends.
+            source_wchars: self
+                .source_wchars
+                .filter(|_| end == self.glyphs.len())
+                .map(|wchars| wchars.saturating_sub(wchar_offset)),
             fw_space: self.fw_space,
         }
     }
@@ -512,7 +527,8 @@ fn shape_range_dynamic(
                     ctrl_index: Some(ci),
                     ..
                 } if marks.contains_key(ci) => {
-                    if let Some(run) = note_mark_run(store, doc, para, pos, marks[ci]) {
+                    if let Some(mut run) = note_mark_run(store, doc, para, pos, marks[ci]) {
+                        run.source_wchars = Some(w);
                         items.push((pieces.len(), InlineItem::Run(run)));
                     }
                 }
@@ -561,7 +577,7 @@ fn shape_range_dynamic(
                             auto.suffix_char,
                             warnings,
                         );
-                        if let Some(run) = auto_number_run(
+                        if let Some(mut run) = auto_number_run(
                             store,
                             doc,
                             para,
@@ -573,6 +589,7 @@ fn shape_range_dynamic(
                                 AutoSuperscript::None
                             },
                         ) {
+                            run.source_wchars = Some(w);
                             items.push((pieces.len(), InlineItem::Run(run)));
                         }
                     }
@@ -595,9 +612,10 @@ fn shape_range_dynamic(
                             (true, true) => AutoSuperscript::Note,
                             (true, false) => AutoSuperscript::Generic,
                         };
-                        if let Some(run) =
+                        if let Some(mut run) =
                             auto_number_run(store, doc, para, pos, &text, superscript)
                         {
+                            run.source_wchars = Some(w);
                             items.push((pieces.len(), InlineItem::Run(run)));
                         }
                     }
@@ -1054,6 +1072,7 @@ fn shape_with_font(
         width_pt: width,
         text: text.to_string(),
         start_wchar,
+        source_wchars: None,
         fw_space: false,
     })
 }
@@ -1302,6 +1321,7 @@ mod link_tests {
             glyphs,
             text: text.to_string(),
             start_wchar: 0,
+            source_wchars: None,
             fw_space: false,
         }
     }
@@ -1384,6 +1404,7 @@ mod link_tests {
             width_pt: 0.0,
             text: String::new(),
             start_wchar: start,
+            source_wchars: None,
             fw_space: false,
         })
     }

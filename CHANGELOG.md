@@ -65,13 +65,17 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   ([#995](https://github.com/STAIxBWLB/agent-hwp/issues/995)).
 - Lines after two or more adjacent fields, such as a field next to a hyperlink, start where the text
   breaks. So do lines that wrap inside one field when text of the same style stands before it, and
-  lines that wrap in the text of the same style after one closed field. Before, `ahwp` saved starts
-  that were too early in an `.hwp`, so a line could run past the right margin or its column. The
-  saved lines also leave room for footnote and endnote numbers
+  lines that wrap in the text of the same style after one closed field or a bookmark. Before, `ahwp`
+  saved starts that were too early in an `.hwp`, so a line could run past the right margin or its
+  column. The saved lines also leave room for footnote and endnote numbers
   ([#1009](https://github.com/STAIxBWLB/agent-hwp/issues/1009)).
 - `ahwp render` draws a footnote or endnote number where its anchor stands. Before, text of the same
   style that followed the anchor was drawn in front of the number
   ([#1009](https://github.com/STAIxBWLB/agent-hwp/issues/1009)).
+- A decimal tab aligns a number whose digits change style before the decimal point. Before, such a
+  number was aligned at its right edge ([#1009](https://github.com/STAIxBWLB/agent-hwp/issues/1009)).
+- In `ahwp render --layout-json`, a range that ends with a note number ends after the note's anchor,
+  not inside it ([#1009](https://github.com/STAIxBWLB/agent-hwp/issues/1009)).
 - An `.hwp` converted from an `.hwpx` marks every body paragraph that defines columns, as Hangul and
   `ahwp compose` do. Before, only the first paragraph of a section had the mark
   ([#1007](https://github.com/STAIxBWLB/agent-hwp/issues/1007)).

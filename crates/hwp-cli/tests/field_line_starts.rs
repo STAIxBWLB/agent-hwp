@@ -1,6 +1,7 @@
 //! A saved `.hwp` line of a paragraph with closed fields starts at the same character as the line of
-//! the same text without fields (#1009), in the body, in a table cell and in a column. The preview
-//! of the reopened file ends every line inside the same three places.
+//! the same text without fields (#1009), in the body, in a table cell and in a column, and so does
+//! the line of a body or cell paragraph with bookmarks. The preview of the reopened file ends every line inside
+//! the same three places. The synthetic face covers only "A", so no installed font decides a width.
 
 #[path = "../../hwp-render/tests/support/font.rs"]
 mod font;
@@ -10,13 +11,26 @@ mod temp_path;
 use std::path::Path;
 use std::process::Command;
 
-use hwp_model::{Control, Document, HwpChar, Paragraph};
+use hwp_model::{Control, Document, GenericControl, HwpChar, Paragraph};
+use hwp_render::{FontStore, RenderIssueAccumulator};
 use serde_json::{Value, json};
 
-/// Compose `spec` with the fonts in `dir` and read the result back.
-fn compose(dir: &Path, file: &str, spec: &Value) -> Document {
-    let input = dir.join(format!("{file}.json"));
-    let output = dir.join(file);
+const FAMILY: &str = "HWP Layout Fixture";
+
+/// A new directory with the synthetic face, and a store that holds only that face.
+fn fixture(prefix: &str) -> (temp_path::TempPath, FontStore) {
+    let dir = temp_path::TempPath::new(prefix, "dir");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("fixture.ttf"), font::weight_font(FAMILY, 400)).unwrap();
+    let mut fonts = FontStore::new_isolated();
+    fonts.load_dir(&dir);
+    (dir, fonts)
+}
+
+/// Compose `spec` and read the result back in the synthetic face, without its saved lines.
+fn compose(dir: &Path, name: &str, spec: &Value) -> Document {
+    let input = dir.join(format!("{name}.json"));
+    let output = dir.join(format!("{name}.hwpx"));
     std::fs::write(&input, spec.to_string()).unwrap();
     let run = Command::new(env!("CARGO_BIN_EXE_ahwp"))
         .arg("compose")
@@ -31,44 +45,121 @@ fn compose(dir: &Path, file: &str, spec: &Value) -> Document {
         "{}",
         String::from_utf8_lossy(&run.stderr)
     );
-    if file.ends_with(".hwp") {
-        hwp5::read_document(&output).unwrap().document
-    } else {
-        hwpx::read_document(&output).unwrap().document
+    let mut document = hwpx::read_document(&output).unwrap().document;
+    for face in document.header.fonts.iter_mut().flatten() {
+        face.name = FAMILY.into();
+        face.default_name = None;
     }
+    for paragraph in &mut document.sections[0].paragraphs {
+        clear_lines(paragraph);
+    }
+    document
 }
 
+/// `document` with the lines that the writer saves, read back from the file.
+fn saved(dir: &Path, name: &str, document: &Document, fonts: &mut FontStore) -> Document {
+    let mut measured = document.clone();
+    hwp_render::lineseg::synthesize_linesegs(
+        &mut measured,
+        fonts,
+        &mut RenderIssueAccumulator::new(),
+    );
+    let output = dir.join(format!("{name}.hwp"));
+    hwp5::write::write_document(&measured, &output, &Default::default()).unwrap();
+    hwp5::read_document(&output).unwrap().document
+}
+
+/// What stands in the text of [`line_starts`].
+#[derive(Clone, Copy, PartialEq)]
+enum With {
+    Nothing,
+    /// The first runs are closed hyperlinks.
+    Links,
+    /// A point bookmark stands after each of the first runs.
+    Bookmarks,
+}
+
+/// Letters before the end of the last field, by paragraph: body, one short field, cell, column.
+const FIELD_ENDS: [usize; 4] = [94, 4, 94, 94];
+
 /// The saved lines of every wrapping paragraph, each as the count of characters before the line.
-fn line_starts(dir: &Path, name: &str, linked: bool) -> Vec<Vec<usize>> {
-    let run = |text: String| {
-        if linked {
+fn line_starts(dir: &Path, name: &str, with: With, fonts: &mut FontStore) -> Vec<Vec<usize>> {
+    let run = |count: usize| {
+        let text = "A".repeat(count);
+        if with == With::Links {
             json!({"type": "hyperlink", "text": text, "url": "https://example.org/"})
         } else {
             json!({"type": "text", "text": text})
         }
     };
+    let rest = json!({"type": "text", "text": "A".repeat(150)});
     // Two adjacent closed fields, then text that wraps after the last one.
-    let para = json!({"type": "paragraph", "runs": [
-        run("가".repeat(4)),
-        run("나".repeat(90)),
-        {"type": "text", "text": "다".repeat(150)}
-    ]});
+    let para = json!({"type": "paragraph", "runs": [run(4), run(90), rest]});
     // One short closed field, then text that wraps.
-    let single = json!({"type": "paragraph", "runs": [
-        run("가".repeat(4)),
-        {"type": "text", "text": "다".repeat(150)}
-    ]});
+    let single = json!({"type": "paragraph", "runs": [run(4), rest]});
     let table: Value = json!({"type": "table", "columns": [{"width_mm": 60}],
         "rows": [{"cells": [{"blocks": [para]}]}]});
     let spec = json!({"version": "1.0", "sections": [
         {"blocks": [para, single, table, {"type": "columns", "count": 2, "gap_mm": 8}, para]}
     ]});
-    let document = compose(dir, &format!("{name}.hwp"), &spec);
+    let mut document = compose(dir, name, &spec);
+    if with == With::Bookmarks {
+        let mut ends = FIELD_ENDS.into_iter();
+        for paragraph in &mut document.sections[0].paragraphs {
+            add_bookmarks(paragraph, &mut ends);
+        }
+        assert_eq!(ends.next(), None, "every paragraph has its bookmarks");
+    }
     let mut found = Vec::new();
-    for paragraph in &document.sections[0].paragraphs {
+    for paragraph in &saved(dir, name, &document, fonts).sections[0].paragraphs {
         collect(paragraph, &mut found);
     }
     found
+}
+
+/// A bookmark after the fourth letter and at the next of `ends`, in each paragraph with text.
+fn add_bookmarks(paragraph: &mut Paragraph, ends: &mut impl Iterator<Item = usize>) {
+    for control in &mut paragraph.controls {
+        if let Control::Table(table) = control {
+            for inner in table.cells.iter_mut().flat_map(|cell| &mut cell.paragraphs) {
+                add_bookmarks(inner, ends);
+            }
+        }
+    }
+    let Some(first) = paragraph
+        .chars
+        .iter()
+        .position(|c| matches!(c, HwpChar::Text(_)))
+    else {
+        return;
+    };
+    let end = ends.next().expect("one end per paragraph");
+    // From the back, so that the first position stays right.
+    for at in [end, 4] {
+        paragraph.chars.insert(
+            first + at,
+            HwpChar::ExtCtrl {
+                code: hwp_model::paragraph::ctrl_char::BOOKMARK,
+                ctrl_id: *b"bokm",
+                payload: Vec::new(),
+                ctrl_index: Some(paragraph.controls.len() as u32),
+            },
+        );
+        paragraph.controls.push(Control::Generic(GenericControl {
+            ctrl_id: *b"bokm",
+            data: Vec::new(),
+            paragraph_lists: Vec::new(),
+            extras: Vec::new(),
+            raw_children: Vec::new(),
+            gso_shapes: Vec::new(),
+            equation: None,
+            column_def: None,
+            caption: None,
+            hwpx_raw_xml: None,
+            chart: None,
+            container_box: None,
+        }));
+    }
 }
 
 fn collect(paragraph: &Paragraph, found: &mut Vec<Vec<usize>>) {
@@ -100,20 +191,25 @@ fn collect(paragraph: &Paragraph, found: &mut Vec<Vec<usize>>) {
 }
 
 #[test]
-fn closed_fields_do_not_move_the_saved_line_starts() {
-    let dir = temp_path::TempPath::new("ahwp-field-lines", "dir");
-    std::fs::create_dir_all(&dir).unwrap();
-    let plain = line_starts(&dir, "plain", false);
+fn closed_fields_and_bookmarks_do_not_move_the_saved_line_starts() {
+    let (dir, mut fonts) = fixture("ahwp-field-lines");
+    let plain = line_starts(&dir, "plain", With::Nothing, &mut fonts);
     assert_eq!(
         plain.len(),
-        4,
+        FIELD_ENDS.len(),
         "both body paragraphs and the cell and column paragraphs wrap"
     );
-    assert!(
-        plain.iter().all(|lines| lines.iter().any(|&at| at > 94)),
-        "every paragraph also breaks after the last field: {plain:?}"
-    );
-    assert_eq!(line_starts(&dir, "linked", true), plain);
+    for (lines, end) in plain.iter().zip(FIELD_ENDS) {
+        assert!(
+            lines.iter().any(|&at| at > end),
+            "every paragraph also breaks after its last field, at {end}: {plain:?}"
+        );
+    }
+    let linked = line_starts(&dir, "linked", With::Links, &mut fonts);
+    assert_eq!(linked, plain);
+    // A section with a bookmark is measured without its columns (#1038), so the last paragraph is left out.
+    let marked = line_starts(&dir, "marked", With::Bookmarks, &mut fonts);
+    assert_eq!(marked[..3], plain[..3]);
 }
 
 fn clear_lines(paragraph: &mut Paragraph) {
@@ -127,16 +223,10 @@ fn clear_lines(paragraph: &mut Paragraph) {
     }
 }
 
-/// The synthetic face covers only "A", so no installed font decides a width.
 #[test]
 fn the_preview_ends_every_line_inside_its_container() {
-    const FAMILY: &str = "HWP Layout Fixture";
     let mm = |value: f32| value * 72.0 / 25.4;
-    let dir = temp_path::TempPath::new("ahwp-field-fit", "dir");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("fixture.ttf"), font::weight_font(FAMILY, 400)).unwrap();
-    let mut fonts = hwp_render::FontStore::new_isolated();
-    fonts.load_dir(&dir);
+    let (dir, mut fonts) = fixture("ahwp-field-fit");
     let link = |count: usize| json!({"type": "hyperlink", "text": "A".repeat(count), "url": "https://example.org/"});
     let para = json!({"type": "paragraph", "runs": [
         link(4), link(140), {"type": "text", "text": "A".repeat(150)}
@@ -166,24 +256,8 @@ fn the_preview_ends_every_line_inside_its_container() {
     ];
     for (name, section, places) in cases {
         let spec = json!({"version": "1.0", "sections": [section]});
-        let mut composed = compose(&dir, &format!("{name}.hwpx"), &spec);
-        for face in composed.header.fonts.iter_mut().flatten() {
-            face.name = FAMILY.into();
-            face.default_name = None;
-        }
-        for paragraph in &mut composed.sections[0].paragraphs {
-            clear_lines(paragraph);
-        }
-        // The lines that the writer saves, read back from the file.
-        let mut measured = composed.clone();
-        hwp_render::lineseg::synthesize_linesegs(
-            &mut measured,
-            &mut fonts,
-            &mut hwp_render::RenderIssueAccumulator::new(),
-        );
-        let output = dir.join(format!("{name}.hwp"));
-        hwp5::write::write_document(&measured, &output, &Default::default()).unwrap();
-        let saved = hwp5::read_document(&output).unwrap().document;
+        let composed = compose(&dir, name, &spec);
+        let saved = saved(&dir, name, &composed, &mut fonts);
         let mut lines = Vec::new();
         for paragraph in &saved.sections[0].paragraphs {
             collect(paragraph, &mut lines);
@@ -194,7 +268,7 @@ fn the_preview_ends_every_line_inside_its_container() {
             let display = hwp_render::layout::layout_document(
                 &document,
                 &mut fonts,
-                &mut hwp_render::RenderIssueAccumulator::new(),
+                &mut RenderIssueAccumulator::new(),
             );
             let mut drawn = 0;
             for item in display.pages.iter().flat_map(|page| &page.items) {

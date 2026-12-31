@@ -5830,9 +5830,8 @@ fn canonicalize_hwp_generic(generic: &mut hwp_model::GenericControl) {
             .extras
             .retain(|extra| !generic.raw_children.contains(extra));
     }
-    if !hwp5::write::project_raw_paragraph_list(generic)
-        && hwp5::write::note_has_redundant_raw_children(generic)
-    {
+    let counted = hwp5::write::project_raw_paragraph_list(generic);
+    if !counted && hwp5::write::note_has_redundant_raw_children(generic) {
         generic.raw_children.clear();
     }
     if matches!(&generic.ctrl_id, b"fn  " | b"en  ") {
@@ -5843,16 +5842,19 @@ fn canonicalize_hwp_generic(generic: &mut hwp_model::GenericControl) {
             }
         }
     }
-    if matches!(&generic.ctrl_id, b"head" | b"foot") {
+    if !counted && matches!(&generic.ctrl_id, b"head" | b"foot") {
         // The leading count is derived from the paragraphs, which are compared themselves. The
-        // raw-list projection above clears it on the re-read side only (#995). A count that the
-        // paragraphs do not have stays, so it differs.
+        // raw-list projection above clears a valid one, on the re-read side only (#995). A count
+        // that the paragraphs do not have stays, so it differs; a stored 0 becomes a value that no
+        // file states, because 0 stands for the valid count here.
         for list in &mut generic.paragraph_lists {
             let paragraphs = u32::try_from(list.paragraphs.len()).unwrap_or(u32::MAX);
-            if let Some(count) = list.header_data.get_mut(..4)
-                && *count == paragraphs.to_le_bytes()
-            {
-                count.fill(0);
+            if let Some(count) = list.header_data.get_mut(..4) {
+                if *count == paragraphs.to_le_bytes() {
+                    count.fill(0);
+                } else if *count == [0; 4] {
+                    count.fill(0xff);
+                }
             }
         }
     }
@@ -9413,22 +9415,24 @@ mod tests {
                 "the text width of the list remains significant"
             );
 
-            // One paragraph under a header that declares two.
-            let mut changed = actual.clone();
-            let g = control(&mut changed, id);
-            assert_eq!(g.paragraph_lists[0].paragraphs.len(), 1);
-            let header = g.paragraph_lists[0].header_data.clone();
-            g.paragraph_lists[0].header_data[0] = 2;
-            for raw in &mut g.raw_children {
-                if raw.data == header {
-                    raw.data[0] = 2;
+            // One paragraph under a header that declares two, or none.
+            for declared in [2, 0] {
+                let mut changed = actual.clone();
+                let g = control(&mut changed, id);
+                assert_eq!(g.paragraph_lists[0].paragraphs.len(), 1);
+                let header = g.paragraph_lists[0].header_data.clone();
+                g.paragraph_lists[0].header_data[0] = declared;
+                for raw in &mut g.raw_children {
+                    if raw.data == header {
+                        raw.data[0] = declared;
+                    }
                 }
+                assert_ne!(
+                    signature(&source),
+                    signature(&changed),
+                    "a count of {declared} that the paragraphs do not have remains significant"
+                );
             }
-            assert_ne!(
-                signature(&source),
-                signature(&changed),
-                "a count that the paragraphs do not have remains significant"
-            );
 
             let mut changed = actual.clone();
             control(&mut changed, id)
