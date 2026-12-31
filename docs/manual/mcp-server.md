@@ -77,6 +77,12 @@ referenced by a spec must resolve under an allowed root. Without
 any `--root` the server keeps the old unrestricted behavior and prints a one-line warning to stderr
 at startup.
 
+`hwp_compose` takes `spec` as a JSON object or as a JSON/YAML string; a YAML string needs `format` set
+to `yaml`. The numbers of an object are read with the JSON-RPC message, in double precision, so a cell
+index written `1.0000000000000001` arrives as `1` and is accepted. Send the spec as a string or a file
+to have a fraction in an integer field, such as a cell index, refused as it is written. Fields that take
+decimals are read in double precision either way.
+
 ### The read → edit → rewrite loop
 
 1. **Read** `hwp_read` (`format=json`) exports the whole document as IR, including tables, image

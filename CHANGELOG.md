@@ -126,6 +126,12 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - Converting to `.hwp` reports `text_wrap_unrepresentable` once for a table that has a text wrap but
   whose stored object data is too short to hold it, also when `.hwp` has no code for that wrap
   ([#981](https://github.com/STAIxBWLB/agent-hwp/issues/981)).
+- `ahwp compose` stores one copy of a picture that several DocumentSpec v2 visuals use (#983). It stored
+  one for each visual.
+- `ahwp compose` refuses a `.` segment anywhere in an asset path, as documented (#983). `photo.png/.`
+  embedded `photo.png`. The same check covers the paths that `certify` and `corpus` manifests name.
+- `ahwp compose` names an unknown `section`, `paragraph`, `row` or `column` field and the fields allowed
+  in its place (#983). It asked for an integer, even when the value was one.
 
 ## [2.9.0]
 
