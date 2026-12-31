@@ -143,6 +143,29 @@ fn complete_native_cell_caches_and_body_lines_stay_intact() {
     }
 }
 
+fn edit(input: &TempPath, name: &str, args: &[&str]) -> TempPath {
+    let output = TempPath::new("cell-spacing", name);
+    let result = std::process::Command::new(env!("CARGO_BIN_EXE_ahwp"))
+        .arg("edit")
+        .arg(&**input)
+        .arg("-o")
+        .arg(&*output)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    output
+}
+
+/// The widths of the first lines of every cell; an empty list is left for Hangul to measure.
+fn line_widths(mut doc: Document) -> Vec<Vec<i32>> {
+    let cells = table_cells(&mut doc).iter();
+    let lines = cells.map(|cell| &cell.paragraphs[0].line_segs);
+    lines
+        .map(|lines| lines.iter().map(|line| line.seg_width).collect())
+        .collect()
+}
+
 /// #1022: the text width of a cell comes from its column, so deleting the row that made the column
 /// wide measures the cells left in it again, wherever they moved, and leaves no line of the old
 /// width in an HWPX output, which is not measured.
@@ -172,27 +195,7 @@ fn deleting_the_widest_row_measures_the_other_cells_of_its_column_again() {
         ..Default::default()
     };
     hwp5::write_document(&native, &input, &options).unwrap();
-    let edit = |name: &str, args: &[&str]| {
-        let output = TempPath::new("cell-spacing", name);
-        let result = std::process::Command::new(env!("CARGO_BIN_EXE_ahwp"))
-            .arg("edit")
-            .arg(&*input)
-            .arg("-o")
-            .arg(&*output)
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(result.status.success(), "{result:?}");
-        output
-    };
-    // The widths of the first lines of every cell; an empty list is left for Hangul to measure.
-    let line_widths = |mut doc: Document| -> Vec<Vec<i32>> {
-        let cells = table_cells(&mut doc).iter();
-        let lines = cells.map(|cell| &cell.paragraphs[0].line_segs);
-        lines
-            .map(|lines| lines.iter().map(|line| line.seg_width).collect())
-            .collect()
-    };
+    let edit = |name: &str, args: &[&str]| edit(&input, name, args);
     let hwp = |path: &TempPath| line_widths(hwp5::read_document(path).unwrap().document);
     let hwpx = |path: &TempPath| line_widths(hwpx::read_document(path).unwrap().document);
 
@@ -207,4 +210,30 @@ fn deleting_the_widest_row_measures_the_other_cells_of_its_column_again() {
     assert_eq!(kept[2..], [[8000]; 2], "the widths did not change");
     let deleted = edit("row-deletion-edited.hwpx", &["--delete-row", "0:1"]);
     assert_eq!(hwpx(&deleted), [[0i32; 0]], "no line of the old width");
+}
+
+/// #1022: each cell is compared with its own width before the edit. Another cell that holds the same
+/// text, and saved lines too wide for it, says nothing about the lines of this one.
+#[test]
+fn deleting_a_row_compares_each_cell_with_its_own_width() {
+    let mut doc = hwp_convert::from_markdown("| H | H |\n| --- | --- |\n| B | B |\n");
+    let saved = cell(&mut convert("own-width", &doc))[0].line_segs[0];
+    let line = hwp_model::LineSeg {
+        seg_width: 6000,
+        ..saved
+    };
+    let cells = table_cells(&mut doc);
+    for (cell, width) in cells.iter_mut().zip([6000, 4000, 4000, 4000]) {
+        cell.width = HwpUnit(width);
+        cell.paragraphs[0].line_segs = vec![line];
+    }
+    let [_, _, left, right] = &cells[..] else {
+        panic!("{cells:?}");
+    };
+    assert_eq!(left.paragraphs, right.paragraphs, "setup: the same content");
+    let input = TempPath::new("cell-spacing", "own-width.hwpx");
+    hwpx::write_document(&doc, &input).unwrap();
+    let deleted = edit(&input, "own-width-edited.hwpx", &["--delete-row", "0:0"]);
+    let deleted = line_widths(hwpx::read_document(&deleted).unwrap().document);
+    assert_eq!(deleted, [vec![], vec![6000]], "the left column is narrower");
 }
