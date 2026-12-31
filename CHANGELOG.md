@@ -81,6 +81,12 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   merged cells determine together was drawn in the wrong place, and an image as wide as its merged
   cell could cross it. Tables whose stored cell widths contradict each other, or leave a border
   open, are drawn as before.
+- `ahwp render --layout-json` reports one row per column for a paragraph that continues in the next
+  column, each with the characters drawn there (#1010). Without a gap between the columns, or when a
+  file has no saved lines and the text moves to the next column inside a paragraph, it could report
+  one box over both columns. A picture or table anchored in the paragraph belongs to the row of the
+  column it is anchored in, and `source_chars` of a list item in the body no longer counts the
+  characters of its number or bullet. The drawn page does not change.
 - Columns of unequal width keep their widths, the gaps between them and the divider when a document
   is converted between `.hwpx` and `.hwp` or a `.hwpx` file is saved again. Before, the output had
   equal columns. `ahwp render` draws saved lines, paragraph backgrounds and the divider at those

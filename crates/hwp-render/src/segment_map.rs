@@ -14,7 +14,9 @@
 //! rows of a table that splits are replayed on the following page, so the same `cell` id is
 //! reported again with a different box, and two fragments of one cell that land in different
 //! columns of a multi-column section stay separate rows rather than being unioned across the
-//! gutter. Do not key a map by id alone, and do not assume one row per (id, page) either.
+//! gutter. A body paragraph that continues in the next column has one row per column, also when
+//! the columns meet without a gap. Do not key a map by id alone, and do not assume one row per
+//! (id, page) either.
 //!
 //! # Units and coordinate spaces
 //!
@@ -205,6 +207,7 @@ impl SegmentMap {
 
 /// One span still being filled.
 struct OpenSpan {
+    part: Part,
     uid: usize,
     kind: &'static str,
     id: String,
@@ -219,8 +222,20 @@ struct OpenSpan {
     dropped: bool,
 }
 
+/// Which part of a body paragraph a span was recorded in. A paragraph that continues in the next
+/// column has one part per column, and rows of two parts are never joined: at a zero gap their
+/// boxes touch, so the boxes alone cannot tell them apart (#1010).
+#[derive(Clone, Copy, Default)]
+struct Part {
+    column: isize,
+    /// The part was opened again for the objects anchored in it, after the text went on in
+    /// another column. It joins the text of its column whether or not the boxes touch.
+    resumed: bool,
+}
+
 /// One closed span: an item-index range, possibly crossing pages.
 struct Span {
+    part: Part,
     kind: &'static str,
     id: String,
     start_page: usize,
@@ -289,6 +304,9 @@ pub(crate) struct SegmentRecorder {
     page: usize,
     /// The path of the paragraph currently being laid out.
     para_path: SegmentPath,
+    /// The column the open body paragraph is being laid out in, counted from the one it started
+    /// in. See [`Part`].
+    column: isize,
     open: Vec<OpenSpan>,
     spans: Vec<Span>,
     /// Monotonic span identity, so a child can name a parent that has not closed yet.
@@ -315,6 +333,8 @@ pub(crate) struct SegmentRecorder {
     /// them was pushed on an earlier page, so these are where the per-page updates start, kept
     /// in O(1) by [`Self::page_pushed`] and [`Self::resolve`] (#716).
     page_starts: (usize, usize),
+    /// The part of each row in `map.rows`, until [`Self::finish`] joins the rows.
+    row_parts: Vec<Part>,
     map: SegmentMap,
 }
 
@@ -337,6 +357,7 @@ impl SegmentRecorder {
             enabled: false,
             page: 0,
             para_path: SegmentPath::default(),
+            column: 0,
             open: Vec::new(),
             spans: Vec::new(),
             next_uid: 0,
@@ -346,6 +367,7 @@ impl SegmentRecorder {
             #[cfg(test)]
             visited: std::cell::Cell::new(0),
             page_starts: (0, 0),
+            row_parts: Vec::new(),
             map: SegmentMap::default(),
         }
     }
@@ -374,10 +396,12 @@ impl SegmentRecorder {
         }
         fork.enabled = true;
         fork.para_path = self.para_path.clone();
+        fork.column = self.column;
         fork.open = self
             .open
             .iter()
             .map(|open| OpenSpan {
+                part: open.part,
                 uid: open.uid,
                 kind: open.kind,
                 id: open.id.clone(),
@@ -690,6 +714,10 @@ impl SegmentRecorder {
         let uid = self.next_uid;
         self.next_uid += 1;
         self.open.push(OpenSpan {
+            part: Part {
+                column: self.column,
+                resumed: false,
+            },
             uid,
             kind,
             id,
@@ -717,7 +745,40 @@ impl SegmentRecorder {
             section,
             indices: vec![para_index],
         };
+        self.column = 0;
         self.begin_para(self.para_path.clone(), para, page);
+    }
+
+    /// The open body paragraph goes on in the next column of the page.
+    pub(crate) fn next_column(&mut self, page: &PageList) {
+        self.reopen_paragraph(self.column + 1, page);
+    }
+
+    /// The objects of the open body paragraph are placed next, `columns` columns to the right
+    /// of the one its text ended in. When that is another column, opens the paragraph's part
+    /// there for them and returns the span of the text, which still owns a background drawn
+    /// behind it later.
+    pub(crate) fn objects_in_column(&mut self, columns: isize, page: &PageList) -> Option<usize> {
+        if columns == 0 {
+            return None;
+        }
+        let text = self.current_owner();
+        self.reopen_paragraph(self.column + columns, page);
+        if let Some(open) = self.open.last_mut() {
+            open.part.resumed = true;
+        }
+        text
+    }
+
+    /// Closes the open body paragraph's span and opens one for its part in `column`.
+    fn reopen_paragraph(&mut self, column: isize, page: &PageList) {
+        let Some(open) = self.open.last() else {
+            return;
+        };
+        let (id, path) = (open.id.clone(), open.path.clone());
+        self.end_segment(page);
+        self.column = column;
+        self.begin(kind::PARA, id, path, page);
     }
 
     /// Opens the span of a paragraph inside the open cell: `para_index` indexes
@@ -877,6 +938,7 @@ impl SegmentRecorder {
         self.next_uid += 1;
         debug_assert!(self.spans.last().is_none_or(|s| s.end_page <= self.page));
         self.spans.push(Span {
+            part: Part::default(),
             kind: kind::BOOKMARK,
             id: segment_id::control_id(&path, control),
             start_page: self.page,
@@ -994,6 +1056,7 @@ impl SegmentRecorder {
         }
         debug_assert!(self.spans.last().is_none_or(|s| s.end_page <= self.page));
         self.spans.push(Span {
+            part: open.part,
             kind: open.kind,
             id: open.id,
             start_page: open.start_page,
@@ -1153,6 +1216,7 @@ impl SegmentRecorder {
                     own.sort_unstable();
                     own.dedup();
                 }
+                self.row_parts.push(span.part);
                 self.map.rows.push(SegmentRow {
                     page: page_index,
                     kind: span.kind,
@@ -1169,6 +1233,7 @@ impl SegmentRecorder {
             }
             if !emitted {
                 // No display item anywhere: a point segment (D-08a). No box is invented.
+                self.row_parts.push(span.part);
                 self.map.rows.push(SegmentRow {
                     page: span.start_page,
                     kind: span.kind,
@@ -1195,19 +1260,24 @@ impl SegmentRecorder {
     /// the cell does not occupy. Those stay separate rows, so a (page, id) pair is *usually*
     /// one row but is not guaranteed to be.
     ///
+    /// The parts of a body paragraph in two columns stay separate even when they do touch, at a
+    /// zero gap ([`Part`]).
+    ///
     /// Rows on **different** pages always stay separate - that is D-09 - so a segment id
     /// appears more than once in the set either way. Do not key a map by id alone.
     pub(crate) fn finish(mut self) -> SegmentMap {
         let rows = std::mem::take(&mut self.map.rows);
-        let mut at: std::collections::HashMap<(usize, String), usize> =
+        let parts = std::mem::take(&mut self.row_parts);
+        debug_assert_eq!(rows.len(), parts.len());
+        let mut at: std::collections::HashMap<(usize, isize, String), usize> =
             std::collections::HashMap::new();
-        for row in rows {
+        for (row, part) in rows.into_iter().zip(parts) {
             let mergeable = at
-                .get(&(row.page, row.id.clone()))
+                .get(&(row.page, part.column, row.id.clone()))
                 .copied()
                 .filter(|&index| {
                     match (self.map.rows[index].bbox, row.bbox) {
-                        (Some(a), Some(b)) => touches(a, b),
+                        (Some(a), Some(b)) => part.resumed || touches(a, b),
                         // A box-less row carries no geometry to contradict, so it merges.
                         _ => true,
                     }
@@ -1236,7 +1306,7 @@ impl SegmentRecorder {
                 None => {
                     // A non-touching fragment replaces the merge target, so a run of adjacent
                     // fragments still collapses pairwise down the page.
-                    at.insert((row.page, row.id.clone()), self.map.rows.len());
+                    at.insert((row.page, part.column, row.id.clone()), self.map.rows.len());
                     self.map.rows.push(row);
                 }
             }
@@ -2433,6 +2503,7 @@ mod tests {
             item_count: 0,
         };
         rec.map.rows = vec![filler; MAX_SEGMENT_ROWS];
+        rec.row_parts = vec![Part::default(); MAX_SEGMENT_ROWS];
         // Spans are empty here, exactly as they are just after a section resolve.
         assert!(rec.spans.is_empty());
         rec.begin_paragraph(0, 0, &para, &page_with(0));
@@ -2467,11 +2538,81 @@ mod tests {
         let mut rec = SegmentRecorder::new();
         // Two vertically adjacent fragments in one column, plus one across the gutter.
         rec.map.rows = vec![row(10.0, 100.0), row(100.0, 150.0), row(300.0, 400.0)];
+        rec.row_parts = vec![Part::default(); 3];
         let map = rec.finish();
         assert_eq!(map.rows.len(), 2, "touching merges, a gutter does not");
         assert_eq!(map.rows[0].bbox.unwrap().x0, 10.0);
         assert_eq!(map.rows[0].bbox.unwrap().x1, 150.0);
         assert_eq!(map.rows[1].bbox.unwrap().x0, 300.0);
+    }
+
+    /// #1010: at a zero gap the parts of a paragraph in two columns touch. They stay two rows, and
+    /// a part opened again for its objects joins the text of its own column, also across a space.
+    #[test]
+    fn touching_parts_in_two_columns_stay_two_rows() {
+        let row = |x0: f32, x1: f32| SegmentRow {
+            page: 0,
+            kind: kind::PARA,
+            id: "abc.0.1".into(),
+            bbox: Some(BoxPt {
+                x0,
+                y0: 10.0,
+                x1,
+                y1: 20.0,
+            }),
+            chars: None,
+            item_count: 1,
+        };
+        let part = |column, resumed| Part { column, resumed };
+        let mut rec = SegmentRecorder::new();
+        rec.map.rows = vec![row(10.0, 100.0), row(100.0, 190.0), row(40.0, 60.0)];
+        rec.map.rows[2].bbox = Some(BoxPt {
+            x0: 40.0,
+            y0: 50.0,
+            x1: 60.0,
+            y1: 70.0,
+        });
+        rec.row_parts = vec![part(0, false), part(1, false), part(0, true)];
+        let map = rec.finish();
+        let boxes: Vec<_> = map
+            .rows
+            .iter()
+            .map(|r| r.bbox.map(|b| (b.x0, b.y0, b.x1, b.y1)))
+            .collect();
+        assert_eq!(
+            boxes,
+            [
+                Some((10.0, 10.0, 100.0, 70.0)),
+                Some((100.0, 10.0, 190.0, 20.0))
+            ]
+        );
+    }
+
+    /// A column switch without an open span, or inside one the row cap dropped, records nothing.
+    #[test]
+    fn a_column_switch_outside_a_recorded_span_records_nothing() {
+        let page = page_with(0);
+        for mut rec in [SegmentRecorder::new(), SegmentRecorder::disabled()] {
+            rec.next_column(&page);
+            assert_eq!(rec.objects_in_column(-1, &page), None);
+            assert!(rec.open.is_empty() && rec.spans.is_empty());
+        }
+        let mut rec = SegmentRecorder::new();
+        let filler = SegmentRow {
+            page: 0,
+            kind: kind::PARA,
+            id: "x".to_string(),
+            bbox: None,
+            chars: None,
+            item_count: 0,
+        };
+        rec.map.rows = vec![filler; MAX_SEGMENT_ROWS];
+        rec.begin_paragraph(0, 0, &Paragraph::default(), &page);
+        rec.next_column(&page);
+        assert_eq!(rec.objects_in_column(-1, &page), None);
+        assert_eq!(rec.open.len(), 1, "the paragraph's own span stays open");
+        rec.end_segment(&page);
+        assert!(rec.spans.is_empty() && rec.open.is_empty());
     }
 
     /// The 2x2 table with `cells_to_empty` of its cells stripped of their text and their

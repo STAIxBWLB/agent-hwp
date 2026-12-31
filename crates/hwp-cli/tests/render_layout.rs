@@ -49,7 +49,7 @@ fn schema_hash_frozen() {
         .map(|byte| format!("{byte:02x}"))
         .collect::<String>();
     assert_eq!(
-        actual, "1f797971b51cbede7771e0718bc7232b0c191aee436183f322bb5ec4320c0315",
+        actual, "230189dc72f18eae47192df45b41c3d88907d73ec23c2fb9482e4a9e863b19eb",
         "render-layout-v1.schema.json changed — update the pinned contract hash consciously"
     );
 }
