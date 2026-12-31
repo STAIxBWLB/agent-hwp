@@ -28,9 +28,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   Supported are the paper and the page with `behind_text`. `ahwp render` now draws such pictures at
   their stated place, above the body's behind-text pictures and below the text, instead of stacking
   them at the left margin. `examples/document-spec-v2/chapter-tabs.json` has a cover and two chapters.
-  On a page with a body picture behind the text, `ahwp render` still paints behind-text pictures over
-  paragraph shading, which Hangul does not (#992). The page-hiding control does not hide them yet, and
-  the order of pictures with different wraps in one header is not verified against Hangul (#1032).
+  The page-hiding control does not hide them yet, and the order of pictures with different wraps in
+  one header is not verified against Hangul (#1032).
 
 **Changed**
 
@@ -66,6 +65,12 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- `ahwp render` paints the shading of a paragraph above every picture behind the text, as Hangul does
+  (#992). A page with such a picture in its body used to move the shading of all its paragraphs below
+  the behind-text pictures, those of the header and footer included, so the picture hid the shading.
+  A page on which a behind-text table continued from the page before draws something keeps that
+  order. So do a picture that draws a caption and the behind-text pictures after it, while the ones
+  before it are below the shading. Hangul's order for these is not measured.
 - **Empty paragraphs, 2.x error paths and cell pictures (#1016)**: The marker of a paragraph without
   text has the size of that paragraph, with and without saved lines, instead of 10 pt. Issues that
   `ahwp compose` reports for the body of a DocumentSpec 2.x file have paths that start with
