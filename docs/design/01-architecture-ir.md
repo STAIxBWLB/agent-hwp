@@ -275,7 +275,8 @@ with the wrap code in bits 21-23 (SQUARE 0, TOP_AND_BOTTOM 1, BEHIND_TEXT 2, IN_
 TIGHT and THROUGH store as SQUARE). `GsoPlacement::default()` is SQUARE and composes `0x080a`.
 TOP_AND_BOTTOM, the genuine `0x082a` high half, comes from the table paths: the producers that
 generate tables set it, the HWPX reader uses it for an `hp:tbl` without `textWrap`, and the `.hwp`
-writer falls back to it for a table without a placement.
+writer falls back to it when it builds the header itself, for a table with neither a placement nor
+stored `common_data`. Without a placement, a stored `common_data` keeps its own wrap, SQUARE included.
 Losing this information makes the writer overwrite an inline table as a floating object, dropping it
 out of the text flow, so a regression test pins the genuine value (`0x082a2311` and similar).
 

@@ -457,9 +457,12 @@ covers `edit --report` and the MCP `report` argument, `redact --report`, `render
 `--layout-json`, `--loss-report`, and `split --range-report`. Such a run leaves no report file;
 the message names both arguments. Give the report its own path and run again.
 Some volumes treat two new names as one file (for example, NFC and NFD spellings of
-`한글` on macOS). The conflict becomes visible once one file exists. If a dry run or refusal
-writes only the report, the command removes that report and returns an error. If the document
-was already published, it stays intact. Markdown conversion also refuses a `--loss-report`
+`한글` on macOS). The conflict becomes visible once one file exists. If a dry run or refusal of
+`edit`, `redact`, `convert` or `merge` writes only the report, the command removes that report and
+returns an error, so neither the report nor an output document is there. If the document was
+already published, it stays intact. `split --loss-report` is the exception: it writes the ledger
+apart from the fragments, so after a refusal the shared file can still hold only the JSON report.
+Check what it holds before you use it. Markdown conversion also refuses a `--loss-report`
 path that names a picture extracted by this run, including under a custom `--media-dir`.
 The extracted picture stays intact.
 
