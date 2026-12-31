@@ -3,7 +3,7 @@
 mod font;
 #[path = "common/temp_path.rs"]
 mod temp_path;
-use hwp_model::{Control, Document};
+use hwp_model::{Control, Document, HwpChar, TabDef, TabItem};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -145,6 +145,117 @@ fn check_fragments(dir: &Path, file: &str) {
             && rows[1]["box"]["x0"].as_f64().unwrap() > 305.0,
         "{file} {rows:?}"
     );
+}
+
+/// #1010: without a gap, a line that ends at a tab stop on the edge of its column touches the next
+/// column. The paragraph still has one row per column, each with its own characters. Compose
+/// refuses tabs beside another column, so the lines are written into the composed document.
+#[test]
+fn a_paragraph_in_two_columns_without_a_gap_has_a_row_per_column() {
+    let dir = workspace("touching");
+    let mut runs = vec![json!({"type":"text","text":"AB"})];
+    for _ in 1..40 {
+        runs.extend([
+            json!({"type":"line_break"}),
+            json!({"type":"text","text":"AB"}),
+        ]);
+    }
+    let mut input = spec(json!([{"type":"paragraph","runs":runs}]));
+    input["sections"][0]["columns"] = json!({"count":2,"gap_mm":0});
+    let mut doc = compose(&dir, &input, "plain.hwp");
+    let edge = 85 * 7200 * 10 / 254;
+    doc.header.tab_stops.push(TabDef {
+        attr: 0,
+        items: vec![TabItem {
+            pos: edge,
+            kind: 1,
+            fill: 0,
+        }],
+    });
+    // Both writers derive the tab table from `tab_stops`.
+    doc.header.tab_defs.clear();
+    let tab_def = doc.header.tab_stops.len() as u16 - 1;
+    let para = doc.sections[0]
+        .paragraphs
+        .iter_mut()
+        .find(|p| p.own_text().contains("AB"))
+        .unwrap();
+    doc.header.para_shapes[para.para_shape.0 as usize].tab_def_id = tab_def;
+    para.chars = std::mem::take(&mut para.chars)
+        .into_iter()
+        .flat_map(|ch| match ch {
+            HwpChar::Text('B') => vec![HwpChar::tab(0, 0, 2), ch],
+            _ => vec![ch],
+        })
+        .collect();
+    // "A", the tab, "B" and the line break take 11 characters.
+    assert_eq!(para.line_segs.len(), 40);
+    for (i, line) in para.line_segs.iter_mut().enumerate() {
+        line.text_start = i as u32 * 11;
+    }
+    for saved in [true, false] {
+        let mut split = None;
+        if !saved {
+            for p in &mut doc.sections[0].paragraphs {
+                p.line_segs.clear();
+            }
+        }
+        for file in ["touching.hwp", "touching.hwpx"] {
+            let path = dir.join(file);
+            if file.ends_with(".hwp") {
+                let options = hwp5::WriteOptions {
+                    preserve_linesegs: saved,
+                    ..Default::default()
+                };
+                hwp5::write_document(&doc, &path, &options).unwrap();
+            } else {
+                let options = hwpx::HwpxWriteOptions {
+                    preserve_linesegs: saved,
+                };
+                hwpx::write_document_with(&doc, &path, &options).unwrap();
+            }
+            let read = if file.ends_with(".hwp") {
+                hwp5::read_document(&path).unwrap().document
+            } else {
+                hwpx::read_document(&path).unwrap().document
+            };
+            let lines = read.sections[0]
+                .paragraphs
+                .iter()
+                .find(|p| p.own_text().contains('B'))
+                .unwrap()
+                .line_segs
+                .len();
+            assert_eq!(lines, if saved { 40 } else { 0 }, "{file} saved={saved}");
+            let layout = layout_rows(&dir, file);
+            let rows: Vec<_> = layout["pages"][0]["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|r| r["source_chars"].is_object())
+                .collect();
+            let [left, right] = rows[..] else {
+                panic!("{file} saved={saved}: {rows:?}")
+            };
+            assert_eq!(left["id"], right["id"]);
+            let x = |row: &Value, k: &str| row["box"][k].as_f64().unwrap();
+            assert!(
+                (x(left, "x1") - x(right, "x0")).abs() < 0.5,
+                "{file} saved={saved}: the parts must touch: {rows:?}"
+            );
+            let at = |row: &Value, k: &str| row["source_chars"][k].as_u64().unwrap();
+            // The line break between the parts is not painted.
+            assert_eq!(at(left, "start"), 0);
+            assert_eq!(at(right, "start"), at(left, "end") + 1);
+            assert_eq!(at(right, "start") % 11, 0);
+            assert_eq!(at(right, "end"), 439);
+            assert_eq!(
+                *split.get_or_insert(at(right, "start")),
+                at(right, "start"),
+                "{file} saved={saved}"
+            );
+        }
+    }
 }
 
 fn check_newsletter(dir: &Path, file: &str, long: bool) {

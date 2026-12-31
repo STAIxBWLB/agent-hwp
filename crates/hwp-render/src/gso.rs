@@ -621,7 +621,7 @@ fn has_container(records: &[hwp_model::OpaqueRecord]) -> bool {
 }
 
 /// A control `layout_para_objects` lays out as an object of its own (for design row F2).
-fn is_laid_object(control: &hwp_model::Control) -> bool {
+pub(crate) fn is_laid_object(control: &hwp_model::Control) -> bool {
     match control {
         hwp_model::Control::Table(_) | hwp_model::Control::Picture(_) => true,
         hwp_model::Control::Generic(g) => {

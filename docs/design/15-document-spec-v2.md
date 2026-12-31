@@ -40,8 +40,7 @@ column or page in a multi-column section, with the paragraph after a tall pictur
 it or trailing line breaks (#1000), and in `.hwp` the paragraph after a table with wrapped text in a cell
 narrower than 1440 HWPUNIT, in one column too (#1013). In `.hwp`, the first saved line of a
 list leaves out the marker width (#1008) and saved line starts after adjacent fields are too early (#1009),
-so such lines can pass the edge of the column; one column has both defects too. With no gap, the layout JSON
-can join the parts of a paragraph in two columns into one row (#1010).
+so such lines can pass the edge of the column; one column has both defects too.
 A standalone, sized inline picture or HWPX chart without a caption or outer margins
 that is taller than the text line of its paragraph uses its own height for the line and
 85 percent of that height for the baseline. A smaller one keeps the text line.
