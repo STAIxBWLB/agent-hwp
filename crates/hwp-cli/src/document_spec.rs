@@ -1454,6 +1454,7 @@ fn validate_with(
         text_chars: 0,
         body_width_override: body_width_mm,
         in_columns: false,
+        beside_a_column: false,
         stored_body_width: 0,
         styles_checked,
     };
@@ -1477,6 +1478,9 @@ struct Validator<'a> {
     body_width_override: Option<f32>,
     /// The blocks belong to the body of a section with several columns anywhere.
     in_columns: bool,
+    /// The block being checked stands where the body runs in two or more columns, also inside a
+    /// table cell there.
+    beside_a_column: bool,
     /// The body width the file stores for the section being checked, in HWPUNIT.
     stored_body_width: i32,
     styles_checked: bool,
@@ -1662,6 +1666,7 @@ impl Validator<'_> {
                 body_width_mm,
             );
             self.in_columns = false;
+            self.beside_a_column = false;
         }
         if self.blocks > MAX_BLOCKS {
             self.issue(
@@ -2085,6 +2090,12 @@ impl Validator<'_> {
                     self.validate_columns(columns, &format!("{at}.columns"), full_width_mm)
                 });
         let mut body_width_mm = initial_width;
+        // A cell keeps the columns of the body block that holds it.
+        let initial_beside =
+            section.is_some_and(|s| s.columns.as_ref().is_some_and(|columns| columns.count > 1));
+        if section.is_some() {
+            self.beside_a_column = initial_beside;
+        }
         self.blocks = self.blocks.saturating_add(blocks.len());
         for (index, block) in blocks.iter().enumerate() {
             let block_path = format!("{path}[{index}]");
@@ -2331,7 +2342,10 @@ impl Validator<'_> {
                 ),
                 BlockSpec::Break {
                     kind: BreakKind::Section,
-                } => body_width_mm = initial_width,
+                } => {
+                    body_width_mm = initial_width;
+                    self.beside_a_column = initial_beside;
+                }
                 BlockSpec::Break { .. } => {}
                 BlockSpec::Columns(columns) => {
                     if section.is_none() {
@@ -2352,6 +2366,9 @@ impl Validator<'_> {
                         );
                     }
                     body_width_mm = self.validate_columns(columns, &block_path, full_width_mm);
+                    if section.is_some() {
+                        self.beside_a_column = columns.count > 1;
+                    }
                 }
             }
         }
@@ -2743,50 +2760,45 @@ impl Validator<'_> {
         // wider than its lengths add up to. In a text column it would reach into the next one.
         // Across the full body the difference stays in the page margin, and an exact fit is common.
         let stored_sum = columns_width(columns);
-        // A text column is at most half of the body, so rounding does not decide this.
-        let beside_a_column =
-            self.in_columns && mm_to_hwp(body_width_mm) < self.stored_body_width / 4 * 3;
-        let stored_too_wide = !is_wider(column_sum, body_width_mm)
-            && beside_a_column
-            && stored_sum > width_limit(body_width_mm);
-        let too_wide = stored_too_wide || is_wider(column_sum, body_width_mm);
-        // Lengths that look equal need the numbers that differ.
-        let stored_note = |width: i32| {
-            let column = mm_to_hwp(body_width_mm);
-            format!(" (stored as {width} and {column} HWPUNIT)")
+        let beside_a_column = self.beside_a_column;
+        let too_wide = is_wider(column_sum, body_width_mm)
+            || beside_a_column && stored_sum > width_limit(body_width_mm);
+        // Lengths that look equal need the numbers that differ. The available width is the nominal
+        // one: the page can store its columns a unit wider or narrower.
+        let compared = |stored: i32| {
+            format!(
+                "the file stores the total as {stored} HWPUNIT, and {body_width_mm:.2} mm is {} HWPUNIT",
+                mm_to_hwp(body_width_mm)
+            )
         };
         if let Some(margins) = outer_margin_mm {
             let [left, right, ..] = margins.sides();
             let [stored_left, stored_right, ..] = margins.units().map(i32::from);
+            let outer = column_sum + left + right;
             let stored_outer = stored_sum
                 .saturating_add(stored_left)
                 .saturating_add(stored_right);
-            let wider = is_wider(column_sum + left + right, body_width_mm);
-            if !too_wide && (wider || beside_a_column && stored_outer > width_limit(body_width_mm))
+            if !too_wide
+                && (is_wider(outer, body_width_mm)
+                    || beside_a_column && stored_outer > width_limit(body_width_mm))
             {
-                let stored = if wider {
-                    String::new()
-                } else {
-                    stored_note(stored_outer)
-                };
                 self.overflow(
                     format!("{path}.outer_margin_mm"),
-                    column_sum + left + right,
-                    format!("table and outer margins exceed available column width {body_width_mm:.2} mm{stored}; reduce the left and right margins or the column widths, or place the table in a wider column"),
+                    outer,
+                    format!(
+                        "table and outer margins total {outer:.2} mm and exceed available column width {body_width_mm:.2} mm; reduce the left and right margins or the column widths, or place the table in a wider column ({})",
+                        compared(stored_outer)
+                    ),
                 );
             }
         }
         if too_wide {
-            let stored = if stored_too_wide {
-                stored_note(stored_sum)
-            } else {
-                String::new()
-            };
             self.overflow(
                 format!("{path}.columns"),
                 column_sum,
                 format!(
-                    "column widths total {column_sum:.2} mm; available column width is {body_width_mm:.2} mm{stored}; reduce the column widths to fit or place the table in a wider column"
+                    "column widths total {column_sum:.2} mm; available column width is {body_width_mm:.2} mm; reduce the column widths to fit or place the table in a wider column ({})",
+                    compared(stored_sum)
                 ),
             );
         }
@@ -5524,7 +5536,9 @@ fn without_text_width(
         };
         table.cells.iter().find_map(|cell| {
             let [left, right, ..] = table.cell_margins(cell);
-            let width = cell.width.0 - i32::from(left) - i32::from(right);
+            // Line synthesis rounds the inner width down to 4 before it takes the margins off.
+            let inner = cell.width.0 - i32::from(left) - i32::from(right);
+            let width = inner.div_euclid(4) * 4;
             cell.paragraphs
                 .iter()
                 .enumerate()

@@ -2811,6 +2811,17 @@ fn margins_that_take_the_whole_column_are_refused() {
         for block in [with("Left37"), with("Indent17"), in_cell(with("Left20"))] {
             compose(&dir, &page(&block, true), file);
         }
+        // A 10 mm cell is 1815 inside its default padding, and a line there starts from 1812. An
+        // indent of 6.39 mm (1811) leaves 1 of it, and one of 6.378 mm (1808) leaves the 4 it needs.
+        let narrow = |indent: f64| {
+            let mut outer = table(1, 10, 20);
+            outer["rows"][0]["cells"][0]["blocks"] = json!([with("Fine")]);
+            let mut input = page(&outer, true);
+            input["styles"]["Fine"] = json!({"indent_first_line_mm":indent});
+            input
+        };
+        refused(&dir, &narrow(6.39), file, "indent_first_line_mm 6.39");
+        compose(&dir, &narrow(6.378), file);
         // A table has many first paragraphs, so the message names the cell, at every level.
         let mut outer = table(2, 15, 20);
         outer["rows"] = json!([outer["rows"][0], outer["rows"][0]]);
@@ -2850,7 +2861,7 @@ fn a_table_is_checked_with_the_width_the_file_stores() {
         for expected in [
             "layout_overflow",
             "column widths total 81.00 mm; available column width is 81.00 mm",
-            "stored as 22968 and 22961 HWPUNIT",
+            "stores the total as 22968 HWPUNIT, and 81.00 mm is 22961 HWPUNIT",
         ] {
             refused(&dir, &input, file, expected);
         }
@@ -2872,11 +2883,47 @@ fn a_table_is_checked_with_the_width_the_file_stores() {
         };
         for expected in [
             "$.sections[0].blocks[3].outer_margin_mm",
-            "stored as 23248 and 23244 HWPUNIT",
+            "stores the total as 23248 HWPUNIT, and 82.00 mm is 23244 HWPUNIT",
         ] {
             refused(&dir, &margined(1.0), file, expected);
         }
         compose(&dir, &margined(0.98), file);
+        // The totals are named too when the lengths alone are too wide: 1.01 mm is stored as 286.
+        for expected in [
+            "table and outer margins total 82.01 mm and exceed available column width 82.00 mm",
+            "stores the total as 23251 HWPUNIT, and 82.00 mm is 23244 HWPUNIT",
+        ] {
+            refused(&dir, &margined(1.01), file, expected);
+        }
+        let long = page(json!([para("Head"), two(), para("Left"), sized(2, 40.52)]));
+        for expected in [
+            "column widths total 81.04 mm; available column width is 81.00 mm",
+            "stores the total as 22972 HWPUNIT, and 81.00 mm is 22961 HWPUNIT",
+        ] {
+            refused(&dir, &long, file, expected);
+        }
+        // The page stores each of these two columns as 24095. The message names the nominal width,
+        // which is the one the table is held to.
+        let mut nominal = page(json!([para("Head"), two(), para("Left"), sized(4, 21.25)]));
+        nominal["page"]["margin_left_mm"] = json!(20);
+        nominal["page"]["margin_right_mm"] = json!(20);
+        refused(
+            &dir,
+            &nominal,
+            file,
+            "stores the total as 24096 HWPUNIT, and 85.00 mm is 24094 HWPUNIT",
+        );
+        // The page stores a body of 10 HWPUNIT here, and half of it is rounded up to 6. The table
+        // is beside another text column all the same.
+        let mut narrow = page(json!([para("Head"), two(), para("Left"), sized(4, 0.0055)]));
+        narrow["page"] =
+            json!({"width_mm":100,"height_mm":210,"margin_left_mm":49.98,"margin_right_mm":49.98});
+        refused(
+            &dir,
+            &narrow,
+            file,
+            "stores the total as 8 HWPUNIT, and 0.02 mm is 6 HWPUNIT",
+        );
         // Across the full body no text column is beside the table: 24 x 1913 = 45912 in 45921, and
         // 36 x 1276 = 45936, 15 more than the body.
         for blocks in [
@@ -2975,6 +3022,62 @@ fn a_section_break_does_not_end_the_multi_column_rules() {
                 refused(&dir, &input, file, expected);
                 refused(&dir, &input, file, &format!("$.sections[0].blocks[{at}]"));
             }
+        }
+        // A floating visual of the 2.1 format is refused on the single-column side too. After a column
+        // break the message does not send the author to a paragraph before it, which would not help.
+        let column_break = || json!({"type":"break","kind":"column"});
+        let single = "cannot stand in a section with several columns";
+        for (blocks, at, expected) in [
+            (
+                json!([para("Head"), para(""), section(), change(), para("A")]),
+                [0, 2],
+                "column layout",
+            ),
+            (
+                json!([
+                    para("Head"),
+                    change(),
+                    para("A"),
+                    section(),
+                    para("One"),
+                    para("")
+                ]),
+                [1, 2],
+                "column layout",
+            ),
+            (
+                json!([
+                    para("Head"),
+                    column_break(),
+                    para(""),
+                    section(),
+                    change(),
+                    para("A")
+                ]),
+                [0, 2],
+                single,
+            ),
+            (
+                json!([
+                    para("Head"),
+                    change(),
+                    para("A"),
+                    section(),
+                    para("One"),
+                    column_break(),
+                    para("")
+                ]),
+                [1, 2],
+                single,
+            ),
+        ] {
+            let input = json!({"version":"2.1","document":spec(blocks),
+                "visuals":[{"id":"visual","location":{"section":at[0],"paragraph":at[1]},
+                    "alt":"Visual","width_mm":20,"height_mm":20,
+                    "placement":{"mode":"floating","anchor":"paragraph","wrap":"top_and_bottom",
+                        "horizontal":{"offset_mm":0},"vertical":{"offset_mm":0}},
+                    "content":{"type":"image","path":"dot.png"}}]});
+            refused(&dir, &input, file, expected);
         }
         // An exact fit passes on both sides of the break, and is stored as wide as it was checked:
         // 170.404 mm is 48303.5 HWPUNIT, which the two conversions round differently.
