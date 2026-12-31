@@ -2671,6 +2671,512 @@ fn a_keep_rule_elsewhere_does_not_reject_a_tall_column_picture() {
     }
 }
 
+/// #1002: the paper, the margins and each gap are rounded on their own when they are stored, so a
+/// gap that leaves a sliver in millimetres can leave no width in the file.
+#[test]
+fn a_gap_that_leaves_no_stored_column_width_is_refused() {
+    let dir = workspace("gap-width");
+    // 153 mm less two 10 mm margins is stored as 37700, and each 66.497 mm gap as 18850.
+    let page = |landscape: bool| {
+        if landscape {
+            json!({"width_mm":100,"height_mm":153,"orientation":"landscape",
+                "margin_left_mm":10,"margin_right_mm":10,"margin_top_mm":10,"margin_bottom_mm":10})
+        } else {
+            json!({"width_mm":153,"height_mm":210,"margin_left_mm":10,"margin_right_mm":10})
+        }
+    };
+    for file in ["gap.hwpx", "gap.hwp"] {
+        for landscape in [false, true] {
+            for leading in [true, false] {
+                let input = |gap: f64| {
+                    let columns = json!({"count":3,"gap_mm":gap});
+                    let mut input = if leading {
+                        let mut input = spec(json!([para("A")]));
+                        input["sections"][0]["columns"] = columns;
+                        input
+                    } else {
+                        let mut block = columns;
+                        block["type"] = json!("columns");
+                        spec(json!([para("Head"), block, para("A")]))
+                    };
+                    input["page"] = page(landscape);
+                    input
+                };
+                let path = if leading {
+                    "$.sections[0].columns.gap_mm"
+                } else {
+                    "$.sections[0].blocks[1].gap_mm"
+                };
+                // The message names the largest gap that fits, and that gap composes.
+                for expected in [path, "of the 132.997 mm body", "at most 66.479 mm"] {
+                    refused(&dir, &input(66.497), file, expected);
+                }
+                refused(&dir, &input(66.482), file, path);
+                let doc = compose(&dir, &input(66.479), file);
+                assert_eq!(
+                    definitions(&doc).last().unwrap().count,
+                    3,
+                    "{file} landscape={landscape} leading={leading}"
+                );
+            }
+        }
+        // 100 mm less two 49.99 mm margins is stored as 6, too little for two columns at any gap.
+        let mut input = spec(json!([para("A")]));
+        input["sections"][0]["columns"] = json!({"count":2,"gap_mm":0});
+        input["page"] =
+            json!({"width_mm":100,"height_mm":210,"margin_left_mm":49.99,"margin_right_mm":49.99});
+        refused(
+            &dir,
+            &input,
+            file,
+            "even without a gap; reduce the page margins",
+        );
+    }
+}
+
+/// #1002: a line takes the width of the stored column rounded down to 4 HWPUNIT, which can be a few
+/// units more or less than the column in millimetres.
+#[test]
+fn paragraph_margins_are_checked_against_the_stored_line_width() {
+    let dir = workspace("stored-line");
+    let input = |side: f64, columns: Value, left: f64, opening: bool| {
+        let mut block = para("Text");
+        block["style"] = json!("Deep");
+        let mut input = if opening {
+            // The column setting of the entry holds again after the section break.
+            let one = json!({"type":"columns","count":1});
+            let section = json!({"type":"break","kind":"section"});
+            let mut input = spec(json!([para("Head"), one, para("Wide"), section, block]));
+            input["sections"][0]["columns"] = columns;
+            input
+        } else {
+            let mut change = columns;
+            change["type"] = json!("columns");
+            spec(json!([
+                para("Head"),
+                change,
+                para("Left"),
+                para("More"),
+                block
+            ]))
+        };
+        input["page"] =
+            json!({"width_mm":210,"height_mm":210,"margin_left_mm":side,"margin_right_mm":side});
+        input["styles"] = json!({"Deep":{"margin_left_mm":left}});
+        input
+    };
+    for file in ["line.hwpx", "line.hwp"] {
+        for opening in [false, true] {
+            // Three columns of 50.33 mm hold lines of 14264, all of it taken by the margin.
+            let full = input(25.0, json!({"count":3,"gap_mm":4.5}), 50.32, opening);
+            refused(&dir, &full, file, "has no room for text in the");
+            refused(&dir, &full, file, "$.sections[0].blocks[4]");
+            // Two columns of 76 mm hold lines of 21544, 4 more than the margin.
+            let fits = input(29.0, json!({"count":2,"gap_mm":0}), 75.99, opening);
+            compose(&dir, &fits, file);
+        }
+    }
+}
+
+/// #1002: margins and an indent as wide as the column leave the line no width, and its text is
+/// painted in the next column.
+#[test]
+fn margins_that_take_the_whole_column_are_refused() {
+    let dir = workspace("margin-width");
+    let with = |style: &str| {
+        let mut block = para("Text");
+        block["style"] = json!(style);
+        block
+    };
+    let page = |block: &Value, columned: bool| {
+        let mut input = if columned {
+            spec(
+                json!([para("Head"), {"type":"columns","count":4,"gap_mm":6}, para("Left"), block]),
+            )
+        } else {
+            spec(json!([para("Head"), para("Left"), block]))
+        };
+        input["styles"] = json!({
+            "Parent":{"margin_left_mm":45},"Deep":{"based_on":"Parent"},
+            "Right":{"margin_right_mm":38},"Both":{"margin_left_mm":20,"margin_right_mm":20},
+            "Indent":{"margin_left_mm":20,"indent_first_line_mm":18},
+            "Hanging":{"margin_left_mm":20,"indent_first_line_mm":-18},
+            "Cell":{"margin_left_mm":29},
+            "Left37":{"margin_left_mm":37},"Left20":{"margin_left_mm":20},
+            "Indent17":{"margin_left_mm":20,"indent_first_line_mm":17}
+        });
+        input
+    };
+    let in_cell = |block: Value| {
+        let mut outer = table(1, 30, 20);
+        outer["rows"][0]["cells"][0]["blocks"] = json!([para("Cell"), block]);
+        outer
+    };
+    for file in ["margin.hwpx", "margin.hwp"] {
+        for (block, setting, width) in [
+            (with("Parent"), "margin_left_mm 45.00", "37.99 mm"),
+            (with("Deep"), "margin_left_mm 45.00", "37.99 mm"),
+            (with("Right"), "margin_right_mm 38.00", "37.99 mm"),
+            (with("Both"), "margin_right_mm 20.00", "37.99 mm"),
+            (with("Indent"), "indent_first_line_mm 18.00", "37.99 mm"),
+            (with("Hanging"), "indent_first_line_mm -18.00", "37.99 mm"),
+            (in_cell(with("Cell")), "margin_left_mm 29.00", "table cell"),
+            (in_cell(with("Deep")), "margin_left_mm 45.00", "table cell"),
+        ] {
+            let input = page(&block, true);
+            for expected in [
+                "has no room for text",
+                setting,
+                width,
+                "$.sections[0].blocks[3]",
+            ] {
+                refused(&dir, &input, file, expected);
+            }
+            // Without a second column the text stays on the page, as before.
+            compose(&dir, &page(&block, false), file);
+        }
+        for block in [with("Left37"), with("Indent17"), in_cell(with("Left20"))] {
+            compose(&dir, &page(&block, true), file);
+        }
+        // A 10 mm cell is 1815 inside its default padding, and a line there starts from 1812. An
+        // indent of 6.39 mm (1811) leaves 1 of it, and one of 6.378 mm (1808) leaves the 4 it needs.
+        let narrow = |indent: f64| {
+            let mut outer = table(1, 10, 20);
+            outer["rows"][0]["cells"][0]["blocks"] = json!([with("Fine")]);
+            let mut input = page(&outer, true);
+            input["styles"]["Fine"] = json!({"indent_first_line_mm":indent});
+            input
+        };
+        refused(&dir, &narrow(6.39), file, "indent_first_line_mm 6.39");
+        compose(&dir, &narrow(6.378), file);
+        // A table has many first paragraphs, so the message names the cell, at every level.
+        let mut outer = table(2, 15, 20);
+        outer["rows"] = json!([outer["rows"][0], outer["rows"][0]]);
+        outer["rows"][1]["cells"][0]["blocks"] = json!([with("Deep")]);
+        refused(
+            &dir,
+            &page(&outer, true),
+            file,
+            "paragraph 0 of the table cell at row 1, column 0 (counted from 0) in paragraph 3",
+        );
+    }
+}
+
+/// #1003: every column of a table is rounded on its own when it is stored, so many narrow columns
+/// can reach into the next text column although their lengths add up to the width of this one.
+#[test]
+fn a_table_is_checked_with_the_width_the_file_stores() {
+    let dir = workspace("stored-width");
+    let sized = |n: usize, w: f64| {
+        let mut value = table(n, 1, 10);
+        for column in value["columns"].as_array_mut().unwrap() {
+            column["width_mm"] = json!(w);
+        }
+        value
+    };
+    let page = |blocks: Value| {
+        let mut input = spec(blocks);
+        input["page"] =
+            json!({"width_mm":210,"height_mm":210,"margin_left_mm":24,"margin_right_mm":24});
+        input
+    };
+    let two = || json!({"type":"columns","count":2,"gap_mm":0});
+    let one = || json!({"type":"columns","count":1});
+    for file in ["stored.hwpx", "stored.hwp"] {
+        // 18 x 1276 = 22968 HWPUNIT in a column of 22961.
+        let input = page(json!([para("Head"), two(), para("Left"), sized(18, 4.5)]));
+        for expected in [
+            "layout_overflow",
+            "column widths total 81.00 mm; available column width is 81.00 mm",
+            "stores the total as 22968 HWPUNIT, and 81.00 mm is 22961 HWPUNIT",
+        ] {
+            refused(&dir, &input, file, expected);
+        }
+        // 4.498 mm is stored as 1275, and 18 x 1275 = 22950.
+        compose(
+            &dir,
+            &page(json!([para("Head"), two(), para("Left"), sized(18, 4.498)])),
+            file,
+        );
+        // The margins outside the table are stored on their own too: 15 x 1531 + 283 = 23248 in a
+        // column of 23244.
+        let margined = |left: f64| {
+            let mut wide = sized(15, 5.4);
+            wide["outer_margin_mm"] = json!([left, 0, 0, 0]);
+            let mut input = page(json!([para("Head"), two(), para("Left"), wide]));
+            input["page"]["margin_left_mm"] = json!(23);
+            input["page"]["margin_right_mm"] = json!(23);
+            input
+        };
+        for expected in [
+            "$.sections[0].blocks[3].outer_margin_mm",
+            "stores the total as 23248 HWPUNIT, and 82.00 mm is 23244 HWPUNIT",
+        ] {
+            refused(&dir, &margined(1.0), file, expected);
+        }
+        compose(&dir, &margined(0.98), file);
+        // The totals are named too when the lengths alone are too wide: 1.01 mm is stored as 286.
+        for expected in [
+            "table and outer margins total 82.01 mm and exceed available column width 82.00 mm",
+            "stores the total as 23251 HWPUNIT, and 82.00 mm is 23244 HWPUNIT",
+        ] {
+            refused(&dir, &margined(1.01), file, expected);
+        }
+        let long = page(json!([para("Head"), two(), para("Left"), sized(2, 40.52)]));
+        for expected in [
+            "column widths total 81.04 mm; available column width is 81.00 mm",
+            "stores the total as 22972 HWPUNIT, and 81.00 mm is 22961 HWPUNIT",
+        ] {
+            refused(&dir, &long, file, expected);
+        }
+        // The page stores each of these two columns as 24095. The message names the nominal width,
+        // which is the one the table is held to.
+        let mut nominal = page(json!([para("Head"), two(), para("Left"), sized(4, 21.25)]));
+        nominal["page"]["margin_left_mm"] = json!(20);
+        nominal["page"]["margin_right_mm"] = json!(20);
+        refused(
+            &dir,
+            &nominal,
+            file,
+            "stores the total as 24096 HWPUNIT, and 85.00 mm is 24094 HWPUNIT",
+        );
+        // The page stores a body of 10 HWPUNIT here, and half of it is rounded up to 6. The table
+        // is beside another text column all the same.
+        let mut narrow = page(json!([para("Head"), two(), para("Left"), sized(4, 0.0055)]));
+        narrow["page"] =
+            json!({"width_mm":100,"height_mm":210,"margin_left_mm":49.98,"margin_right_mm":49.98});
+        refused(
+            &dir,
+            &narrow,
+            file,
+            "stores the total as 8 HWPUNIT, and 0.02 mm is 6 HWPUNIT",
+        );
+        // Across the full body no text column is beside the table: 24 x 1913 = 45912 in 45921, and
+        // 36 x 1276 = 45936, 15 more than the body.
+        for blocks in [
+            json!([para("Head"), sized(36, 4.5)]),
+            json!([para("Head"), two(), para("Left"), one(), sized(36, 4.5)]),
+        ] {
+            compose(&dir, &page(blocks), file);
+        }
+    }
+}
+
+/// #1003: the rules for several columns cover a whole `sections[]` entry, on both sides of a
+/// section break inside it.
+#[test]
+fn a_section_break_does_not_end_the_multi_column_rules() {
+    let dir = workspace("entry-boundary");
+    image::RgbImage::new(4, 4)
+        .save(dir.join("dot.png"))
+        .unwrap();
+    let with = |mut block: Value, key: &str, value: Value| {
+        block[key] = value;
+        block
+    };
+    let section = || json!({"type":"break","kind":"section"});
+    let table = || table(1, 40, 10);
+    let wrapped = "가나다라 ".repeat(60);
+    let equation = json!({"type":"equation","script":"a over b"});
+    let styled = |style: &str| with(para("Styled"), "style", json!(style));
+    let mut cases = vec![
+        (with(table(), "caption", json!({"text":wrapped})), "caption"),
+        (
+            with(
+                table(),
+                "caption",
+                json!({"text":"표","caption_en":"Table"}),
+            ),
+            "caption",
+        ),
+        (
+            with(table(), "caption", json!({"text":"표\n둘"})),
+            "caption",
+        ),
+        (
+            with(table(), "keep_with_next", json!(true)),
+            "keep_with_next",
+        ),
+        (
+            with(para("Kept"), "keep_with_next", json!(true)),
+            "keep_with_next",
+        ),
+        (with(para("Kept"), "keep_lines", json!(true)), "keep_lines"),
+        (styled("Tight"), "line_height_percent"),
+        (
+            with(table(), "placement", json!("floating")),
+            "floating table",
+        ),
+        (para("A\tB"), "tab"),
+        (styled("Deep"), "has no room for text"),
+        (equation, "column layout"),
+    ];
+    let image = json!({"type":"image","path":"dot.png","width_mm":10,"height_mm":10});
+    cases.push((with(image, "placement", json!("floating")), "column layout"));
+    for file in ["entry.hwpx", "entry.hwp"] {
+        for (block, expected) in &cases {
+            for (blocks, at) in [
+                (
+                    json!([
+                        para("Head"),
+                        block,
+                        change(),
+                        para("A"),
+                        section(),
+                        para("End")
+                    ]),
+                    1,
+                ),
+                (
+                    json!([
+                        para("Head"),
+                        change(),
+                        para("A"),
+                        section(),
+                        para("One"),
+                        block
+                    ]),
+                    5,
+                ),
+                (
+                    json!([para("Head"), block, section(), change(), para("A")]),
+                    1,
+                ),
+            ] {
+                let mut input = spec(blocks);
+                input["styles"] =
+                    json!({"Tight":{"line_height_percent":90},"Deep":{"margin_left_mm":180}});
+                refused(&dir, &input, file, expected);
+                refused(&dir, &input, file, &format!("$.sections[0].blocks[{at}]"));
+            }
+        }
+        // A floating visual of the 2.1 format is refused on the single-column side too. After a column
+        // break the message does not send the author to a paragraph before it, which would not help.
+        let column_break = || json!({"type":"break","kind":"column"});
+        let single = "cannot stand in a section with several columns";
+        for (blocks, at, expected) in [
+            (
+                json!([para("Head"), para(""), section(), change(), para("A")]),
+                [0, 2],
+                "column layout",
+            ),
+            (
+                json!([
+                    para("Head"),
+                    change(),
+                    para("A"),
+                    section(),
+                    para("One"),
+                    para("")
+                ]),
+                [1, 2],
+                "column layout",
+            ),
+            (
+                json!([
+                    para("Head"),
+                    column_break(),
+                    para(""),
+                    section(),
+                    change(),
+                    para("A")
+                ]),
+                [0, 2],
+                single,
+            ),
+            (
+                json!([
+                    para("Head"),
+                    change(),
+                    para("A"),
+                    section(),
+                    para("One"),
+                    column_break(),
+                    para("")
+                ]),
+                [1, 2],
+                single,
+            ),
+        ] {
+            let input = json!({"version":"2.1","document":spec(blocks),
+                "visuals":[{"id":"visual","location":{"section":at[0],"paragraph":at[1]},
+                    "alt":"Visual","width_mm":20,"height_mm":20,
+                    "placement":{"mode":"floating","anchor":"paragraph","wrap":"top_and_bottom",
+                        "horizontal":{"offset_mm":0},"vertical":{"offset_mm":0}},
+                    "content":{"type":"image","path":"dot.png"}}]});
+            refused(&dir, &input, file, expected);
+        }
+        // An exact fit passes on both sides of the break, and is stored as wide as it was checked:
+        // 170.404 mm is 48303.5 HWPUNIT, which the two conversions round differently.
+        for (blocks, at) in [
+            (json!([para("Head"), para(""), change(), para("A")]), [0, 2]),
+            (
+                json!([
+                    para("Head"),
+                    change(),
+                    para("A"),
+                    section(),
+                    para("One"),
+                    para("")
+                ]),
+                [1, 2],
+            ),
+        ] {
+            let mut document = spec(blocks);
+            document["page"] = json!({"width_mm":210,"height_mm":210,
+                "margin_left_mm":19.8,"margin_right_mm":19.8});
+            let input = json!({"version":"2.1","document":document,
+                "visuals":[{"id":"visual","location":{"section":at[0],"paragraph":at[1]},
+                    "alt":"Visual","width_mm":170.404,"height_mm":20,
+                    "content":{"type":"image","path":"dot.png"}}]});
+            let doc = compose(&dir, &input, file);
+            let width = doc.sections[at[0]]
+                .paragraphs
+                .iter()
+                .flat_map(|p| &p.controls)
+                .find_map(|c| match c {
+                    Control::Picture(picture) => Some(picture.width.0),
+                    _ => None,
+                });
+            assert_eq!(width, Some(48303), "{file} {at:?}");
+        }
+    }
+}
+
+/// #1003: a caption is stored as plain text, which has no place for a line break or a tab.
+#[test]
+fn control_characters_in_a_caption_are_refused_in_one_column() {
+    let dir = workspace("caption-controls");
+    let caption = |value: Value| {
+        let mut block = table(1, 40, 10);
+        block["caption"] = value;
+        spec(json!([para("Head"), block]))
+    };
+    for file in ["caption.hwpx", "caption.hwp"] {
+        for c in [
+            '\n', '\t', '\r', '\u{b}', '\u{1}', '\u{1f}', '\u{fffe}', '\u{ffff}',
+        ] {
+            for (value, field) in [
+                (json!({"text":format!("표{c}하나")}), "text"),
+                (
+                    json!({"text":"표","caption_en":format!("Table{c}one")}),
+                    "caption_en",
+                ),
+            ] {
+                for expected in [
+                    format!("$.sections[0].blocks[1].caption.{field}"),
+                    "remove the line breaks, tabs, other characters".to_owned(),
+                ] {
+                    refused(&dir, &caption(value.clone()), file, &expected);
+                }
+            }
+        }
+        for c in [' ', '\u{7f}', '\u{85}', '\u{ad}', '\u{200b}', '\u{fffd}'] {
+            compose(&dir, &caption(json!({"text":format!("표{c}하나")})), file);
+        }
+    }
+}
+
 /// #994: in a one-column section a hard break advances the pitch of its saved line and nothing more,
 /// so both formats keep the lines at their saved distance and break the page at the same line. The
 /// lines use a synthetic face, so the boxes do not depend on the fonts of the host.
