@@ -2602,7 +2602,7 @@ mod tests {
             ),
             (
                 include_bytes!("../../../schemas/document-spec-v2.schema.json").as_slice(),
-                "b43be9a626f19dd3e3a7f409c32ab826a6f2b083613f16d68b6eb30861a1ce8b",
+                "b16ba721956e878c7be748b6e15a6a69042c28d2a4173695c894eca8a2b20597",
             ),
             (
                 include_bytes!("../../../schemas/document-report-v2.schema.json").as_slice(),
