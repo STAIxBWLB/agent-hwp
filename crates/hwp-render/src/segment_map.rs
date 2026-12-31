@@ -770,9 +770,9 @@ impl SegmentRecorder {
 
     /// The text of the open body paragraph of a section in columns has ended and its objects are
     /// placed next, in the column of their anchor. When `para` has one, opens the paragraph's
-    /// part there for them, so that no letter of a caption or a chart counts as text of the
-    /// paragraph, and returns the span of the text, which still owns the background and the
-    /// borders drawn after them.
+    /// part there for them, so that no letter of a caption, a chart or an equation counts as text
+    /// of the paragraph, and returns the span of the text, which still owns the background and
+    /// the borders drawn after them.
     pub(crate) fn objects_in_columns(
         &mut self,
         para: &Paragraph,
