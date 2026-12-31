@@ -75,6 +75,9 @@ edge가 있다고 전제하는 private hop이다. 인증된 Streamable HTTP, ten
 아래여야 한다. `--root` 없이 실행하면 종전처럼
 제한 없이 동작하며, 기동 시 stderr에 한 줄 경고를 출력한다.
 
+`hwp_compose`의 `spec`은 JSON 객체나 JSON/YAML 문자열로 보낸다. 객체로 보낸 숫자는 JSON-RPC 메시지와 함께
+배정밀도로 읽히므로 `1.0000000000000001`은 `1`로 들어온다. 값을 적은 그대로 검사해야 하면 문자열이나 파일로 보낸다.
+
 ### read → edit → rewrite 왕복
 
 1. **읽기** `hwp_read`(`format=json`)가 문서 전체를 IR로 내보낸다. 표·이미지 참조·서식·미해석 레코드까지 담긴다.

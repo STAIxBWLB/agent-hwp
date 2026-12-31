@@ -1757,17 +1757,20 @@ fn attach_picture(
 ) -> Result<(), ComposeError> {
     let hash = sha256_hex(&bytes);
     let extension = image_extension(&bytes)?;
-    let name = format!("v2-{:04}-{}.{}", index + 1, &hash[..16], extension);
-    if !document
+    // Visuals with equal bytes share the stream of the first one, as the asset budget counts them.
+    let shared = document
         .bin_streams
         .iter()
-        .any(|stream| stream.name == name)
-    {
+        .find(|stream| stream.name.starts_with("v2-") && stream.data == bytes)
+        .map(|stream| stream.name.clone());
+    let name = shared.unwrap_or_else(|| {
+        let name = format!("v2-{:04}-{}.{}", index + 1, &hash[..16], extension);
         document.bin_streams.push(hwp_model::BinStream {
             name: name.clone(),
             data: bytes,
         });
-    }
+        name
+    });
     // In a cell or a text column the width follows the conversion the width check measured it
     // with: a picture as wide as its column must not come out one unit wider.
     let width = if matches!(location.place, Place::Cell(..)) || columned {

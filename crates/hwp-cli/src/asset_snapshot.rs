@@ -90,8 +90,14 @@ impl fmt::Display for AssetSnapshotError {
 impl std::error::Error for AssetSnapshotError {}
 
 pub fn validate_relative_path(path: &Path) -> Result<(), AssetSnapshotError> {
+    // `Path::components` drops a `.` that is not leading, so it is looked for before the split.
+    let dotted = path
+        .to_string_lossy()
+        .split(std::path::is_separator)
+        .any(|segment| segment == ".");
     if path.as_os_str().is_empty()
         || path.is_absolute()
+        || dotted
         || path
             .components()
             .any(|component| !matches!(component, Component::Normal(_)))
@@ -541,7 +547,16 @@ mod tests {
 
     #[test]
     fn path_contract_rejects_ambient_authority() {
-        for path in ["", ".", "a/../b", "../secret", "/etc/passwd"] {
+        for path in [
+            "",
+            ".",
+            "a/../b",
+            "../secret",
+            "/etc/passwd",
+            "./image.png",
+            "image.png/.",
+            "a/./image.png",
+        ] {
             assert!(validate_relative_path(Path::new(path)).is_err(), "{path}");
         }
         assert!(validate_relative_path(Path::new("assets/image.png")).is_ok());

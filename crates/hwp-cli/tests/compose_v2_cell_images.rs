@@ -9,8 +9,9 @@ use hwp_render::display::{Item, PathCmd};
 use serde_json::{Value, json};
 use std::{
     fs,
+    io::Write,
     path::Path,
-    process::{Command, Output},
+    process::{Command, Output, Stdio},
 };
 use temp_path::TempPath;
 
@@ -459,17 +460,146 @@ fn a_location_names_either_a_body_paragraph_or_a_cell() {
     );
 }
 
+/// A cell index directly under `location` is an unknown field, whatever its value (#983). A wrong
+/// value at the index itself still gets the index message.
+#[test]
+fn a_misplaced_cell_index_is_named_as_an_unknown_field() {
+    let dir = workspace("misplaced");
+    let mut misplaced = image("v", "Photo", 0, 0, 0);
+    misplaced["location"]["row"] = json!(0);
+    refused(
+        &dir,
+        &spec(vec![misplaced]),
+        "unknown field `row`",
+        "expected one of `section`, `paragraph`, `cell`",
+    );
+    let mut quoted = image("v", "Photo", 0, 0, 0);
+    quoted["location"]["cell"]["row"] = json!("0");
+    refused(
+        &dir,
+        &spec(vec![quoted]),
+        "Expected an integer. Use a whole number, without quotes",
+        "$.visuals[0].location.cell.row",
+    );
+}
+
+/// One `hwp_compose` dry run over JSON-RPC: whether it is refused, and the whole response line.
+fn compose_over_mcp(dir: &Path, spec: &str) -> (bool, String) {
+    let request = format!(
+        r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"hwp_compose","arguments":{{"output":"mcp.hwpx","dry_run":true,"spec":{spec}}}}}}}"#
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ahwp"))
+        .current_dir(dir)
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    writeln!(
+        child.stdin.take().unwrap(),
+        r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"2024-11-05","capabilities":{{}},"clientInfo":{{"name":"test","version":"0"}}}}}}
+{{"jsonrpc":"2.0","method":"notifications/initialized"}}
+{request}"#
+    )
+    .unwrap();
+    let output = child.wait_with_output().unwrap();
+    let answer = String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|line| line["id"] == 2)
+        .expect("an answer to the call");
+    (
+        answer["result"]["isError"] == true || answer.get("error").is_some(),
+        answer.to_string(),
+    )
+}
+
+/// Decision of #983, stated in `docs/manual/mcp-server.md`: a spec sent as an object is read with
+/// the numbers of the JSON-RPC message, which are binary64. A fraction below that precision is gone
+/// before the spec check, so only a spec sent as a string (or a file) is refused for it. A fraction
+/// that binary64 holds is refused both ways.
+#[test]
+fn an_mcp_object_spec_has_the_number_precision_of_its_message() {
+    let dir = workspace("mcp-fraction");
+    let sent = spec(vec![image("v", "Photo", 0, 7777, 0)]).to_string();
+    for (index, object_refused) in [("1.0000000000000001", false), ("1.5", true)] {
+        assert_eq!(sent.matches("7777").count(), 1);
+        let body = sent.replace("7777", index);
+        let (refused, answer) = compose_over_mcp(&dir, &body);
+        assert_eq!(refused, object_refused, "object {index}: {answer}");
+        let (refused, answer) = compose_over_mcp(&dir, &json!(body).to_string());
+        assert!(refused, "string {index}: {answer}");
+        assert!(answer.contains("location.cell.column"), "{answer}");
+    }
+}
+
+/// The picture goes to the named paragraph of the cell, not to its first one (#983).
+#[test]
+fn a_picture_at_a_later_cell_paragraph_stays_there() {
+    let dir = workspace("later-paragraph");
+    let mut spec = spec(vec![image("v", "Photo", 0, 1, 1)]);
+    spec["document"]["sections"][0]["blocks"][1]["rows"][0]["cells"][1] =
+        json!({"blocks": [text("Above"), text(""), text("Below")]});
+    for target in FORMATS {
+        let (document, _) = composed(&dir, &spec, target);
+        let paragraphs = cell(&document, 0, 1);
+        assert_eq!(paragraphs.len(), 3, "{target}");
+        assert_eq!(pictures(&paragraphs[1]).len(), 1, "{target}");
+        for (index, kept) in [(0, "Above"), (2, "Below")] {
+            assert!(paragraphs[index].controls.is_empty(), "{target}: {index}");
+            assert_eq!(words(&paragraphs[index]), kept, "{target}");
+        }
+    }
+}
+
+/// Two visuals of one source hold one stream, as the asset budget counts it (#983).
+#[test]
+fn visuals_with_equal_bytes_share_one_stream() {
+    let dir = workspace("shared-stream");
+    fs::write(dir.join("copy.png"), PHOTO).unwrap();
+    let mut copy = image("c", "Third", 0, 2, 0);
+    copy["content"]["path"] = json!("copy.png");
+    let spec = spec(vec![
+        image("a", "First", 0, 0, 0),
+        image("b", "Second", 0, 1, 0),
+        copy,
+    ]);
+    for target in FORMATS {
+        let (document, _) = composed(&dir, &spec, target);
+        let held = document
+            .bin_streams
+            .iter()
+            .filter(|stream| stream.data == PHOTO)
+            .count();
+        assert_eq!(held, 1, "{target}");
+        for (column, alt) in [(0, "First"), (1, "Second"), (2, "Third")] {
+            let found = pictures(&cell(&document, 0, column)[0]);
+            assert_eq!(found.len(), 1, "{target}: {alt}");
+            assert_eq!(found[0].description.as_deref(), Some(alt), "{target}");
+            assert_eq!(
+                document.resolve_bin(&found[0].bin_ref),
+                Some(PHOTO),
+                "{target}: {alt}"
+            );
+        }
+    }
+}
+
 #[test]
 fn an_asset_outside_the_spec_directory_is_refused() {
     let dir = workspace("unsafe-asset");
     let mut visual = image("v", "Photo", 0, 0, 0);
-    visual["content"]["path"] = json!("../photo.png");
-    refused(
-        &dir,
-        &spec(vec![visual]),
-        "invalid_asset_path",
-        "$.visuals[0].content.path",
-    );
+    for path in ["../photo.png", "./photo.png", "photo.png/."] {
+        visual["content"]["path"] = json!(path);
+        refused(
+            &dir,
+            &spec(vec![visual.clone()]),
+            "invalid_asset_path",
+            "$.visuals[0].content.path",
+        );
+    }
     // A safe path that names no file fails while the picture is read, at the same place.
     let mut visual = image("v", "Photo", 0, 0, 0);
     visual["content"]["path"] = json!("missing.png");
@@ -481,12 +611,11 @@ fn an_asset_outside_the_spec_directory_is_refused() {
     );
 }
 
-/// Lay the document out as a preview does and return the first page, refusing cell overflow.
+/// Lay the reopened document out as `ahwp render` does, without new lines first, and return the first page, refusing cell overflow.
 #[track_caller]
-fn first_page(mut document: Document, target: &str) -> Vec<Item> {
+fn first_page(document: Document, target: &str) -> Vec<Item> {
     let mut fonts = hwp_render::FontStore::new_isolated();
     let mut issues = hwp_render::RenderIssueAccumulator::new();
-    hwp_render::lineseg::synthesize_linesegs(&mut document, &mut fonts, &mut issues);
     let mut list = hwp_render::layout::layout_document(&document, &mut fonts, &mut issues);
     let report = issues.finish();
     assert!(
