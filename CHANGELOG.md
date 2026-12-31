@@ -62,6 +62,14 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - `ahwp render` paints the shading of a paragraph above every picture behind the text, as Hangul does
   (#992). A page with such a picture in its body used to move the shading of all its paragraphs below
   the behind-text pictures, those of the header and footer included, so the picture hid the shading.
+- **Empty paragraphs, 2.x error paths and cell pictures (#1016)**: The marker of a paragraph without
+  text has the size of that paragraph, with and without saved lines, instead of 10 pt. Issues that
+  `ahwp compose` reports for the body of a DocumentSpec 2.x file have paths that start with
+  `$.document`, where the body is; 1.0 paths stay. A refusal of the layout check of a 2.x file, such
+  as `keep_group_too_tall`, names the block of the spec and gives the composed paragraph in its
+  message. A picture as wide as its cell is accepted alike as an image block and as a 2.x visual, with
+  one HWP unit (1/7200 inch) for rounding. An image block of a table without any formatting, in a body
+  of one column, keeps its older limit, the body width.
 - `ahwp compose` writes a `.hwp` file that has a header or footer together with a picture, chart or
   shape (#880). It failed its own check of the finished file ("합성 문서 의미 검증 실패"): the
   writer gives the header or footer a box size when the document has a picture, and the check
@@ -98,6 +106,15 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   merged cells determine together was drawn in the wrong place, and an image as wide as its merged
   cell could cross it. Tables whose stored cell widths contradict each other, or leave a border
   open, are drawn as before.
+- `ahwp render --layout-json` reports one row per column for a paragraph that continues in the next
+  column, each with the characters drawn there (#1010). Without a gap between the columns, or when a
+  file has no saved lines and the text moves to the next column inside a paragraph, it could report
+  one box over both columns. A picture or table anchored in the paragraph belongs to the row of the
+  column it is anchored in, and the letters of its caption, of a chart or of an equation are not
+  counted as characters of a paragraph in columns. `source_chars` of a list item in the body no
+  longer counts the characters of its number or bullet. A paragraph that holds only a chart now has
+  a `para` segment in the segments output, so its layout row has an id to join to. The drawn page
+  does not change.
 - Columns of unequal width keep their widths, the gaps between them and the divider when a document
   is converted between `.hwpx` and `.hwp` or a `.hwpx` file is saved again. Before, the output had
   equal columns. `ahwp render` draws saved lines, paragraph backgrounds and the divider at those
@@ -120,6 +137,12 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - Converting to `.hwp` reports `text_wrap_unrepresentable` once for a table that has a text wrap but
   whose stored object data is too short to hold it, also when `.hwp` has no code for that wrap
   ([#981](https://github.com/STAIxBWLB/agent-hwp/issues/981)).
+- `ahwp compose` stores one copy of a picture that several DocumentSpec v2 visuals use (#983). It stored
+  one for each visual.
+- `ahwp compose` refuses a `.` segment anywhere in an asset path, as documented (#983). `photo.png/.`
+  embedded `photo.png`. The same check covers the paths that `certify` and `corpus` manifests name.
+- `ahwp compose` names an unknown `section`, `paragraph`, `row` or `column` field and the fields allowed
+  in its place (#983). It asked for an integer, even when the value was one.
 
 ## [2.9.0]
 

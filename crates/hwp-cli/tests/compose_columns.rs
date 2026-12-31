@@ -3,7 +3,7 @@
 mod font;
 #[path = "common/temp_path.rs"]
 mod temp_path;
-use hwp_model::{Control, Document};
+use hwp_model::{Control, Document, HwpChar, TabDef, TabItem};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -145,6 +145,117 @@ fn check_fragments(dir: &Path, file: &str) {
             && rows[1]["box"]["x0"].as_f64().unwrap() > 305.0,
         "{file} {rows:?}"
     );
+}
+
+/// #1010: without a gap, a line that ends at a tab stop on the edge of its column touches the next
+/// column. The paragraph still has one row per column, each with its own characters. Compose
+/// refuses tabs beside another column, so the lines are written into the composed document.
+#[test]
+fn a_paragraph_in_two_columns_without_a_gap_has_a_row_per_column() {
+    let dir = workspace("touching");
+    let mut runs = vec![json!({"type":"text","text":"AB"})];
+    for _ in 1..40 {
+        runs.extend([
+            json!({"type":"line_break"}),
+            json!({"type":"text","text":"AB"}),
+        ]);
+    }
+    let mut input = spec(json!([{"type":"paragraph","runs":runs}]));
+    input["sections"][0]["columns"] = json!({"count":2,"gap_mm":0});
+    let mut doc = compose(&dir, &input, "plain.hwp");
+    let edge = 85 * 7200 * 10 / 254;
+    doc.header.tab_stops.push(TabDef {
+        attr: 0,
+        items: vec![TabItem {
+            pos: edge,
+            kind: 1,
+            fill: 0,
+        }],
+    });
+    // Both writers derive the tab table from `tab_stops`.
+    doc.header.tab_defs.clear();
+    let tab_def = doc.header.tab_stops.len() as u16 - 1;
+    let para = doc.sections[0]
+        .paragraphs
+        .iter_mut()
+        .find(|p| p.own_text().contains("AB"))
+        .unwrap();
+    doc.header.para_shapes[para.para_shape.0 as usize].tab_def_id = tab_def;
+    para.chars = std::mem::take(&mut para.chars)
+        .into_iter()
+        .flat_map(|ch| match ch {
+            HwpChar::Text('B') => vec![HwpChar::tab(0, 0, 2), ch],
+            _ => vec![ch],
+        })
+        .collect();
+    // "A", the tab, "B" and the line break take 11 characters.
+    assert_eq!(para.line_segs.len(), 40);
+    for (i, line) in para.line_segs.iter_mut().enumerate() {
+        line.text_start = i as u32 * 11;
+    }
+    for saved in [true, false] {
+        let mut split = None;
+        if !saved {
+            for p in &mut doc.sections[0].paragraphs {
+                p.line_segs.clear();
+            }
+        }
+        for file in ["touching.hwp", "touching.hwpx"] {
+            let path = dir.join(file);
+            if file.ends_with(".hwp") {
+                let options = hwp5::WriteOptions {
+                    preserve_linesegs: saved,
+                    ..Default::default()
+                };
+                hwp5::write_document(&doc, &path, &options).unwrap();
+            } else {
+                let options = hwpx::HwpxWriteOptions {
+                    preserve_linesegs: saved,
+                };
+                hwpx::write_document_with(&doc, &path, &options).unwrap();
+            }
+            let read = if file.ends_with(".hwp") {
+                hwp5::read_document(&path).unwrap().document
+            } else {
+                hwpx::read_document(&path).unwrap().document
+            };
+            let lines = read.sections[0]
+                .paragraphs
+                .iter()
+                .find(|p| p.own_text().contains('B'))
+                .unwrap()
+                .line_segs
+                .len();
+            assert_eq!(lines, if saved { 40 } else { 0 }, "{file} saved={saved}");
+            let layout = layout_rows(&dir, file);
+            let rows: Vec<_> = layout["pages"][0]["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|r| r["source_chars"].is_object())
+                .collect();
+            let [left, right] = rows[..] else {
+                panic!("{file} saved={saved}: {rows:?}")
+            };
+            assert_eq!(left["id"], right["id"]);
+            let x = |row: &Value, k: &str| row["box"][k].as_f64().unwrap();
+            assert!(
+                (x(left, "x1") - x(right, "x0")).abs() < 0.5,
+                "{file} saved={saved}: the parts must touch: {rows:?}"
+            );
+            let at = |row: &Value, k: &str| row["source_chars"][k].as_u64().unwrap();
+            // The line break between the parts is not painted.
+            assert_eq!(at(left, "start"), 0);
+            assert_eq!(at(right, "start"), at(left, "end") + 1);
+            assert_eq!(at(right, "start") % 11, 0);
+            assert_eq!(at(right, "end"), 439);
+            assert_eq!(
+                *split.get_or_insert(at(right, "start")),
+                at(right, "start"),
+                "{file} saved={saved}"
+            );
+        }
+    }
 }
 
 fn check_newsletter(dir: &Path, file: &str, long: bool) {
@@ -364,6 +475,117 @@ fn refused(dir: &Path, input: &Value, file: &str, expected: &str) {
             assert!(error.contains("column") && error.contains("81"), "{error}");
         }
         assert_eq!(fs::read(dir.join(file)).unwrap(), b"original");
+    }
+}
+
+/// A 2.x spec nests its 1.0 body under `document`, so every body issue, whichever stage reports
+/// it, must point there; the same body as a 1.0 spec keeps its own paths.
+#[test]
+fn body_issues_of_a_v2_spec_point_under_document() {
+    let dir = workspace("v2-body-paths");
+    image::RgbImage::new(14, 1)
+        .save(dir.join("band.png"))
+        .unwrap();
+    // A name of the author stays as written, also when it looks like a path.
+    let mut unknown = para("Styled");
+    unknown["style"] = json!("$.sections[0]");
+    let picture =
+        |width: u32| json!({"type":"image","path":"band.png","width_mm":width,"height_mm":10});
+    let mut captioned = picture(30);
+    captioned["caption"] = json!({"text":"그림 1"});
+    let mut kept = para("Kept");
+    kept["keep_with_next"] = json!(true);
+    kept["keep_lines"] = json!(true);
+    let mut too_tall = spec(json!(vec![kept; 40]));
+    too_tall["page"] = json!({"width_mm":100,"height_mm":120});
+    // The break makes a second composed section out of the one entry of the spec.
+    let mut after_break = too_tall.clone();
+    let blocks = after_break["sections"][0]["blocks"].as_array_mut().unwrap();
+    blocks.splice(
+        0..0,
+        [para("Head"), json!({"type":"break","kind":"section"})],
+    );
+    // Validation, compilation and layout each report through their own path. The last two columns
+    // are the place in a 1.0 spec and in a 2.x body, and what the message has to say.
+    for (stage, body, code, places, reasons) in [
+        (
+            "validation",
+            spec(json!([para("Head"), unknown])),
+            "unknown_reference",
+            [
+                "$.sections[0].blocks[1]",
+                "$.document.sections[0].blocks[1]",
+            ],
+            ["style \\\"$.sections[0]\\\" does not exist"; 2],
+        ),
+        (
+            "validation in columns",
+            spec(json!([para("Head"), change(), picture(140)])),
+            "layout_overflow",
+            [
+                "$.sections[0].blocks[2]",
+                "$.document.sections[0].blocks[2]",
+            ],
+            [""; 2],
+        ),
+        (
+            "compilation",
+            spec(json!([para("Head"), change(), captioned])),
+            "compile_error",
+            [
+                "$.sections[0].blocks[2]",
+                "$.document.sections[0].blocks[2]",
+            ],
+            [
+                "layout of $.sections[0] yet",
+                "layout of $.document.sections[0] yet",
+            ],
+        ),
+        (
+            "layout",
+            too_tall,
+            "keep_group_too_tall",
+            [
+                "$.sections[0].paragraphs[1]",
+                "$.document.sections[0].blocks[0]",
+            ],
+            ["", "sections[0].paragraphs[1]"],
+        ),
+        (
+            "layout after a section break",
+            after_break,
+            "keep_group_too_tall",
+            [
+                "$.sections[1].paragraphs[1]",
+                "$.document.sections[0].blocks[2]",
+            ],
+            ["", "sections[1].paragraphs[1]"],
+        ),
+    ] {
+        let nested = json!({"version":"2.1","document":body.clone(),"visuals":[]});
+        for file in ["out.hwpx", "out.hwp"] {
+            for dry in [true, false] {
+                for (input, place, reason) in [
+                    (&body, places[0], reasons[0]),
+                    (&nested, places[1], reasons[1]),
+                ] {
+                    fs::write(dir.join("spec.json"), input.to_string()).unwrap();
+                    let mut args = vec!["compose", "spec.json", "-o", file];
+                    if dry {
+                        args.push("--dry-run");
+                    }
+                    let out = run(&dir, &args);
+                    let err = String::from_utf8_lossy(&out.stderr);
+                    assert_eq!(out.status.code(), Some(1), "{stage} {place}: {err}");
+                    assert!(
+                        err.contains(code)
+                            && err.contains(&format!("\"{place}"))
+                            && err.contains(reason),
+                        "{stage} {place}: {err}"
+                    );
+                }
+            }
+        }
     }
 }
 
@@ -2297,7 +2519,7 @@ fn a_cell_visual_beside_text_is_refused_in_a_multi_column_section() {
     for file in ["visual.hwpx", "visual.hwp"] {
         for expected in [
             "visual \\\"photo\\\": an image that shares a table cell paragraph",
-            "multi-column layout of $.sections[0]",
+            "multi-column layout of $.document.sections[0]",
             "Give each image in the cell a paragraph of its own",
             "\"$.visuals[1].location.cell\"",
         ] {
@@ -2329,7 +2551,7 @@ fn a_visual_wider_than_its_column_is_named() {
     for file in ["name.hwpx", "name.hwp"] {
         for expected in [
             "\"$.visuals[1]\"",
-            "visual \\\"chart\\\" in $.sections[1]",
+            "visual \\\"chart\\\" in $.document.sections[1]",
             "column layout",
         ] {
             refused(&dir, &input, file, expected);
