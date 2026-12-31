@@ -3214,8 +3214,13 @@ fn layout_document_pages(
                         layers.bg_inserted(bg_slice_insert, inserted);
                         bg_first_slice = false;
                     }
-                    if col_count > 1 && !page_break && i > 0 {
+                    if col_count > 1 && !page_break {
                         rec.next_column(para, &page);
+                        if i == 0 && switched_columns {
+                            // The objects follow the first line. Without a switch they stay at
+                            // the left edge of the body.
+                            rec.anchor_here();
+                        }
                     }
                     if page_break {
                         // A page starts in band zero, and no row on it belongs to a band of the

@@ -818,7 +818,8 @@ impl SegmentRecorder {
     /// placed next, in the column of their anchor. When `para` has one, opens the paragraph's
     /// part there for them, so that no letter of a caption, a chart or an equation counts as text
     /// of the paragraph, and returns the span of the text, which still owns the background and
-    /// the borders drawn after them.
+    /// the borders drawn after them. A span that is already there and has drawn nothing becomes
+    /// that part: an empty one beside it would only use up a slot of the row cap.
     pub(crate) fn objects_in_columns(
         &mut self,
         para: &Paragraph,
@@ -828,7 +829,14 @@ impl SegmentRecorder {
             return None;
         }
         let text = self.current_owner();
-        self.reopen_paragraph(self.anchor, page);
+        let unused = self.open.last().is_some_and(|open| {
+            open.part.column == self.anchor
+                && open.start_page == self.page
+                && open.start_item == page.items.len()
+        });
+        if !unused {
+            self.reopen_paragraph(self.anchor, page);
+        }
         if let Some(open) = self.open.last_mut() {
             open.part.resumed = true;
         }
