@@ -227,10 +227,12 @@ fn paints_what_it_stores(table: &Table) -> bool {
 
 /// The height an inline table without a saved line takes in its line (#954): the sum of its rows,
 /// each as tall as its stored cells or its text, the cell spacing counted once per row plus one,
-/// the table's own outer top and bottom margins, and a one-line caption above or below with its
-/// gap. The stored object height is not used: Hangul replaces it whether it is smaller or larger
-/// than the rows. Other captions are not measured and add nothing. The nested caches of the table
-/// must be filled first. `None` for a table that is not inline.
+/// the table's own outer top and bottom margins, and a caption above or below with its gap. A caption
+/// below with horizontal text reaches to the bottom of its last line, over all its lines and
+/// paragraphs, as a file saved by Hangul has it. One above, or one with vertical text, counts only
+/// while it is one line: several lines of those were not measured (#994). The stored object height is not used: Hangul replaces it whether
+/// it is smaller or larger than the rows. A caption beside the table adds nothing. The nested
+/// caches of the table must be filled first. `None` for a table that is not inline.
 ///
 /// A cell's synthesized lines are only as tall as its text. A table with an object in a cell
 /// therefore keeps its stored object height as a minimum, a fallback and not a measured rule.
@@ -246,11 +248,14 @@ pub(crate) fn uncached_inline_table_height(table: &Table) -> Option<i32> {
         .caption
         .as_ref()
         .filter(|caption| matches!(caption.side, CaptionSide::Top | CaptionSide::Bottom))
-        .map_or(0, |caption| match &caption.paragraphs[..] {
-            [text] if text.line_segs.len() == 1 => {
-                para_line_block(text).saturating_add(caption.gap.max(0))
-            }
-            _ => 0,
+        .filter(|caption| {
+            (caption.side == CaptionSide::Bottom
+                && caption.direction == hwp_model::CaptionDirection::Horizontal)
+                || matches!(&caption.paragraphs[..], [text] if text.line_segs.len() == 1)
+        })
+        .and_then(|caption| Some((caption.gap, caption.paragraphs.last()?)))
+        .map_or(0, |(gap, text)| {
+            para_line_block(text).saturating_add(gap.max(0))
         });
     Some(
         table_rows_height(table, true)
@@ -898,9 +903,17 @@ impl ColumnPage {
     /// Hangul's flow-hangul-saved.hwp keeps 0x60000 on natural resets
     /// (paragraphs 11 and 19). Only a forced skip of the remaining
     /// columns needs a page marker, since a reset would imply one column.
-    fn fit_for_cache(&mut self, v: &mut i32, height: i32, body: i32) -> bool {
-        let forced = self.top > 0 && height > body.saturating_sub(self.top);
-        self.fit(v, height, body) && forced
+    /// `space_before` is part of `v` and also counts in an empty column.
+    fn fit_for_cache(&mut self, v: &mut i32, height: i32, space_before: i32, body: i32) -> bool {
+        let available = body.saturating_sub(self.top);
+        let overflows = v.saturating_add(height) > available;
+        if overflows && self.top > 0 && height.saturating_add(space_before) > available {
+            self.next_page();
+            *v = 0;
+            return true;
+        }
+        self.fit(v, height, body);
+        false
     }
 }
 
@@ -1189,7 +1202,12 @@ fn synthesize_linesegs_inner(
                     .then(|| inline_table_line_height(current))
                     .flatten()
             });
-            let visual = region.as_ref().and_then(|_| column_visual(src));
+            // A picture or chart that fits no page is placed like its text line, so it changes page
+            // only when not even that line fits (#994). The preview without saved lines keeps the
+            // space before at the top of a page or column, so it counts here too.
+            let space_before = list_space_before(&snap, src);
+            let visual = column_visual(src)
+                .filter(|&(_, height)| height.saturating_add(space_before) <= content_h);
             let fit_total = visual
                 .map(|(_, h)| h)
                 .or(uncached_block)
@@ -1212,7 +1230,9 @@ fn synthesize_linesegs_inner(
             if let Some(page) = &mut region
                 && fit_total > 0
             {
-                force_page = page.fit_for_cache(&mut v_pos, fit_total, content_h);
+                // The preview keeps the space before a picture at a column top (#994).
+                let space_before = visual.map_or(0, |_| space_before);
+                force_page = page.fit_for_cache(&mut v_pos, fit_total, space_before, content_h);
             }
             let anchor_v = v_pos;
             let mut segs = if let Some(source) = floating_source {
@@ -1257,7 +1277,8 @@ fn synthesize_linesegs_inner(
             // compute_linesegs may advance less than its serialized cache can express: FIXED
             // spacing below the base (or 0) must not gain the cache's base-height floor (#509).
             // A translated floating host instead uses the stored line advance above (#590).
-            if let Some((_, height)) = visual
+            if region.is_some()
+                && let Some((_, height)) = column_visual(src)
                 && let [line] = segs.as_mut_slice()
             {
                 raise_visual_line(line, height, &mut v_pos);
@@ -1549,7 +1570,8 @@ fn list_line_box(doc: &Document, para: &Paragraph, container: i32) -> LineBox {
 }
 
 /// Space before a header, footer or table-cell paragraph (#912). The first paragraph of the list
-/// has it too, unlike the first body paragraph of a page that hosts a floating object.
+/// has it too, unlike the first body paragraph of a page that hosts a floating object. The page fit
+/// of a body paragraph that holds only an inline picture counts it as well (#994).
 pub(crate) fn list_space_before(doc: &Document, para: &Paragraph) -> i32 {
     doc.header
         .para_shapes
@@ -2715,7 +2737,7 @@ fn compute_linesegs_from_items(
                 if let Some(previous) = segs.last() {
                     page.record_line(previous, None);
                 }
-                force_page = page.fit_for_cache(v_pos, base, height);
+                force_page = page.fit_for_cache(v_pos, base, 0, height);
             } else if *v_pos > 0 && v_pos.saturating_add(base) > height {
                 *v_pos = 0;
             }
