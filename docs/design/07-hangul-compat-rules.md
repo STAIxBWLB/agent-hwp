@@ -535,8 +535,11 @@ When Hangul lays out a paragraph that holds only an inline table and has no save
   its own; the next section gives it.
 - The object height is the sum of the rows plus the cell spacing, counted once per row plus one. The
   stored object height is ignored, whether it is smaller or larger.
-- The line height is the object height plus the table's own top and bottom outer margins. A one-line
-  caption above or below adds its text height and its gap to the line, not to the object.
+- The line height is the object height plus the table's own top and bottom outer margins. A caption
+  above or below adds its gap and its text, down to the bottom of its last line, to the line and not
+  to the object. In two files saved by Hangul a 1700 table with an 850 gap and a bottom caption of two
+  paragraphs, whose last line starts at 5100 and is 1000 high, stands on a line of 8650. Several lines
+  were measured below the table only; one line measured the same above and below.
 
 | Rows (stored / needed by text) | Stored object | Outer margins | Line |
 | --- | ---: | ---: | ---: |
@@ -556,9 +559,9 @@ lines, which keep reading the stored object height.
 
 One part is ahwp's fallback, not a measured Hangul rule: the lines ahwp writes in a cell do not
 include the height of an object there, so a table with a nested table, shape, equation or unmeasured
-picture in a cell keeps its stored object height as a minimum. Captions with several lines or at the
-side, nested tables and tables taller than the page are unmeasured. Those captions add nothing, and
-a table taller than the body keeps its stored object height.
+picture in a cell keeps its stored object height as a minimum. Captions at the side, nested
+tables and tables taller than the page are unmeasured. Those captions add nothing, and a table
+taller than the body keeps its stored object height.
 
 **Rows that only merged cells size (#1011)**
 

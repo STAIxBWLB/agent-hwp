@@ -227,10 +227,11 @@ fn paints_what_it_stores(table: &Table) -> bool {
 
 /// The height an inline table without a saved line takes in its line (#954): the sum of its rows,
 /// each as tall as its stored cells or its text, the cell spacing counted once per row plus one,
-/// the table's own outer top and bottom margins, and a one-line caption above or below with its
-/// gap. The stored object height is not used: Hangul replaces it whether it is smaller or larger
-/// than the rows. Other captions are not measured and add nothing. The nested caches of the table
-/// must be filled first. `None` for a table that is not inline.
+/// the table's own outer top and bottom margins, and a caption above or below with its gap. A
+/// caption reaches to the bottom of its last line, over all its lines and paragraphs, as a file
+/// saved by Hangul has it (#994). The stored object height is not used: Hangul replaces it whether
+/// it is smaller or larger than the rows. A caption beside the table adds nothing. The nested
+/// caches of the table must be filled first. `None` for a table that is not inline.
 ///
 /// A cell's synthesized lines are only as tall as its text. A table with an object in a cell
 /// therefore keeps its stored object height as a minimum, a fallback and not a measured rule.
@@ -246,12 +247,8 @@ pub(crate) fn uncached_inline_table_height(table: &Table) -> Option<i32> {
         .caption
         .as_ref()
         .filter(|caption| matches!(caption.side, CaptionSide::Top | CaptionSide::Bottom))
-        .map_or(0, |caption| match &caption.paragraphs[..] {
-            [text] if text.line_segs.len() == 1 => {
-                para_line_block(text).saturating_add(caption.gap.max(0))
-            }
-            _ => 0,
-        });
+        .and_then(|caption| Some((caption.gap, caption.paragraphs.last()?)))
+        .map_or(0, |(gap, text)| para_line_block(text).saturating_add(gap.max(0)));
     Some(
         table_rows_height(table, true)
             .saturating_add(spacing)

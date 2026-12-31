@@ -2643,3 +2643,40 @@ fn a_keep_rule_elsewhere_does_not_reject_a_tall_column_picture() {
         compose(&dir, &input, file);
     }
 }
+
+/// #994: in a one-column section a hard break advances the pitch of its saved line and nothing more,
+/// so both formats keep the lines at their saved distance and inside the body.
+#[test]
+fn hard_breaks_keep_the_saved_pitch_in_one_column() {
+    const LINES: usize = 46;
+    let dir = workspace("one-column-breaks");
+    let mut runs = vec![json!({"type":"text","text":"Line"})];
+    for _ in 1..LINES {
+        runs.push(json!({"type":"line_break"}));
+        runs.push(json!({"type":"text","text":"Line"}));
+    }
+    for percent in [80, 100, 160] {
+        let mut input = spec(json!([{"type":"paragraph","style":"a","runs":runs}]));
+        input["styles"] = json!({"a":{"font_size_pt":10,"line_height_percent":percent}});
+        for side in ["top", "bottom", "left", "right"] {
+            input["page"][format!("margin_{side}_mm")] = json!(20);
+        }
+        let pitch = f64::from(percent) / 10.;
+        for file in ["break.hwpx", "break.hwp"] {
+            compose(&dir, &input, file);
+            // One box per page: the lines of the paragraph on that page.
+            let boxes: Vec<_> = paragraph_boxes(&dir, file)
+                .into_iter()
+                .filter(|row| row.1 == 1)
+                .collect();
+            let drawn: f64 = boxes.iter().map(|row| row.4 - row.3).sum();
+            let saved = (LINES - boxes.len()) as f64 * pitch + boxes.len() as f64 * 10.;
+            // Each page's box also holds up to 2.5 pt of leading. The defect added a whole line for
+            // each break.
+            assert!(
+                (drawn - saved).abs() < 3. * boxes.len() as f64,
+                "{file} at {percent}%: {drawn} instead of {saved}: {boxes:?}"
+            );
+        }
+    }
+}

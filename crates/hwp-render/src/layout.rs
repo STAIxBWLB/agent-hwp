@@ -3099,7 +3099,18 @@ fn layout_document_pages(
                     // Keep the old arithmetic for unaffected documents, including saturation.
                     let stored_baseline =
                         band_origin + seg.v_pos.saturating_add(seg.baseline_gap) as f32 / 100.0;
-                    stored_baseline.max(content_bottom + ascent)
+                    // Below 100% line spacing the next saved line starts above the bottom of the
+                    // previous one (#994). Such an overlap is not content to clear.
+                    let overlap = i.checked_sub(1).map_or(0, |previous| {
+                        let previous = &para.line_segs[previous];
+                        let advance = seg.v_pos.saturating_sub(previous.v_pos);
+                        if advance > 0 {
+                            advance.saturating_sub(previous.line_height).min(0)
+                        } else {
+                            0
+                        }
+                    });
+                    stored_baseline.max(content_bottom + overlap as f32 / 100.0 + ascent)
                 };
                 // A retained anchor can be shorter than its grown rows. Keep
                 // its saved geometry for drawing, but clear the full table.
@@ -3138,16 +3149,10 @@ fn layout_document_pages(
                     inline_shape,
                     warnings,
                 );
-                // The next saved line already accounts for a terminal hard break. In a section
-                // with columns, its one-column parts included, a second advance would lower the
-                // next region. On the equation and column paths it can also draw past the bottom
-                // before the next segment resets to the top of the following column.
-                if (flowing
-                    || column_switch.is_some()
-                    || col_count > 1
-                    || equation_flow.active
-                    || measured.grows)
-                    && i + 1 < para.line_segs.len()
+                // The next saved line already accounts for a terminal hard break. Advancing here as
+                // well would push every following line below its saved position (#994), past the
+                // page bottom, or lower the next region of a section with columns.
+                if i + 1 < para.line_segs.len()
                     && matches!(items.last(), Some(InlineItem::LineBreak(_)))
                 {
                     items.pop();

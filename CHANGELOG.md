@@ -12,6 +12,12 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- **Hard line breaks at spacing below 100% keep the saved pitch in one-column sections** (#994):
+  `ahwp render` moved each line after a break down by a full line, so a composed page broke
+  earlier in the preview than in the saved `.hwp`.
+- **Captions with several lines count toward an inline table's line** (#994): the line height took
+  in a caption above or below only when it was one line, so the next paragraph started inside the
+  caption. It now covers the gap and every line and paragraph of the caption.
 - The preview of a document without saved lines keeps the outer top and bottom margins and the
   anchor's line spacing of an inline table that grows past its stored height (#969). The next
   paragraph used to start too high, so the preview could break pages in other places than the
