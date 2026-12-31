@@ -1464,65 +1464,127 @@ fn z3_a_carried_behind_table_that_draws_nothing_keeps_no_order() {
     );
 }
 
-#[test]
-fn z3_a_drawn_caption_keeps_the_order_of_its_pictures() {
-    // Hangul's order of a caption against a paragraph background is not measured (#992), so the
-    // page keeps the order it had: the backgrounds, the body's behind picture, the header's. A
-    // header picture's caption keeps it for the header's pictures only.
-    const CAPTION: u32 = 0x00ff_0000;
-    let paper = || placement((PAPER, START), (PAPER, START), TextWrap::BehindText);
-    let order = |body_caption: Option<bool>, header_caption: Option<bool>| {
-        let mut doc = document(3);
-        doc.header.border_fills.push(hwp_model::BorderFill {
-            bg_color: Some(CAPTION),
-            ..Default::default()
+/// Behind-text pictures of the body, the header (`head`) and the footer (`foot`) on one page whose
+/// second paragraph has a background. The picture at `index` is `30 + 5 * index` pt wide.
+/// `caption` is `None` without one, `Some(false)` for a blank one and `Some(true)` for one that
+/// draws a table filled with [`CAPTION`].
+fn behind_pictures(pictures: &[(&[u8; 4], Option<bool>)]) -> Document {
+    let mut doc = document(3);
+    doc.header.border_fills.push(hwp_model::BorderFill {
+        bg_color: Some(CAPTION),
+        ..Default::default()
+    });
+    let fill = BorderFillId(doc.header.border_fills.len() as u16);
+    for (index, &(place, caption_draws)) in pictures.iter().enumerate() {
+        let paper = placement((PAPER, START), (PAPER, START), TextWrap::BehindText);
+        let mut pic = picture(paper);
+        pic.width = HwpUnit(3000 + 500 * index as i32);
+        pic.caption = caption_draws.map(|draws| {
+            let mut cap = caption(CaptionSide::Bottom, 850);
+            if draws {
+                let mut t = table(2000);
+                t.border_fill = fill;
+                t.cells[0].border_fill = fill;
+                cap.paragraphs[0].controls.push(Control::Table(t));
+            }
+            cap
         });
-        let fill = BorderFillId(doc.header.border_fills.len() as u16);
-        let sized = |size: i32, caption_draws: Option<bool>| {
-            let mut pic = picture(paper());
-            pic.width = HwpUnit(size);
-            pic.caption = caption_draws.map(|draws| {
-                let mut cap = caption(CaptionSide::Bottom, 850);
-                if draws {
-                    let mut t = table(2000);
-                    t.border_fill = fill;
-                    t.cells[0].border_fill = fill;
-                    cap.paragraphs[0].controls.push(Control::Table(t));
-                }
-                cap
-            });
-            Control::Picture(pic)
-        };
-        doc.sections[0].paragraphs[2]
-            .controls
-            .push(sized(3000, body_caption));
-        let mut header = Paragraph::default();
-        header.controls.push(sized(4000, header_caption));
+        let pic = Control::Picture(pic);
+        if place == b"body" {
+            doc.sections[0].paragraphs[2].controls.push(pic);
+            continue;
+        }
+        let mut para = Paragraph::default();
+        para.controls.push(pic);
         push_ctrl(
             &mut doc.sections[0].paragraphs[0],
             16,
-            *b"head",
-            Control::Generic(list_control(*b"head", vec![header])),
+            *place,
+            Control::Generic(list_control(*place, vec![para])),
         );
-        let list = layout(&with_background(doc, 1, BG));
+    }
+    with_background(doc, 1, BG)
+}
+
+const CAPTION: u32 = 0x00ff_0000;
+
+#[test]
+fn z3_a_drawn_caption_keeps_the_order_of_its_pictures() {
+    // Hangul's order of a caption against a paragraph background is not measured (#992), so a
+    // picture that draws one stays above the backgrounds, with every picture after it. The ones
+    // before it stay below.
+    const S: usize = usize::MAX;
+    const DRAWN: Option<bool> = Some(true);
+    let order = |pictures: &[(&[u8; 4], Option<bool>)]| {
+        let list = layout(&behind_pictures(pictures));
         assert_eq!(
             !rect_indices(&list, 0, CAPTION).is_empty(),
-            body_caption == Some(true) || header_caption == Some(true),
+            pictures.iter().any(|p| p.1 == DRAWN),
             "setup: only a caption with a table draws"
         );
-        let mut found: Vec<(usize, &str)> = images(&list)
+        let mut found: Vec<(usize, usize)> = images(&list)
             .iter()
-            .map(|i| (i.1, if i.4 < 35.0 { "body" } else { "header" }))
+            .map(|i| (i.1, ((i.4 - 30.0) / 5.0).round() as usize))
             .collect();
-        found.push((rect_indices(&list, 0, BG)[0], "shading"));
+        assert_eq!(found.len(), pictures.len(), "setup: every picture draws");
+        found.push((rect_indices(&list, 0, BG)[0], S));
         found.sort_unstable();
         found.into_iter().map(|f| f.1).collect::<Vec<_>>()
     };
-    let measured = ["body", "header", "shading"];
-    assert_eq!(order(None, None), measured);
-    assert_eq!(order(Some(false), Some(false)), measured, "blank captions");
-    assert_eq!(order(Some(true), None), ["shading", "body", "header"]);
-    assert_eq!(order(None, Some(true)), ["body", "shading", "header"]);
+    let (body, head, foot) = (b"body", b"head", b"foot");
+    assert_eq!(order(&[(body, None), (head, None)]), [0, 1, S]);
+    assert_eq!(
+        order(&[(body, Some(false)), (head, Some(false))]),
+        [0, 1, S],
+        "blank captions"
+    );
+    assert_eq!(order(&[(body, DRAWN), (head, None)]), [S, 0, 1]);
+    assert_eq!(order(&[(body, None), (head, DRAWN)]), [0, S, 1]);
+    // Only the picture with the caption and what follows it go above the background.
+    assert_eq!(
+        order(&[(body, None), (body, DRAWN), (body, None), (head, None)]),
+        [0, S, 1, 2, 3]
+    );
+    assert_eq!(
+        order(&[(body, None), (head, None), (foot, DRAWN)]),
+        [0, 1, S, 2]
+    );
+    assert_eq!(
+        order(&[(body, None), (head, DRAWN), (foot, None)]),
+        [0, S, 1, 2]
+    );
+}
+
+/// The pictures of the header and footer belong to no segment, wherever they go among the behind
+/// pictures and the backgrounds of the body: no row changes when they come or go.
+#[test]
+fn z3_header_and_footer_pictures_change_no_row() {
+    for body in [None, Some(true)] {
+        let plain = [(b"body", None), (b"body", body)];
+        let rows = |more: &[(&[u8; 4], Option<bool>)]| {
+            let pictures = [&plain[..], more].concat();
+            let (list, map) = segment_rows(&with_inline_equation(behind_pictures(&pictures), 1));
+            assert_eq!(images(&list).len(), pictures.len(), "setup: all draw");
+            // The hash that opens an id covers the controls the first paragraph holds.
+            let mut rows = map.rows;
+            for row in &mut rows {
+                row.id = row.id.split_once('.').expect("hash.position").1.to_string();
+            }
+            rows
+        };
+        let without = rows(&[]);
+        assert!(
+            without.iter().any(|row| row.chars.is_some()),
+            "setup has rows with text"
+        );
+        for (head, foot) in [(None, None), (None, Some(true)), (Some(true), None)] {
+            assert_eq!(
+                rows(&[(b"head", head), (b"foot", foot)]),
+                without,
+                "captions: body {body:?}, header {head:?}, footer {foot:?}"
+            );
+        }
+    }
 }
 
 /// An inline equation without a stored size at the end of paragraph `at`: it draws an item with

@@ -62,9 +62,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - `ahwp render` paints the shading of a paragraph above every picture behind the text, as Hangul does
   (#992). A page with such a picture in its body used to move the shading of all its paragraphs below
   the behind-text pictures, those of the header and footer included, so the picture hid the shading.
-  A page on which a behind-text table continued from the page before, or the caption of such a
-  picture, draws something keeps that order, and so do the pictures of a header or footer when one of
-  them draws a caption; Hangul's order for these is not measured.
+  A page on which a behind-text table continued from the page before draws something keeps that
+  order. So do a picture that draws a caption and the behind-text pictures after it, while the ones
+  before it are below the shading. Hangul's order for these is not measured.
 - **Empty paragraphs, 2.x error paths and cell pictures (#1016)**: The marker of a paragraph without
   text has the size of that paragraph, with and without saved lines, instead of 10 pt. Issues that
   `ahwp compose` reports for the body of a DocumentSpec 2.x file have paths that start with

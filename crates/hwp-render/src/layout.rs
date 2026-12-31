@@ -3863,8 +3863,8 @@ fn layout_document_pages(
 /// A B20 object's items wait here instead of in `page.items`, and [`flush_layers`] places them
 /// when the page's body content ends: BEHIND_TEXT pictures before every paragraph background
 /// fill on the page (#992), IN_FRONT_OF_TEXT items after every body item and before notes and
-/// furniture. A page on which a continued BEHIND_TEXT table or the caption of a behind picture
-/// draws keeps the fills below the whole behind layer. Each kind keeps document order. The
+/// furniture. From the first behind object on that draws a continued table or a caption, the
+/// behind layer stays above the fills. Each kind keeps document order. The
 /// display budget is charged when the items are created, as on main, so an exhausted budget stops
 /// at the same object.
 #[derive(Default)]
@@ -3878,8 +3878,8 @@ struct PageLayers {
     /// [`flush_layers`] moves them into the layers of the page that follows.
     carry: Vec<(crate::gso::Layer, LayerEntry)>,
     /// Where the background fills above this page's behind items stand (empty, after those items,
-    /// when the fills are below them). The pictures of the header and footer go before the range,
-    /// or after it when one of them draws a caption.
+    /// when any of them is above the fills). The pictures of the header and footer go before the
+    /// range, and after it from the first one on that draws a caption.
     fills: std::ops::Range<usize>,
 }
 
@@ -3961,10 +3961,9 @@ fn flush_page_layers(page: &mut PageList, layers: &mut PageLayers, rec: &mut Seg
     // after layout, so they stay below. A behind layer exists, so the page's background fills
     // move, in their order, before its first body item (each still attributed to the segment that
     // held it): a shape in front of the text that an earlier paragraph drew stays above them.
-    // On a page where a continued behind table or the caption of a behind picture draws, the
-    // fills stay below the whole behind layer, as before #992: Hangul's order of these against
-    // the fills and the pictures is not measured, and the pictures cannot go below the fills
-    // without changing one of the two.
+    // Hangul's order of a continued behind table or a caption against the fills is not measured,
+    // so the first behind object that draws one stays above the fills, as before #992, and the
+    // behind objects after it stay above that object. A continued table opens its page.
     // A page without a behind object keeps its order.
     // The page is rebuilt once and the recorder remapped in one pass, so the flush stays
     // linear in the page however many fills and behind objects it holds.
@@ -3975,8 +3974,9 @@ fn flush_page_layers(page: &mut PageList, layers: &mut PageLayers, rec: &mut Seg
         bg_fills.retain(|&i| i < len);
         let owners = rec.owners_at(&bg_fills, len);
         let behind = std::mem::take(&mut layers.behind);
-        let fills_first = behind.iter().any(|e| e.unmeasured);
-        let inserted: usize = behind.iter().map(|e| e.items.len()).sum();
+        let below = behind.iter().take_while(|e| !e.unmeasured).count();
+        let count = |entries: &[LayerEntry]| entries.iter().map(|e| e.items.len()).sum::<usize>();
+        let (fills_at, inserted) = (count(&behind[..below]), count(&behind));
         let mut is_fill = vec![false; len];
         for &i in &bg_fills {
             is_fill[i] = true;
@@ -3992,7 +3992,6 @@ fn flush_page_layers(page: &mut PageList, layers: &mut PageLayers, rec: &mut Seg
             }
         }
         rec.page_head_reordered(&bg_fills, inserted);
-        let fills_at = if fills_first { 0 } else { inserted };
         // Each moved fill stays with the segment that held it; runs of one owner attach once.
         let mut start = 0;
         for end in 1..=owners.len() {
@@ -4002,18 +4001,18 @@ fn flush_page_layers(page: &mut PageList, layers: &mut PageLayers, rec: &mut Seg
             }
         }
         let mut head = Vec::with_capacity(fills.len() + inserted + rest.len());
-        if fills_first {
-            head.append(&mut fills);
-        }
-        for mut entry in behind {
+        let split = below < behind.len();
+        for (index, mut entry) in behind.into_iter().enumerate() {
+            if index == below {
+                head.append(&mut fills);
+            }
             let at = head.len();
             let count = entry.items.len();
             head.append(&mut entry.items);
             entry.attach(rec, at, count);
         }
-        layers.fills.start += head.len();
         head.append(&mut fills);
-        layers.fills.end += head.len();
+        layers.fills = if split { head.len() } else { fills_at }..head.len();
         head.extend(rest);
         page.items = head;
     }
@@ -4629,18 +4628,24 @@ impl Furniture<'_> {
             height_pt: page.height_pt,
             items: Vec::new(),
         };
-        let mut at = fills.start;
+        // The first picture that draws a caption, and those after it, stay above the fills.
+        let mut split = None;
         for (_, pic, bytes, plan) in pictures {
+            let start = below.items.len();
             match place_b20_picture(
                 doc, store, &mut below, pic, bytes, &plan, None, warnings, rec,
             ) {
-                Some(true) => at = fills.end,
+                Some(true) => split = split.or(Some(start)),
                 Some(false) => {}
                 None => break,
             }
         }
-        rec.furniture_inserted(at, below.items.len());
-        page.items.splice(at..at, below.items);
+        let above = below.items.split_off(split.unwrap_or(below.items.len()));
+        // The later place first, so that the earlier one keeps its index.
+        for (at, items) in [(fills.end, above), (fills.start, below.items)] {
+            rec.furniture_inserted(at, items.len());
+            page.items.splice(at..at, items);
+        }
     }
 }
 
