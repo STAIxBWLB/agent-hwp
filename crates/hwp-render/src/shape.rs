@@ -1203,7 +1203,7 @@ pub(crate) fn shape_text_with_font(
     faux_bold: bool,
 ) -> Option<ShapedRun> {
     let cs = CharShape {
-        base_size: (size_pt * 100.0) as i32,
+        base_size: (size_pt * 100.0).round() as i32,
         ratios: [100; LANG_COUNT],
         rel_sizes: [100; LANG_COUNT],
         attr: u32::from(italic), // bit0 = 기울임
@@ -1462,6 +1462,20 @@ mod link_tests {
             assert_eq!(run.text, text, "전체 텍스트 보존(세그먼트 누락 없음)");
             assert!(!run.glyphs.is_empty(), "글리프 생성됨");
         }
+    }
+
+    /// Both paths that take a size in points keep it to the hundredth: 8.4 is a little less than
+    /// 840 hundredths in f32 (#1016).
+    #[test]
+    fn a_fractional_size_is_not_cut_off() {
+        let doc = hwp_convert::from_markdown("x");
+        let mut store = FontStore::new();
+        let Some(plain) = shape_plain(&mut store, &doc, "1", 8.4, 0, false) else {
+            return; // no font on this host
+        };
+        assert_eq!(plain.size_pt, 8.4);
+        let named = shape_text_with_font(&plain.font, 8.4, 0, false, "1", false).unwrap();
+        assert_eq!(named.size_pt, 8.4);
     }
 
     /// Shapes one synthetic paragraph for inline-control advance assertions.
