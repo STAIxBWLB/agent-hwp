@@ -141,6 +141,11 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   embedded `photo.png`. The same check covers the paths that `certify` and `corpus` manifests name.
 - `ahwp compose` names an unknown `section`, `paragraph`, `row` or `column` field and the fields allowed
   in its place (#983). It asked for an integer, even when the value was one.
+- `ahwp render` of a file without saved lines moves the whole paragraph when its only content is a table
+  that does not fit the page (#1001). The list marker and the page number restart of the paragraph
+  stayed on the page before, and the paragraph's border had no top edge on the page with the table.
+  The same holds for a table whose first row does not fit and that splits further on. A text paragraph
+  whose first line opens the next page restarts the number on that page too.
 
 ## [2.9.0]
 

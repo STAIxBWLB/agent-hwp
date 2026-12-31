@@ -335,7 +335,11 @@ uses object-height fitting. Exact Hancom layout comparison remains open.
 Document page numbering starts from `DocHeader.properties.start_numbers[0]` (1 when 0), and every page
 completion path passes through `PageNumberState::finish` before incrementing by one. A paragraph's
 page number controls are applied after the page break decision, so a control on the first paragraph of
-a new page cannot pollute the previous page.
+a new page cannot pollute the previous page. The page of a paragraph without saved lines may be known
+only when its first line is placed, or when the table of a table-only paragraph moves whole. The page
+that is left then closes with its own number and the controls are applied again on the new page. The
+paragraph of a table that moves whole also takes its list marker and top border along, also when only
+the first row did not fit and the table splits further on (#1001).
 
 - `pgnp`: the low 8 bits of `props` are the number format and bits 8 to 11 the position. Positions 1
   to 6 are top and bottom, left, center and right; 7 to 10 are outside and inside, mirroring by odd
