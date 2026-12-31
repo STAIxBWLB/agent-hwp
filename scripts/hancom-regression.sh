@@ -159,18 +159,31 @@ is_excluded() {
 
 # The regenerated set is private evidence. Resolve both paths before creating
 # the destination so repository paths and symlink aliases are rejected before
-# anything can be written, moved or deleted there.
+# anything can be written, moved or deleted there. The comparison is by directory,
+# not by name: a volume that ignores case takes the repository path in any case.
 command -v python3 >/dev/null 2>&1 || {
   echo "python3 is required to resolve a private regression destination" >&2
   exit 2
 }
 REPO_REAL="$(python3 -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve(strict=False))' "$REPO")"
-DEST_REAL="$(python3 -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).expanduser().resolve(strict=False))' "$DEST")"
-if [[ "$DEST_REAL" == "$REPO_REAL" || "$DEST_REAL" == "$REPO_REAL/"* ]]; then
-  echo "regression destination must be outside the repository: $DEST_REAL" >&2
-  exit 2
-fi
-DEST="$DEST_REAL"
+DEST="$(python3 -I -c '
+import os
+import sys
+from pathlib import Path
+
+repo = os.stat(sys.argv[1])
+dest = Path(sys.argv[2]).expanduser().resolve(strict=False)
+for folder in (dest, *dest.parents):
+    try:
+        inside = os.path.samestat(folder.stat(), repo)
+    except (FileNotFoundError, NotADirectoryError):
+        continue
+    except OSError as error:
+        raise SystemExit("the destination cannot be checked: %s" % error)
+    if inside:
+        raise SystemExit("regression destination must be outside the repository: %s" % dest)
+print(dest)
+' "$REPO" "$DEST")" || exit 2
 if ! mkdir -p "$DEST" || [[ ! -d "$DEST" ]]; then
   echo "the destination is not a directory this run can create or use: $DEST" >&2
   echo "Choose a directory you can write to." >&2
@@ -262,6 +275,12 @@ except OSError as error:
 
 set -e
 
+# A line that cannot be written must not replace the status: errexit is on.
+refuse() {
+  printf '%s\n' "$@" >&2 || true
+  exit 2
+}
+
 # --- generation directory and publish target ---------------------------------
 # The whole bundle is built inside one fresh generation directory and published
 # by renaming it into place and swinging a symlink. Writing artifacts straight
@@ -279,20 +298,17 @@ GEN_FINAL=""
 # than absorbed, so a rerun can never merge into unmanaged contents.
 if [[ -L "$CURRENT" ]]; then
   current_target="$(readlink "$CURRENT")" || {
-    echo "$CURRENT could not be read." >&2
-    echo "Check the link and its permissions, or choose an empty destination." >&2
-    exit 2
+    refuse "$CURRENT could not be read." \
+      "Check the link and its permissions, or choose an empty destination."
   }
   # One name beside the link: a path through a generation is not a generation.
   if [[ "${current_target%/}" != gen-* || "${current_target%/}" == */* ]]; then
-    echo "$CURRENT is a symlink to '$current_target', which this script does not manage." >&2
-    echo "Move it aside, or choose an empty destination." >&2
-    exit 2
+    refuse "$CURRENT is a symlink to '$current_target', which this script does not manage." \
+      "Move it aside, or choose an empty destination."
   fi
 elif [[ -e "$CURRENT" ]]; then
-  echo "$CURRENT exists and is not a symlink managed by this script." >&2
-  echo "Move it aside, or choose an empty destination." >&2
-  exit 2
+  refuse "$CURRENT exists and is not a symlink managed by this script." \
+    "Move it aside, or choose an empty destination."
 fi
 
 # No -p: a colliding generation directory is an error, not a merge.
@@ -301,9 +317,8 @@ collides=false
 mkdir "$GEN" || {
   # A mkdir that failed after it made the directory: nothing else removes it yet.
   "$collides" || rmdir "$GEN" 2>/dev/null || true
-  echo "no directory can be created in the destination: $DEST" >&2
-  echo "Check its permissions and the free space, or choose a directory you can write to." >&2
-  exit 2
+  refuse "no directory can be created in the destination: $DEST" \
+    "Check its permissions and the free space, or choose a directory you can write to."
 }
 WORK=""
 STAGE="$GEN"   # every artifact is generated straight into the new generation
@@ -346,9 +361,8 @@ cleanup() {
 trap cleanup EXIT
 # After the trap, so that no exit leaves it behind.
 WORK="$(mktemp -d)" || {
-  echo "no temporary directory can be created." >&2
-  echo "Check the free space and the permissions at the path mktemp names above; TMPDIR moves it on Linux." >&2
-  exit 2
+  refuse "no temporary directory can be created." \
+    "Check the free space and the permissions at the path mktemp names above; TMPDIR moves it on Linux."
 }
 
 # --- certification font set --------------------------------------------------
@@ -400,7 +414,7 @@ if not manifest:
     raise SystemExit("HWP_CERT_FONT_DIR holds no .ttf/.otf/.ttc file: " + source)
 print(json.dumps(manifest, ensure_ascii=False))
 PY
-)" || { echo "HWP_CERT_FONT_DIR could not be pinned; nothing was generated." >&2; exit 2; }
+)" || refuse "HWP_CERT_FONT_DIR could not be pinned; nothing was generated."
 else
   echo 'WARNING: HWP_CERT_FONT_DIR is not set. The generated policies pin no font' >&2
   echo 'manifest, so ahwp certify resolves every face as missing and the fonts rule' >&2
@@ -1163,11 +1177,16 @@ if [[ -e "$DEST/$GEN_NAME" || -L "$DEST/$GEN_NAME" ]]; then
   exit 1
 fi
 
+# Only what this script itself published: a real directory with a name it makes. A symlink
+# beside it can serve the same directory, and would follow `current` after the swap.
+is_generation() {
+  [[ -d "$1" && ! -L "$1" && "${1##*/}" =~ ^gen-[0-9]{8}T[0-9]{6}Z$ ]]
+}
+
 # Pruning keeps the generation `current` serves now, so find it before the swap.
 PREVIOUS=""
 for candidate in "$DEST"/gen-*; do
-  # A symlink beside it can serve the same directory, and would follow `current` after the swap.
-  if [[ -d "$candidate" && ! -L "$candidate" && "$CURRENT" -ef "$candidate" ]]; then
+  if is_generation "$candidate" && [[ "$CURRENT" -ef "$candidate" ]]; then
     PREVIOUS="$candidate"
   fi
 done
@@ -1225,8 +1244,7 @@ GEN_FINAL=""   # published: no longer an orphan, whatever a later look at `curre
 unpruned=0
 prunable=()
 for stale in "$DEST"/gen-*; do
-  # Only what this script itself published: a real directory with a name it makes.
-  [[ -d "$stale" && ! -L "$stale" && "${stale##*/}" =~ ^gen-[0-9]{8}T[0-9]{6}Z$ ]] || continue
+  is_generation "$stale" || continue
   [[ "$stale" != "$DEST/$GEN_NAME" ]] || continue
   if [[ -z "$PREVIOUS" ]]; then
     unpruned=$((unpruned + 1))

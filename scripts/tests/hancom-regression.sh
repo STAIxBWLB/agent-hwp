@@ -532,6 +532,21 @@ else
   fail 'foreign gen-* entry' "left: $(ls "$late" | tr '\n' ' ')"
 fi
 
+# A folder of the owner that `current` serves is no generation before the new one.
+published_destination owner-current
+mkdir "$late/gen-00000000T000000Z"
+mv "$late/$first" "$late/gen-drafts"
+rm "$late/current"
+ln -s gen-drafts "$late/current"
+status="$(run_gate "$late")"
+if [[ "$status" == '3' && -d "$late/gen-00000000T000000Z" \
+  && -f "$late/gen-drafts/receipts/kept.txt" ]] \
+  && grep -F 'no old generation was removed' "$late.log" >/dev/null; then
+  pass 'a run after a current that serves another folder removes nothing'
+else
+  fail 'current on a foreign folder' "status=$status left: $(ls "$late" | tr '\n' ' ')"
+fi
+
 # --- 3d. a destination this script cannot use ----------------------------------
 # A refusal leaves no temporary directory either. The stub lists what `mktemp` made, because
 # the one of macOS ignores TMPDIR.
@@ -566,6 +581,16 @@ if [[ "$status" == '2' && -z "$(ls -A "$late")" ]]; then
   pass 'a mkdir that fails after it made the directory leaves nothing behind'
 else
   fail 'late mkdir failure' "status=$status left: $(ls -A "$late" | tr '\n' ' ')"
+fi
+
+# The refusal cannot be written here: stderr is open for reading only.
+status=0
+env HWP_BIN="$STUB_HWP" HWP_REGRESSION_GENERATOR="$STUB_GEN" PATH="$STUB_DIR:$PATH" \
+  bash "$GATE" "$late" >/dev/null 2</dev/null || status=$?
+if [[ "$status" == '2' && -z "$(ls -A "$late")" ]]; then
+  pass 'a refusal that cannot be written still exits 2'
+else
+  fail 'unwritable refusal' "expected exit 2, got $status"
 fi
 
 mkfifo "$ROOT/pipe-destination"
@@ -754,6 +779,23 @@ if [[ "$status" == '2' ]]; then
   pass 'the repository root is refused as a destination'
 else
   fail 'dest guard' "expected exit 2, got $status"
+fi
+# On a volume that takes a name in any case, the repository has more than one spelling.
+# The copy is one level down, so that a guard that lets it pass creates nothing in $REPO.
+inside="$ROOT/CaseRepo"
+mkdir -p "$inside/scripts"
+if [[ -d "$ROOT/caserepo" ]]; then
+  status=0
+  env HWP_BIN="$STUB_HWP" HWP_REGRESSION_GENERATOR="$STUB_GEN" HWP_REGRESSION_REPO="$inside" \
+    bash "$GATE" "$ROOT/caserepo/scripts/new" >"$ROOT/case.log" 2>&1 || status=$?
+  if [[ "$status" == '2' && ! -e "$inside/scripts/new" ]] \
+    && grep -F 'must be outside the repository' "$ROOT/case.log" >/dev/null; then
+    pass 'the repository in another case is refused as a destination'
+  else
+    fail 'case alias' "expected exit 2 with nothing created, got $status"
+  fi
+else
+  echo 'skip the repository in another case: this volume keeps case apart'
 fi
 
 # --- 8. the certification font manifest --------------------------------------
