@@ -1225,8 +1225,9 @@ pub(crate) fn flowing_columns(section: &Section, body_width: f32) -> bool {
 /// holds:
 ///
 /// - the first paragraph holds the only column definition, a left-to-right newspaper one;
-/// - every paragraph has saved lines, and each line fits the widest column. A line saved across the
-///   whole body was not laid out for these columns: `ahwp convert` writes such lines;
+/// - every paragraph has saved lines, and each line fits the widest column and is narrower than the
+///   body. A line saved across the whole body was not laid out for these columns, even when the
+///   stored widths make one of them as wide as the body: `ahwp convert` writes such lines;
 /// - no paragraph uses a keep rule;
 /// - there is no control besides the section and column definitions and the headers and footers of
 ///   the first paragraph. Notes, page controls, fields and objects are not measured here.
@@ -1248,12 +1249,12 @@ fn placed_unequal_columns(
     let widest = columns.iter().fold(0.0_f32, |widest, c| widest.max(c.1));
     let mut definitions = 0;
     let simple = section.paragraphs.iter().enumerate().all(|(index, para)| {
-        let right = para_geometry(doc, para).right;
+        let geom = para_geometry(doc, para);
         !para.line_segs.is_empty()
-            && para
-                .line_segs
-                .iter()
-                .all(|seg| pt(seg.col_start.saturating_add(seg.seg_width)) + right <= widest + 0.05)
+            && para.line_segs.iter().all(|seg| {
+                let edge = pt(seg.col_start) + pt(seg.seg_width) + geom.right;
+                edge <= widest + 0.05 && edge < pt(body_width) - 0.05
+            })
             && para.controls.iter().all(|control| match control {
                 Control::SectionDef(_) => true,
                 Control::Generic(g) if g.column_def.is_some() => {

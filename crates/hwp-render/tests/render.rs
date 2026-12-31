@@ -5142,8 +5142,11 @@ fn unequal_columns_leave_every_other_section_alone() {
     };
 
     type Change = fn(&mut Document);
-    let placed: [(&str, Change); 3] = [
+    let placed: [(&str, Change); 4] = [
         ("plain lines", |_| {}),
+        ("lines of their column beside a wider column", |doc| {
+            definition(doc).widths = vec![10339, 34642]
+        }),
         ("header", |doc| {
             control(doc, 0, ctrl_char::HEADER_FOOTER, *b"head")
         }),
@@ -5151,20 +5154,51 @@ fn unequal_columns_leave_every_other_section_alone() {
             control(doc, 0, ctrl_char::HEADER_FOOTER, *b"foot")
         }),
     ];
-    let left_alone: [(&str, Change); 14] = [
+    /// Makes the second column wider than the body: the stored widths need not add up to it.
+    fn widen(doc: &mut Document) {
+        definition(doc).widths = vec![10339, 34642];
+    }
+    /// Replaces every saved line with the body-wide line that `ahwp convert` writes.
+    fn synthesize(doc: &mut Document) {
+        for paragraph in &mut doc.sections[0].paragraphs {
+            paragraph.line_segs.clear();
+        }
+        let (mut fonts, _font_file) = fixture_fonts(doc, "column-scope-synthesis");
+        hwp_render::lineseg::synthesize_linesegs(doc, &mut fonts, &mut Default::default());
+    }
+    let left_alone: [(&str, Change); 17] = [
         ("body-wide line", |doc| {
             doc.sections[0].paragraphs[2].line_segs[0].seg_width = 42520;
         }),
+        ("body-wide line beside a wider column", |doc| {
+            widen(doc);
+            doc.sections[0].paragraphs[2].line_segs[0].seg_width = 42520;
+        }),
+        (
+            "synthesized right-aligned lines beside a wider column",
+            |doc| {
+                widen(doc);
+                for shape in &mut doc.header.para_shapes {
+                    shape.attr1 = (shape.attr1 & !(0x7 << 2)) | (2 << 2);
+                }
+                synthesize(doc);
+            },
+        ),
+        (
+            "synthesized lines with margins beside a wider column",
+            |doc| {
+                widen(doc);
+                for shape in &mut doc.header.para_shapes {
+                    shape.margin_left = 400;
+                    shape.margin_right = 400;
+                }
+                synthesize(doc);
+            },
+        ),
         ("no saved line", |doc| {
             doc.sections[0].paragraphs[2].line_segs.clear();
         }),
-        ("synthesized lines", |doc| {
-            for paragraph in &mut doc.sections[0].paragraphs {
-                paragraph.line_segs.clear();
-            }
-            let (mut fonts, _font_file) = fixture_fonts(doc, "column-scope-synthesis");
-            hwp_render::lineseg::synthesize_linesegs(doc, &mut fonts, &mut Default::default());
-        }),
+        ("synthesized lines", synthesize),
         ("second definition", |doc| {
             let paragraph = &mut doc.sections[0].paragraphs[2];
             paragraph.controls.push(test_column_def(1, 0));
@@ -5208,6 +5242,7 @@ fn unequal_columns_leave_every_other_section_alone() {
         }),
     ];
     let cases = placed.iter().map(|case| (case, true));
+    let mut wrong = Vec::new();
     for ((name, change), placed) in cases.chain(left_alone.iter().map(|case| (case, false))) {
         let mut doc = unequal_column_document(
             &[
@@ -5228,8 +5263,14 @@ fn unequal_columns_leave_every_other_section_alone() {
                 }
             }
         }
-        assert_eq!(got != layout(&mut doc), placed, "{name}");
+        if (got != layout(&mut doc)) != placed {
+            wrong.push(name);
+        }
     }
+    assert!(
+        wrong.is_empty(),
+        "placed when it must not be, or the reverse: {wrong:?}"
+    );
 }
 
 fn assert_two_column_body_transition(cached: bool) {
