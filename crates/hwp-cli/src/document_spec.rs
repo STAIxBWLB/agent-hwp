@@ -4800,8 +4800,12 @@ impl<'a> Compiler<'a> {
             )?;
         }
         if let Some(page_number) = &section.page_number {
-            self.blocks.document.header.properties.start_numbers[0] =
-                u16::try_from(page_number.start).expect("validated page number");
+            // The document starts at the first section's number; a later one restarts with its own
+            // control.
+            if section_index == 0 {
+                self.blocks.document.header.properties.start_numbers[0] =
+                    u16::try_from(page_number.start).expect("validated page number");
+            }
             let mut new_number = Vec::with_capacity(6);
             new_number.extend_from_slice(&0_u32.to_le_bytes());
             new_number.extend_from_slice(

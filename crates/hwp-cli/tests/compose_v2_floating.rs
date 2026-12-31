@@ -1764,6 +1764,49 @@ fn a_header_or_footer_picture_may_share_its_paragraph_with_a_laid_object() {
     }
 }
 
+/// A header or footer paragraph that holds only its pictures is as tall as the blank paragraph
+/// they were placed in, on both the measured and the unmeasured page setups, with and without
+/// stored lines.
+#[test]
+fn a_header_or_footer_picture_leaves_the_height_of_its_blank_paragraph() {
+    let dir = workspace("furniture-blank");
+    let blank = |size: f32| json!({"type": "paragraph", "runs": [{"type": "text", "text": "", "font_size_pt": size}]});
+    let logo = json!({"type": "image", "path": "photo.png", "width_mm": 10, "height_mm": 5});
+    for orientation in ["portrait", "landscape"] {
+        for field in ["header", "footer"] {
+            let shown = |size: f32, tab: bool, target: &str| {
+                let visual = furniture_image(
+                    "tab",
+                    field,
+                    "default",
+                    placement("paper", "behind_text", 100.0, 100.0),
+                );
+                let mut spec =
+                    furniture_spec(&["default"], if tab { vec![visual] } else { vec![] });
+                let section = &mut spec["document"]["sections"][0];
+                if orientation == "landscape" {
+                    section["page"]["width_mm"] = json!(297);
+                    section["page"]["height_mm"] = json!(210);
+                }
+                section["page"]["orientation"] = json!(orientation);
+                section[field]["default"] = json!([blank(size), logo]);
+                let document = composed(&dir, &spec, target);
+                let logo = |boxes: Vec<[f32; 4]>| {
+                    assert_eq!(boxes.len(), 1 + usize::from(tab), "{boxes:?}");
+                    *boxes.last().unwrap()
+                };
+                (logo(drawn_as_stored(&document)), logo(drawn(document)))
+            };
+            for target in FORMATS {
+                let context = format!("{orientation} {field} {target}");
+                let without = shown(30.0, false, target);
+                assert_ne!(without, shown(10.0, false, target), "{context}");
+                assert_eq!(shown(30.0, true, target), without, "{context}");
+            }
+        }
+    }
+}
+
 /// Hangul 12.30.0 paints the body's behind-text pictures first, then the header's, then the
 /// footer's, whatever their `z_order`; within one of them the higher `z_order` is on top (#880).
 #[test]
@@ -1916,6 +1959,35 @@ fn the_chapter_example_keeps_each_tab_to_its_chapter() {
             for (page, expected) in pages.iter().zip(expected) {
                 assert_places(page, &[expected], target);
             }
+        }
+    }
+}
+
+#[test]
+fn a_later_section_restart_keeps_the_first_page_number_of_the_document() {
+    let dir = workspace("later-restart");
+    let number =
+        |start: u32| json!({"position": "bottom_center", "format": "decimal", "start": start});
+    let section = |start: Option<u32>| {
+        let mut section = json!({"blocks": [text("body")]});
+        if let Some(start) = start {
+            section["page_number"] = number(start);
+        }
+        section
+    };
+    for (first, second, expected) in [
+        (None, Some(8), 1),
+        (Some(4), Some(8), 4),
+        (Some(4), None, 4),
+    ] {
+        for target in FORMATS {
+            let mut spec = spec(vec![]);
+            spec["document"]["sections"] = json!([section(first), section(second)]);
+            let document = composed(&dir, &spec, target);
+            assert_eq!(
+                document.header.properties.start_numbers[0], expected,
+                "{target}: first section {first:?}, second section {second:?}"
+            );
         }
     }
 }

@@ -298,7 +298,7 @@ source, target = sys.argv[1:3]
 if not os.path.isdir(source):
     raise SystemExit("HWP_CERT_FONT_DIR is not a directory: " + source)
 os.mkdir(target, 0o755)
-# certify's limits (certification.rs MAX_FONT_FILES, MAX_FONT_FILE_BYTES,
+# The limits of certify (certification.rs MAX_FONT_FILES, MAX_FONT_FILE_BYTES,
 # MAX_FONT_TOTAL_BYTES): a set past them would publish policies certify refuses.
 MAX_FILES, MAX_FILE_BYTES, MAX_TOTAL_BYTES = 128, 32 * 1024 * 1024, 128 * 1024 * 1024
 manifest, seen, total = [], set(), 0
@@ -310,11 +310,11 @@ for name in sorted(os.listdir(source)):
         data = handle.read()
     total += len(data)
     if len(data) > MAX_FILE_BYTES:
-        raise SystemExit("HWP_CERT_FONT_DIR font exceeds certify's 32 MiB per-file limit: " + name)
+        raise SystemExit("HWP_CERT_FONT_DIR font exceeds the 32 MiB per-file limit of certify: " + name)
     if total > MAX_TOTAL_BYTES:
-        raise SystemExit("HWP_CERT_FONT_DIR fonts exceed certify's 128 MiB total limit")
+        raise SystemExit("HWP_CERT_FONT_DIR fonts exceed the 128 MiB total limit of certify")
     if len(manifest) >= MAX_FILES:
-        raise SystemExit("HWP_CERT_FONT_DIR holds more than certify's 128-font limit")
+        raise SystemExit("HWP_CERT_FONT_DIR holds more than the 128-font limit of certify")
     digest = hashlib.sha256(data).hexdigest()
     # certify refuses a manifest pinning the same bytes twice.
     if digest in seen:
@@ -1090,7 +1090,8 @@ GEN_FINAL="$DEST/gen-$GEN_STAMP"
 mv "$GEN" "$GEN_FINAL"
 CURRENT_PREVIOUS="$(readlink "$CURRENT" 2>/dev/null || true)"
 ln -s "$(basename "$GEN_FINAL")" "$CURRENT.new.$$"
-mv -f "$CURRENT.new.$$" "$CURRENT"
+# Not `mv`: it follows `current` and drops the link inside the old generation.
+python3 -I -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$CURRENT.new.$$" "$CURRENT"
 
 # Keep the generation `current` points at plus the one before it: the owner may
 # have written receipts into the previous generation, and losing those to a

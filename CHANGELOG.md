@@ -29,7 +29,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   their stated place, above the body's behind-text pictures and below the text, instead of stacking
   them at the left margin. `examples/document-spec-v2/chapter-tabs.json` has a cover and two chapters.
   On a page with a body picture behind the text, `ahwp render` still paints behind-text pictures over
-  paragraph shading, which Hangul does not (#992).
+  paragraph shading, which Hangul does not (#992). The page-hiding control does not hide them yet, and
+  the order of pictures with different wraps in one header is not verified against Hangul (#1032).
 
 **Changed**
 
@@ -40,7 +41,7 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   run `ahwp slots --forms --json --occurrences` again and make a new plan.
 - `ahwp render` keeps the height of an empty paragraph that holds only pictures in front of or behind
   the text (#880). It used the height of a text line, so the text after such a paragraph could move in
-  a file without saved line positions. Numbered paragraphs are laid out as before, and so are those
+  a file without saved line positions. In a header or footer this also holds with saved line positions. Numbered paragraphs are laid out as before, and so are those
   that follow a column break or several columns in the middle of a section. The same holds in the
   first of two columns that start in the middle of a section, unless the pictures are placed
   relative to the paragraph.
@@ -54,6 +55,11 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   shape (#880). It failed its own check of the finished file ("합성 문서 의미 검증 실패"): the
   writer gives the header or footer a box size when the document has a picture, and the check
   counted that size as a change of content.
+- `ahwp compose` starts the document at the page number of its first section (#880). A `page_number` in
+  a later section replaced the document's start number, so an earlier section could show the header or
+  footer of the wrong odd or even pages.
+- `scripts/hancom-regression.sh` moves `current` to the new generation on every run, not only the first,
+  and starts under the bash 3.2 that macOS ships (#880).
 - The preview of a document without saved lines keeps the outer top and bottom margins and the
   anchor's line spacing of an inline table that grows past its stored height (#969). The next
   paragraph used to start too high, so the preview could break pages in other places than the

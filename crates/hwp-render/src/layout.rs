@@ -9405,6 +9405,12 @@ fn layout_box_para_iter<'a>(
                 None => rec.begin_cell_paragraph(para_index, para, page),
             }
         }
+        // A header or footer draws these pictures from its box, so they leave the paragraph blank.
+        let blank = para.chars.is_empty()
+            || (matches!(text_kind, BoxTextKind::Furniture { .. })
+                && crate::gso::only_pictures(para, |control| {
+                    furniture_picture(doc, control, (0.0, 0.0), (0.0, 0.0, 0.0, 0.0)).is_some()
+                }));
         let projected_lines = adjusted_cache.and_then(|lines| lines.get(para_index));
         let saved_lines = projected_lines.map_or(para.line_segs.as_slice(), Vec::as_slice);
         let inline_table = match text_kind {
@@ -9429,7 +9435,7 @@ fn layout_box_para_iter<'a>(
             lines.as_slice()
         } else if synthesize_uncached
             && inline_table.is_none()
-            && !para.chars.is_empty()
+            && !blank
             && !(measure_equations && crate::shape::has_unsized_inline_equation(para))
         {
             // Keep the logical cursor separate from the painted floor. A short
@@ -9460,7 +9466,7 @@ fn layout_box_para_iter<'a>(
         let marks = footnote::para_marks(notes, para);
         let tabs = crate::tab::tab_stops(doc, para);
         // Do not advance a list counter for a completely empty box paragraph.
-        let marker = if line_segs.is_empty() && para.chars.is_empty() {
+        let marker = if line_segs.is_empty() && blank {
             None
         } else {
             list_state
@@ -9469,7 +9475,7 @@ fn layout_box_para_iter<'a>(
         };
 
         if line_segs.is_empty() {
-            if para.chars.is_empty() {
+            if blank {
                 // An empty cacheless paragraph still owns the one line synthesis writes for it
                 // (#422). It is not synthesized here, so it stays out of the list counter and
                 // draws no marker, but it has to contribute that line: its own line bottom is
@@ -9882,14 +9888,14 @@ fn layout_box_para_iter<'a>(
         if synthesize_uncached && was_uncached && projected_lines.is_none() {
             // Match fill_list for measured lists (#933, #950). Generic wrapping
             // already includes spacing. Saved and projected positions stand alone.
-            if !line_segs.is_empty() || para.chars.is_empty() {
+            if !line_segs.is_empty() || blank {
                 uncached_next_v =
                     uncached_next_v.saturating_add(crate::lineseg::list_space_after(doc, para));
             }
             // Generic wrapping and detached objects can occupy space outside
             // the measured line (#738). Carry that extra extent forward,
             // without using a clamped text baseline as the logical cursor.
-            if content_bottom > before_objects || (line_segs.is_empty() && !para.chars.is_empty()) {
+            if content_bottom > before_objects || (line_segs.is_empty() && !blank) {
                 let bottom = ((content_bottom - origin_y) * 100.0).round() as i32;
                 uncached_next_v = uncached_next_v.max(v_origin.saturating_add(bottom));
             }

@@ -190,6 +190,18 @@ else
   fail 'failed rerun' "expected 1 generation, found $generations"
 fi
 
+# --- 3b. a second publication moves `current` ---------------------------------
+# `mv -f link current` follows the old link and drops the new one inside the old generation.
+status="$(run_gate "$dest")"
+after_target="$(readlink "$dest/current")"
+stray="$(find "$dest" -name 'current.new.*' | wc -l | tr -d ' ')"
+if [[ "$status" == '3' && "$before_target" != "$after_target" \
+  && -d "$dest/current/" && "$stray" == '0' ]]; then
+  pass 'a second publication moves current to the new generation'
+else
+  fail 'second publication' "status=$status target $before_target -> $after_target, stray links $stray"
+fi
+
 # --- 4. an interruption between staging and publish ---------------------------
 # SIGKILL cannot be trapped, so the guarantee under test is not cleanup but the
 # publish protocol: `current` is either absent or a complete generation. A
