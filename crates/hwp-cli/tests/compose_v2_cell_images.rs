@@ -377,6 +377,43 @@ fn an_image_wider_than_the_padded_cell_is_refused() {
 
 /// A cell that states no padding of its own has the table's, whatever the reader makes of the
 /// table's value: the width check follows `Table::cell_margins`, not the stored cell bytes.
+/// A spanned cell is as wide as its rounded columns (2 x 5669), one unit less than a 40 mm picture
+/// (11339). The image block of the body and the picture placed by `visuals` allow the same unit.
+#[test]
+fn a_picture_is_fitted_to_a_spanned_cell_alike_in_both_forms() {
+    let dir = workspace("spanned-width");
+    let cell_width = 2 * hu(20.0);
+    assert_eq!(hu(40.0), cell_width + 1);
+    for (over, fits) in [(0, true), (1, true), (2, false)] {
+        let width = f64::from(cell_width + over) * 25.4 / 7200.0;
+        let mut visual = image("v", "Photo", 1, 0, 0);
+        visual["width_mm"] = json!(width);
+        let mut placed = spec(vec![visual]);
+        let table = &mut placed["document"]["sections"][0]["blocks"][1];
+        table["columns"] = json!([{"width_mm": 20}, {"width_mm": 20}, {"width_mm": 30}]);
+        table["cell_defaults"] = json!({"padding_mm": [0, 0, 0, 0]});
+        table["rows"][1]["cells"][0]["blocks"] = json!([text("")]);
+        let mut block = placed["document"].clone();
+        block["sections"][0]["blocks"][1]["rows"][1]["cells"][0]["blocks"] = json!([
+            {"type": "image", "path": "photo.png", "width_mm": width, "height_mm": 12}
+        ]);
+        for (form, input) in [("visual", &placed), ("block", &block)] {
+            for target in FORMATS {
+                for dry in [true, false] {
+                    let result = compose(&dir, input, target, dry);
+                    let error = String::from_utf8_lossy(&result.stderr);
+                    assert_eq!(
+                        result.status.success(),
+                        fits,
+                        "{form}, {target}, {over} over, dry={dry}: {error}"
+                    );
+                    assert!(fits || error.contains("layout_overflow"), "{form}: {error}");
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn the_padding_a_cell_inherits_counts_against_the_image() {
     let dir = workspace("inherited-padding");

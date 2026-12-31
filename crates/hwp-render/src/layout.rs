@@ -3384,12 +3384,7 @@ fn layout_document_pages(
                 if i == 0
                     && let Some(m) = &marker
                 {
-                    // Without text the line can be as tall as a picture, so the marker takes the
-                    // paragraph's own size.
-                    let size = items_max_size(&items).unwrap_or_else(|| {
-                        let own = crate::lineseg::paragraph_metrics(doc, para).height;
-                        (own as f32 / 100.0).max(8.0)
-                    });
+                    let size = marker_size(doc, para, &items);
                     marker_advance = render_list_marker(
                         &mut page,
                         store,
@@ -7369,7 +7364,7 @@ fn wrap_body(
             store,
             doc,
             m,
-            (left, baseline_y, max_size),
+            (left, baseline_y, marker_size(doc, para, &items)),
             warnings,
         );
     }
@@ -9624,7 +9619,7 @@ fn layout_box_para_iter<'a>(
                         store,
                         doc,
                         m,
-                        (left, baseline_y, max_size),
+                        (left, baseline_y, marker_size(doc, para, &items)),
                         warnings,
                     );
                     if let Some(rec) = rec.as_deref_mut() {
@@ -9824,7 +9819,7 @@ fn layout_box_para_iter<'a>(
                 if first_selected {
                     para_top = Some(baseline_y - gap_pt);
                     if let Some(m) = &marker {
-                        let size = items_max_size(&items).unwrap_or(8.0);
+                        let size = marker_size(doc, para, &items);
                         marker_advance = render_list_marker(
                             page,
                             store,
@@ -10464,6 +10459,13 @@ fn items_width(items: &[InlineItem], tabs: &[TabStop], mut inset: Option<f32>) -
         idx += 1;
     }
     x
+}
+
+/// The size of a list marker. Without text the line can be as tall as a picture, so the marker
+/// takes the paragraph's own size.
+fn marker_size(doc: &Document, para: &Paragraph, items: &[InlineItem]) -> f32 {
+    items_max_size(items)
+        .unwrap_or_else(|| crate::lineseg::paragraph_metrics(doc, para).height as f32 / 100.0)
 }
 
 fn items_max_size(items: &[InlineItem]) -> Option<f32> {
@@ -11924,6 +11926,83 @@ mod cached_equation_flow_tests {
         };
         assert_eq!(marker(own), own as f32 / 100.0);
         assert_eq!(marker(8504), own as f32 / 100.0);
+    }
+
+    #[test]
+    fn a_marker_without_text_has_the_paragraph_size_in_every_path() {
+        let mut doc = hwp_convert::from_markdown("1. A");
+        let mut fonts = crate::fonts::tests::isolated_layout_font(&mut doc);
+        let shapes = &doc.header.para_shapes;
+        let at = doc.sections[0]
+            .paragraphs
+            .iter()
+            .position(|para| shapes[para.para_shape.0 as usize].head_type() == 2)
+            .expect("a numbered paragraph");
+        doc.sections[0].paragraphs[at]
+            .chars
+            .retain(|c| !matches!(c, HwpChar::Text(_)));
+        let sizes = |items: &[Item]| -> Vec<f32> {
+            let size = |item: &Item| match item {
+                Item::Glyphs { run, .. } => Some(run.size_pt),
+                _ => None,
+            };
+            items.iter().filter_map(size).collect()
+        };
+        for own in [700, 1000, 2400] {
+            for shape in &mut doc.header.char_shapes {
+                shape.base_size = own;
+            }
+            for saved in [true, false] {
+                let para = &mut doc.sections[0].paragraphs[at];
+                para.line_segs = if saved {
+                    vec![hwp_model::LineSeg {
+                        line_height: 8504,
+                        text_height: 8504,
+                        baseline_gap: 7228,
+                        ..keep_saved_line(0, 42520, 0)
+                    }]
+                } else {
+                    Vec::new()
+                };
+                let expected = [own as f32 / 100.0];
+                let mut warnings = RenderIssueAccumulator::new();
+                let list = layout_document(&doc, &mut fonts, &mut warnings);
+                let body: Vec<f32> = list.pages.iter().flat_map(|p| sizes(&p.items)).collect();
+                assert_eq!(body, expected, "body, {own}, saved line: {saved}");
+
+                let mut page = PageList {
+                    width_pt: 400.0,
+                    height_pt: 400.0,
+                    items: Vec::new(),
+                };
+                layout_box_para_iter(
+                    &doc,
+                    &mut fonts,
+                    &mut page,
+                    std::iter::once((&doc.sections[0].paragraphs[at], BoxParaSelection::All)),
+                    20.0,
+                    30.0,
+                    300.0,
+                    &mut warnings,
+                    Some(&mut crate::list::ListState::default()),
+                    None,
+                    0,
+                    None,
+                    None,
+                    None,
+                    BoxTextKind::Cell,
+                    true,
+                    None,
+                    &[],
+                    None,
+                );
+                assert_eq!(
+                    sizes(&page.items),
+                    expected,
+                    "cell, {own}, saved line: {saved}"
+                );
+            }
+        }
     }
 
     #[test]

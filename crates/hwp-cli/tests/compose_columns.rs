@@ -367,6 +367,70 @@ fn refused(dir: &Path, input: &Value, file: &str, expected: &str) {
     }
 }
 
+/// A 2.x spec nests its 1.0 body under `document`, so every body issue, whichever stage reports
+/// it, must point there; the same body as a 1.0 spec keeps its own paths.
+#[test]
+fn body_issues_of_a_v2_spec_point_under_document() {
+    let dir = workspace("v2-body-paths");
+    image::RgbImage::new(14, 1)
+        .save(dir.join("band.png"))
+        .unwrap();
+    let mut unknown = para("Styled");
+    unknown["style"] = json!("missing");
+    let wide = json!({"type":"image","path":"band.png","width_mm":140,"height_mm":10});
+    let mut kept = para("Kept");
+    kept["keep_with_next"] = json!(true);
+    kept["keep_lines"] = json!(true);
+    let mut too_tall = spec(json!(vec![kept; 40]));
+    too_tall["page"] = json!({"width_mm":100,"height_mm":120});
+    // Validation, compilation and layout each report through their own path.
+    for (stage, body, code, place) in [
+        (
+            "validation",
+            spec(json!([para("Head"), unknown])),
+            "unknown_reference",
+            ".sections[0].blocks[1]",
+        ),
+        (
+            "compilation",
+            spec(json!([para("Head"), change(), wide])),
+            "layout_overflow",
+            ".sections[0].blocks[2]",
+        ),
+        (
+            "layout",
+            too_tall,
+            "keep_group_too_tall",
+            ".sections[0].paragraphs[1]",
+        ),
+    ] {
+        let nested = json!({"version":"2.1","document":body.clone(),"visuals":[]});
+        for file in ["out.hwpx", "out.hwp"] {
+            for dry in [true, false] {
+                for (input, root, other) in [
+                    (&body, "$", "$.document"),
+                    (&nested, "$.document", "$.sections"),
+                ] {
+                    fs::write(dir.join("spec.json"), input.to_string()).unwrap();
+                    let mut args = vec!["compose", "spec.json", "-o", file];
+                    if dry {
+                        args.push("--dry-run");
+                    }
+                    let out = run(&dir, &args);
+                    let err = String::from_utf8_lossy(&out.stderr);
+                    assert_eq!(out.status.code(), Some(1), "{stage} {root}: {err}");
+                    assert!(
+                        err.contains(code)
+                            && err.contains(&format!("{root}{place}"))
+                            && !err.contains(other),
+                        "{stage} {root}: {err}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn wide_objects_are_checked_against_the_current_column() {
     let dir = workspace("width");
@@ -2297,7 +2361,7 @@ fn a_cell_visual_beside_text_is_refused_in_a_multi_column_section() {
     for file in ["visual.hwpx", "visual.hwp"] {
         for expected in [
             "visual \\\"photo\\\": an image that shares a table cell paragraph",
-            "multi-column layout of $.sections[0]",
+            "multi-column layout of $.document.sections[0]",
             "Give each image in the cell a paragraph of its own",
             "\"$.visuals[1].location.cell\"",
         ] {
@@ -2329,7 +2393,7 @@ fn a_visual_wider_than_its_column_is_named() {
     for file in ["name.hwpx", "name.hwp"] {
         for expected in [
             "\"$.visuals[1]\"",
-            "visual \\\"chart\\\" in $.sections[1]",
+            "visual \\\"chart\\\" in $.document.sections[1]",
             "column layout",
         ] {
             refused(&dir, &input, file, expected);
