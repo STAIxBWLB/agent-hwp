@@ -3,13 +3,14 @@
 #
 # The gate's value is in what it refuses, so this exercises the refusals rather
 # than a happy path: a delegated generator that dies early, a rerun that fails
-# over a destination that already holds a published generation, an interruption
-# between staging and publish, an allowlisted case failing for a reason the
-# allowlist does not describe, an unmanaged publish target, and the coverage
-# accounting that makes the index proof rather than assertion.
+# over a destination that already holds a published generation, a command that
+# fails around the publication, a destination in use, an interruption between
+# staging and publish, an allowlisted case failing for a reason the allowlist
+# does not describe, an unmanaged publish target, and the coverage accounting
+# that makes the index proof rather than assertion.
 #
 # The hwp binary and the delegated generator are stubbed (scripts/tests/stub-*),
-# so this runs in about a second and needs no release build. What is under test
+# so this runs in about a minute and needs no release build. What is under test
 # is the gate's own control flow, which does not depend on real HWP bytes. The
 # one exception is the font-manifest end-to-end check, which runs the debug
 # binary's certify on an emitted policy (HWP_REGRESSION_CERTIFY_BIN overrides).
@@ -57,6 +58,17 @@ expected_cases() {
   awk '/^EXPECTED_CASES=\(/ { grab = 1; next } grab && /^\)/ { exit } grab { print }' "$GATE" \
     | tr -s ' \t' '\n' | sed '/^$/d'
 }
+
+# --- 0. the bash that macOS ships --------------------------------------------
+# It is 3.2, whose parser gives up on an apostrophe in a heredoc inside $(...).
+# shellcheck disable=SC2016  # expanded by the shell under test
+if [[ "$(/bin/bash -c 'echo "${BASH_VERSINFO[0]}"' 2>/dev/null)" == '3' ]]; then
+  if /bin/bash -n "$GATE" 2>"$ROOT/parse.log"; then
+    pass 'the script parses under bash 3.2'
+  else
+    fail 'bash 3.2' "$(head -1 "$ROOT/parse.log")"
+  fi
+fi
 
 # --- 1. a delegated generator that exits early fails closed ------------------
 dest="$ROOT/early"
@@ -190,6 +202,183 @@ else
   fail 'failed rerun' "expected 1 generation, found $generations"
 fi
 
+# --- 3b. a second publication moves `current` ---------------------------------
+# `mv -f link current` follows the old link and drops the new one inside the old generation.
+echo 'observed' >"$dest/current/receipts/kept.txt"
+sleep 1 # a generation is named by the second
+status="$(run_gate "$dest")"
+after_target="$(readlink "$dest/current")"
+stray="$(find "$dest" -type l ! -path "$dest/current" | wc -l | tr -d ' ')"
+if [[ "$status" == '3' && "$before_target" != "$after_target" \
+  && -f "$dest/current/$INDEX_NAME" && "$stray" == '0' \
+  && -f "$dest/${before_target%/}/receipts/kept.txt" ]]; then
+  pass 'a second publication moves current and keeps the previous generation'
+else
+  fail 'second publication' "status=$status target $before_target -> $after_target, stray links $stray"
+fi
+
+# --- 3c. a command that fails around the publication --------------------------
+# Each case puts one stub first in PATH. Permissions cannot do it: they do not stop root.
+# $real is the replaced command, $calls the number of this call.
+stubs=0
+stub_command() { # name, shell code that runs before the real command
+  STUB_DIR="$ROOT/stub-$1-$((stubs += 1))"
+  mkdir -p "$STUB_DIR"
+  cat >"$STUB_DIR/$1" <<STUB
+#!/usr/bin/env bash
+real="$(command -v "$1")"
+calls=\$((\$(cat "$STUB_DIR/calls" 2>/dev/null || echo 0) + 1))
+echo "\$calls" >"$STUB_DIR/calls"
+$2
+exec "\$real" "\$@"
+STUB
+  chmod +x "$STUB_DIR/$1"
+}
+# A destination with one published generation and a receipt in it.
+published_destination() { # name
+  late="$ROOT/$1"
+  mkdir -p "$late"
+  run_gate "$late" >/dev/null
+  first="$(readlink "$late/current")"
+  first="${first%/}"
+  echo 'observed' >"$late/current/receipts/kept.txt"
+  sleep 1
+}
+generations_in() { find "$1" -mindepth 1 -maxdepth 1 -name 'gen-*' | wc -l | tr -d ' '; }
+# Exit 1: `current` and its receipts stay and nothing is left over.
+nothing_published() { # title, status
+  local extra
+  extra="$(find "$late" -mindepth 1 -maxdepth 1 ! -name current ! -name "$first" | wc -l | tr -d ' ')"
+  if [[ "$2" == '1' && "$(readlink "$late/current")" == "$first" \
+    && -f "$late/current/receipts/kept.txt" && "$extra" == '0' ]] \
+    && grep -F 'could not be switched; nothing was published' "$late.log" >/dev/null; then
+    pass "$1"
+  else
+    fail "$1" "status=$2 current=$(readlink "$late/current") leftovers=$extra"
+  fi
+}
+
+# The helper that switches is the one python3 call whose last argument is `current`.
+published_destination swap
+stub_command python3 'if [[ "${!#}" == */current ]]; then exit 1; fi'
+nothing_published 'a switch that never starts publishes nothing' \
+  "$(run_gate "$late" PATH="$STUB_DIR:$PATH")"
+stub_command python3 'if [[ "${!#}" == */current ]]; then
+  args=("$@"); n=$#
+  mv "${args[n-3]}" "${args[n-2]}"
+  ln -s stray "${args[n-2]}/.current"
+  exit 1
+fi'
+nothing_published 'a switch that fails half way leaves no generation and no link' \
+  "$(run_gate "$late" PATH="$STUB_DIR:$PATH")"
+
+sleep 1
+stub_command python3 'if [[ "${!#}" == */current ]]; then "$real" "$@"; exit 1; fi'
+status="$(run_gate "$late" PATH="$STUB_DIR:$PATH")"
+second="$(readlink "$late/current")"
+if [[ "$status" == '3' && "$second" != "$first" && -f "$late/current/$INDEX_NAME" \
+  && -f "$late/$first/receipts/kept.txt" ]] \
+  && grep -F 'the switch reported status 1' "$late.log" >/dev/null; then
+  pass 'a switch that took effect counts although its helper failed'
+else
+  fail 'late helper failure' "status=$status target $first -> $second"
+fi
+
+# No answer about `current`: 4, and every generation stays.
+sleep 1
+stub_command python3 'if [[ "${!#}" == */current ]]; then
+  "$real" "$@"; rm "${!#}"; ln -s gen-missing "${!#}"; exit 0
+fi'
+before="$(generations_in "$late")"
+status="$(run_gate "$late" PATH="$STUB_DIR:$PATH")"
+if [[ "$status" == '4' && "$(generations_in "$late")" == "$((before + 1))" ]] \
+  && grep -F 'cannot confirm which generation' "$late.log" >/dev/null; then
+  pass 'an unresolvable current after the switch exits 4 and removes no generation'
+else
+  fail 'unresolvable current' "status=$status generations $before -> $(generations_in "$late")"
+fi
+# The next run finds that dangling link: it publishes, but cannot know what to prune.
+sleep 1
+status="$(run_gate "$late")"
+if [[ "$status" == '3' && -f "$late/current/$INDEX_NAME" \
+  && "$(generations_in "$late")" == "$((before + 2))" ]] \
+  && grep -F 'no old generation was removed' "$late.log" >/dev/null; then
+  pass 'a dangling current before the run is replaced and nothing is pruned'
+else
+  fail 'dangling current' "status=$status generations $before -> $(generations_in "$late")"
+fi
+
+# Names from a failed command must not decide what is deleted, first publication included.
+for tool in basename readlink; do
+  if [[ "$tool" == basename ]]; then
+    stub_command basename 'case "$*" in */gen-*) exit 1 ;; esac'
+  else
+    stub_command readlink 'if ((calls >= 2)); then exit 1; fi'
+  fi
+  for start in empty published; do
+    if [[ "$start" == published ]]; then
+      published_destination "$tool-$start"
+      rm -f "$STUB_DIR/calls"
+    else
+      late="$ROOT/$tool-$start"
+      first=''
+      mkdir -p "$late"
+      echo 1 >"$STUB_DIR/calls" # the check of an existing link does not run here
+    fi
+    status="$(run_gate "$late" PATH="$STUB_DIR:$PATH")"
+    if [[ "$status" == '3' && -f "$late/current/$INDEX_NAME" ]] \
+      && [[ -z "$first" || -f "$late/$first/receipts/kept.txt" ]] \
+      && [[ "$(readlink "$late/current")" != "$first" ]]; then
+      pass "a failing $tool deletes no served generation ($start destination)"
+    else
+      fail "failing $tool ($start)" "status=$status first=$first current=$(readlink "$late/current")"
+    fi
+  done
+done
+
+published_destination prune
+mkdir "$late/gen-00000000T000000Z"
+stub_command rm 'case "$*" in *gen-00000000T000000Z*) exit 1 ;; esac'
+status="$(run_gate "$late" PATH="$STUB_DIR:$PATH")"
+if [[ "$status" == '3' && "$(readlink "$late/current")" != "$first" \
+  && -f "$late/current/$INDEX_NAME" && -f "$late/$first/receipts/kept.txt" ]] \
+  && grep -F 'gen-00000000T000000Z could not be removed' "$late.log" >/dev/null; then
+  pass 'a failed prune warns and keeps the status of the publication'
+else
+  fail 'failed prune' "status=$status target $first -> $(readlink "$late/current")"
+fi
+sleep 1
+status="$(run_gate "$late")"
+if [[ "$status" == '3' && ! -e "$late/gen-00000000T000000Z" && "$(generations_in "$late")" == '2' ]]; then
+  pass 'a prune keeps the new generation and the one before it'
+else
+  fail 'prune' "status=$status generations $(generations_in "$late")"
+fi
+
+# --- 3d. one run at a time per destination -------------------------------------
+dest="$ROOT/locked"
+mkdir -p "$dest"
+python3 -I -c '
+import fcntl, os, sys, time
+fcntl.flock(os.open(sys.argv[1], os.O_RDONLY), fcntl.LOCK_EX)
+open(sys.argv[2], "w").close()
+time.sleep(600)
+' "$dest" "$ROOT/lock-held" &
+holder_pid=$!
+for _ in $(seq 1 400); do
+  [[ -e "$ROOT/lock-held" ]] && break
+  sleep 0.05
+done
+status="$(run_gate "$dest")"
+kill -9 "$holder_pid" 2>/dev/null || true
+wait "$holder_pid" 2>/dev/null || true
+if [[ "$status" == '2' && -z "$(ls -A "$dest")" ]] \
+  && grep -F 'another run is using this destination' "$dest.log" >/dev/null; then
+  pass 'a destination in use is refused with exit 2 before anything is staged'
+else
+  fail 'held lock' "status=$status contents: $(ls -A "$dest" | tr '\n' ' ')"
+fi
+
 # --- 4. an interruption between staging and publish ---------------------------
 # SIGKILL cannot be trapped, so the guarantee under test is not cleanup but the
 # publish protocol: `current` is either absent or a complete generation. A
@@ -211,6 +400,19 @@ elif python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$dest/current/$
   pass 'an interruption after publish leaves a complete current'
 else
   fail 'interrupt' "current exists without a complete index at $dest/current"
+fi
+
+# The killed run leaves no lock to clear. A command it had started may still hold the lock
+# for a moment, so allow for that.
+for _ in $(seq 1 100); do
+  status="$(run_gate "$dest")"
+  [[ "$status" == '2' ]] || break
+  sleep 0.1
+done
+if [[ "$status" == '3' && -f "$dest/current/$INDEX_NAME" ]]; then
+  pass 'a destination is usable again after its run was killed'
+else
+  fail 'rerun after a kill' "expected exit 3, got $status"
 fi
 
 # Debris from such an interruption must never be adopted by a later run.
