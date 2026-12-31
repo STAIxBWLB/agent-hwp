@@ -1933,11 +1933,17 @@ fn the_chapter_example_keeps_each_tab_to_its_chapter() {
     let example = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../examples/document-spec-v2/chapter-tabs.json");
     let spec: Value = serde_json::from_slice(&fs::read(example).unwrap()).unwrap();
+    // An existing paragraph grows past the end of its page: 60 lines, where a page holds about 40.
     let mut longer = spec.clone();
-    longer["document"]["sections"][1]["blocks"]
+    let runs = longer["document"]["sections"][1]["blocks"][1]["runs"]
         .as_array_mut()
-        .unwrap()
-        .extend([json!({"type": "break", "kind": "page"}), text("Added")]);
+        .unwrap();
+    for _ in 0..60 {
+        runs.extend([
+            json!({"type": "line_break"}),
+            json!({"type": "text", "text": "Added"}),
+        ]);
+    }
     let mut rebound = spec.clone();
     assert_eq!(rebound["visuals"][2]["location"]["section"], 2);
     rebound["visuals"][2]["placement"]["vertical"] = json!({"offset_mm": 140});
@@ -1981,7 +1987,8 @@ fn the_chapter_example_keeps_each_tab_to_its_chapter() {
                 vec![cover, first, first, (198.0, 140.0)],
             ),
         ] {
-            let pages = drawn_pages(document);
+            // As each format stores it: composed HWPX holds no lines, and `ahwp render` adds none.
+            let pages = picture_boxes(&laid_out_as_stored(&document));
             assert_eq!(pages.len(), expected.len(), "{target}");
             for (page, expected) in pages.iter().zip(expected) {
                 assert_places(page, &[expected], target);
