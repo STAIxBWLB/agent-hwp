@@ -410,6 +410,7 @@ pub fn compile_spec_v2_with_fonts(
         false,
         roots,
         spec.tables.placement,
+        "$.document",
     )
     .map_err(under_document)?;
     // Every target is found before any visual or generated report block is added.
@@ -426,7 +427,12 @@ pub fn compile_spec_v2_with_fonts(
     let mut warnings: Vec<String> = base_report
         .warnings
         .iter()
-        .map(|warning| path_under_document(warning, document_spec::CHART_LABEL_POSITION))
+        .map(|warning| {
+            // Only the path right after the lead. Any other `$` can be part of a name the author
+            // chose, so it stays.
+            let lead = document_spec::CHART_LABEL_POSITION;
+            warning.replacen(&format!("{lead}$."), &format!("{lead}$.document."), 1)
+        })
         .collect();
     let mut chart_fonts = hwp_render::ChartFonts::new(font_files);
     let mut reports = Vec::with_capacity(spec.visuals.len());
@@ -732,8 +738,8 @@ fn refuse_report_blocks_in_columns(
     Ok(())
 }
 
-/// The 1.0 compiler names a place from the root of its own document, which a 2.x spec holds under
-/// `document`.
+/// The path of a 1.0 compiler error starts at the root of its own document, which a 2.x spec holds
+/// under `document`. Its messages are right already (`root` of `compile_spec_with_placement`).
 fn under_document(mut error: ComposeError) -> ComposeError {
     let place = |path: &mut String| {
         if path.starts_with('$') {
@@ -742,19 +748,10 @@ fn under_document(mut error: ComposeError) -> ComposeError {
     };
     match &mut error {
         ComposeError::Validation { issues } => issues.iter_mut().for_each(|i| place(&mut i.path)),
-        ComposeError::Compile { path, message } => {
-            place(path);
-            *message = path_under_document(message, document_spec::COLUMN_REFUSAL);
-        }
+        ComposeError::Compile { path, .. } => place(path),
         ComposeError::Parse { .. } | ComposeError::Asset { .. } => {}
     }
     error
-}
-
-/// The same for the path right after `lead` in a message. Any other `$` can be part of a name the
-/// author chose, so it stays.
-fn path_under_document(message: &str, lead: &str) -> String {
-    message.replacen(&format!("{lead}$."), &format!("{lead}$.document."), 1)
 }
 
 /// The column checks of the 1.0 body for a visual just attached, which the body did not hold yet.
