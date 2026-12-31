@@ -238,7 +238,9 @@ not know, such as `tight`, fails as `parse_error`, and the message lists the kno
   take no floating visual yet, and neither does the body of a section with several columns, even where
   it returns to the full width. The object is anchored before the paragraph text, as in files Hangul saves: Hangul measures a paragraph
   anchor from the line that holds the object. It also comes before a field or hyperlink that starts the
-  paragraph, so an edit of the field value keeps it. Objects at one paragraph are written in ascending
+  paragraph, so an edit of the field value keeps it. A header or footer that holds a picture is the exception in a
+  saved `.hwp`: an edit of its text or fields stops with `raw_backed_edit`, so change the spec and compose
+  again. Objects at one paragraph are written in ascending
   `z_order`; the report keeps the order of the spec.
 - Only pictures were measured. A shape, group or chart needs `prefer_native` or `force_visual_fallback`
   and is then stored as a picture. With `prefer_native` the reason is

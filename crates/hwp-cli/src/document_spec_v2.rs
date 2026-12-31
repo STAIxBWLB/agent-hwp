@@ -67,7 +67,8 @@ pub struct DocumentSpecV2 {
 #[serde(deny_unknown_fields)]
 pub struct ReportBlocksSpec {
     /// Front table of contents over the `개요 2`/`개요 3` headings, with page numbers from a
-    /// layout pass; body pages restart at 1 after it.
+    /// layout pass; body pages restart at 1 after it. Reserves the empty body paragraph 0 of
+    /// section 0, heading or not: a floating visual goes to the first text paragraph instead.
     #[serde(default)]
     pub toc: bool,
     /// Each `개요 3` heading of the form `N. Title` becomes a 1x3 section strip.
