@@ -43,17 +43,38 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- **Hard line breaks at spacing below 100% keep the saved pitch in one-column sections** (#994):
+  `ahwp render` moved each line after a break down by a full line, so a composed page broke
+  earlier in the preview than in the saved `.hwp`.
+- **A caption of several lines below an inline table counts toward its line** (#994): the line
+  height took in a caption only when it was one line, so the next paragraph started inside the
+  caption. It now covers the gap and every line and paragraph of a caption below the table. A
+  caption above still counts only when it is one line, as does one with vertical text.
+- **An inline picture or chart that fits an empty page moves there** (#994): in one-column sections
+  it stayed where it was and ran past the page bottom. One that is taller than the page body
+  with the space before its paragraph is placed like a line of text in both formats, also in
+  multi-column sections: it moves only when the space left cannot hold a text line, and the render
+  report lists it as `paragraph_line_content_overflow`.
 - The preview of a document without saved lines keeps the outer top and bottom margins and the
   anchor's line spacing of an inline table that grows past its stored height (#969). The next
   paragraph used to start too high, so the preview could break pages in other places than the
   `.hwp` ahwp writes. This covers tables whose cells hold only text, in documents without notes or
   keep rules. #997 lists the tables that still have the old line, such as captioned ones and those
   with a cell that stores other margins or another width than the preview paints.
+- A table column without a single-column cell is drawn where the merged cells around it place its
+  border (#978). The renderer used to split such cells evenly, so a border that only two rows of
+  merged cells determine together was drawn in the wrong place, and an image as wide as its merged
+  cell could cross it. Tables whose stored cell widths contradict each other, or leave a border
+  open, are drawn as before.
 - Columns of unequal width keep their widths, the gaps between them and the divider when a document
   is converted between `.hwpx` and `.hwp` or a `.hwpx` file is saved again. Before, the output had
-  equal columns. `ahwp render` does not draw these widths yet: saved lines are placed as if the
-  columns were equal, and a document without saved lines is laid out at the full text width
-  ([#935](https://github.com/STAIxBWLB/agent-hwp/issues/935)).
+  equal columns. `ahwp render` draws saved lines, paragraph backgrounds and the divider at those
+  widths in a simple section: one left-to-right newspaper column definition at its start, saved
+  lines that fit the widest column and are narrower than the body, no keep rules, headers and
+  footers only in the first paragraph, and no objects, notes, fields or page controls. Other
+  sections with unequal columns render as before
+  ([#935](https://github.com/STAIxBWLB/agent-hwp/issues/935),
+  [#1028](https://github.com/STAIxBWLB/agent-hwp/issues/1028)).
 - Writing `.hwp` now warns about a column kind or direction the format cannot hold instead of
   changing it silently ([#935](https://github.com/STAIxBWLB/agent-hwp/issues/935)).
 - A header or footer of an `.hwp` written from an `.hwpx` states the text width and height of its box

@@ -686,35 +686,88 @@ fn an_inline_table_with_a_nested_table_keeps_its_stored_height() {
     assert_eq!(actual, (case.line, case.line + 600));
 }
 
-/// Hangul's height is not measured for a caption with several lines or a table taller than the
-/// page, so both keep what they had before #954: no caption height, the stored object height.
+/// Two files saved by Hangul hold an inline table of height 1700 with a caption below it, gap 850:
+/// two paragraphs of two lines at 0, 1600, 3500 and 5100, each 1000 high. The line that holds the
+/// table is 8650 high there, which is 1700 + 850 + (5100 + 1000). The height counts every line and
+/// paragraph of a caption below the table down to the bottom of its last line (#994). Several lines
+/// above the table are not measured, so a caption there counts only when it is one line.
 #[test]
-fn unmeasured_inline_tables_keep_their_previous_line() {
-    let table = |case, lines| Measured {
-        case,
-        rows: [(3000, lines), (3000, 1), (3000, 1)],
+fn an_inline_table_line_counts_every_line_of_its_caption() {
+    let case = Measured {
+        case: "caption with several lines",
+        rows: [(3000, 1); 3],
         merged: false,
         stored_object: 9000,
         margins: [141, 141],
         line: 9282,
     };
-    let caption = table_line_in(
-        &table("two-line caption", 1),
-        &|table, shape| {
+    let caption = |side, paragraphs: usize, lines| {
+        move |table: &mut Table, shape| {
             table.caption = Some(hwp_model::Caption {
-                side: hwp_model::CaptionSide::Top,
+                side,
                 direction: hwp_model::CaptionDirection::Horizontal,
                 gap: 850,
                 width: None,
                 last_width: 18000,
-                paragraphs: vec![broken_lines(shape, 2)],
+                paragraphs: vec![broken_lines(shape, lines); paragraphs],
             });
-        },
-        false,
+        }
+    };
+    use hwp_model::CaptionSide::{Bottom, Left, Right, Top};
+    // The last line starts at 1600 in one paragraph of two lines, at 4800 in two of them.
+    let one = 9282 + 850 + 1600 + 1000;
+    let two = 9282 + 850 + 4800 + 1000;
+    let short = 9282 + 850 + 1000;
+    for (side, paragraphs, lines, line) in [
+        (Bottom, 1, 1, short),
+        (Bottom, 1, 2, one),
+        (Bottom, 2, 2, two),
+        (Top, 1, 1, short),
+    ] {
+        assert_eq!(
+            table_line(&case, caption(side, paragraphs, lines)),
+            (line, line + 600),
+            "{side:?}, {paragraphs} paragraph(s) of {lines} line(s)"
+        );
+    }
+    // A caption beside the table does not make its line higher.
+    assert_eq!(
+        [Left, Right].map(|side| table_line(&case, caption(side, 1, 2))),
+        [(9282, 9882); 2]
     );
-    assert_eq!(caption.0, 9282);
-    let tall = table_line_in(&table("taller than the page", 60), &|_, _| {}, false);
-    assert_eq!(tall.0, 9282);
+    // Hangul's line under a higher caption above the table is not measured: it keeps its height
+    // without the caption. Only the saved height is compared, the layout prepass of a kept section
+    // still starts the next paragraph below the drawn table.
+    for paragraphs in [1, 2] {
+        for keep_lines in [false, true] {
+            assert_eq!(
+                table_line_in(&case, &caption(Top, paragraphs, 2), keep_lines).0,
+                case.line,
+                "{paragraphs} paragraph(s) above, kept: {keep_lines}"
+            );
+        }
+    }
+    // Nor is the line above several columns of vertical text below the table.
+    let vertical = |table: &mut Table, shape| {
+        caption(Bottom, 1, 2)(table, shape);
+        table.caption.as_mut().unwrap().direction = hwp_model::CaptionDirection::Vertical;
+    };
+    assert_eq!(table_line_in(&case, &vertical, false).0, case.line);
+}
+
+/// Hangul's height is not measured for a table taller than the page, so it keeps the stored object
+/// height it had before #954.
+#[test]
+fn an_unmeasured_inline_table_keeps_its_previous_line() {
+    let case = Measured {
+        case: "taller than the page",
+        rows: [(3000, 60), (3000, 1), (3000, 1)],
+        merged: false,
+        stored_object: 9000,
+        margins: [141, 141],
+        line: 9282,
+    };
+    assert_eq!(table_line_in(&case, &|_, _| {}, false).0, case.line);
 }
 
 /// The paragraph lists of the composed document a hostile space-before is tried in.

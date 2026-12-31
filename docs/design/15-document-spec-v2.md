@@ -12,8 +12,8 @@ contains a DocumentSpec v1 body.
 The renderer and HWP line cache use the same body geometry for equal, left-to-right
 newspaper columns. At a mid-page change, the new region starts 1136 HWPUNIT below the
 lowest line bottom across the preceding columns, including an inline table's line.
-The shared #954 calculation includes row growth, outer margins and a one-line caption
-above or below. A saved anchor that predates the growth cannot shorten this extent.
+The shared #954 calculation includes row growth, outer margins and a one-line
+caption above or a caption with horizontal text below. A saved anchor that predates the growth cannot shorten this extent.
 Trailing spacing does not enter that measurement. Later pages start at the body top.
 The Hangul 12.30 saves and PDF exports for #881 cover text and standalone inline tables,
 explicit column breaks, overflow and a return to full width. The same rule applies with
@@ -33,7 +33,7 @@ image that shares its paragraph with text or another object, whether the block o
 leaves them out, so the next region would start inside the table (#1000). A line break at the end of a cell is refused too when
 only merged cells cover a row of the table: the synthesized line of such a table can be lower than its grid
 (#1013). In any cell there, text larger than the first character of its paragraph is refused as well, because the
-synthesized line counts the first size only (#987). Known limits: an inline picture as tall as the page body or taller (#994), a page move right
+synthesized line counts the first size only (#987). Known limits: an inline picture that is taller than the page body with its space before (#994), a page move right
 after the return to one column (#998), the start of a region after paragraphs with line spacing other
 than 160 percent in the `.hwpx` preview (#1005), and the position of text, tables and pictures at the end of a
 column or page in a multi-column section, with the paragraph after a tall picture with space before
