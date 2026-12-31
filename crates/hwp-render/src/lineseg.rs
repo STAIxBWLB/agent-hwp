@@ -2874,7 +2874,7 @@ fn synthesized_line_starts(
                     let width = word_widths.as_ref().map_or(g.x_advance, |widths| {
                         widths[item_index].1[glyph_index].max(g.x_advance)
                     });
-                    // A note number moves to the next line whole.
+                    // A generated number moves to the next line whole.
                     let (width, break_allowed) = match (run.indivisible, glyph_index) {
                         (true, 0) => (width.max(run.width_pt), break_allowed),
                         (true, _) => (width, false),
@@ -3205,6 +3205,65 @@ mod advance_tests {
                 }
             }
         }
+    }
+
+    /// A caption number (an atno with its stored number) stands at one anchor of eight WCHARs, as a
+    /// note marker does: a line never starts inside it.
+    #[test]
+    fn saved_lines_keep_an_automatic_number_whole() {
+        use hwp_model::{Control, GenericControl, HwpChar, ctrl_char};
+        let starts = |letters: usize, number: u16| {
+            let mut doc = hwp_convert::from_markdown(&format!("{}\n", "A".repeat(letters)));
+            let mut data = 4u32.to_le_bytes().to_vec(); // A table caption number in plain digits.
+            data.extend(number.to_le_bytes());
+            data.extend([0; 6]);
+            let paragraph = &mut doc.sections[0].paragraphs[0];
+            paragraph.line_segs.clear();
+            paragraph.chars.push(HwpChar::ExtCtrl {
+                code: ctrl_char::AUTO_NUMBER,
+                ctrl_id: *b"atno",
+                payload: vec![0; 12],
+                ctrl_index: Some(paragraph.controls.len() as u32),
+            });
+            paragraph.controls.push(Control::Generic(GenericControl {
+                ctrl_id: *b"atno",
+                data,
+                paragraph_lists: Vec::new(),
+                extras: Vec::new(),
+                raw_children: Vec::new(),
+                gso_shapes: Vec::new(),
+                equation: None,
+                column_def: None,
+                caption: None,
+                hwpx_raw_xml: None,
+                chart: None,
+                container_box: None,
+            }));
+            let anchor: u32 = (paragraph.chars.iter())
+                .take_while(
+                    |c| !matches!(c, HwpChar::ExtCtrl { ctrl_id, .. } if ctrl_id == b"atno"),
+                )
+                .map(|c| c.wchar_width())
+                .sum();
+            let mut store = crate::fonts::tests::isolated_layout_font(&mut doc);
+            let mut warnings = crate::RenderIssueAccumulator::new();
+            super::synthesize_linesegs(&mut doc, &mut store, &mut warnings);
+            let starts: Vec<u32> = (doc.sections[0].paragraphs[0].line_segs.iter())
+                .map(|line| line.text_start)
+                .collect();
+            (starts, anchor)
+        };
+        let full = (1..400).find(|n| starts(*n, 1).0.len() > 1).unwrap() - 1;
+        for back in 0..8 {
+            let (lines, anchor) = starts(full - back, 12345);
+            assert!(
+                lines == [0] || lines == [0, anchor],
+                "{back} back: {lines:?}, number at {anchor}"
+            );
+        }
+        // The number is on the next line at the end of a full line, and beside the text far from it.
+        assert_eq!(starts(full, 12345).0.len(), 2);
+        assert_eq!(starts(full - 7, 12345).0, [0]);
     }
 
     /// #1009: a line starts at the character the text itself breaks at, wherever fields stand. The

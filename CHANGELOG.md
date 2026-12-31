@@ -82,13 +82,18 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   other embedded data was in the document ([#995](https://github.com/STAIxBWLB/agent-hwp/issues/995)).
 - When an `.hwp` is written from an `.hwpx` with a text box, whose paragraphs move into the text around
   it, the styles and lines after the box in its paragraph start at the right character, and a header
-  or footer that held the box states the right number of paragraphs
+  or footer that held the box states the right number of paragraphs. An empty header, footer or note
+  gets the one blank paragraph its box states
   ([#995](https://github.com/STAIxBWLB/agent-hwp/issues/995)).
 - Lines after two or more adjacent fields, such as a field next to a hyperlink, start where the text
   breaks. So do lines that wrap inside one field when text of the same style stands before it, and
   lines that wrap in the text of the same style after one closed field or a bookmark. Before, `ahwp`
   saved starts that were too early in an `.hwp`, so a line could run past the right margin or its
-  column. The saved lines also leave room for footnote and endnote numbers
+  column. The saved lines also leave room for footnote and endnote numbers, and no line starts inside
+  an automatic number such as a caption number
+  ([#1009](https://github.com/STAIxBWLB/agent-hwp/issues/1009)).
+- `ahwp render` draws a footnote on the page of the saved line that holds its number when a paragraph
+  runs over a page break. Before, all its footnotes stood on the page where the paragraph starts
   ([#1009](https://github.com/STAIxBWLB/agent-hwp/issues/1009)).
 - `ahwp render` draws a footnote or endnote number where its anchor stands. Before, text of the same
   style that followed the anchor was drawn in front of the number
@@ -102,7 +107,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   ([#1007](https://github.com/STAIxBWLB/agent-hwp/issues/1007)).
 - The `insert_blocks` edit and `ahwp paper build` size tables and pictures to the text width the
   preview uses when the page has a gutter with facing pages or top binding. Before, they took the
-  gutter off the width as well ([#996](https://github.com/STAIxBWLB/agent-hwp/issues/996)).
+  gutter off the width as well. A page area with one column always takes the whole text width
+  ([#996](https://github.com/STAIxBWLB/agent-hwp/issues/996)).
 
 ## [2.9.0]
 

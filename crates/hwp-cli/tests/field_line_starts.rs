@@ -11,11 +11,13 @@ mod temp_path;
 use std::path::Path;
 use std::process::Command;
 
-use hwp_model::{Control, Document, GenericControl, HwpChar, Paragraph};
+use hwp_model::{Control, Document, GenericControl, HwpChar, OpaqueRecord, Paragraph};
 use hwp_render::{FontStore, RenderIssueAccumulator};
 use serde_json::{Value, json};
 
 const FAMILY: &str = "HWP Layout Fixture";
+/// HWPTAG_CTRL_DATA, the record that holds a bookmark's name.
+const CTRL_DATA_TAG: u16 = 0x057;
 
 /// A new directory with the synthetic face, and a store that holds only that face.
 fn fixture(prefix: &str) -> (temp_path::TempPath, FontStore) {
@@ -111,10 +113,46 @@ fn line_starts(dir: &Path, name: &str, with: With, fonts: &mut FontStore) -> Vec
         assert_eq!(ends.next(), None, "every paragraph has its bookmarks");
     }
     let mut found = Vec::new();
-    for paragraph in &saved(dir, name, &document, fonts).sections[0].paragraphs {
+    let saved = saved(dir, name, &document, fonts);
+    if with == With::Bookmarks {
+        let mut names = Vec::new();
+        for paragraph in &saved.sections[0].paragraphs {
+            bookmark_names(paragraph, &mut names);
+        }
+        assert_eq!(
+            names,
+            ["first", "last"].repeat(FIELD_ENDS.len()),
+            "the reopened file has every bookmark, in body, cell and column"
+        );
+    }
+    for paragraph in &saved.sections[0].paragraphs {
         collect(paragraph, &mut found);
     }
     found
+}
+
+/// The names of the bookmarks that the text of `paragraph` anchors, in text order.
+fn bookmark_names(paragraph: &Paragraph, names: &mut Vec<String>) {
+    for c in &paragraph.chars {
+        if let HwpChar::ExtCtrl {
+            ctrl_id,
+            ctrl_index: Some(index),
+            ..
+        } = c
+            && ctrl_id == b"bokm"
+        {
+            names.extend(hwp_convert::bookmark_name(
+                &paragraph.controls[*index as usize],
+            ));
+        }
+    }
+    for control in &paragraph.controls {
+        if let Control::Table(table) = control {
+            for inner in table.cells.iter().flat_map(|cell| &cell.paragraphs) {
+                bookmark_names(inner, names);
+            }
+        }
+    }
 }
 
 /// A bookmark after the fourth letter and at the next of `ends`, in each paragraph with text.
@@ -134,14 +172,14 @@ fn add_bookmarks(paragraph: &mut Paragraph, ends: &mut impl Iterator<Item = usiz
         return;
     };
     let end = ends.next().expect("one end per paragraph");
-    // From the back, so that the first position stays right.
-    for at in [end, 4] {
+    // The controls stand in the order of their anchors; the first anchor moves the end by one.
+    for (at, name) in [(4, "first"), (end + 1, "last")] {
         paragraph.chars.insert(
             first + at,
             HwpChar::ExtCtrl {
                 code: hwp_model::paragraph::ctrl_char::BOOKMARK,
                 ctrl_id: *b"bokm",
-                payload: Vec::new(),
+                payload: b"mkob\0\0\0\0\0\0\0\0".to_vec(),
                 ctrl_index: Some(paragraph.controls.len() as u32),
             },
         );
@@ -150,7 +188,12 @@ fn add_bookmarks(paragraph: &mut Paragraph, ends: &mut impl Iterator<Item = usiz
             data: Vec::new(),
             paragraph_lists: Vec::new(),
             extras: Vec::new(),
-            raw_children: Vec::new(),
+            // Without its name record the writer drops the bookmark.
+            raw_children: vec![OpaqueRecord {
+                tag: CTRL_DATA_TAG,
+                data: hwp_convert::make_bokm_ctrl_data(name),
+                children: Vec::new(),
+            }],
             gso_shapes: Vec::new(),
             equation: None,
             column_def: None,

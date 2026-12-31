@@ -23,7 +23,8 @@ pub struct Glyph {
 
 /// 같은 (폰트, 크기, 스타일)로 셰이핑된 글리프 런.
 pub struct ShapedRun {
-    /// A note number stands at one anchor: a line never breaks between its digits.
+    /// A generated number (a note marker or an automatic number) stands at one anchor: a line
+    /// never breaks inside it.
     pub indivisible: bool,
     pub font: Arc<LoadedFont>,
     pub size_pt: f32,
@@ -834,14 +835,16 @@ fn auto_number_run(
         .unwrap_or("");
     let bold = shape.is_bold() || is_heavy_name(face_name);
     let selection = store.resolve_selection(doc, lang, face_id, bold)?;
-    shape_with_font(
+    let mut run = shape_with_font(
         &selection.font,
         &shape,
         lang,
         text,
         pos,
         selection.faux_bold,
-    )
+    )?;
+    run.indivisible = true;
+    Some(run)
 }
 
 /// 한 조각을 셰이핑한다. 해석된 주 글꼴이 일부 글자를 갖지 않으면(.notdef) 그

@@ -3165,7 +3165,9 @@ fn section_page_def(section: &Section) -> Option<hwp_model::PageDef> {
 /// margin. The previous work_report-derived template (textHeight=2835, list_attr=0x40) gave the
 /// wrong header height; it is left only for a section that states no page, where no size is known.
 /// Only an empty list header is filled, whenever the writer rebuilds the document; one that already
-/// holds values stays as it is. The caller's semantic check applies the same projection.
+/// holds values stays as it is. A header, footer or note whose list has neither a header nor a
+/// paragraph gets a blank paragraph, so the count of 1 in its LIST_HEADER is the number of paragraph
+/// records behind it. The caller's semantic check applies the same projection.
 pub fn fill_section_head_foot(doc: &mut Document) {
     for section in &mut doc.sections {
         let page = section_page_def(section);
@@ -3196,6 +3198,13 @@ fn fill_head_foot_list_header(para: &mut Paragraph, page: Option<&hwp_model::Pag
             Control::Generic(g) if g.raw_children.is_empty() => g,
             _ => continue,
         };
+        if matches!(&g.ctrl_id, b"head" | b"foot" | b"fn  " | b"en  ") {
+            for list in &mut g.paragraph_lists {
+                if list.header_data.is_empty() && list.paragraphs.is_empty() {
+                    list.paragraphs.push(Paragraph::default());
+                }
+            }
+        }
         for para in g.paragraph_lists.iter_mut().flat_map(|l| &mut l.paragraphs) {
             fill_head_foot_list_header(para, page);
         }
@@ -8674,6 +8683,7 @@ mod tests {
                 unreachable!()
             };
             assert_eq!(count(&head.paragraph_lists[0].header_data), stated);
+            assert_eq!(head.paragraph_lists[0].paragraphs.len(), stated as usize);
         }
     }
 

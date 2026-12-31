@@ -2471,18 +2471,15 @@ fn layout_document_pages(
 
             // Collect directly anchored footnotes for this paragraph.
             // Held with the WCHAR offset of each anchor rather than queued straight onto the
-            // page: the fallback band can break a page in the middle of this paragraph (#282),
-            // and a footnote belongs to the page its marker landed on. The cached band never
-            // breaks mid-paragraph, so it queues the whole set at once.
+            // page: both bands can break a page in the middle of this paragraph (#282), and a
+            // footnote belongs to the page its marker landed on. The cached band queues the notes
+            // of each saved line as it draws that line.
             let has_inline_equation =
                 measure_equations && crate::shape::has_unsized_inline_equation(para);
             let mut para_foot_notes: Vec<_> = footnote::para_notes(&notes, para)
                 .into_iter()
                 .filter(|(_, note)| note.kind == footnote::NoteKind::Foot)
                 .collect();
-            if !para.line_segs.is_empty() && !has_inline_equation && !equation_flow.active {
-                page_notes.extend(para_foot_notes.drain(..).map(|(_, note)| note));
-            }
             let tabs = crate::tab::tab_stops(doc, para);
             // #540 G1 establishes plain-body section-start spacing. #570 separately confirms
             // omitted space-before for a paragraph-anchored floating table host.
@@ -12488,7 +12485,7 @@ fn place_wrapped(
                         previous_no_break = false;
                         continue;
                     }
-                    // A note number moves to the next line whole.
+                    // A generated number moves to the next line whole.
                     let break_allowed =
                         !previous_no_break && !current_no_break && (i == 0 || !run.indivisible);
                     if over && line_has_content && break_allowed {

@@ -1193,6 +1193,9 @@ fn column_width_in(
     };
     let definition = &column.definition;
     let count = i32::from(definition.count).max(1);
+    if count == 1 {
+        return Some(body_width);
+    }
     let width = if definition.same_width {
         body_width.checked_sub(definition.gap.checked_mul(count - 1)?)? / count
     } else {
@@ -2313,6 +2316,25 @@ mod tests {
         definition.gaps = vec![0, 0];
         let width = column_width_at(&map, section, paragraph).unwrap().unwrap();
         assert!((width - body / 4).abs() <= 1, "{width} of a {body} body");
+
+        // One column is the body, whatever the definition says about equal widths.
+        for (same_width, widths) in [(true, vec![]), (false, vec![]), (false, vec![8192])] {
+            let definition = &mut map
+                .sections
+                .iter_mut()
+                .find(|entry| entry.section == section)
+                .and_then(|entry| entry.columns.last_mut())
+                .unwrap()
+                .definition;
+            definition.count = 1;
+            definition.same_width = same_width;
+            definition.widths = widths;
+            assert_eq!(
+                column_width_at(&map, section, paragraph).unwrap(),
+                Some(body),
+                "one column, same width {same_width}"
+            );
+        }
     }
 
     /// The rule is the table's own import width, not the column: a five-column table whose

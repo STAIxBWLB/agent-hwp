@@ -60,6 +60,7 @@ fn table_para(fill: BorderFillId, width: i32) -> Paragraph {
 
 fn add_fill(doc: &mut hwp_model::Document, color: u32) -> BorderFillId {
     doc.header.border_fills.push(hwp_model::BorderFill {
+        fill_type: 1,
         bg_color: Some(color),
         ..Default::default()
     });
@@ -71,7 +72,7 @@ fn attach_note(anchor: &mut Paragraph, body: Paragraph) {
     anchor.chars.push(HwpChar::ExtCtrl {
         code: hwp_model::ctrl_char::FOOTNOTE_ENDNOTE,
         ctrl_id: *b"fn  ",
-        payload: vec![0; 12],
+        payload: b"  nf\0\0\0\0\0\0\0\0".to_vec(),
         ctrl_index: Some(note_index),
     });
     anchor.controls.push(Control::Generic(GenericControl {
@@ -91,6 +92,75 @@ fn attach_note(anchor: &mut Paragraph, body: Paragraph) {
         chart: None,
         container_box: None,
     }));
+}
+
+/// Saved lines can break a page inside a paragraph: a line at the top of the column starts the next
+/// page. A footnote stands on the page of the line that holds its marker, also after the file is
+/// written and reopened (#1009).
+#[test]
+fn a_footnote_stands_on_the_page_of_its_saved_line() {
+    let mut doc = hwp_convert::from_markdown("x\n");
+    let red = add_fill(&mut doc, RED);
+    let blue = add_fill(&mut doc, BLUE);
+    // A table needs its anchor in the text to be written.
+    let note = |fill: BorderFillId| {
+        let mut body = table_para(fill, 5_000);
+        body.chars.push(HwpChar::ExtCtrl {
+            code: hwp_model::ctrl_char::OBJECT,
+            ctrl_id: *b"tbl ",
+            payload: b" lbt\0\0\0\0\0\0\0\0".to_vec(),
+            ctrl_index: Some(0),
+        });
+        body
+    };
+    let anchor = &mut doc.sections[0].paragraphs[0];
+    attach_note(anchor, note(blue));
+    anchor
+        .chars
+        .extend(std::iter::repeat_n(HwpChar::Text('A'), 20));
+    let second: u32 = anchor.chars.iter().map(HwpChar::wchar_width).sum();
+    anchor
+        .chars
+        .extend(std::iter::repeat_n(HwpChar::Text('A'), 20));
+    attach_note(anchor, note(red));
+    let line = |text_start: u32, v_pos: i32, flags: u32| hwp_model::LineSeg {
+        text_start,
+        v_pos,
+        line_height: 1_000,
+        text_height: 1_000,
+        baseline_gap: 850,
+        line_spacing: 600,
+        col_start: 0,
+        seg_width: 42_520,
+        flags,
+    };
+    anchor.line_segs = vec![line(0, 40_000, 0x0006_0000), line(second, 0, 0x0006_0001)];
+    let pages = |doc: &hwp_model::Document| {
+        let mut store = FontStore::new_isolated();
+        let mut warns = RenderIssueAccumulator::new();
+        let list = hwp_render::layout::layout_document(doc, &mut store, &mut warns);
+        let with = |color: u32| -> Vec<usize> {
+            (list.pages.iter().enumerate())
+                .filter(|(_, page)| {
+                    (page.items.iter())
+                        .any(|item| matches!(item, Item::Rect { fill, .. } if *fill == color))
+                })
+                .map(|(index, _)| index)
+                .collect()
+        };
+        (list.pages.len(), with(BLUE), with(RED))
+    };
+    assert_eq!(pages(&doc), (2, vec![0], vec![1]), "in memory");
+    let path = std::env::temp_dir().join(format!("note_saved_page_{}.hwp", std::process::id()));
+    hwp5::write_document(&doc, &path, &hwp5::WriteOptions::default()).unwrap();
+    let reread = hwp5::read_document(&path).unwrap().document;
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(
+        reread.sections[0].paragraphs[0].line_segs.len(),
+        2,
+        "the file keeps the saved lines"
+    );
+    assert_eq!(pages(&reread), (2, vec![0], vec![1]), "after reopening");
 }
 
 /// (x, width) of the body marker (blue) and the footnote marker (red).
