@@ -504,9 +504,9 @@ ahwp new --from report.md -o report.hwpx --preset report --toc --section-strips 
   An unknown id, a wrong order, a body without headings and contents longer than one page are errors.
   `--dry-run` checks everything but the last: whether the contents fit on their page is known only
   when the file is written.
-- Limits: the TOC with its title must fit in one page's body area, above the bottom and footer margins
-  (an inline table never splits); a longer one is refused
-  with a next step. `toc` takes its page from the first section and lists only that section's headings;
+- Limits: the TOC table must fit in one page's body area, above the bottom and footer margins
+  (an inline table never splits); a longer one is refused with a next step. With `body_toc` its title
+  must fit on that page too, and the page must be wide enough for both columns. `toc` takes its page from the first section and lists only that section's headings;
   `body_toc` takes it from the section before the body. A DocumentSpec `page_number.start` other
   than 1 conflicts with the TOC's restart at 1, so leave it unset with `toc`.
   With `new --toc`, the same font directories feed line-cache synthesis. HWPX output saves

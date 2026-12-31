@@ -496,9 +496,11 @@ pub fn compile_spec_v2_with_fonts(
             }
         }
     }
-    if spec.report_blocks.section_strips {
-        hwp_convert::report_blocks::apply_section_strips(&mut document);
-    }
+    let strips = if spec.report_blocks.section_strips {
+        hwp_convert::report_blocks::apply_section_strips(&mut document)
+    } else {
+        0
+    };
     let body_toc = match body {
         Some(body) => {
             // A section break in a block gives one entry several sections.
@@ -515,7 +517,8 @@ pub fn compile_spec_v2_with_fonts(
         }
         None => None,
     };
-    // The report counts the contents too: one table, and its title, anchor and two cells a row.
+    // The report counts the strips, a table of three cells each, and the contents: one table, and
+    // its title, anchor and two cells a row.
     let (toc_tables, toc_paragraphs) = body_toc.as_ref().map_or((0, 0), |plan| {
         (1, plan.front_paragraphs + 2 * plan.entries.len())
     });
@@ -536,8 +539,8 @@ pub fn compile_spec_v2_with_fonts(
             deterministic: true,
             target_format: target.name().to_string(),
             sections: base_report.sections,
-            paragraphs: base_report.paragraphs + toc_paragraphs,
-            tables: base_report.tables + toc_tables,
+            paragraphs: base_report.paragraphs + 3 * strips + toc_paragraphs,
+            tables: base_report.tables + strips + toc_tables,
             images: base_report.images
                 + reports
                     .iter()

@@ -52,12 +52,12 @@ pub struct TocLayout<'a> {
 
 /// The 0-based physical page each paragraph of `paragraphs` (section, top-level index) starts
 /// on, from one layout pass, plus the page the TOC is on and the pass's font fallback count.
-/// `toc_table` is the paragraph anchoring the TOC table, which must fit its page with the title.
+/// With `toc`, the TOC must fit its page.
 fn paragraph_pages(
     doc: &Document,
     layout: &TocLayout<'_>,
     paragraphs: &[(usize, usize)],
-    toc_table: Option<(usize, usize)>,
+    toc: Option<&TocPlan>,
 ) -> anyhow::Result<(Vec<usize>, Option<usize>, u64)> {
     let switch = layout.switch;
     // `doc` here is the published (written and re-read) document.
@@ -94,8 +94,8 @@ fn paragraph_pages(
     // `render` does, or the fallback count below would always read 0.
     warnings.absorb(store.issues.finish());
     let coverage = warnings.finish().font_coverage();
-    let toc_page = match toc_table {
-        Some(table) => toc_fits_one_page(doc, &list, &map, table, switch)?,
+    let toc_page = match toc {
+        Some(plan) => toc_fits_one_page(doc, &list, &map, plan, switch)?,
         None => None,
     };
     let mut pages = Vec::with_capacity(paragraphs.len());
@@ -132,16 +132,19 @@ fn paragraph_at(doc: &Document, section: usize, index: usize) -> Option<&hwp_mod
 
 /// The page the TOC is on, `None` without its table. Refuses a TOC that does not fit on it. The
 /// table is placed inline (treat as character), and an inline table never splits: the renderer
-/// clips whatever runs past the page, so rows would be lost silently. Every cell of the table must lie on the TOC's page inside the
-/// body box (above the bottom and footer margins), and so must the title, the paragraph before
-/// it: a table that fits only without its title moves to the next page and leaves the title.
+/// clips whatever runs past the page, so rows would be lost silently. Every cell of the table must
+/// lie on the TOC's page inside the body box (above the bottom and footer margins). In a TOC that
+/// closes the section before the body, so must the title, the paragraph before the table: a table
+/// that fits only without its title moves to the next page and leaves the title. A TOC at the front
+/// of the first section keeps being published that way.
 fn toc_fits_one_page(
     doc: &Document,
     list: &hwp_render::display::DisplayList,
     map: &hwp_render::segment_map::SegmentMap,
-    (section, table_paragraph): (usize, usize),
+    plan: &TocPlan,
     switch: &str,
 ) -> anyhow::Result<Option<usize>> {
+    let (section, table_paragraph) = (plan.table_section, plan.table_paragraph);
     let Some(para) = paragraph_at(doc, section, table_paragraph) else {
         return Ok(None);
     };
@@ -164,7 +167,9 @@ fn toc_fits_one_page(
         .filter(|r| r.id == table_id)
         .map(|r| r.page)
         .min();
-    let title_apart = table_paragraph.checked_sub(1).is_some_and(|index| {
+    let closes_front = plan.body_section != section;
+    let title = table_paragraph.checked_sub(1).filter(|_| closes_front);
+    let title_apart = title.is_some_and(|index| {
         let path = hwp_render::segment_id::SegmentPath {
             section,
             indices: vec![index],
@@ -243,12 +248,8 @@ pub fn backfill(
     let mut previous: Option<Vec<u32>> = None;
     let mut fallbacks = 0;
     for pass in 1..=MAX_PASSES {
-        let (mut headings, toc_page, fb) = paragraph_pages(
-            &published(doc)?,
-            layout,
-            &targets,
-            Some((plan.table_section, plan.table_paragraph)),
-        )?;
+        let (mut headings, toc_page, fb) =
+            paragraph_pages(&published(doc)?, layout, &targets, Some(plan))?;
         fallbacks = fallbacks.max(fb);
         let body = if own_section {
             toc_page.map(|page| page + 1)
@@ -319,7 +320,7 @@ mod tests {
         let mut warnings = hwp_render::RenderIssueAccumulator::new();
         let (list, map) =
             hwp_render::layout::layout_document_with_segments(&doc, &mut store, &mut warnings);
-        toc_fits_one_page(&doc, &list, &map, (0, plan.table_paragraph), "--toc").expect("fits");
+        toc_fits_one_page(&doc, &list, &map, &plan, "--toc").expect("fits");
 
         let toc_bottom = map
             .rows
@@ -342,7 +343,7 @@ mod tests {
             .expect("page def");
         let band_hu = ((paper - toc_bottom + 10.0) * 100.0) as i32;
         page.margin_bottom = hwp_model::HwpUnit(band_hu - page.margin_footer.0);
-        let err = toc_fits_one_page(&tight, &list, &map, (0, plan.table_paragraph), "--toc")
+        let err = toc_fits_one_page(&tight, &list, &map, &plan, "--toc")
             .expect_err("a TOC over the footer band must not fit");
         assert!(
             err.to_string().contains("목차 항목이 한 쪽을 넘습니다"),

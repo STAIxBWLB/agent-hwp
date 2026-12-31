@@ -81,11 +81,15 @@ fn split_numbered(text: &str) -> Option<(&str, &str)> {
     (!title.is_empty()).then_some((number, title))
 }
 
+/// The margin inside a generated cell, on each side.
+const CELL_MARGIN: u16 = 141;
+
 fn text_paragraph(text: &str, char_shape: CharShapeId, style: StyleId) -> Paragraph {
     Paragraph {
         para_shape: ParaShapeId(0),
         style,
-        chars: text.chars().map(HwpChar::Text).collect(),
+        // A tab or a line break in a strip title is a control in the file, not a character.
+        chars: crate::edit::replacement_chars(text),
         char_shape_runs: vec![(0, char_shape)],
         ..Paragraph::default()
     }
@@ -100,7 +104,7 @@ fn cell(col: u16, width: i32, border_fill: u16, paragraph: Paragraph) -> Cell {
         row_span: 1,
         width: HwpUnit(width),
         height: HwpUnit(STRIP_HEIGHT),
-        margins: [141, 141, 141, 141],
+        margins: [CELL_MARGIN; 4],
         border_fill: BorderFillId(border_fill),
         header_tail: Vec::new(),
         paragraphs: vec![paragraph],
@@ -708,6 +712,13 @@ pub fn insert_body_toc(doc: &mut Document, body: Range<usize>) -> Result<TocPlan
         .section_def()
         .and_then(|d| d.page)
         .map_or(BODY_WIDTH, |page| page.body_width());
+    // The page column is at most half as wide, and must hold one letter between its margins.
+    let letter = doc.header.char_shapes.first().map_or(1000, |s| s.base_size);
+    if width / 2 < 2 * i32::from(CELL_MARGIN) + letter {
+        return Err(
+            "the page of the section before the body is too narrow for the contents. Make that page wider or its side margins smaller",
+        );
+    }
     let [mut toc_title, toc_para] = toc_front(doc, &listed, width)
         .ok_or("the body has more headings than one table can list")?;
     let paragraphs = &mut doc.sections[host].paragraphs;
@@ -1107,5 +1118,22 @@ mod tests {
             assert!(error.contains(reason), "{body:?}: {error}");
             assert_eq!(changed, d, "{body:?}");
         }
+        // Two cells of a page this narrow have no room for a letter between their margins.
+        let mut narrow = sections(&["표지\n", "## 개요\n"]);
+        let page = narrow.sections[0]
+            .paragraphs
+            .iter_mut()
+            .flat_map(|p| &mut p.controls);
+        let page = page.filter_map(|c| match c {
+            Control::SectionDef(def) => def.page.as_mut(),
+            _ => None,
+        });
+        for page in page {
+            page.width = HwpUnit(page.width.0 - page.body_width() + 2400);
+        }
+        let before = narrow.clone();
+        let error = insert_body_toc(&mut narrow, 1..2).expect_err("too narrow");
+        assert!(error.contains("too narrow for the contents"), "{error}");
+        assert_eq!(narrow, before);
     }
 }

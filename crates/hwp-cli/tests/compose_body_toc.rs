@@ -529,6 +529,25 @@ fn a_heading_with_a_tab_or_a_line_break_is_listed_on_one_line() {
         let rows = contents(&composed(&dir, &spec, target), 0);
         assert_eq!(rows[3], ("One two three".into(), "3".into()), "{target}");
     }
+    // A numbered 개요 3 heading is a strip, whose title keeps the tab and the line break.
+    spec["document"]["sections"][2]["blocks"][0] = para("개요 3", "7. One\ttwo");
+    let runs = json!([
+        {"type": "text", "text": "7. One\ttwo"},
+        {"type": "line_break"},
+        {"type": "text", "text": "three"},
+    ]);
+    let block = &mut spec["document"]["sections"][2]["blocks"][0];
+    block.as_object_mut().unwrap().remove("text");
+    block["runs"] = runs;
+    for target in FORMATS {
+        let document = composed(&dir, &spec, target);
+        let row = contents(&document, 0).swap_remove(3);
+        assert_eq!(row.0.trim(), "7. One two three", "{target}");
+        let mut strips = document.sections[2].paragraphs.iter().filter_map(table);
+        let strip = strips.next().expect("strip");
+        let title = strip.cells[2].paragraphs[0].own_text();
+        assert_eq!(title.trim_end(), "One\ttwo\nthree", "{target}");
+    }
 }
 
 /// The compose report counts the paragraphs and tables of the file, the contents included.
@@ -543,7 +562,8 @@ fn the_report_counts_the_contents() {
     }
     let dir = workspace("counts");
     let mut spec = report();
-    spec["report_blocks"]["section_strips"] = json!(false);
+    let blocks = spec["document"]["sections"][2]["blocks"].as_array_mut();
+    blocks.unwrap().push(para("개요 3", "7. Strip"));
     for section in spec["document"]["sections"].as_array_mut().unwrap() {
         section.as_object_mut().unwrap().remove("header");
     }
@@ -559,9 +579,13 @@ fn the_report_counts_the_contents() {
             .iter()
             .map(|section| paragraphs(&section.paragraphs))
             .sum();
+        // No table is inside another, and four headings are strips.
+        let blocks = document.sections.iter().flat_map(|s| &s.paragraphs);
+        let tables = blocks.filter_map(table).count();
+        assert_eq!(tables, 5, "{target}");
         assert_eq!(
             (&report["paragraphs"], &report["tables"]),
-            (&json!(written), &json!(1)),
+            (&json!(written), &json!(tables)),
             "{target}: {report}"
         );
     }
@@ -616,5 +640,26 @@ fn the_contents_use_the_page_of_the_section_before_the_body() {
                 "{name}: {error}"
             );
         }
+    }
+}
+
+/// `toc` keeps publishing contents whose title stays on the page before the table: only the
+/// contents of `body_toc` must hold both on one page.
+#[test]
+fn contents_at_the_front_may_leave_their_title_on_the_page_before() {
+    let dir = workspace("front");
+    let mut spec = after_a_preface(10, 63.0);
+    let sections = spec["document"]["sections"].as_array().unwrap();
+    let mut only = sections[2].clone();
+    only["page"] = sections[1]["page"].clone();
+    only.as_object_mut().unwrap().remove("header");
+    spec["document"]["sections"] = json!([only]);
+    spec["report_blocks"] = json!({"toc": true});
+    for target in FORMATS {
+        let document = composed(&dir, &spec, target);
+        let toc = document.sections[0].paragraphs[..3].iter().find_map(table);
+        assert_eq!(toc.expect("contents").rows, 10, "{target}");
+        let pages = pages(&dir, &document);
+        assert_eq!(pages[0].runs, ["목차"], "{target}");
     }
 }
