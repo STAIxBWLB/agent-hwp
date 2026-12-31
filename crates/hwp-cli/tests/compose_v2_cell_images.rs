@@ -560,6 +560,24 @@ fn a_misplaced_cell_index_is_named_as_an_unknown_field() {
         "missing field `levels`",
         "$.document.lists.paragraph",
     );
+    // The hint belongs to the cell of a picture. A header, a footer and a list named `cell` have no
+    // such index (#1039).
+    let base = || spec(vec![image("v", "Photo", 0, 0, 0)]);
+    for place in ["header", "footer"] {
+        let mut frame = base();
+        frame["document"]["sections"][0][place] = json!({"paragraph": 0});
+        let path = format!("$.document.sections[0].{place}.paragraph");
+        refused(&dir, &frame, "unknown field `paragraph`", &path);
+    }
+    let mut named = base();
+    named["document"]["lists"] =
+        json!({"cell": {"kind": "bullet", "levels": [{"marker": "-"}], "row": 0}});
+    refused(
+        &dir,
+        &named,
+        "unknown field `row`",
+        "$.document.lists.cell.row",
+    );
     let mut quoted = image("v", "Photo", 0, 0, 0);
     quoted["location"]["cell"]["row"] = json!("0");
     refused(
@@ -570,7 +588,7 @@ fn a_misplaced_cell_index_is_named_as_an_unknown_field() {
     );
 }
 
-/// One `hwp_compose` dry run over JSON-RPC: whether it is refused, and the whole response line.
+/// One `hwp_compose` dry run over JSON-RPC: whether it is refused, and the text of the answer.
 fn compose_over_mcp(dir: &Path, spec: &str) -> (bool, String) {
     let request = format!(
         r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"hwp_compose","arguments":{{"output":"mcp.hwpx","dry_run":true,"spec":{spec}}}}}}}"#
@@ -591,16 +609,20 @@ fn compose_over_mcp(dir: &Path, spec: &str) -> (bool, String) {
     )
     .unwrap();
     let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{:?}", output.status);
     let answer = String::from_utf8(output.stdout)
         .unwrap()
         .lines()
         .map(|line| serde_json::from_str::<Value>(line).unwrap())
         .find(|line| line["id"] == 2)
         .expect("an answer to the call");
-    (
-        answer["result"]["isError"] == true || answer.get("error").is_some(),
-        answer.to_string(),
-    )
+    let refused = answer["result"]["isError"]
+        .as_bool()
+        .unwrap_or_else(|| panic!("no tool result: {answer}"));
+    let text = answer["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no text: {answer}"));
+    (refused, text.to_owned())
 }
 
 /// Decision of #983, stated in `docs/manual/mcp-server.md`: a spec sent as an object is read with
@@ -609,6 +631,7 @@ fn compose_over_mcp(dir: &Path, spec: &str) -> (bool, String) {
 /// that binary64 holds is refused both ways.
 #[test]
 fn an_mcp_object_spec_has_the_number_precision_of_its_message() {
+    const COLUMN: &str = "$.visuals[0].location.cell.column";
     let dir = workspace("mcp-fraction");
     let sent = spec(vec![image("v", "Photo", 0, 7777, 0)]).to_string();
     for (index, object_refused) in [("1.0000000000000001", false), ("1.5", true)] {
@@ -616,9 +639,16 @@ fn an_mcp_object_spec_has_the_number_precision_of_its_message() {
         let body = sent.replace("7777", index);
         let (refused, answer) = compose_over_mcp(&dir, &body);
         assert_eq!(refused, object_refused, "object {index}: {answer}");
+        if refused {
+            assert!(answer.contains(COLUMN), "{answer}");
+        } else {
+            let report: Value = serde_json::from_str(&answer).unwrap();
+            assert_eq!(report["dry_run"], true, "{answer}");
+            assert_eq!(report["visuals"][0]["id"], "v", "{answer}");
+        }
         let (refused, answer) = compose_over_mcp(&dir, &json!(body).to_string());
         assert!(refused, "string {index}: {answer}");
-        assert!(answer.contains("location.cell.column"), "{answer}");
+        assert!(answer.contains(COLUMN), "{answer}");
     }
 }
 

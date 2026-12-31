@@ -1,7 +1,7 @@
-//! 텍스트 셰이핑.
+//! Text shaping.
 //!
-//! 파이프라인: 문자 모양 경계 → HWP 언어 분류 재분할 → 폰트 해석 →
-//! rustybuzz 셰이핑 → 자간/장평 후처리.
+//! Pipeline: character shape boundaries → split again by HWP language slot → resolve the font →
+//! rustybuzz shaping → apply letter spacing and width ratio.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -12,7 +12,7 @@ use hwp_model::{CharShape, Document, HwpChar, LANG_COUNT, Paragraph, ctrl_char};
 use crate::fonts::{FontSelection, FontStore, LoadedFont};
 use crate::issues::{RenderIssueAccumulator, RenderIssueCode};
 
-/// 셰이핑된 글리프 하나 (단위: pt).
+/// One shaped glyph (unit: pt).
 #[derive(Debug, Clone, Copy)]
 pub struct Glyph {
     pub id: u16,
@@ -21,11 +21,11 @@ pub struct Glyph {
     pub y_offset: f32,
 }
 
-/// 같은 (폰트, 크기, 스타일)로 셰이핑된 글리프 런.
+/// A run of glyphs shaped with the same font, size and style.
 pub struct ShapedRun {
     pub font: Arc<LoadedFont>,
     pub size_pt: f32,
-    /// 장평 (1.0 = 100%)
+    /// Width ratio (1.0 = 100%)
     pub x_scale: f32,
     pub color: u32,
     pub bold: bool,
@@ -34,32 +34,32 @@ pub struct ShapedRun {
     pub underline_kind: u8,
     /// Zero-based `BorderType2` underline shape.
     pub underline_shape: u8,
-    /// 취소선
+    /// Strikethrough
     pub strike: bool,
     /// Zero-based strike shape from `CharShape::strike_shape_code`.
     pub strike_shape: u8,
     /// Emphasis kind from `CharShape::emphasis_kind` (0 none, 1..=12).
     pub emphasis: u8,
-    /// 밑줄 색 (COLORREF, 0xFFFFFFFF = 글자색 따름)
+    /// Underline color (COLORREF, 0xFFFFFFFF = follows the text color)
     pub underline_color: u32,
-    /// 글자 음영(배경 하이라이트) 색 (COLORREF, 0xFFFFFFFF = 없음)
+    /// Text shading (background highlight) color (COLORREF, 0xFFFFFFFF = none)
     pub shade_color: u32,
-    /// 그림자 색 (Some이면 그림자 그림)
+    /// Shadow color (a shadow is drawn when Some)
     pub shadow: Option<u32>,
     /// Shadow gap percentages. `(0, 0)` selects the backend-compatible fallback.
     pub shadow_gap: (i8, i8),
-    /// 외곽선(빈 글자 — 채움 없이 윤곽선만)
+    /// Outline (hollow letters: contour only, no fill)
     pub outline: bool,
-    /// 양각(3D 돋움)
+    /// Emboss (raised)
     pub emboss: bool,
-    /// 음각(3D 새김)
+    /// Engrave (sunken)
     pub engrave: bool,
     /// One-based character border/background reference; 0 means unspecified.
     pub border_fill_id: u16,
     pub glyphs: Vec<Glyph>,
     pub width_pt: f32,
     pub text: String,
-    /// 이 런의 첫 글자 WCHAR 위치 (줄바꿈 시 글리프→WCHAR 매핑용 — lineseg 합성).
+    /// WCHAR position of the first character of this run (maps glyphs to WCHARs at line breaks, for lineseg synthesis).
     pub start_wchar: u32,
     /// True for the run that carries a FW_SPACE (31) control. It is shaped from a literal space,
     /// so its source text alone cannot tell it from an ordinary space (rule B12 covers only the
@@ -220,7 +220,7 @@ fn distribute_source(source: &str, glyph_count: usize) -> Vec<String> {
     out
 }
 
-/// 인라인 항목: 글리프 런 또는 고정 폭 진행(탭).
+/// Inline item: a glyph run or a fixed-width advance (tab).
 pub enum InlineItem {
     Run(ShapedRun),
     /// A measured, non-splittable equation measured only for display layout.
@@ -231,10 +231,10 @@ pub enum InlineItem {
         height: f32,
         start: u32,
     },
-    /// 다음 탭 위치까지 진행 (v1: 고정 간격)
+    /// Advance to the next tab position (v1: fixed interval)
     Tab,
-    /// 강제 줄바꿈 (CharCtrl LINE_BREAK=10) — 같은 문단 안에서 줄을 나눈다(코드블록 등).
-    /// 값 = 줄바꿈 다음 줄이 시작하는 WCHAR 위치(lineseg 합성의 text_start용).
+    /// Forced line break (CharCtrl LINE_BREAK=10): splits lines inside one paragraph (code blocks and so on).
+    /// Value = WCHAR position where the line after the break starts (for text_start in lineseg synthesis).
     LineBreak(u32),
 }
 
@@ -289,23 +289,23 @@ pub(crate) fn hangul_word_widths(items: &[InlineItem]) -> Vec<(Vec<String>, Vec<
     widths
 }
 
-/// 유니코드 → HWP 7언어 슬롯 분류 (U3 — 경계 문자는 실측 보정 예정).
+/// Maps Unicode to the seven HWP language slots (U3: boundary characters still to be corrected by measurement).
 fn lang_slot_of(c: char) -> usize {
     match c as u32 {
-        // 한글 음절/자모/호환 자모
+        // Hangul syllables, jamo and compatibility jamo
         0xAC00..=0xD7AF | 0x1100..=0x11FF | 0x3130..=0x318F | 0xA960..=0xA97F => 0,
-        // CJK 한자
+        // CJK ideographs
         0x4E00..=0x9FFF | 0x3400..=0x4DBF | 0xF900..=0xFAFF => 2,
-        // 가나
+        // Kana
         0x3040..=0x30FF | 0x31F0..=0x31FF => 3,
-        // 라틴/숫자/기본 구두점 — 영문 슬롯
+        // Latin letters, digits and basic punctuation: Latin slot
         0x0000..=0x024F => 1,
-        // 그 외 기호
+        // Other symbols
         _ => 5,
     }
 }
 
-/// 문단의 (wchar 위치 → 문자 모양 ID) 해석.
+/// Resolves the paragraph's (WCHAR position → character shape ID) mapping.
 fn shape_id_at(para: &Paragraph, pos: u32) -> u16 {
     para.char_shape_runs
         .iter()
@@ -338,8 +338,8 @@ pub(crate) fn has_unsized_inline_equation(para: &Paragraph) -> bool {
     })
 }
 
-/// 문단 전체(또는 wchar 구간)를 셰이핑한다.
-/// `range`는 WCHAR 오프셋 [start, end) — lineseg 줄 단위 분할에 사용.
+/// Shapes a whole paragraph (or a WCHAR range of it).
+/// `range` holds WCHAR offsets [start, end); used to split by lineseg line.
 pub fn shape_range(
     store: &mut FontStore,
     doc: &Document,
@@ -350,7 +350,7 @@ pub fn shape_range(
     shape_range_notes(store, doc, para, range, &HashMap::new(), warnings)
 }
 
-/// `shape_range`에 각주/미주 마커(ctrl_index→번호)를 더한 버전. 본문 경로만 사용.
+/// `shape_range` plus footnote/endnote markers (ctrl_index→number). Only the body path uses it.
 pub fn shape_range_notes(
     store: &mut FontStore,
     doc: &Document,
@@ -454,7 +454,7 @@ fn shape_range_dynamic(
     table: Option<(usize, f32, f32)>,
     warnings: &mut RenderIssueAccumulator,
 ) -> Vec<InlineItem> {
-    // 1. (문자모양, 언어) 경계로 텍스트 조각 수집
+    // 1. Collect text pieces at (character shape, language) boundaries
     struct Piece {
         shape_id: u16,
         lang: usize,
@@ -462,7 +462,7 @@ fn shape_range_dynamic(
         start: u32,
     }
     let mut pieces: Vec<Piece> = Vec::new();
-    let mut items: Vec<(usize, InlineItem)> = Vec::new(); // (pieces 삽입 위치, 탭)
+    let mut items: Vec<(usize, InlineItem)> = Vec::new(); // (insert position in pieces, tab)
     if cursor.pos > range.0 {
         *cursor = CharCursor::default();
     }
@@ -495,7 +495,7 @@ fn shape_range_dynamic(
                 }
                 HwpChar::InlineCtrl { code, .. } if *code == ctrl_char::TAB => {
                     items.push((pieces.len(), InlineItem::Tab));
-                    // 탭 뒤는 새 조각으로
+                    // Text after a tab starts a new piece
                     pieces.push(Piece {
                         shape_id: shape_id_at(para, pos + 8),
                         lang: 0,
@@ -503,7 +503,7 @@ fn shape_range_dynamic(
                         start: pos + 8,
                     });
                 }
-                // 각주/미주 앵커: 윗첨자 번호 마커를 본문 위치에 넣는다.
+                // Footnote/endnote anchor: put the superscript number marker at its place in the body.
                 HwpChar::ExtCtrl {
                     ctrl_index: Some(ci),
                     ..
@@ -550,9 +550,9 @@ fn shape_range_dynamic(
                         });
                     }
                 }
-                // 쪽 자동번호(atno): 같은 머리말/꼬리말 문단도 페이지마다 현재 번호로
-                // 다시 셰이핑한다. 앞뒤 본문 조각이 합쳐져 순서가 뒤바뀌지 않도록
-                // 합성 런 뒤에 빈 조각 경계를 둔다.
+                // Automatic page number (atno): shape the same header/footer paragraph again on each page
+                // with the current number. Leave an empty piece boundary after the synthesized run so the
+                // body pieces before and after it do not merge and change order.
                 HwpChar::ExtCtrl {
                     ctrl_id,
                     ctrl_index: Some(ci),
@@ -663,10 +663,10 @@ fn shape_range_dynamic(
                         });
                     }
                 }
-                // 강제 줄바꿈: 같은 문단 안에서 줄을 나눈다(코드블록·shift+enter).
+                // Forced line break: split lines inside the same paragraph (code blocks, shift+enter).
                 HwpChar::CharCtrl(code) if *code == ctrl_char::LINE_BREAK => {
                     items.push((pieces.len(), InlineItem::LineBreak(pos + 1)));
-                    // 줄바꿈 뒤 텍스트는 새 조각으로(앞 조각에 병합 방지).
+                    // Text after the break starts a new piece (so it does not merge into the one before).
                     pieces.push(Piece {
                         shape_id: shape_id_at(para, pos + 1),
                         lang: 0,
@@ -674,13 +674,13 @@ fn shape_range_dynamic(
                         start: pos + 1,
                     });
                 }
-                _ => {} // 그 외 컨트롤은 v1 렌더 제외
+                _ => {} // v1 rendering leaves out the other controls
             }
         }
         pos += w;
     }
 
-    // 2. 조각별 셰이핑
+    // 2. Shape each piece
     let mut out = Vec::new();
     let mut item_iter = items.into_iter().peekable();
     for (piece_idx, piece) in pieces.into_iter().enumerate() {
@@ -856,9 +856,9 @@ fn auto_number_run(
     )
 }
 
-/// 한 조각을 셰이핑한다. 해석된 주 글꼴이 일부 글자를 갖지 않으면(.notdef) 그
-/// 글자만 커버리지 폴백 글꼴로 바꿔, 글꼴 경계마다 별도 [`ShapedRun`]으로 나눈다
-/// (예: macOS "휴먼명조"에 ❍(U+274D)가 없을 때 함초롬/Noto로 폴백 — 두부(□) 방지).
+/// Shapes one piece. When the resolved primary font lacks some characters (.notdef), only those
+/// characters move to a coverage fallback font, with a separate [`ShapedRun`] per font boundary
+/// (e.g. macOS "휴먼명조" has no ❍ (U+274D): fall back to HCR/Noto, so no tofu (□) shows).
 fn shape_piece(
     store: &mut FontStore,
     doc: &Document,
@@ -888,10 +888,10 @@ fn shape_piece(
     let primary = primary_selection.font.clone();
     let primary_faux_bold = primary_selection.faux_bold;
 
-    // 글자별 글꼴 배정: primary가 글리프를 가지면 primary, 아니면 커버리지 폴백.
+    // Assign a font per character: primary if it has the glyph, else the coverage fallback font.
     let primary_face = rustybuzz::ttf_parser::Face::parse(&primary.data, primary.index).ok();
     let primary_covers = |c: char| {
-        // 공백·제어는 항상 primary 사용(불필요한 폴백 분할 방지).
+        // Spaces and control characters always use primary (no needless fallback split).
         c.is_whitespace()
             || primary_face
                 .as_ref()
@@ -899,9 +899,9 @@ fn shape_piece(
                 .is_some_and(|g| g.0 != 0)
     };
 
-    // (글꼴, 텍스트, 시작 wchar) 세그먼트로 분할. start_wchar는 UTF-16 코드유닛
-    // 오프셋이므로 문자마다 len_utf16()(BMP=1, 그 외=2)만큼 진행한다(비-BMP 글자에서
-    // start_wchar 어긋나 링크범위·lineseg 매핑이 깨지지 않게).
+    // Split into (font, text, start wchar) segments. start_wchar is an offset in UTF-16 code
+    // units, so each character advances it by len_utf16() (BMP=1, others=2); otherwise a non-BMP
+    // character would shift start_wchar and break link ranges and the lineseg mapping.
     let mut segments: Vec<(Arc<LoadedFont>, String, u32, bool)> = Vec::new();
     let mut cur = start_wchar;
     for c in text.chars() {
@@ -957,20 +957,20 @@ fn fw_space_run(
     Some(run)
 }
 
-/// 자간(letter spacing) 배율. 한글은 자간 %를 **글자 자신의 advance**에 곱한다
-/// (`advance × (100 + pct) / 100`), 글꼴 크기의 고정 비율을 더하지 않는다.
+/// Letter spacing factor. Hangul multiplies **the character's own advance** by the spacing %
+/// (`advance × (100 + pct) / 100`); it does not add a fixed share of the font size.
 ///
-/// 전각 한글(1.0 em)에서는 두 해석이 같아 구분되지 않지만, 라틴에서 갈린다 —
-/// 오라클 실측(11pt·자간 -10%·함초롬돋움, `Career` 6글자): 곱셈 31.99pt vs 실측
-/// 32.07pt, 덧셈 29.52pt. 첨자·상대크기는 이미 `size_pt`에 반영돼 있어 배율만으로
-/// 함께 처리된다. 상세는 07-hangul-compat-rules B9.
+/// For full-width Hangul characters (1.0 em) the two readings agree, but Latin tells them apart.
+/// Oracle measurement (11pt, spacing -10%, HCR Dotum, the 6 letters of `Career`): product 31.99pt
+/// against 32.07pt measured, sum 29.52pt. Sub/superscript and relative size are already in
+/// `size_pt`, so the factor alone covers them too. Details: 07-hangul-compat-rules B9.
 fn letter_spacing_ratio(pct: i8) -> f32 {
     (100.0 + f32::from(pct)) / 100.0
 }
 
-/// 빈칸 폭(pt). `글꼴에 어울리는 빈칸`(CHAR_SHAPE bit25)이 꺼져 있으면 한글은 글꼴의
-/// space 글리프 대신 **고정 1/2 em**을 쓴다. 오라클 실측: 11pt·자간 0 줄의 빈칸이
-/// 5.49pt(0.499 em)이고, 같은 글꼴의 space 글리프는 0.3 em(3.30pt)이다.
+/// Width of a space (pt). With `글꼴에 어울리는 빈칸` (font-matched space, CHAR_SHAPE bit25) off, Hangul
+/// uses **a fixed 1/2 em** instead of the font's space glyph. Oracle measurement: on a line at 11pt with
+/// spacing 0 a space is 5.49pt (0.499 em), while the space glyph of the same font is 0.3 em (3.30pt).
 fn fixed_space_pt(cs: &CharShape, size_pt: f32, x_scale: f32) -> Option<f32> {
     (!cs.uses_font_space()).then_some(size_pt * 0.5 * x_scale)
 }
@@ -989,11 +989,11 @@ fn shape_with_font(
     let face = rustybuzz::Face::from_slice(&font.data, font.index)?;
     let upem = face.units_per_em() as f32;
 
-    // 크기: 기준 크기 × 언어별 상대 크기%
+    // Size: base size × relative size % of the language
     let base = if cs.base_size > 0 { cs.base_size } else { 1000 };
     let rel = cs.rel_sizes.get(lang).copied().unwrap_or(100).max(1);
     let full_size = (base as f32 / 100.0) * (rel as f32 / 100.0);
-    // 위/아래 첨자: 크기 ~65% 축소 + 베이스라인 이동(원 크기 기준). 수동 글자위치(offsets%) 가산.
+    // Super/subscript: shrink to ~65% and shift the baseline (from the full size). Add the manual position (offsets%).
     let (sup, sub) = (cs.is_superscript(), cs.is_subscript());
     let size_pt = if sup || sub {
         full_size * 0.65
@@ -1025,9 +1025,9 @@ fn shape_with_font(
     };
     let mut buffer = rustybuzz::UnicodeBuffer::new();
     buffer.push_str(&shaping_text);
-    // 커닝(bit30)이 꺼진 문자모양은 글꼴의 커닝 쌍을 쓰지 않는다. rustybuzz는 기본으로
-    // `kern`을 켜므로 명시적으로 꺼야 한글과 라틴 단어 폭이 맞는다(실측: 함초롬돋움
-    // `Career` 11pt에서 0.35pt 차이).
+    // A character shape with kerning (bit30) off does not use the font's kerning pairs. rustybuzz
+    // turns `kern` on by default, so it must be turned off explicitly for the widths of Latin words
+    // to match Hangul (measured: 0.35pt difference for `Career` at 11pt in HCR Dotum).
     let kern_off = [rustybuzz::Feature::new(
         rustybuzz::ttf_parser::Tag::from_bytes(b"kern"),
         0,
@@ -1087,7 +1087,7 @@ fn shape_with_font(
     })
 }
 
-/// 글꼴 이름이 굵은(heavy/bold) 계열인지 — 대체 글꼴 faux-bold 판단용.
+/// Whether the font name belongs to a heavy/bold family, for the faux-bold decision on substitutes.
 fn is_heavy_name(name: &str) -> bool {
     const HEAVY: &[&str] = &[
         "견고딕",
@@ -1103,11 +1103,11 @@ fn is_heavy_name(name: &str) -> bool {
     HEAVY.iter().any(|k| name.contains(k))
 }
 
-/// 하이퍼링크 색(COLORREF 0x00BBGGRR = 파랑).
+/// Hyperlink color (COLORREF 0x00BBGGRR = blue).
 const LINK_BLUE: u32 = 0x00CC_0000;
 
-/// 문단 안 하이퍼링크(`%hlk` 필드)의 링크 텍스트 WCHAR 범위 [start, end) 목록.
-/// FIELD_START(ExtCtrl code 3, ctrl_id %hlk) ~ FIELD_END(InlineCtrl code 4) 사이.
+/// WCHAR ranges [start, end) of the link text of the hyperlinks (`%hlk` fields) in a paragraph:
+/// between FIELD_START (ExtCtrl code 3, ctrl_id %hlk) and FIELD_END (InlineCtrl code 4).
 pub fn hyperlink_ranges(para: &Paragraph) -> Vec<(u32, u32)> {
     const FIELD_START: u16 = 3;
     const FIELD_END: u16 = 4;
@@ -1137,8 +1137,8 @@ pub fn hyperlink_ranges(para: &Paragraph) -> Vec<(u32, u32)> {
     ranges
 }
 
-/// 링크 범위에 드는 Run에 밑줄+링크색을 입힌다(필드 경계 컨트롤이 조각을 끊어
-/// 링크 텍스트는 자체 Run이므로 start_wchar로 판정). 빈 범위면 무동작.
+/// Gives runs inside a link range an underline and the link color (field boundary controls cut
+/// the pieces, so link text is its own Run and start_wchar decides). No effect for empty ranges.
 pub fn apply_link_style(items: &mut [InlineItem], links: &[(u32, u32)]) {
     if links.is_empty() {
         return;
@@ -1156,8 +1156,8 @@ pub fn apply_link_style(items: &mut [InlineItem], links: &[(u32, u32)]) {
     }
 }
 
-/// 임의 문자열을 기본 글자모양으로 셰이핑한다(수식 근사 등 합성 텍스트용).
-/// 한글이 섞이면 한글 슬롯, 아니면 라틴 슬롯 폰트를 쓴다.
+/// Shapes any string with the default character shape (for synthesized text such as equation approximations).
+/// Uses the Hangul slot font when the text has Hangul, else the Latin slot font.
 pub fn shape_plain(
     store: &mut FontStore,
     doc: &Document,
@@ -1171,10 +1171,10 @@ pub fn shape_plain(
         base_size: (size_pt * 100.0).round() as i32,
         ratios: [100; LANG_COUNT],
         rel_sizes: [100; LANG_COUNT],
-        attr: u32::from(italic), // bit0 = 기울임(수식 변수 이탤릭)
+        attr: u32::from(italic), // bit0 = italic (equation variables)
         text_color: color,
-        // 0xFFFFFFFF=음영 없음. 기본 0이면 "불투명 검정 배경"으로 해석돼 마커가
-        // 검은 박스로 덮인다(각주·수식·목록 마커 공통 — 검은바 트랩).
+        // 0xFFFFFFFF = no shading. The default 0 would read as "opaque black background" and cover the
+        // marker with a black box (shared by footnote, equation and list markers: the black bar trap).
         shade_color: 0xFFFF_FFFF,
         ..CharShape::default()
     };
@@ -1183,17 +1183,17 @@ pub fn shape_plain(
     } else {
         1
     };
-    // 합성 텍스트(수식/마커)는 단일 Run만 배치하므로 주 글꼴로 통짜 셰이핑한다.
-    // shape_piece의 글자별 폴백은 여러 Run으로 쪼개지는데, 여기서 첫 세그먼트만 취하면
-    // 나머지 글자가 사라진다(내용 누락). 미지원 글자는 tofu로 두되 누락은 막는다
-    // (글자별 폴백은 본문 shape_range 경로 전용).
+    // Synthesized text (equations, markers) places a single Run, so shape it whole with the primary font.
+    // The per-character fallback of shape_piece splits into several Runs; taking only the first segment
+    // here would lose the remaining characters. Unsupported characters stay tofu but are not dropped
+    // (per-character fallback is only for the body path, shape_range).
     let face_id = cs.face_ids.get(lang).copied().unwrap_or(0);
     let selection = store.resolve_selection(doc, lang, face_id, cs.is_bold())?;
     shape_with_font(&selection.font, &cs, lang, text, 0, selection.faux_bold)
 }
 
-/// 해석된 폰트 하나로 외부 텍스트(WMF ExtTextOut 등 문서 CharShape가 없는 소스)를
-/// 셰이핑한다. 장식 없이 크기·색·기울임만 적용하는 최소 CharShape 경로.
+/// Shapes external text (sources without a document CharShape, such as WMF ExtTextOut) with one
+/// resolved font. A minimal CharShape path: size, color and italic only, no decoration.
 pub(crate) fn shape_text_with_font(
     font: &Arc<LoadedFont>,
     size_pt: f32,
@@ -1206,9 +1206,9 @@ pub(crate) fn shape_text_with_font(
         base_size: (size_pt * 100.0).round() as i32,
         ratios: [100; LANG_COUNT],
         rel_sizes: [100; LANG_COUNT],
-        attr: u32::from(italic), // bit0 = 기울임
+        attr: u32::from(italic), // bit0 = italic
         text_color: color,
-        // 0xFFFFFFFF=음영 없음 (shape_plain의 검은바 트랩 주석 참조).
+        // 0xFFFFFFFF = no shading (see the black bar trap comment in shape_plain).
         shade_color: 0xFFFF_FFFF,
         ..CharShape::default()
     };
@@ -1248,8 +1248,8 @@ pub(crate) fn shape_plain_with_char_shape(
     shape_with_font(&selection.font, shape, lang, text, 0, selection.faux_bold)
 }
 
-/// 각주/미주 본문 마커(윗첨자 번호). 주변 글자모양을 따라 ~65% 크기로 줄이고
-/// 베이스라인을 위로 올린다. 글리프↔WCHAR 매핑(start_wchar)은 앵커 위치로 둔다.
+/// Footnote/endnote marker in the body (superscript number). Follows the character shape around it at
+/// ~65% size with a raised baseline. The glyph↔WCHAR mapping (start_wchar) stays at the anchor.
 fn note_mark_run(
     store: &mut FontStore,
     doc: &Document,
@@ -1270,13 +1270,13 @@ fn note_mark_run(
         ..CharShape::default()
     });
     cs.base_size = ((base_size as f32) * 0.65).max(500.0) as i32;
-    cs.attr = 0; // 마커엔 굵게/기울임 등 합성 효과 불필요
+    cs.attr = 0; // a marker needs no synthesized effect such as bold or italic
     let text = number.to_string();
-    // 마커는 단일 런(숫자) — 첫 세그먼트만 취한다.
+    // A marker is a single run (digits): take only the first segment.
     let mut run = shape_piece(store, doc, Some(&cs), 1, &text, pos)
         .into_iter()
         .next()?;
-    // 윗첨자: 위로 올림(y-up 좌표, 백엔드가 baseline-y에서 y_offset만큼 올림).
+    // Superscript: raise it (y-up coordinates; the backend raises by y_offset from baseline-y).
     let raise = (base_size as f32 / 100.0) * 0.34;
     for g in &mut run.glyphs {
         g.y_offset += raise;
@@ -1376,7 +1376,7 @@ mod link_tests {
             ],
             ..Paragraph::default()
         };
-        // a=1 WCHAR, ExtCtrl=8 → 링크 시작 1+8=9, '네이버'=3 → (9, 12).
+        // a=1 WCHAR, ExtCtrl=8 → link starts at 1+8=9, '네이버'=3 → (9, 12).
         assert_eq!(hyperlink_ranges(&para), vec![(9, 12)]);
         let plain = Paragraph {
             chars: vec![HwpChar::Text('a')],
@@ -1422,12 +1422,12 @@ mod link_tests {
             .iter()
             .map(|i| matches!(i, InlineItem::Run(r) if r.underline_kind == 1))
             .collect();
-        assert_eq!(und, vec![false, true, false]); // 9만 링크 범위
+        assert_eq!(und, vec![false, true, false]); // only 9 is in the link range
         if let InlineItem::Run(r) = &items[1] {
             assert_eq!(r.color, LINK_BLUE);
             assert_eq!(r.underline_color, LINK_BLUE);
         }
-        // 빈 범위는 무동작.
+        // An empty range has no effect.
         let mut items2 = vec![run_at(9)];
         apply_link_style(&mut items2, &[]);
         assert!(matches!(&items2[0], InlineItem::Run(r) if r.underline_kind == 0));
@@ -1452,10 +1452,10 @@ mod link_tests {
 
     #[test]
     fn shape_plain_전체_텍스트_보존() {
-        // 회귀 가드: shape_plain 이 (구버전처럼) 폴백 첫 세그먼트만 취해 나머지 글자를
-        // 버리지 않고 전체 텍스트를 셰이핑해야 한다. 폰트 부재 환경은 resolve→None 으로
-        // 스킵(폰트 있는 CI에서 검출).
-        let doc = hwp_convert::from_markdown("x"); // default_header(함초롬바탕) 폰트 포함
+        // Regression guard: shape_plain must shape the whole text and not, as an old version did, take
+        // only the first fallback segment and drop the remaining characters. Without fonts, resolve
+        // gives None and the check is skipped (CI with fonts catches it).
+        let doc = hwp_convert::from_markdown("x"); // includes the default_header font (HCR Batang)
         let mut store = FontStore::new();
         let text = "abc 123 가나다";
         if let Some(run) = shape_plain(&mut store, &doc, text, 10.0, 0, false) {
@@ -1571,24 +1571,24 @@ mod link_tests {
 
     #[test]
     fn letter_spacing_scales_each_glyph_advance_b9() {
-        // 자간은 글자 자신의 advance에 곱한다 — 크기·첨자는 이미 size_pt에 반영된다.
+        // Letter spacing multiplies the character's own advance; size and sub/superscript are already in size_pt.
         assert!((letter_spacing_ratio(0) - 1.0).abs() < 1e-6);
         assert!((letter_spacing_ratio(-10) - 0.9).abs() < 1e-6);
         assert!((letter_spacing_ratio(50) - 1.5).abs() < 1e-6);
-        // 손상된 값도 유한해야 한다(자간은 -50..50이지만 파일은 무엇이든 담을 수 있다).
+        // Damaged values must stay finite too (spacing is -50..50, but a file can hold anything).
         assert!(letter_spacing_ratio(i8::MAX).is_finite());
         assert!(letter_spacing_ratio(i8::MIN).is_finite());
     }
 
     #[test]
     fn fixed_space_follows_use_font_space_bit_b9() {
-        // bit25가 꺼져 있으면 고정 1/2 em, 켜져 있으면 글꼴 space 글리프를 쓴다.
+        // With bit25 off use a fixed 1/2 em, with it on the font's space glyph.
         let mut cs = CharShape {
             base_size: 1100,
             ..CharShape::default()
         };
         assert_eq!(fixed_space_pt(&cs, 11.0, 1.0), Some(5.5));
-        // 장평은 빈칸에도 적용된다.
+        // The width ratio applies to spaces too.
         assert_eq!(fixed_space_pt(&cs, 11.0, 0.5), Some(2.75));
         cs.attr |= 1 << 25;
         assert!(cs.uses_font_space());

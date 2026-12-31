@@ -309,9 +309,11 @@ asset and policy rules above and below are the same as in the body.
 The image must fit between the cell's left and right padding: the sum of the covered column widths less
 both paddings, each rounded to HWPUNIT as the writers do. The width of the image is converted the same
 way, so an image as wide as an unpadded column fits. A cell without padding of its own has the
-table's. A wider image is refused with `layout_overflow` at `$.visuals[i].width_mm`; it is never scaled.
-An `image` block in the cell has the same limit, except in a table without any formatting in a body of
-one column: there the limit is the body width, as it was before cells could be formatted.
+table's. One HWPUNIT more is accepted, for rounding: a 40 mm image (11339) fits in two unpadded 20 mm
+columns (11338). An image wider than that is refused with `layout_overflow` at `$.visuals[i].width_mm`;
+it is never scaled. An `image` block in the cell has the same limit, except in a table without any
+formatting when the whole `sections[]` entry stays in one column: there the limit is the body width, as
+it was before cells could be formatted.
 An unknown table or an index out of range is `invalid_location`, and an id used twice is
 `ambiguous_location`. Every index in a location, for a body paragraph too, is a whole number of zero or
 more (`1`, `1.0` and `1e0` are the same); anything else is `invalid_value` at that field. Every refusal

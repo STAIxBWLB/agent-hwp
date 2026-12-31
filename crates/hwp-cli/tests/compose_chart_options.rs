@@ -473,26 +473,33 @@ fn mapped_positions_warn_once_at_each_block_path() {
     let spec = json!({"version":"1.0","sections":[{"header":{"default":[chart]},"blocks":[chart,
         {"type":"table","columns":[{"width_mm":125}],"rows":[{"cells":[{"blocks":[chart]}]}]},
         {"type":"break","kind":"section"},{"type":"paragraph","runs":[{"type":"text","text":"Next"}]}]}]});
-    for dry in [true, false] {
-        let result = report(compose(&dir, &spec, "nested.hwpx", dry));
-        for location in [
-            "blocks[0]",
-            "blocks[1].rows[0].cells[0].blocks[0]",
-            "header.default[0]",
-        ] {
-            let prefix = format!(
-                "chart_label_position: $.sections[0].{location}.data.data_labels.position "
-            );
-            assert_eq!(
-                result["warnings"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .filter(|w| w.as_str().unwrap().starts_with(&prefix))
-                    .count(),
-                1,
-                "{prefix} in {result}"
-            );
+    // The body of a 2.x spec is under `document` (#1039).
+    let v2 = json!({"version":"2.0","document":spec,"visuals":[]});
+    for (spec, root) in [(&spec, "$"), (&v2, "$.document")] {
+        for dry in [true, false] {
+            let result = report(compose(&dir, spec, "nested.hwpx", dry));
+            let warnings: Vec<&str> = result["warnings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|w| w.as_str().unwrap())
+                .filter(|w| w.starts_with("chart_label_position: "))
+                .collect();
+            assert_eq!(warnings.len(), 3, "{result}");
+            for location in [
+                "blocks[0]",
+                "blocks[1].rows[0].cells[0].blocks[0]",
+                "header.default[0]",
+            ] {
+                let prefix = format!(
+                    "chart_label_position: {root}.sections[0].{location}.data.data_labels.position "
+                );
+                assert_eq!(
+                    warnings.iter().filter(|w| w.starts_with(&prefix)).count(),
+                    1,
+                    "{prefix} in {result}"
+                );
+            }
         }
     }
 }
