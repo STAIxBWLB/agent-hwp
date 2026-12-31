@@ -4576,8 +4576,8 @@ impl Furniture<'_> {
     }
 
     /// Draws the floating pictures of the page's header and footer, given with their boxes. Hangul
-    /// paints them above the body's behind-text pictures, which are the page's first `behind_end`
-    /// items, and below all text, IN_FRONT_OF_TEXT included. The footer's go above the header's,
+    /// paints them above the body's behind-text pictures, which end before the page's item
+    /// `behind_end`, and below all text, IN_FRONT_OF_TEXT included. The footer's go above the header's,
     /// and `z_order` counts only within one of the two (#880).
     #[allow(clippy::too_many_arguments)]
     fn render_pictures<'p>(
