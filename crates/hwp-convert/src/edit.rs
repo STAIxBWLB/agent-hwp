@@ -806,13 +806,10 @@ pub fn add_rows_at(
     if count == 0 {
         return Ok(());
     }
-    let moved = |cell: &hwp_model::Cell| {
-        let (row, col) = position(cell);
-        Some((after_insertion(row, at, count), col))
-    };
-    restructure_nth_table(doc, table_index, moved, |t| {
+    with_nth_table(doc, table_index, |t| {
         add_rows_in_table(t, at, count, template_row)
     })
+    .unwrap_or_else(|| Err(format!("표 #{table_index}를 찾을 수 없습니다")))
 }
 
 /// Returns (row count, column count) of zero-based table_index, used by data-driven fills to
@@ -825,11 +822,8 @@ pub fn table_dims(doc: &mut Document, table_index: usize) -> Option<(u16, u16)> 
 /// row_cell_counts. Refuses merged cells or rows covered by vertical merges to avoid breaking the
 /// grid.
 pub fn delete_table_row(doc: &mut Document, table_index: usize, row: u16) -> Result<(), String> {
-    let moved = |cell: &hwp_model::Cell| {
-        let (r, c) = position(cell);
-        (cell.row != row).then(|| (r - usize::from(cell.row > row), c))
-    };
-    restructure_nth_table(doc, table_index, moved, |t| delete_row_in_table(t, row))
+    with_nth_table(doc, table_index, |t| delete_row_in_table(t, row))
+        .unwrap_or_else(|| Err(format!("표 #{table_index}를 찾을 수 없습니다")))
 }
 
 fn delete_row_in_table(table: &mut hwp_model::Table, row: u16) -> Result<(), String> {
@@ -1119,10 +1113,10 @@ pub fn merge_cells(
     r2: u16,
     c2: u16,
 ) -> Result<(), String> {
-    let moved = |cell: &hwp_model::Cell| Some(position(cell));
-    restructure_nth_table(doc, table_index, moved, |t| {
+    with_nth_table(doc, table_index, |t| {
         merge_cells_in_table(t, r1, c1, r2, c2)
     })
+    .unwrap_or_else(|| Err(format!("표 #{table_index}를 찾을 수 없습니다")))
 }
 
 fn merge_cells_in_table(
@@ -1224,10 +1218,8 @@ pub fn split_cell(
     row: u16,
     col: u16,
 ) -> Result<(), String> {
-    let moved = |cell: &hwp_model::Cell| Some(position(cell));
-    restructure_nth_table(doc, table_index, moved, |t| {
-        split_cell_in_table(t, row, col)
-    })
+    with_nth_table(doc, table_index, |t| split_cell_in_table(t, row, col))
+        .unwrap_or_else(|| Err(format!("표 #{table_index}를 찾을 수 없습니다")))
 }
 
 fn split_cell_in_table(table: &mut hwp_model::Table, row: u16, col: u16) -> Result<(), String> {
@@ -1331,11 +1323,7 @@ pub fn add_table_columns(
     if count == 0 {
         return Err("추가 열 수는 1 이상이어야 합니다".to_string());
     }
-    let moved = |cell: &hwp_model::Cell| {
-        let (row, col) = position(cell);
-        Some((row, after_insertion(col, at_col, usize::from(count))))
-    };
-    restructure_nth_table(doc, table_index, moved, |t| {
+    with_nth_table(doc, table_index, |t| {
         let cols = t.cols;
         let at = at_col.unwrap_or(cols);
         if at > cols {
@@ -1351,6 +1339,7 @@ pub fn add_table_columns(
         *t = work;
         Ok(())
     })
+    .unwrap_or_else(|| Err(format!("표 #{table_index}를 찾을 수 없습니다")))
 }
 
 fn add_table_column_in_table(
@@ -1533,15 +1522,8 @@ fn add_col_append_uniform(table: &mut hwp_model::Table, count: u16) -> Result<()
 /// solely in that column are removed. Preserve total table width by redistributing the removed
 /// width proportionally. Refuse deletion of the last remaining column.
 pub fn delete_table_column(doc: &mut Document, table_index: usize, col: u16) -> Result<(), String> {
-    let moved = |cell: &hwp_model::Cell| {
-        let (r, c) = position(cell);
-        // A merged cell that starts in the column stays there with one column less.
-        let removed = cell.col == col && cell.col_span == 1;
-        (!removed).then(|| (r, c - usize::from(cell.col > col)))
-    };
-    restructure_nth_table(doc, table_index, moved, |t| {
-        delete_table_column_in_table(t, col)
-    })
+    with_nth_table(doc, table_index, |t| delete_table_column_in_table(t, col))
+        .unwrap_or_else(|| Err(format!("표 #{table_index}를 찾을 수 없습니다")))
 }
 
 fn delete_table_column_in_table(table: &mut hwp_model::Table, col: u16) -> Result<(), String> {
@@ -1634,43 +1616,84 @@ pub(crate) fn with_nth_table<R, F: FnOnce(&mut hwp_model::Table) -> R>(
     walk_nth_table_root(doc, index, true, f)
 }
 
-/// Applies a change of rows, columns or merges to the table, and drops the saved lines of the cells
-/// whose text width it changed (#1022). That can be a cell the change did not touch, because the
-/// widest cell of a column sets its width. `moved` gives the new row and column of a cell from
-/// before the change, or `None` when the change removes it. A cell the change creates or gives other
-/// content has no saved lines already.
-fn restructure_nth_table(
-    doc: &mut Document,
-    table_index: usize,
-    moved: impl Fn(&hwp_model::Cell) -> Option<(usize, usize)>,
-    change: impl FnOnce(&mut hwp_model::Table) -> Result<(), String>,
-) -> Result<(), String> {
-    with_nth_table(doc, table_index, |table| {
-        let widths = table.cells.iter().zip(table.cell_text_widths());
-        let widths: HashMap<_, _> = widths
-            .filter_map(|(cell, width)| Some((moved(cell)?, width)))
-            .collect();
-        change(table)?;
-        let changed = table.cell_text_widths();
-        for (cell, width) in table.cells.iter_mut().zip(changed) {
-            if widths.get(&position(cell)) != Some(&width) {
-                cell.paragraphs.iter_mut().for_each(|p| p.line_segs.clear());
+/// Drops the saved lines of the cell paragraphs whose cell got another text width than it has in
+/// `original`, the document before all edits (#1022). A change of rows, columns, merges or styles can
+/// do that to a cell it does not touch, because the widest cell of a column sets its width. Call this
+/// once after the last edit: a later edit can give a cell its first width back, and its lines with it.
+pub fn drop_stale_cell_lines(original: &Document, edited: &mut Document) {
+    let mut before: HashMap<_, Vec<i32>> = HashMap::new();
+    for (lines, width) in cell_lines(original) {
+        before.entry(lines).or_default().push(width);
+    }
+    let after = cell_lines(edited);
+    let mut places: HashMap<_, Vec<usize>> = HashMap::new();
+    for (place, (lines, _)) in after.iter().enumerate() {
+        places.entry(lines).or_default().push(place);
+    }
+    let mut keep = vec![true; after.len()];
+    for (lines, places) in places {
+        let Some(old) = before.get(lines) else {
+            continue;
+        };
+        // Edits keep the order of the cells, so equal paragraphs pair up in order. Once one of them
+        // is gone, only a width they all had is certain.
+        let paired = old.len() == places.len();
+        let common = old.iter().all(|width| *width == old[0]);
+        for (nth, place) in places.into_iter().enumerate() {
+            let width = after[place].1;
+            keep[place] = if paired {
+                old[nth] == width
+            } else {
+                common && old[0] == width
+            };
+        }
+    }
+    let mut keep = keep.into_iter();
+    for section in &mut edited.sections {
+        retain_cell_lines(&mut section.paragraphs, &mut keep);
+    }
+}
+
+/// The saved lines and the text of every cell paragraph that has lines, with the text width of its
+/// cell, in document order.
+fn cell_lines(doc: &Document) -> Vec<((&[hwp_model::LineSeg], String), i32)> {
+    fn walk<'a>(
+        paragraphs: &'a [Paragraph],
+        out: &mut Vec<((&'a [hwp_model::LineSeg], String), i32)>,
+    ) {
+        for control in paragraphs.iter().flat_map(|p| &p.controls) {
+            if let Control::Table(table) = control {
+                for (cell, width) in table.cells.iter().zip(table.cell_text_widths()) {
+                    let saved = cell.paragraphs.iter().filter(|p| !p.line_segs.is_empty());
+                    out.extend(saved.map(|p| ((&p.line_segs[..], p.plain_text()), width)));
+                }
+            }
+            for list in hwp_model::memo::nested_paragraph_lists(control) {
+                walk(list, out);
             }
         }
-        Ok(())
-    })
-    .unwrap_or_else(|| Err(format!("표 #{table_index}를 찾을 수 없습니다")))
+    }
+    let mut out = Vec::new();
+    for section in &doc.sections {
+        walk(&section.paragraphs, &mut out);
+    }
+    out
 }
 
-fn position(cell: &hwp_model::Cell) -> (usize, usize) {
-    (usize::from(cell.row), usize::from(cell.col))
-}
-
-/// Where `index` is after `count` rows or columns are inserted before `at`; `None` appends them.
-fn after_insertion(index: usize, at: Option<u16>, count: usize) -> usize {
-    match at {
-        Some(at) if index >= usize::from(at) => index.saturating_add(count),
-        _ => index,
+/// Clears the lines `keep` says no to. Visits the paragraphs in the order of [`cell_lines`].
+fn retain_cell_lines(paragraphs: &mut [Paragraph], keep: &mut impl Iterator<Item = bool>) {
+    for control in paragraphs.iter_mut().flat_map(|p| &mut p.controls) {
+        if let Control::Table(table) = control {
+            let cells = table.cells.iter_mut().flat_map(|cell| &mut cell.paragraphs);
+            for paragraph in cells.filter(|p| !p.line_segs.is_empty()) {
+                if keep.next() == Some(false) {
+                    paragraph.line_segs.clear();
+                }
+            }
+        }
+        for list in hwp_model::memo::nested_paragraph_lists_mut(control) {
+            retain_cell_lines(list, keep);
+        }
     }
 }
 
@@ -5180,8 +5203,8 @@ mod tests {
     }
 
     /// #1022: after every change of rows, columns or merges a cell keeps its saved lines exactly when
-    /// its own text width stayed the same, wherever it moved. All cells hold the same content, and
-    /// the border fill tells them apart.
+    /// its own text width stayed the same, wherever it moved. The border fill tells the cells apart,
+    /// and a line height of its own tells their saved lines apart.
     #[test]
     fn a_table_change_keeps_the_lines_of_the_cells_that_keep_their_width() {
         /// The name of a change, the cell it merges or splits, and the change itself.
@@ -5241,12 +5264,17 @@ mod tests {
                 for (i, cell) in table.cells.iter_mut().enumerate() {
                     cell.border_fill = hwp_model::BorderFillId(100 + i as u16);
                     cell.paragraphs.truncate(1);
-                    cell.paragraphs[0].line_segs = vec![line];
+                    cell.paragraphs[0].line_segs = vec![hwp_model::LineSeg {
+                        line_height: 1000 + i as i32,
+                        ..line
+                    }];
                 }
                 let before = table.cell_text_widths();
+                let original = doc.clone();
                 if change(&mut doc).is_err() {
                     continue;
                 }
+                drop_stale_cell_lines(&original, &mut doc);
                 let table = first_table(&doc);
                 for (cell, width) in table.cells.iter().zip(table.cell_text_widths()) {
                     let lines = !cell.paragraphs[0].line_segs.is_empty();

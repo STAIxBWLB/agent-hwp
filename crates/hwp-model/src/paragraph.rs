@@ -129,7 +129,7 @@ impl HwpChar {
 
 /// One 36-byte PARA_LINE_SEG entry.
 /// The renderer uses saved line layout when available.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct LineSeg {
     /// WCHAR offset of the line in the paragraph.
     pub text_start: u32,

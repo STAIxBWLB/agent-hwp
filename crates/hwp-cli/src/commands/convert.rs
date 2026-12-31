@@ -3,6 +3,7 @@
 //! M2 scope: hwp/hwpx to Markdown/JSON. HWPX writing (M4) and HWP writing (M6)
 //! belong to later milestones.
 
+use std::collections::HashMap;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
@@ -1968,6 +1969,55 @@ fn cell_layout_matches(original: &hwp_model::Cell, edited: &hwp_model::Cell) -> 
         && original.header_tail == edited.header_tail
 }
 
+/// The original cell each edited cell comes from, and whether both lay their text out in the same box.
+/// A change of rows or columns moves cells to another index, so a cell without its content at its own
+/// index is looked up by content. A cell with new content keeps the cell at its index. Another row or
+/// the table's margins can change the width of an unchanged cell.
+fn cell_sources(original: &hwp_model::Table, edited: &hwp_model::Table) -> Vec<(usize, bool)> {
+    fn text(cell: &hwp_model::Cell) -> Vec<String> {
+        cell.paragraphs.iter().map(|p| p.plain_text()).collect()
+    }
+    let widths = original.cell_text_widths();
+    let mut places: HashMap<_, Vec<usize>> = HashMap::new();
+    for (at, (cell, width)) in original.cells.iter().zip(&widths).enumerate() {
+        places.entry((text(cell), *width)).or_default().push(at);
+    }
+    let cells = edited.cells.iter().zip(edited.cell_text_widths());
+    cells
+        .enumerate()
+        .map(|(at, (cell, width))| {
+            let layout = |from: usize| {
+                let source = original.cells.get(from);
+                source.is_some_and(|source| {
+                    widths[from] == width && cell_layout_matches(source, cell)
+                })
+            };
+            let found = places.get(&(text(cell), width));
+            let candidates = || {
+                let others = found.into_iter().flatten().copied();
+                std::iter::once(at)
+                    .chain(others)
+                    .filter(|&from| layout(from))
+            };
+            // Cells with equal content can hold different saved lines: the same lines win.
+            let same = |from: &usize| original.cells[*from].paragraphs == cell.paragraphs;
+            let unchanged = |from: &usize| {
+                let source = &original.cells[*from].paragraphs;
+                source.len() == cell.paragraphs.len()
+                    && source
+                        .iter()
+                        .zip(&cell.paragraphs)
+                        .all(|(original, edited)| unchanged_content(original, edited))
+            };
+            let source = candidates()
+                .find(same)
+                .or_else(|| candidates().find(unchanged))
+                .unwrap_or(at);
+            (source, layout(source))
+        })
+        .collect()
+}
+
 /// Working suffix behavior for nested lists and height-changing body flow: drop saved caches
 /// before measurement and retain generated caches afterward. The native body result can replace
 /// an eligible body suffix with its immutable source record; nested suffixes still reflow.
@@ -2012,26 +2062,22 @@ fn restore_unchanged_controls(
                 hwp_model::Control::Table(edited_table),
                 hwp_model::Control::Table(synthesized_table),
             ) => {
-                // Another row or the table's margins can change the width of an unchanged cell.
-                let same_width: Vec<bool> = original_table
-                    .cell_text_widths()
-                    .into_iter()
-                    .zip(edited_table.cell_text_widths())
-                    .map(|(original, edited)| original == edited)
-                    .collect();
-                for (((original_cell, edited_cell), synthesized_cell), same_width) in original_table
+                let sources = cell_sources(original_table, edited_table);
+                for ((edited_cell, synthesized_cell), (source, layout_matches)) in edited_table
                     .cells
                     .iter()
-                    .zip(&edited_table.cells)
                     .zip(&mut synthesized_table.cells)
-                    .zip(same_width)
+                    .zip(sources)
                 {
+                    let Some(original_cell) = original_table.cells.get(source) else {
+                        continue;
+                    };
                     restore_unchanged_paragraph_list(
                         &original_cell.paragraphs,
                         &edited_cell.paragraphs,
                         &mut synthesized_cell.paragraphs,
                         suffix,
-                        same_width && cell_layout_matches(original_cell, edited_cell),
+                        layout_matches,
                     );
                 }
             }

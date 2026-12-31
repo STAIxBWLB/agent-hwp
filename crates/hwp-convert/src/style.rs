@@ -397,8 +397,6 @@ fn style_tables_in_para(
                     // application even though the styled VALUES are already stable.
                     let before: Vec<CellStyleSnapshot> =
                         t.cells.iter().map(CellStyleSnapshot::of).collect();
-                    // A column can get narrower around a cell that keeps its own width (#1022).
-                    let widths = t.cell_text_widths();
                     let processed = style_table(
                         t,
                         1,
@@ -411,9 +409,8 @@ fn style_tables_in_para(
                     );
                     if processed {
                         styled += 1;
-                        let before = before.iter().zip(widths.iter().zip(t.cell_text_widths()));
-                        for (cell, (before_cell, (old, new))) in t.cells.iter_mut().zip(before) {
-                            if CellStyleSnapshot::of(cell) != *before_cell || *old != new {
+                        for (cell, before_cell) in t.cells.iter_mut().zip(before.iter()) {
+                            if CellStyleSnapshot::of(cell) != *before_cell {
                                 for p in &mut cell.paragraphs {
                                     p.line_segs.clear();
                                 }
@@ -1105,7 +1102,9 @@ mod tests {
             }];
         }
         cells(&mut doc)[2].width = HwpUnit(30000);
+        let original = doc.clone();
         assert_eq!(style_tables(&mut doc), (1, 1), "the wide cell is narrowed");
+        crate::drop_stale_cell_lines(&original, &mut doc);
 
         let kept: Vec<_> = cells(&mut doc)
             .iter()
