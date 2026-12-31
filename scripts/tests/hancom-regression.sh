@@ -509,6 +509,18 @@ else
   fail 'late unreadable current' "status=$status generations $(generations_in "$late")"
 fi
 
+# A type lookup that fails makes no generation, so nothing is chosen as the previous one or removed.
+published_destination no-type
+mkdir "$late/gen-00000000T000000Z"
+stub_command find 'case "$*" in */gen-*) exit 1 ;; esac'
+status="$(run_gate "$late" PATH="$STUB_DIR:$PATH")"
+if [[ "$status" == '3' && "$(generations_in "$late")" == '3' \
+  && -f "$late/$first/receipts/kept.txt" ]]; then
+  pass 'a failed type lookup removes no generation'
+else
+  fail 'failed type lookup' "status=$status generations $(generations_in "$late")"
+fi
+
 # Only what the script published is a generation: not a link beside it, not a folder of the owner.
 published_destination foreign
 ln -s current "$late/gen-latest"
@@ -593,6 +605,22 @@ else
   fail 'unwritable refusal' "expected exit 2, got $status"
 fi
 
+# A pipe whose reader has gone away: descriptor 6 writes to it, and nothing reads.
+mkfifo "$ROOT/gone-reader"
+exec 7<>"$ROOT/gone-reader"
+exec 6>"$ROOT/gone-reader" 7>&-
+for refused in "$late" "$ROOT/no-staging.log/below"; do # refused by its staging and by its mkdir
+  status=0
+  env HWP_BIN="$STUB_HWP" HWP_REGRESSION_GENERATOR="$STUB_GEN" PATH="$STUB_DIR:$PATH" \
+    bash "$GATE" "$refused" >/dev/null 2>&6 || status=$?
+  if [[ "$status" == '2' && -z "$(ls -A "$late")" ]]; then
+    pass "a refusal of ${refused##*/} to a reader that has gone away still exits 2"
+  else
+    fail "refusal of ${refused##*/} to a closed pipe" "expected exit 2, got $status"
+  fi
+done
+exec 6>&-
+
 mkfifo "$ROOT/pipe-destination"
 exec 8<>"$ROOT/pipe-destination" # an open for reading would wait for a writer
 echo 'mine' >"$ROOT/file-destination"
@@ -620,6 +648,19 @@ for target in gen-run/receipts gen-run/../elsewhere; do
   no_temporary_left "a refused link to $target"
   rm "$dest/current"
 done
+
+# A lookup that fails is no proof that `current` is absent: a file of the owner is there.
+dest="$ROOT/unproven"
+mkdir -p "$dest"
+echo 'mine' >"$dest/current"
+stub_command python3 'case "$*" in *S_ISLNK*) exit 1 ;; esac'
+status="$(run_gate "$dest" PATH="$STUB_DIR:$PATH")"
+if [[ "$status" == '2' && "$(cat "$dest/current")" == 'mine' ]] \
+  && grep -F 'could not be checked' "$dest.log" >/dev/null; then
+  pass 'a current that cannot be looked up is refused with exit 2'
+else
+  fail 'failed lookup of current' "status=$status"
+fi
 
 # --- 3e. one run at a time per destination -------------------------------------
 dest="$ROOT/locked"
@@ -797,6 +838,36 @@ if [[ -d "$ROOT/caserepo" ]]; then
 else
   echo 'skip the repository in another case: this volume keeps case apart'
 fi
+
+# A name that the shell would cut short: without the line break it is the repository.
+inside="$ROOT/checkout"
+newline=$'\n'
+mkdir -p "$inside" "$inside$newline"
+ln -s "checkout$newline" "$ROOT/to-newline"
+for given in "$inside$newline" "$ROOT/to-newline"; do
+  status=0
+  env HWP_BIN="$STUB_HWP" HWP_REGRESSION_GENERATOR="$STUB_GEN" HWP_REGRESSION_REPO="$inside" \
+    bash "$GATE" "$given" >"$ROOT/newline.log" 2>&1 || status=$?
+  if [[ "$status" == '2' && -z "$(ls -A "$inside")" ]] \
+    && grep -F 'ends with a line break' "$ROOT/newline.log" >/dev/null; then
+    pass "a destination name that ends with a line break is refused (${given##*/})"
+  else
+    fail 'line break in the destination' "status=$status in the repository: $(ls -A "$inside")"
+  fi
+done
+
+# The check itself can fail, and the caller then needs to know what to do.
+for given in '~no-such-user-here/set' "$ROOT/$(printf '%0300d' 0)"; do
+  status=0
+  env HWP_BIN="$STUB_HWP" HWP_REGRESSION_GENERATOR="$STUB_GEN" \
+    bash "$GATE" "$given" >"$ROOT/unchecked.log" 2>&1 || status=$?
+  if [[ "$status" == '2' ]] && grep -F 'choose a directory you can use' "$ROOT/unchecked.log" >/dev/null \
+    && ! grep -F 'Traceback' "$ROOT/unchecked.log" >/dev/null; then
+    pass "a destination that cannot be checked is refused with a remedy (${given:0:20})"
+  else
+    fail 'unchecked destination' "status=$status $(tail -1 "$ROOT/unchecked.log")"
+  fi
+done
 
 # --- 8. the certification font manifest --------------------------------------
 # Without HWP_CERT_FONT_DIR the run says so loudly and the index records "none",

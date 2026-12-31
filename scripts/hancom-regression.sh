@@ -62,8 +62,10 @@
 set -uo pipefail
 # BASHOPTS or BASH_ENV can turn these on, and the prune filter below must match exact names.
 shopt -u nocasematch nocaseglob
+# A reader of the output that has gone away must not replace an exit status below with 141.
+trap '' PIPE
 # Under pipefail, `printf ... | grep -q` can read a match as a miss: grep -q exits on the
-# first match, printf still writing gets SIGPIPE (141), and the pipeline fails (#368).
+# first match, printf still writing loses its reader, and the pipeline fails (#368).
 # Membership tests below let grep read all of its input (`grep ... >/dev/null`) instead.
 
 # HWP_REGRESSION_REPO is a seam for scripts/tests/hancom-regression.sh only: it
@@ -172,17 +174,23 @@ import sys
 from pathlib import Path
 
 repo = os.stat(sys.argv[1])
-dest = Path(sys.argv[2]).expanduser().resolve(strict=False)
-for folder in (dest, *dest.parents):
-    try:
-        inside = os.path.samestat(folder.stat(), repo)
-    except (FileNotFoundError, NotADirectoryError):
-        continue
-    except OSError as error:
-        raise SystemExit("the destination cannot be checked: %s" % error)
-    if inside:
-        raise SystemExit("regression destination must be outside the repository: %s" % dest)
-print(dest)
+try:
+    dest = Path(sys.argv[2]).expanduser().resolve(strict=False)
+    for folder in (dest, *dest.parents):
+        try:
+            inside = os.path.samestat(folder.stat(), repo)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        if inside:
+            raise SystemExit("regression destination must be outside the repository: %s" % dest)
+    # The shell drops newlines at the end of what this prints: it would use another directory.
+    if str(dest).endswith("\n"):
+        raise SystemExit("the destination name ends with a line break: %r. Choose another name." % str(dest))
+    print(dest)
+except (OSError, RuntimeError, ValueError) as error:
+    raise SystemExit("the destination cannot be checked: %s. Check the path and the permissions of "
+                     "its parent directories, or choose a directory you can use outside the "
+                     "repository." % error)
 ' "$REPO" "$DEST")" || exit 2
 if ! mkdir -p "$DEST" || [[ ! -d "$DEST" ]]; then
   echo "the destination is not a directory this run can create or use: $DEST" >&2
@@ -296,7 +304,22 @@ GEN_FINAL=""
 # either absent or a relative symlink to a gen-* directory beside it; anything
 # else (a real directory, a symlink aimed somewhere else) is refused rather
 # than absorbed, so a rerun can never merge into unmanaged contents.
-if [[ -L "$CURRENT" ]]; then
+# A false -L or -e is also what a failed lookup gives, so absence needs its own proof.
+current_kind="$(python3 -I -c '
+import os
+import stat
+import sys
+
+try:
+    found = os.lstat(os.path.join(sys.argv[1], sys.argv[2]))
+    print("link" if stat.S_ISLNK(found.st_mode) else "other")
+except FileNotFoundError:
+    print("absent")
+' "$DEST" "${CURRENT##*/}")" || {
+  refuse "$CURRENT could not be checked." \
+    "Check the permissions of the destination, or choose an empty destination."
+}
+if [[ "$current_kind" == link ]]; then
   current_target="$(readlink "$CURRENT")" || {
     refuse "$CURRENT could not be read." \
       "Check the link and its permissions, or choose an empty destination."
@@ -306,7 +329,7 @@ if [[ -L "$CURRENT" ]]; then
     refuse "$CURRENT is a symlink to '$current_target', which this script does not manage." \
       "Move it aside, or choose an empty destination."
   fi
-elif [[ -e "$CURRENT" ]]; then
+elif [[ "$current_kind" != absent ]]; then
   refuse "$CURRENT exists and is not a symlink managed by this script." \
     "Move it aside, or choose an empty destination."
 fi
@@ -840,9 +863,9 @@ fi
 # GA-2 distribution-document read. The source is a genuine corpus document; it is
 # never copied into the destination and its path never reaches the index.
 if [[ -n "${HWP_CORPUS_DIR:-}" && -d "${HWP_CORPUS_DIR:-}" ]]; then
-  # head -1 can SIGPIPE sort, and find fails on an unreadable directory; under set -e and
-  # pipefail either would abort the run with 141 or 1 instead of choosing no document.
-  distdoc="$(find "$HWP_CORPUS_DIR" -type f -name 'dist-*.hwp' 2>/dev/null | sort | head -1 || true)"
+  # find fails on an unreadable directory; under set -e and pipefail that would abort the run
+  # instead of choosing no document. sed reads all of its input, so sort never loses its reader.
+  distdoc="$(find "$HWP_CORPUS_DIR" -type f -name 'dist-*.hwp' 2>/dev/null | sort | sed -n 1p || true)"
   if [[ -n "$distdoc" ]]; then
     emit P4_distdoc_read "$STAGE/P4_distdoc.hwpx" \
       "$HWP" convert "$distdoc" -o "$STAGE/P4_distdoc.hwpx"
@@ -1178,9 +1201,10 @@ if [[ -e "$DEST/$GEN_NAME" || -L "$DEST/$GEN_NAME" ]]; then
 fi
 
 # Only what this script itself published: a real directory with a name it makes. A symlink
-# beside it can serve the same directory, and would follow `current` after the swap.
+# beside it can serve the same directory, and would follow `current` after the swap. `find`
+# does not follow the link, and a lookup that fails prints nothing: that is no generation.
 is_generation() {
-  [[ -d "$1" && ! -L "$1" && "${1##*/}" =~ ^gen-[0-9]{8}T[0-9]{6}Z$ ]]
+  [[ "${1##*/}" =~ ^gen-[0-9]{8}T[0-9]{6}Z$ && -n "$(find "$1" -prune -type d 2>/dev/null)" ]]
 }
 
 # Pruning keeps the generation `current` serves now, so find it before the swap.
@@ -1192,9 +1216,8 @@ for candidate in "$DEST"/gen-*; do
 done
 
 # From here on the exit status says what `current` serves, so every exit names its status:
-# a failing command must not end the run, nor a reader of its output that has gone away.
+# a failing command must not end the run.
 set +e
-trap '' PIPE
 # A signal between the two renames would run cleanup while the helper is still at work.
 trap '' INT TERM HUP
 GEN_FINAL="$DEST/$GEN_NAME"

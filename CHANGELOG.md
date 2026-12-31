@@ -114,7 +114,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   ([#1040](https://github.com/STAIxBWLB/agent-hwp/issues/1040)). A prune removes only directories
   named `gen-YYYYMMDDTHHMMSSZ`, never a link or another `gen-*` folder beside them, and removes
   nothing when it cannot tell what `current` serves; a destination that takes no new directory is
-  refused with exit 2, and so is the repository spelled in another case on a volume that ignores case
+  refused with exit 2, and so are the repository spelled in another case on a volume that ignores
+  case, a name that ends with a line break, and a `current` that cannot be looked up
   ([#1042](https://github.com/STAIxBWLB/agent-hwp/issues/1042)).
 - Reading `.hwpx` skips elements inside a table's `hp:inMargin`, and keeps an empty paragraph that a
   table cell writes as a self-closing `hp:p`
