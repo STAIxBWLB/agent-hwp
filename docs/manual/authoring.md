@@ -493,6 +493,14 @@ ahwp new --from report.md -o report.hwpx --preset report --toc --section-strips 
 - In DocumentSpec v2: `"report_blocks": {"toc": true, "section_strips": true}`. Headings are
   paragraphs whose style is named `개요 2` or `개요 3`. Neither works with a multi-column section
   yet: compose refuses the pair, so turn the block off or keep every section in one column.
+- Contents after a cover (DocumentSpec 2.1): instead of `toc`, give the ids of the first and last body
+  section, for example
+  `"report_blocks": {"body_toc": {"first_section": "chapter-1", "last_section": "chapter-2"}}`.
+  The contents start on a new page at the end of the section before `first_section` and list only the
+  headings of the body sections, in document order. The first body page is page 1 and the numbers run
+  on through `last_section`. `body_toc` cannot be combined with `toc`, with a multi-column section, with
+  `page_number` in a section before the body, or with a `page_number.start` other than 1 in the body.
+  An unknown id, a wrong order, a body without headings and contents longer than one page are errors.
 - Limits: the TOC must fit in the first page's body area, above the bottom and footer margins
   (an inline table never splits); a longer one is refused
   with a next step. Only the first section's headings are listed. A DocumentSpec `page_number.start` other

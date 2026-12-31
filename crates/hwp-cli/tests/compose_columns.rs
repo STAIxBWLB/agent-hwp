@@ -1897,11 +1897,19 @@ fn report_blocks_with_columns_are_refused_by_name() {
         .unwrap()
         .push(json!({"blocks":[para("Head"), two, para("Left")]}));
     let one = spec(json!([heading, {"type":"columns","count":1}, para("Body")]));
-    for block in ["toc", "section_strips"] {
+    for block in ["toc", "section_strips", "body_toc"] {
         let wrap = |document: &Value| {
             let mut document = document.clone();
             document["styles"] = json!({"개요 2":{},"본문":{}});
-            json!({"version":"2.0","document":document,"report_blocks":{block:true}})
+            if block != "body_toc" {
+                return json!({"version":"2.0","document":document,"report_blocks":{block:true}});
+            }
+            // The contents of a numbered body need a section before it.
+            let sections = document["sections"].as_array_mut().unwrap();
+            sections.insert(0, json!({"blocks":[para("Cover")]}));
+            sections[1]["id"] = json!("body");
+            let range = json!({"first_section":"body","last_section":"body"});
+            json!({"version":"2.1","document":document,"report_blocks":{block:range}})
         };
         for file in ["blocks.hwpx", "blocks.hwp"] {
             for document in [&leading, &later, &second] {

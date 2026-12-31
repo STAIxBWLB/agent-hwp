@@ -1,0 +1,492 @@
+//! `report_blocks.body_toc` (#885): a cover, contents on a page of their own and a body numbered
+//! from 1 through several sections. Pages come from explicit page breaks, so no assertion depends
+//! on the fonts of the host.
+#[path = "../../hwp-render/tests/support/font.rs"]
+mod font;
+#[path = "common/temp_path.rs"]
+mod temp_path;
+
+use hwp_cli::document_spec::SpecInputFormat;
+use hwp_cli::document_spec_v2::{compile_spec_v2, parse_spec_v2};
+use hwp_convert::{SegmentPath, paragraph_id};
+use hwp_model::{Control, Document, HwpChar, Paragraph, Table};
+use hwp_render::display::Item;
+use serde_json::{Value, json};
+use std::{
+    fs,
+    path::Path,
+    process::{Command, Output},
+};
+use temp_path::TempPath;
+
+const FORMATS: [&str; 2] = ["out.hwpx", "out.hwp"];
+const FAMILY: &str = "HWP Layout Fixture";
+
+fn workspace(name: &str) -> TempPath {
+    let dir = TempPath::new("compose-body-toc", name);
+    fs::create_dir_all(&*dir).unwrap();
+    dir
+}
+
+fn para(style: &str, text: &str) -> Value {
+    json!({"type": "paragraph", "style": style, "runs": [{"type": "text", "text": text}]})
+}
+
+fn page_break() -> Value {
+    json!({"type": "break", "kind": "page"})
+}
+
+/// A cover, two body sections with the same heading texts, and an annex that numbers itself.
+/// `1. Scope` and `2. Detail` become strips, `Overview` stays a plain paragraph.
+fn report() -> Value {
+    let number = |start: u32| json!({"position": "bottom_center", "start": start});
+    let header = |text: &str| json!({"default": [para("본문", text)]});
+    json!({
+        "version": "2.1",
+        "document": {
+            "version": "1.0",
+            "styles": {"개요 2": {}, "개요 3": {}, "본문": {}},
+            "sections": [
+                {"id": "cover", "blocks": [para("본문", "COVER")]},
+                {"id": "one", "header": header("HEAD-ONE"), "page_number": number(1), "blocks": [
+                    para("개요 2", "Overview"),
+                    para("개요 3", "1. Scope"),
+                    para("본문", "text"),
+                    page_break(),
+                    para("개요 3", "2. Detail"),
+                ]},
+                {"id": "two", "header": header("HEAD-TWO"), "page_number": number(1), "blocks": [
+                    para("개요 2", "Overview"),
+                    para("개요 3", "1. Scope"),
+                ]},
+                {"id": "annex", "page_number": number(5), "blocks": [para("개요 2", "Overview")]},
+            ],
+        },
+        "report_blocks": {
+            "section_strips": true,
+            "body_toc": {"first_section": "one", "last_section": "two"},
+        },
+    })
+}
+
+fn run(dir: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_ahwp"))
+        .current_dir(dir)
+        .args(args)
+        .output()
+        .expect("run ahwp")
+}
+
+fn composed(dir: &Path, spec: &Value, target: &str) -> Document {
+    fs::write(dir.join("spec.json"), spec.to_string()).unwrap();
+    let output = run(dir, &["compose", "spec.json", "-o", target]);
+    assert!(
+        output.status.success(),
+        "{target}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let validated = run(dir, &["validate", target]);
+    assert!(
+        validated.status.success(),
+        "{target}: {}",
+        String::from_utf8_lossy(&validated.stderr)
+    );
+    let path = dir.join(target);
+    if target.ends_with(".hwp") {
+        hwp5::read_document(&path).unwrap().document
+    } else {
+        hwpx::read_document(&path).unwrap().document
+    }
+}
+
+fn text(paragraph: &Paragraph) -> String {
+    paragraph
+        .chars
+        .iter()
+        .filter_map(|c| match c {
+            HwpChar::Text(c) => Some(*c),
+            _ => None,
+        })
+        .collect()
+}
+
+fn table(paragraph: &Paragraph) -> Option<&Table> {
+    paragraph.controls.iter().find_map(|control| match control {
+        Control::Table(table) => Some(table),
+        _ => None,
+    })
+}
+
+/// The text of a heading: its own, or its cells' when it is a strip.
+fn heading(paragraph: &Paragraph) -> String {
+    let Some(table) = table(paragraph) else {
+        return text(paragraph);
+    };
+    let cells = table.cells.iter().flat_map(|cell| &cell.paragraphs);
+    cells
+        .map(text)
+        .filter(|t| !t.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The saved contents: title and page of each row, from the last paragraph of `section`.
+fn contents(document: &Document, section: usize) -> Vec<(String, String)> {
+    let paragraphs = &document.sections[section].paragraphs;
+    let table = table(paragraphs.last().unwrap()).expect("contents table");
+    let cell = |row: u16, col: u16| -> String {
+        let cell = table.cells.iter().find(|c| (c.row, c.col) == (row, col));
+        cell.unwrap().paragraphs.iter().map(text).collect()
+    };
+    (0..table.rows)
+        .map(|row| (cell(row, 0), cell(row, 1)))
+        .collect()
+}
+
+/// One laid-out page: the text it draws, and the headings on it as (section, paragraph).
+struct Page {
+    runs: Vec<String>,
+    headings: Vec<(usize, usize)>,
+}
+
+/// The pages of a composed document as `ahwp render` lays them out, with a face of our own.
+/// Headings are found by section and paragraph: their texts repeat.
+fn pages(dir: &Path, document: &Document) -> Vec<Page> {
+    let face = dir.join("fixture.ttf");
+    fs::write(&face, font::weight_font(FAMILY, 400)).unwrap();
+    let mut fonts = hwp_render::FontStore::new_isolated();
+    fonts.load_file(&face).unwrap();
+    let mut document = document.clone();
+    for name in document.header.fonts.iter_mut().flatten() {
+        name.name = FAMILY.into();
+    }
+    let mut issues = hwp_render::RenderIssueAccumulator::new();
+    let (list, map) =
+        hwp_render::layout::layout_document_with_segments(&document, &mut fonts, &mut issues);
+    let mut pages: Vec<Page> = list
+        .pages
+        .iter()
+        .map(|page| Page {
+            runs: page
+                .items
+                .iter()
+                .filter_map(|item| match item {
+                    Item::Glyphs { run, .. } => Some(run.text.trim().to_string()),
+                    _ => None,
+                })
+                .collect(),
+            headings: vec![],
+        })
+        .collect();
+    for (section, content) in document.sections.iter().enumerate() {
+        for (index, paragraph) in content.paragraphs.iter().enumerate() {
+            let title = heading(paragraph);
+            if !["Overview", "1. Scope", "1 Scope", "2. Detail", "2 Detail"]
+                .contains(&title.as_str())
+            {
+                continue;
+            }
+            let path = SegmentPath {
+                section,
+                indices: vec![index],
+            };
+            let id = paragraph_id(&path, paragraph);
+            let row = map
+                .rows
+                .iter()
+                .find(|row| row.id == id)
+                .expect("heading row");
+            pages[row.page].headings.push((section, index));
+        }
+    }
+    pages
+}
+
+/// The contents follow the cover, list the body only, and hold the page number that the body
+/// pages show, also after the first chapter grows by a page.
+#[test]
+fn the_contents_follow_the_cover_and_name_the_displayed_body_pages() {
+    let dir = workspace("pages");
+    let mut longer = report();
+    let first = longer["document"]["sections"][1]["blocks"]
+        .as_array_mut()
+        .unwrap();
+    first.extend([page_break(), para("본문", "grown")]);
+    for target in FORMATS {
+        for (spec, second) in [(&report(), "3"), (&longer, "4")] {
+            let document = composed(&dir, spec, target);
+            let rows = contents(&document, 0);
+            let rows: Vec<_> = rows.iter().map(|(t, p)| (t.trim(), p.as_str())).collect();
+            assert_eq!(
+                rows,
+                [
+                    ("Overview", "1"),
+                    ("1. Scope", "1"),
+                    ("2. Detail", "2"),
+                    ("Overview", second),
+                    ("1. Scope", second),
+                ],
+                "{target}"
+            );
+            let pages = pages(&dir, &document);
+            assert_eq!(pages[0].runs, ["COVER"], "{target}");
+            assert_eq!(pages[1].runs[0], "목차", "{target}");
+            // The page number is the last thing drawn on a body page.
+            let shown: Vec<&str> = pages[2..]
+                .iter()
+                .map(|page| page.runs.last().unwrap().as_str())
+                .collect();
+            let mut expected: Vec<String> = (1..=second.parse().unwrap())
+                .map(|n: u32| n.to_string())
+                .collect();
+            // The annex after the body keeps its own number.
+            expected.push("5".into());
+            assert_eq!(shown, expected, "{target}");
+            for (page, header) in pages[2..].iter().zip(["HEAD-ONE", "HEAD-ONE"]) {
+                assert!(page.runs.iter().any(|run| run == header), "{target}");
+            }
+            let last = &pages[pages.len() - 2].runs;
+            assert!(
+                last.iter().any(|run| run == "HEAD-TWO"),
+                "{target}: {last:?}"
+            );
+            // Each entry holds the number on the page its own heading is drawn on.
+            let drawn: Vec<&str> = pages[2..pages.len() - 1]
+                .iter()
+                .flat_map(|page| {
+                    page.headings
+                        .iter()
+                        .map(|_| page.runs.last().unwrap().as_str())
+                })
+                .collect();
+            let entries: Vec<&str> = rows.iter().map(|(_, page)| *page).collect();
+            assert_eq!(entries, drawn, "{target}");
+        }
+    }
+}
+
+/// The cover holds no numbering control, the body restarts once, on its first page, and every
+/// body section keeps its own page number position and running header.
+#[test]
+fn the_body_restarts_once_and_every_section_keeps_its_header() {
+    let dir = workspace("controls");
+    for target in FORMATS {
+        let document = composed(&dir, &report(), target);
+        let count = |section: usize, id: &[u8; 4]| {
+            document.sections[section]
+                .paragraphs
+                .iter()
+                .flat_map(|paragraph| &paragraph.controls)
+                .filter(|control| control.ctrl_id() == *id)
+                .count()
+        };
+        let counts: Vec<_> = (0..4)
+            .map(|section| [b"nwno", b"pgnp", b"head"].map(|id| count(section, id)))
+            .collect();
+        assert_eq!(
+            counts,
+            [[0, 0, 0], [1, 1, 1], [0, 1, 1], [1, 1, 0]],
+            "{target}"
+        );
+        let first = &document.sections[1].paragraphs;
+        let restart = first.iter().flat_map(|paragraph| &paragraph.controls);
+        let number: Vec<_> = restart
+            .filter_map(|control| match control {
+                Control::Generic(g) if g.ctrl_id == *b"nwno" => Some(g.data[4..6].to_vec()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(number, [[1, 0]], "{target}");
+    }
+}
+
+/// A cover that already ends with a page break gets no second one, a section break inside a body
+/// entry does not restart the numbers, and the contents table is as wide as the cover's text.
+#[test]
+fn the_contents_use_a_fresh_page_and_the_width_of_the_cover() {
+    let dir = workspace("fresh");
+    let mut spec = report();
+    let sections = &mut spec["document"]["sections"];
+    sections[0]["blocks"] = json!([para("본문", "COVER"), page_break()]);
+    sections[0]["page"] = json!({"margin_left_mm": 50, "margin_right_mm": 40});
+    let blocks = sections[1]["blocks"].as_array_mut().unwrap();
+    blocks.extend([
+        json!({"type": "break", "kind": "section"}),
+        para("개요 2", "Overview"),
+    ]);
+    for target in FORMATS {
+        let document = composed(&dir, &spec, target);
+        assert_eq!(document.sections.len(), 5, "{target}");
+        let rows: Vec<String> = contents(&document, 0).into_iter().map(|(_, p)| p).collect();
+        assert_eq!(rows, ["1", "1", "2", "3", "4", "4"], "{target}");
+        let pages = pages(&dir, &document);
+        assert_eq!(pages[1].runs[0], "목차", "{target}");
+        let shown: Vec<&str> = pages[2..]
+            .iter()
+            .map(|page| page.runs.last().unwrap().as_str())
+            .collect();
+        assert_eq!(shown, ["1", "2", "3", "4", "5"], "{target}");
+        let cover = &document.sections[0];
+        let body = cover.section_def().unwrap().page.unwrap().body_width();
+        let toc = table(cover.paragraphs.last().unwrap()).unwrap();
+        let width: i32 = toc.cells[..2].iter().map(|cell| cell.width.0).sum();
+        assert!((width - body).abs() <= 2, "{target}: {width} in {body}");
+    }
+}
+
+fn schema() -> jsonschema::Validator {
+    let load = |name: &str| -> Value {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../schemas")
+            .join(name);
+        serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+    };
+    let v1 = "document-spec-v1.schema.json";
+    let registry = jsonschema::Registry::new()
+        .add(
+            format!("https://hwp-cli.staix.net/schemas/{v1}"),
+            jsonschema::Resource::from_contents(load(v1)),
+        )
+        .unwrap()
+        .prepare()
+        .unwrap();
+    jsonschema::options()
+        .with_registry(&registry)
+        .build(&load("document-spec-v2.schema.json"))
+        .unwrap()
+}
+
+/// What the option cannot do is an error that names the key, in a dry run too, and publishes
+/// nothing. `false` in the last column: the schema refuses the document as well.
+#[test]
+fn a_range_the_contents_cannot_serve_is_refused_with_its_path() {
+    let dir = workspace("refused");
+    let schema = schema();
+    assert!(schema.is_valid(&report()));
+    let option = "$.report_blocks.body_toc";
+    let sections = "$.document.sections";
+    let cases: Vec<(&str, Value, &str, String, bool)> = vec![
+        (
+            "/version",
+            json!("2.0"),
+            "body_toc_requires_v2_1",
+            option.into(),
+            false,
+        ),
+        (
+            "/report_blocks/toc",
+            json!(true),
+            "invalid_value",
+            "$.report_blocks.toc".into(),
+            false,
+        ),
+        (
+            "/report_blocks/body_toc/first_section",
+            json!("none"),
+            "unknown_reference",
+            format!("{option}.first_section"),
+            true,
+        ),
+        (
+            "/report_blocks/body_toc/last_section",
+            json!("none"),
+            "unknown_reference",
+            format!("{option}.last_section"),
+            true,
+        ),
+        (
+            "/report_blocks/body_toc/first_section",
+            json!("cover"),
+            "invalid_value",
+            format!("{option}.first_section"),
+            true,
+        ),
+        (
+            "/report_blocks/body_toc/last_section",
+            json!("cover"),
+            "invalid_value",
+            format!("{option}.last_section"),
+            true,
+        ),
+        (
+            "/document/sections/0/page_number",
+            json!({"position": "bottom_center"}),
+            "invalid_value",
+            format!("{sections}[0].page_number"),
+            true,
+        ),
+        (
+            "/document/sections/2/page_number/start",
+            json!(7),
+            "invalid_value",
+            format!("{sections}[2].page_number.start"),
+            true,
+        ),
+        (
+            "/document/sections/1/blocks",
+            json!([para("본문", "no heading")]),
+            "",
+            option.into(),
+            true,
+        ),
+    ];
+    for (pointer, value, code, path, accepted) in cases {
+        let mut spec = report();
+        // Only the case without any heading must empty the second body section as well.
+        if code.is_empty() {
+            spec["document"]["sections"][2]["blocks"] = json!([para("본문", "none here")]);
+        }
+        let (parent, key) = pointer.rsplit_once('/').unwrap();
+        let parent = spec.pointer_mut(parent).unwrap();
+        match key.parse::<usize>() {
+            Ok(index) => parent[index] = value,
+            Err(_) => parent[key] = value,
+        }
+        assert_eq!(schema.is_valid(&spec), accepted, "{pointer}");
+        let parsed = parse_spec_v2(&spec.to_string(), SpecInputFormat::Json).unwrap();
+        for target in FORMATS {
+            let out = dir.join(target);
+            for dry_run in [true, false] {
+                let error = compile_spec_v2(&parsed, &dir, &out, dry_run, &[])
+                    .err()
+                    .expect(pointer);
+                assert!(
+                    error
+                        .issues()
+                        .iter()
+                        .any(|issue| issue.path == path && (code.is_empty() || issue.code == code)),
+                    "{pointer}: {:?}",
+                    error.issues()
+                );
+            }
+            fs::write(dir.join("spec.json"), spec.to_string()).unwrap();
+            let output = run(&dir, &["compose", "spec.json", "-o", target]);
+            assert!(!output.status.success(), "{pointer}: {target}");
+            assert!(
+                String::from_utf8_lossy(&output.stderr).contains(&path),
+                "{pointer}"
+            );
+            assert!(!out.exists(), "{pointer}: {target} was published");
+        }
+    }
+}
+
+/// Contents longer than one page would be cut off in Hangul, so nothing is published.
+#[test]
+fn contents_longer_than_a_page_are_refused() {
+    let dir = workspace("overlong");
+    let mut spec = report();
+    let blocks = (0..60).map(|i| para("개요 2", &format!("Chapter {i}")));
+    spec["document"]["sections"][1]["blocks"] = blocks.collect();
+    fs::write(dir.join("spec.json"), spec.to_string()).unwrap();
+    for target in FORMATS {
+        let output = run(&dir, &["compose", "spec.json", "-o", target]);
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{target}");
+        assert!(
+            error.contains("report_blocks.body_toc: 목차 항목이 한 쪽을 넘습니다"),
+            "{target}: {error}"
+        );
+        assert!(!dir.join(target).exists(), "{target} was published");
+    }
+}

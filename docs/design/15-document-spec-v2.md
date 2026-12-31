@@ -63,7 +63,9 @@ prove:
 - inline chart visuals starting in 2.1;
 - native inline shapes and shape groups in HWPX starting in 2.1;
 - inline images at table cell paragraphs starting in 2.1;
-- floating pictures at a stated place in the body, a header or a footer starting in 2.1.
+- floating pictures at a stated place in the body, a header or a footer starting in 2.1;
+- a one-page table of contents after a cover, over a stated range of body sections
+  (`report_blocks.body_toc`), starting in 2.1.
 
 Automatic diagram layout, connectors, freeform curves, shape rotation and opacity, native
 floating shapes, SVG text, and any implicit visual fallback are outside this version. They require a later schema

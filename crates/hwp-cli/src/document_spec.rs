@@ -3188,25 +3188,35 @@ pub fn compile_spec(
     allow_visual_fallback: bool,
     roots: &[PathBuf],
 ) -> Result<CompiledSpec, ComposeError> {
-    compile_spec_with_placement(
+    compile_spec_with_options(
         spec,
         base_dir,
         output,
         dry_run,
         allow_visual_fallback,
         roots,
-        None,
+        CompileOptions::default(),
     )
 }
 
-pub(crate) fn compile_spec_with_placement(
+/// What a 2.x spec asks of the compilation of the 1.0 document it holds.
+#[derive(Default)]
+pub(crate) struct CompileOptions {
+    /// The placement of a table that states none.
+    pub placement: Option<TablePlacementSpec>,
+    /// `sections[]` entries whose page number keeps its position but starts nothing: whoever asks
+    /// for this numbers the range.
+    pub continued_numbers: std::ops::Range<usize>,
+}
+
+pub(crate) fn compile_spec_with_options(
     spec: &DocumentSpec,
     base_dir: &Path,
     output: &Path,
     dry_run: bool,
     allow_visual_fallback: bool,
     roots: &[PathBuf],
-    placement: Option<TablePlacementSpec>,
+    options: CompileOptions,
 ) -> Result<CompiledSpec, ComposeError> {
     validate_spec(spec, base_dir)?;
     let hwp_target = output
@@ -3242,7 +3252,8 @@ pub(crate) fn compile_spec_with_placement(
         roots,
     )?;
     compiler.blocks.hwp_target = hwp_target;
-    compiler.blocks.table_default = placement;
+    compiler.blocks.table_default = options.placement;
+    compiler.continued_numbers = options.continued_numbers;
     compiler.compile()
 }
 
@@ -4656,6 +4667,7 @@ struct Compiler<'a> {
     report: ComposeReport,
     body_tables: Vec<BodyTable>,
     body_sources: BodySources,
+    continued_numbers: std::ops::Range<usize>,
 }
 
 impl<'a> Compiler<'a> {
@@ -4699,6 +4711,7 @@ impl<'a> Compiler<'a> {
             },
             body_tables: Vec::new(),
             body_sources: BodySources::default(),
+            continued_numbers: 0..0,
         };
         compiler.blocks.compile_styles(&spec.styles)?;
         compiler.blocks.compile_lists(&spec.lists)?;
@@ -4955,18 +4968,20 @@ impl<'a> Compiler<'a> {
                 self.blocks.document.header.properties.start_numbers[0] =
                     u16::try_from(page_number.start).expect("validated page number");
             }
-            let mut new_number = Vec::with_capacity(6);
-            new_number.extend_from_slice(&0_u32.to_le_bytes());
-            new_number.extend_from_slice(
-                &u16::try_from(page_number.start)
-                    .expect("validated page number")
-                    .to_le_bytes(),
-            );
-            append_control(
-                &mut paragraph,
-                hwp_model::ctrl_char::PAGE_CONTROL,
-                generic_control(*b"nwno", new_number),
-            )?;
+            if !self.continued_numbers.contains(&section_index) {
+                let mut new_number = Vec::with_capacity(6);
+                new_number.extend_from_slice(&0_u32.to_le_bytes());
+                new_number.extend_from_slice(
+                    &u16::try_from(page_number.start)
+                        .expect("validated page number")
+                        .to_le_bytes(),
+                );
+                append_control(
+                    &mut paragraph,
+                    hwp_model::ctrl_char::PAGE_CONTROL,
+                    generic_control(*b"nwno", new_number),
+                )?;
+            }
 
             let side = page_number
                 .suffix
