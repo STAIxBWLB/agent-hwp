@@ -121,8 +121,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - `ahwp render --layout-json` no longer reports one box over both columns for a paragraph whose first
   saved line moves to the next column while its floating picture stays in the column before, or that
   starts in the right column with its picture at the left edge: each column has its own row (#1039).
-  A column in which a paragraph drew nothing no longer counts toward the 100,000 parts the report
-  records before it is cut short. In a two-column body the row of a paragraph that holds only a table
+  A chart that is not inline has the row of the column it is drawn in. A column in which a paragraph
+  drew nothing, and a paragraph that draws nothing at all, no longer count toward the 100,000 parts
+  the report holds before it is cut short. In a two-column body the row of a paragraph that holds only a table
   now follows the rows of that table, as it does in one column, when the table stands in the column
   of the paragraph's line. The letters of a chart in a body paragraph no longer count as its source
   characters in one column either. The segment schema says
