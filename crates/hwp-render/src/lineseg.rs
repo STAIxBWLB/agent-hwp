@@ -2248,6 +2248,7 @@ pub(crate) fn paragraph_advance(doc: &Document, para: &Paragraph, base: i32) -> 
 
 /// Temporary lines use the writer's measured box (#912). The caller
 /// advances the list cursor by the shared before and after values (#950).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn compute_box_linesegs(
     store: &mut FontStore,
     doc: &Document,
