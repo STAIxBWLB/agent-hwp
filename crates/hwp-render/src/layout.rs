@@ -2241,9 +2241,25 @@ fn layout_document_pages(
                     band: index,
                 }
             };
-            let visual = flowing
-                .then(|| crate::lineseg::column_visual(para))
-                .flatten();
+            let visual = crate::lineseg::column_visual(para);
+            // No page holds this picture or chart, whether its line is saved or placed here.
+            // The space before counts, except above a line saved at the top of a page or column.
+            let space_before = if para.line_segs.first().is_some_and(|line| line.v_pos == 0) {
+                0
+            } else {
+                crate::lineseg::list_space_before(doc, para)
+            };
+            if let Some((_, height)) = visual
+                && height.saturating_add(space_before) > body_box.height_hu
+            {
+                warnings.push_once(
+                    RenderIssueCode::ParagraphLineContentOverflow,
+                    format!(
+                        "{}",
+                        (height.saturating_add(space_before) - body_box.height_hu) / 100
+                    ),
+                );
+            }
             let needed = if kept {
                 lookahead.measure(
                     doc,
@@ -2284,7 +2300,13 @@ fn layout_document_pages(
                     )
                 })
                 .flatten()
-                .or_else(|| visual.map(|(_, height)| height))
+                .or_else(|| {
+                    // In one column, only a cacheless picture or chart that fits an empty page
+                    // moves (#994).
+                    visual.map(|(_, height)| height).filter(|height| {
+                        flowing || (para.line_segs.is_empty() && *height <= body_box.height_hu)
+                    })
+                })
                 .map(|height| height as f32 / 100.);
             // The line of a cacheless inline table that outgrew its stored height (#969). Notes
             // in the section and a keep rule anywhere in the body leave it out (#997).
@@ -2956,7 +2978,7 @@ fn layout_document_pages(
                 } else {
                     para_top
                 };
-                if let (Some(top), Some((_, height))) = (line_top, visual) {
+                if flowing && let (Some(top), Some((_, height))) = (line_top, visual) {
                     let metrics = crate::lineseg::paragraph_metrics(doc, para);
                     let bottom = top + height.max(metrics.height) as f32 / 100.;
                     last_line_bottom = Some(bottom);
@@ -3065,8 +3087,9 @@ fn layout_document_pages(
                 // A one-column return can fit just one line on the first
                 // page. A second zero then starts a page without a flag. The cache
                 // decided that with the line and paragraph spacing, so do not measure
-                // the fit again.
-                let return_wrap = flowing && col_count == 1 && seg.v_pos == 0;
+                // the fit again. The same holds for a picture or chart that does not fit below
+                // the only line of a page (#994).
+                let return_wrap = (flowing || visual.is_some()) && col_count == 1 && seg.v_pos == 0;
                 let (saved_boundary, saved_page_break) = if seg.flags & 0x3 != 0 {
                     (true, seg.flags & 0x1 != 0)
                 } else if (seg.v_pos < prev_v_pos
@@ -3204,7 +3227,18 @@ fn layout_document_pages(
                     // Keep the old arithmetic for unaffected documents, including saturation.
                     let stored_baseline =
                         band_origin + seg.v_pos.saturating_add(seg.baseline_gap) as f32 / 100.0;
-                    stored_baseline.max(content_bottom + ascent)
+                    // Below 100% line spacing the next saved line starts above the bottom of the
+                    // previous one (#994). Such an overlap is not content to clear.
+                    let overlap = i.checked_sub(1).map_or(0, |previous| {
+                        let previous = &para.line_segs[previous];
+                        let advance = seg.v_pos.saturating_sub(previous.v_pos);
+                        if advance > 0 {
+                            advance.saturating_sub(previous.line_height).min(0)
+                        } else {
+                            0
+                        }
+                    });
+                    stored_baseline.max(content_bottom + overlap as f32 / 100.0 + ascent)
                 };
                 // A retained anchor can be shorter than its grown rows. Keep
                 // its saved geometry for drawing, but clear the full table.
@@ -3243,16 +3277,10 @@ fn layout_document_pages(
                     inline_shape,
                     warnings,
                 );
-                // The next saved line already accounts for a terminal hard break. In a section
-                // with columns, its one-column parts included, a second advance would lower the
-                // next region. On the equation and column paths it can also draw past the bottom
-                // before the next segment resets to the top of the following column.
-                if (flowing
-                    || column_switch.is_some()
-                    || col_count > 1
-                    || equation_flow.active
-                    || measured.grows)
-                    && i + 1 < para.line_segs.len()
+                // The next saved line already accounts for a terminal hard break. Advancing here as
+                // well would push every following line below its saved position (#994), past the
+                // page bottom, or lower the next region of a section with columns.
+                if i + 1 < para.line_segs.len()
                     && matches!(items.last(), Some(InlineItem::LineBreak(_)))
                 {
                     items.pop();
