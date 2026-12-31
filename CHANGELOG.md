@@ -128,8 +128,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   before anything is written. When only the volume makes two names one file (NFC and NFD on macOS),
   or the report names a picture that a Markdown export extracts, some files can already be written.
   Check what those files hold before running again with another report path, not only that they
-  exist: after `split --loss-report` the shared file can hold only the JSON report, and after
-  `edit --report` it holds the edited document
+  exist: after `split --loss-report` the shared file can hold only the JSON report, and after an
+  `edit --report` that had already published its output it holds the edited document. An
+  `edit --report --dry-run` and a refused edit write no document, and the colliding report is
+  removed, so neither file is there
   ([#900](https://github.com/STAIxBWLB/agent-hwp/issues/900)).
 - A table row that only merged cells cover is now sized from those cells, as Hangul does. This
   applies when the table's cells hold only text and inline pictures, each picture alone in its
@@ -304,7 +306,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   code there, and the writer does the same, so a `.hwp` round trip turns those two into SQUARE
   (#802). The default wrap is TOP_AND_BOTTOM, as in every fixture: a table without a placement, and
   a `hp:tbl` without `textWrap`, keep the 0x082A high half (0x282A with a caption, which sets bit
-  29). When a `.hwp` table's placement wrap is
+  29) in a header that the writer builds. A table that still has its stored object-common data
+  keeps the high half stored there, so without a placement a stored SQUARE stays SQUARE. When a `.hwp` table's placement wrap is
   edited after the read, only bits 21-23 of its stored object-common attributes are patched; an
   unedited table stays byte-identical. A TIGHT or THROUGH table written to `.hwp`, and an HWP5-code
   table written to HWPX, is reported as `text_wrap_unrepresentable` instead of changing silently. A

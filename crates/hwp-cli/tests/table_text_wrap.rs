@@ -4,7 +4,8 @@
 //! share SQUARE's code, so a .hwp round trip keeps only the code, not the name.
 //!
 //! The default wrap is TOP_AND_BOTTOM: every `hp:tbl` in the fixtures carries it,
-//! and a placement-free table keeps the 0x082A high half in the .hwp attribute word.
+//! and a placement-free table keeps the 0x082A high half in the .hwp attribute word when the
+//! writer builds its header. Stored common data keeps its own high half.
 
 #[path = "common/temp_path.rs"]
 mod temp_path;
