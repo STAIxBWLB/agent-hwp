@@ -96,8 +96,9 @@ column. The same happens at the right margin in one column.
 With `gap_mm` 0, `render --layout-json` can report the parts of one paragraph in two columns as one row
 (#1010). The drawn page is right.
 An inline picture or chart that fits an empty page moves to the next column or page when the space left
-is too small. One taller than the page body stays where it is and runs past the page bottom; the render
-report lists it as `paragraph_line_content_overflow`.
+is too small. One taller than the page body is placed like a line of text: it moves only when the space
+left cannot hold a text line, and it runs past the page bottom. The render report lists it as
+`paragraph_line_content_overflow`.
 After a return to one column near the page bottom, a paragraph with space before it can fall on
 different pages in the `.hwp` and the `.hwpx` preview (#998).
 The `.hwpx` preview moves every one-line paragraph down by the same distance, whatever its line

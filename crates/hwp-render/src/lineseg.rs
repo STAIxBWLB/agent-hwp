@@ -228,9 +228,9 @@ fn paints_what_it_stores(table: &Table) -> bool {
 /// The height an inline table without a saved line takes in its line (#954): the sum of its rows,
 /// each as tall as its stored cells or its text, the cell spacing counted once per row plus one,
 /// the table's own outer top and bottom margins, and a caption above or below with its gap. A caption
-/// below reaches to the bottom of its last line, over all its lines and paragraphs, as a file saved
-/// by Hangul has it. One above counts only while it is one line: several lines above were not
-/// measured (#994). The stored object height is not used: Hangul replaces it whether
+/// below with horizontal text reaches to the bottom of its last line, over all its lines and
+/// paragraphs, as a file saved by Hangul has it. One above, or one with vertical text, counts only
+/// while it is one line: several lines of those were not measured (#994). The stored object height is not used: Hangul replaces it whether
 /// it is smaller or larger than the rows. A caption beside the table adds nothing. The nested
 /// caches of the table must be filled first. `None` for a table that is not inline.
 ///
@@ -249,7 +249,8 @@ pub(crate) fn uncached_inline_table_height(table: &Table) -> Option<i32> {
         .as_ref()
         .filter(|caption| matches!(caption.side, CaptionSide::Top | CaptionSide::Bottom))
         .filter(|caption| {
-            caption.side == CaptionSide::Bottom
+            (caption.side == CaptionSide::Bottom
+                && caption.direction == hwp_model::CaptionDirection::Horizontal)
                 || matches!(&caption.paragraphs[..], [text] if text.line_segs.len() == 1)
         })
         .and_then(|caption| Some((caption.gap, caption.paragraphs.last()?)))
@@ -1193,7 +1194,8 @@ fn synthesize_linesegs_inner(
                     .then(|| inline_table_line_height(current))
                     .flatten()
             });
-            // A picture or chart that fits no page keeps its place (#994). The preview without saved
+            // A picture or chart that fits no page is placed like its text line, so it changes page
+            // only when not even that line fits (#994). The preview without saved
             // lines keeps the space before at a page top, so in one column it counts here too.
             let space_before = if region.is_none() {
                 list_space_before(&snap, src)

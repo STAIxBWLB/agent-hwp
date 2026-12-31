@@ -747,6 +747,12 @@ fn an_inline_table_line_counts_every_line_of_its_caption() {
             );
         }
     }
+    // Nor is the line above several columns of vertical text below the table.
+    let vertical = |table: &mut Table, shape| {
+        caption(Bottom, 1, 2)(table, shape);
+        table.caption.as_mut().unwrap().direction = hwp_model::CaptionDirection::Vertical;
+    };
+    assert_eq!(table_line_in(&case, &vertical, false).0, case.line);
 }
 
 /// Hangul's height is not measured for a table taller than the page, so it keeps the stored object

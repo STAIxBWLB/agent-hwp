@@ -2741,13 +2741,20 @@ fn an_inline_picture_that_fits_an_empty_page_moves_there() {
     let dir = workspace("picture-page-fit");
     std::fs::write(dir.join("p.gif"), PIXEL_GIF).unwrap();
     for columns in [1, 2] {
-        // The body is 160 mm high and six lines stand above the picture.
-        for (height, moves) in [(100, false), (140, true), (160, true), (170, false)] {
+        // The body is 160 mm high. A picture taller than that is placed like its text line, which
+        // no longer fits after 23 lines. In two columns the last of those lines may move with it.
+        for (lines, height, moves) in [
+            (6, 100, false),
+            (6, 140, true),
+            (6, 160, true),
+            (6, 170, false),
+            (23, 170, true),
+        ] {
             let mut blocks = vec![];
             if columns == 2 {
                 blocks.push(json!({"type":"columns","count":2,"gap_mm":8}));
             }
-            blocks.extend((0..6).map(|_| para("Line")));
+            blocks.extend((0..lines).map(|_| para("Line")));
             blocks.push(json!({"type":"image","path":"p.gif","width_mm":40,"height_mm":height}));
             blocks.push(para("After"));
             let mut input = spec(json!(blocks));
@@ -2760,13 +2767,14 @@ fn an_inline_picture_that_fits_an_empty_page_moves_there() {
             }
             for file in ["picture.hwpx", "picture.hwp"] {
                 let document = compose(&dir, &input, file);
-                let name = format!("{file}, {columns} column(s), {height} mm");
+                let name = format!("{file}, {columns} column(s), {lines} lines, {height} mm");
                 let ((page, x, top, bottom), reported) = drawn_picture(&document, &name);
                 let moved = page > 0 || x > 74. * 72. / 25.4;
                 assert_eq!(moved, moves, "{name}: {page} {x}");
                 if moves {
                     assert!(
-                        top > 70. && bottom < 185. * 72. / 25.4 + 0.1,
+                        (70. ..if height > 160 { 115. } else { 95. }).contains(&top)
+                            && (height > 160 || bottom < 185. * 72. / 25.4 + 0.1),
                         "{name}: {top} {bottom}"
                     );
                 }
