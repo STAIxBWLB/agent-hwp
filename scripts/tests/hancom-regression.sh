@@ -54,6 +54,11 @@ run_gate_relative_paths() {
 
 # The path and hash of every file that `current` in destination $1 serves.
 served_files() { (cd -P "$1/current/" && find . -type f -exec shasum -a 256 {} + | sort); }
+# Does destination $1 still serve exactly the files listed in $2? A failed listing is no yes.
+serves_same_files() {
+  local now
+  now="$(served_files "$1")" && [[ "$2" == *"$INDEX_NAME"* && "$now" == "$2" ]]
+}
 
 # The expected-case manifest as the gate itself declares it, so the coverage
 # assertion below checks the real list rather than a copy that can drift.
@@ -181,15 +186,29 @@ fi
 
 # --- 3. a failed rerun leaves the previous generation untouched --------------
 before_target="$(readlink "$dest/current")"
-before_files="$(served_files "$dest")"
+before_files="$(served_files "$dest")" || before_files=''
 status="$(run_gate "$dest" STUB_EARLY_EXIT=3)"
 after_target="$(readlink "$dest/current")"
-after_files="$(served_files "$dest")"
-if [[ "$status" == '1' && "$before_target" == "$after_target" \
-  && "$before_files" == *"$INDEX_NAME"* && "$before_files" == "$after_files" ]]; then
+if [[ "$status" == '1' && "$before_target" == "$after_target" ]] \
+  && serves_same_files "$dest" "$before_files"; then
   pass 'a failed rerun leaves the previous generation byte-identical'
 else
-  fail 'failed rerun' "status=$status target $before_target -> $after_target, files: $(diff <(echo "$before_files") <(echo "$after_files") | head -4)"
+  fail 'failed rerun' "status=$status target $before_target -> $after_target, files: $(diff <(echo "$before_files") <(served_files "$dest") | head -4)"
+fi
+# The comparison itself has to see one changed and one missing file that is not the index.
+cp -RP "$dest" "$ROOT/mutated"
+victim="$ROOT/mutated/current/$(cd "$dest/current/" \
+  && find . -type f ! -name "$INDEX_NAME" | sort | sed -n 1p)"
+seen=''
+serves_same_files "$ROOT/mutated" "$before_files" || seen='unchanged '
+echo 'changed' >>"$victim"
+serves_same_files "$ROOT/mutated" "$before_files" || seen+='changed '
+rm "$victim"
+serves_same_files "$ROOT/mutated" "$before_files" || seen+='removed'
+if [[ "$seen" == 'changed removed' ]]; then
+  pass 'the served file comparison sees a changed and a removed file'
+else
+  fail 'served file comparison' "differences seen for: $seen"
 fi
 if compgen -G "$dest/.staging-*" >/dev/null; then
   fail 'failed rerun' 'a staging directory was left behind'
@@ -243,7 +262,7 @@ published_destination() { # name
   first="$(readlink "$late/current")"
   first="${first%/}"
   echo 'observed' >"$late/current/receipts/kept.txt"
-  first_files="$(served_files "$late")"
+  first_files="$(served_files "$late")" || first_files=''
   sleep 1
 }
 generations_in() { find "$1" -mindepth 1 -maxdepth 1 -name 'gen-*' | wc -l | tr -d ' '; }
@@ -252,8 +271,8 @@ nothing_published() { # title, status
   local extra
   extra="$(find "$late" -mindepth 1 -maxdepth 1 ! -name current ! -name "$first" | wc -l | tr -d ' ')"
   if [[ "$2" == '1' && "$(readlink "$late/current")" == "$first" \
-    && "$first_files" == *receipts/kept.txt* && "$(served_files "$late")" == "$first_files" \
-    && "$extra" == '0' ]] \
+    && "$first_files" == *receipts/kept.txt* && "$extra" == '0' ]] \
+    && serves_same_files "$late" "$first_files" \
     && grep -F 'could not be switched; nothing was published' "$late.log" >/dev/null; then
     pass "$1"
   else
@@ -347,7 +366,9 @@ patched="$ROOT/unreadable-gate.sh"
 sed 's/^serves() {$/&\
   local CURRENT="$DEST\/$(printf "%0300d" 0)\/current"/' "$GATE" >"$patched"
 status=0
-env HWP_BIN="$STUB_HWP" HWP_REGRESSION_GENERATOR="$STUB_GEN" HWP_REGRESSION_REPO="$REPO" \
+# An `ls` that colors or quotes every name must not make the link look absent either.
+stub_command ls '"$real" "$@" | sed "s/.*/\"&\"/"; exit'
+env PATH="$STUB_DIR:$PATH" HWP_BIN="$STUB_HWP" HWP_REGRESSION_GENERATOR="$STUB_GEN" HWP_REGRESSION_REPO="$REPO" \
   bash "$patched" "$late" >"$late.log" 2>&1 || status=$?
 if cmp -s "$GATE" "$patched"; then
   fail 'unreadable current' 'the line this check changes is not in the script'
@@ -438,11 +459,29 @@ else
   fail 'prune' "status=$status generations $(generations_in "$late")"
 fi
 
+# A lookup that first fails while pruning, after one old generation was cleared for removal.
+published_destination late-unreadable
+mkdir "$late/gen-00000000T000000Z" "$late/gen-00000000T000001Z"
+patched="$ROOT/late-unreadable-gate.sh"
+sed 's/^serves() {$/&\
+  LOOKUPS=$((${LOOKUPS:-0} + 1)); [[ "$LOOKUPS" -lt 3 ]] || return 2/' "$GATE" >"$patched"
+status=0
+env HWP_BIN="$STUB_HWP" HWP_REGRESSION_GENERATOR="$STUB_GEN" HWP_REGRESSION_REPO="$REPO" \
+  bash "$patched" "$late" >"$late.log" 2>&1 || status=$?
+if cmp -s "$GATE" "$patched"; then
+  fail 'late unreadable current' 'the line this check changes is not in the script'
+elif [[ "$status" == '4' && "$(generations_in "$late")" == '4' ]]; then
+  pass 'a lookup that fails while pruning exits 4 and removes no generation'
+else
+  fail 'late unreadable current' "status=$status generations $(generations_in "$late")"
+fi
+
 # Only what the script published is a generation: not a link beside it, not a folder of the owner.
 published_destination foreign
 ln -s current "$late/gen-latest"
 mkdir "$late/gen-drafts" "$late/gen-00000000T000000Z"
 echo 'mine' >"$late/gen-drafts/note.txt"
+ln -s gen-drafts "$late/gen-00000000T000001Z"
 status="$(run_gate "$late")"
 if [[ "$status" == '3' && "$(readlink "$late/current")" != "$first" \
   && -f "$late/$first/receipts/kept.txt" ]]; then
@@ -451,6 +490,7 @@ else
   fail 'alias of current' "status=$status previous generation $first: $(ls "$late" | tr '\n' ' ')"
 fi
 if [[ -f "$late/gen-drafts/note.txt" && -L "$late/gen-latest" \
+  && -L "$late/gen-00000000T000001Z" \
   && ! -e "$late/gen-00000000T000000Z" ]]; then
   pass 'a prune leaves gen-* entries the script did not create'
 else

@@ -305,13 +305,19 @@ STAGE="$GEN"   # every artifact is generated straight into the new generation
 # Does `current` serve generation $1? 0: yes. 1: proven not to. 2: cannot tell.
 # A generation is deleted on the answer 1, so that one needs proof: the destination lists no
 # `current`, or it resolves to a directory of another name. A false -ef, -L or -e is no proof,
-# because a failed lookup reads the same.
+# because a failed lookup reads the same. `ls` may color or quote a name, so Python lists them.
 serves() {
-  local target names
+  local target listed
   [[ -d "$1" ]] || return 2
   [[ "$CURRENT" -ef "$1" ]] && return 0
-  names="$(ls -A "$DEST" 2>/dev/null)" || return 2
-  [[ $'\n'"$names"$'\n' == *$'\n'"${CURRENT##*/}"$'\n'* ]] || return 1
+  listed="$(python3 -I -c '
+import os
+import sys
+
+print("listed" if sys.argv[2] in os.listdir(sys.argv[1]) else "absent")
+' "$DEST" "${CURRENT##*/}" 2>/dev/null)" || return 2
+  [[ "$listed" != absent ]] || return 1
+  [[ "$listed" == listed ]] || return 2
   target="$(cd -P "$CURRENT/" 2>/dev/null && pwd -P)" || return 2
   [[ -n "$target" && "${target##*/}" != "${1##*/}" ]] && return 1
   return 2
@@ -1199,6 +1205,7 @@ GEN_FINAL=""   # published: no longer an orphan, whatever a later look at `curre
 # destination never accumulates orphan artifacts.
 # Without a generation before it, any of the others may be the one with the receipts.
 unpruned=0
+prunable=()
 for stale in "$DEST"/gen-*; do
   # Only what this script itself published: a real directory with a name it makes.
   [[ -d "$stale" && ! -L "$stale" && "${stale##*/}" =~ ^gen-[0-9]{8}T[0-9]{6}Z$ ]] || continue
@@ -1211,7 +1218,15 @@ for stale in "$DEST"/gen-*; do
   [[ -d "$PREVIOUS" && "$stale" != "$PREVIOUS" && ! "$stale" -ef "$PREVIOUS" ]] || continue
   state=0
   serves "$stale" || state=$?
-  [[ "$state" -eq 1 ]] || continue
+  if [[ "$state" -ne 1 ]]; then
+    echo "cannot confirm that $CURRENT does not serve $stale; the new one is $DEST/$GEN_NAME." >&2
+    echo 'No generation was removed. Check the link by hand before using the set.' >&2
+    exit 4
+  fi
+  prunable+=("$stale")
+done
+# Only now, when every answer is known. The bash 3.2 of macOS takes an empty array for unset.
+for stale in ${prunable[@]+"${prunable[@]}"}; do
   rm -rf "$stale" \
     || echo "warning: the old generation $stale could not be removed; remove it by hand." >&2
 done
