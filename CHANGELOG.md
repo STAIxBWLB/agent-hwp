@@ -116,7 +116,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - `ahwp render --layout-json` no longer reports one box over both columns for a paragraph whose first
   saved line moves to the next column while its floating picture stays in the column before: each
   column has its own row (#1039). When a document reaches the limit of 100,000 rows, a picture alone
-  in its paragraph no longer takes two of them. The segment schema says that a paragraph holding only
+  in its paragraph no longer takes two of them. In a two-column body the row of a paragraph that holds
+  only a table now follows the rows of that table, as it does in one column. The segment schema says that a paragraph holding only
   a chart has a point segment, and that its layout row has no box when the chart is not drawn. The
   drawn page does not change.
 - Columns of unequal width keep their widths, the gaps between them and the divider when a document
