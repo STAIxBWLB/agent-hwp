@@ -9751,12 +9751,75 @@ fn layout_box_para_iter<'a>(
     content_bottom
 }
 
+/// Column widths in pt that draw every cell at its stored width, or `None` when there are none:
+/// two cells put a border in different places, a border some cell uses is tied to no other row, or
+/// the order of the borders is broken.
+///
+/// Each cell says that its right border lies its width after its left border. Following those
+/// relations from the left edge of the table places the borders; one that no cell uses is spread
+/// equally between its neighbours, as no saved width tells where it lies.
+fn agreed_col_widths(table: &Table, cols: usize) -> Option<Vec<f32>> {
+    /// Saved widths are whole HWPUNITs, so the sums of two rows may miss each other by a few.
+    const ROUNDING: i64 = 4;
+    let mut links: Vec<Vec<(usize, i64)>> = vec![Vec::new(); cols + 1];
+    for cell in &table.cells {
+        let left = cell.col as usize;
+        let right = left + (cell.col_span as usize).max(1);
+        let width = i64::from(cell.width.0);
+        if right > cols || width <= 0 {
+            return None;
+        }
+        links[left].push((right, width));
+        links[right].push((left, -width));
+    }
+    let mut at: Vec<Option<i64>> = vec![None; cols + 1];
+    at[0] = Some(0);
+    let mut open = vec![0];
+    while let Some(border) = open.pop() {
+        let here = at[border]?;
+        for &(other, distance) in &links[border] {
+            match at[other] {
+                Some(there) if (there - here - distance).abs() > ROUNDING => return None,
+                Some(_) => {}
+                None => {
+                    at[other] = Some(here + distance);
+                    open.push(other);
+                }
+            }
+        }
+    }
+    let mut widths = Vec::with_capacity(cols);
+    let (mut last, mut last_at) = (0, 0);
+    for border in 1..=cols {
+        let Some(here) = at[border] else {
+            // The right edge has to be known, and so does every border a cell uses.
+            if border == cols || !links[border].is_empty() {
+                return None;
+            }
+            continue;
+        };
+        if here <= last_at {
+            return None;
+        }
+        let each = (here - last_at) as f32 / 100.0 / (border - last) as f32;
+        widths.resize(border, each);
+        (last, last_at) = (border, here);
+    }
+    Some(widths)
+}
+
 /// Derive unknown columns from merged cells (col_span>1) when no col_span==1 cell defines them.
 /// Scale widths to the table's actual width, the maximum sum of cell widths in any row.
 /// If that exceeds avail_width (body/cell width), shrink to fit, matching Hangul.
 /// This fixes merged tables overflowing pages under average fallback; normal tables retain s~1.
 fn derive_col_widths(col_w: &mut [f32], table: &Table, avail_width: f32) {
     let cols = col_w.len();
+    // 0) Where every cell agrees on one set of borders, those borders are the answer (#978).
+    if col_w.iter().any(|w| *w <= 0.0)
+        && let Some(widths) = agreed_col_widths(table, cols)
+    {
+        col_w.copy_from_slice(&widths);
+    }
     // 1) Derive unknown columns from merged cells, processing smaller spans before larger spans.
     let mut spanning: Vec<_> = table.cells.iter().filter(|c| c.col_span > 1).collect();
     spanning.sort_by_key(|c| c.col_span);
@@ -13203,6 +13266,50 @@ mod table_width_tests {
             (col_w.iter().sum::<f32>() - 300.0).abs() < 0.5,
             "총 폭=표 실제 폭 300pt: {col_w:?}"
         );
+    }
+
+    /// Columns of 20, 20, 50, 10, 20 and 20 mm under rows of 2+2+2 and 3+3: no cell stands alone,
+    /// yet the two rows together place every border a cell uses (#978).
+    #[test]
+    fn merged_rows_place_the_borders_between_them() {
+        let rows = |second: i32| {
+            table(
+                2,
+                6,
+                vec![
+                    cell(0, 0, 2, 4000),
+                    cell(2, 0, 2, 6000),
+                    cell(4, 0, 2, 4000),
+                    cell(0, 1, 3, second),
+                    cell(3, 1, 3, 14000 - second),
+                ],
+            )
+        };
+        let borders = |t: &Table| {
+            let mut col_w = vec![0.0f32; 6];
+            derive_col_widths(&mut col_w, t, f32::MAX);
+            prefix_sums(&col_w, 0.0)
+        };
+        let drawn = borders(&rows(9000));
+        for (border, at) in [(0, 0.0), (2, 40.0), (3, 90.0), (4, 100.0), (6, 140.0)] {
+            assert!((drawn[border] - at).abs() < 0.01, "{border}: {drawn:?}");
+        }
+        // Rounding of a saved width does not break the agreement.
+        let mut rounded = rows(9000);
+        rounded.cells[4].width = HwpUnit(5002);
+        assert!((borders(&rounded)[3] - 90.0).abs() < 0.05);
+        // The second row would put its border past the third of the first: keep the equal split.
+        let crossed = borders(&rows(11000));
+        assert!((crossed[3] - 70.0).abs() < 0.5, "{crossed:?}");
+        // The rows disagree about the right edge: keep the equal split.
+        let mut conflict = rows(9000);
+        conflict.cells[4].width = HwpUnit(8000);
+        let halves: Vec<f32> = {
+            let mut col_w = vec![0.0f32; 6];
+            derive_col_widths(&mut col_w, &conflict, f32::MAX);
+            col_w
+        };
+        assert!((halves[2] - halves[3]).abs() < 0.01, "{halves:?}");
     }
 
     /// Normal tables containing only col_span==1 cells must preserve their widths (scale s=1).

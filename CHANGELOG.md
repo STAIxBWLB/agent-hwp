@@ -49,6 +49,11 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   `.hwp` ahwp writes. This covers tables whose cells hold only text, in documents without notes or
   keep rules. #997 lists the tables that still have the old line, such as captioned ones and those
   with a cell that stores other margins or another width than the preview paints.
+- A table column without a single-column cell is drawn where the merged cells around it place its
+  border (#978). The renderer used to split such cells evenly, so a border that only two rows of
+  merged cells determine together was drawn in the wrong place, and an image as wide as its merged
+  cell could cross it. Tables whose stored cell widths contradict each other, or leave a border
+  open, are drawn as before.
 - Columns of unequal width keep their widths, the gaps between them and the divider when a document
   is converted between `.hwpx` and `.hwp` or a `.hwpx` file is saved again. Before, the output had
   equal columns. `ahwp render` does not draw these widths yet: saved lines are placed as if the
