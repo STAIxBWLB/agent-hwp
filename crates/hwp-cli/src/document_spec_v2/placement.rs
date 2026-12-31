@@ -473,6 +473,7 @@ pub(super) fn validate_anchor_paragraphs(
     anchored: &[(usize, &VisualSpec, (usize, usize))],
     document: &hwp_model::Document,
     report_blocks: &super::ReportBlocksSpec,
+    in_columned_entry: &dyn Fn(usize) -> bool,
     issues: &mut Vec<SpecIssue>,
 ) {
     let anchor = |visual: &VisualSpec| match visual.placement {
@@ -498,9 +499,9 @@ pub(super) fn validate_anchor_paragraphs(
         {
             (
                 "placement",
-                // No paragraph of a section with several columns takes a floating visual, so
+                // No paragraph of an entry with several columns takes a floating visual, so
                 // another paragraph or a page break would not help there.
-                if super::has_columns(&document.sections[at.0]) {
+                if in_columned_entry(at.0) {
                     "a floating visual cannot stand in a section with several columns. Use an \
                      inline visual within the column width, or move it to a single-column section"
                 } else {

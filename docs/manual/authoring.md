@@ -48,7 +48,8 @@ block before the first paragraph of the two-column body.
 ```
 
 Choose `count` from 1 to 4. The gap defaults to 0 mm and accepts up to 115 mm
-as long as the gaps leave space for text. Omit `divider` for no line. A divider
+as long as the gaps leave space for text. The file stores lengths in steps of 1/7200 inch, so a gap that
+leaves a column narrower than 4 steps is refused too, and the message names the largest gap that fits. Omit `divider` for no line. A divider
 requires `solid`, a standard HWP line width in millimeters and a `#RRGGBB` color.
 Where the column count changes, the preview ends the divider at the last column that holds text.
 In a section with one column setting from start to end it draws the divider to the bottom of the body.
@@ -59,6 +60,10 @@ Use `{"type":"break","kind":"column"}` to start the next column. To return to
 full width below the longer column, insert `{"type":"columns","count":1}`.
 Compose checks tables, images and charts against the current column width, and an image or chart in
 a table cell against the width of its cell less the cell margins.
+Where the text runs in two or more columns, the widths of a table's columns are also added up as the file
+stores them, each rounded on its own. A table that fills the column exactly in millimeters can then be a few
+steps too wide and is refused: 15 columns of 5.4 mm do not fit in 81 mm. Make one column of the table
+slightly narrower.
 In the [newsletter](../../examples/document-spec-v1/newsletter.json), a 170 mm
 body with an 8 mm gap leaves 81 mm per column. The 78 mm collection table fits
 on the right. The 168 mm calendar fits after the switch back to one column.
@@ -67,15 +72,21 @@ Text, hyperlinks, fields and standalone inline tables can flow through columns.
 Give an inline picture or HWPX chart its own paragraph and size it to fit the
 column. Leave off captions and outer margins. For a v2 visual, target an empty
 paragraph. HWP chart pictures still require the v2 fallback policy.
-Use a separate single-column section for floating objects and equations. A floating table is
+Use a separate single-column `sections[]` entry for floating objects and equations. A floating table is
 rejected in a table cell too; set its `placement` to `inline`.
 Compose rejects unsupported objects anywhere they would disable column layout.
+This and the rules below hold for the whole `sections[]` entry that uses more than
+one column at any point. A `{"type":"break","kind":"section"}` block does not end them: start a new
+`sections[]` entry for content that needs one column.
+In such an entry, the left and right margins and the indent of a paragraph must leave text width in its
+column or table cell. The message names the settings, also when they come from a style.
 It also rejects `keep_with_next` and `keep_lines` in a section that uses more than one column
 at any point, including a rule that comes from a style or from a block in a table cell. Set the rule
 to `false` on the block, or keep the section in one column.
 Such a section also needs a `line_height_percent` of 100 or more and takes no `caption` on a table
 or an image (#1004). Put the caption text in a paragraph above or below the block, or keep the
-section in one column.
+section in one column. A caption in one column is a single line of text: compose refuses line breaks, tabs
+and other characters below U+0020 in `text` and `caption_en`.
 It also takes no tab character in its text, because a leader that runs past the line would cross the
 next column (#1006). Use a table for aligned entries, or keep the section in one column.
 All of these rules cover blocks in table cells.

@@ -337,7 +337,14 @@ pub fn compile_spec_v2_with_fonts(
         spec.tables.placement,
     )?;
     // Every target is found before any visual or generated report block is added.
-    let locations = validate_v2(spec, base_dir, &document, &body_tables)?;
+    let sources = &spec.document.sections;
+    let spec_columned: Vec<bool> = sources.iter().map(|s| s.multi_column()).collect();
+    let in_columned_entry = |section: usize| {
+        body_sources
+            .spec_section(section, 0)
+            .is_some_and(|from| spec_columned[from])
+    };
+    let locations = validate_v2(spec, base_dir, &document, &body_tables, &in_columned_entry)?;
     refuse_report_blocks_in_columns(&spec.report_blocks, &document)?;
 
     let mut warnings = base_report.warnings;
@@ -346,8 +353,6 @@ pub fn compile_spec_v2_with_fonts(
     let mut assets = AssetStore::new(base_dir, roots);
     // No visual adds a column definition, so this holds for every visual below.
     let columned: Vec<bool> = document.sections.iter().map(has_columns).collect();
-    let sources = &spec.document.sections;
-    let spec_columned: Vec<bool> = sources.iter().map(|s| s.multi_column()).collect();
     for (index, (visual, location)) in spec.visuals.iter().zip(locations).enumerate() {
         let report = compile_visual(
             &mut document,
@@ -364,7 +369,7 @@ pub fn compile_spec_v2_with_fonts(
         refuse_visual_in_columns(
             spec,
             &document,
-            (&columned, &spec_columned),
+            &spec_columned,
             &body_sources,
             index,
             location,
@@ -644,19 +649,20 @@ fn refuse_report_blocks_in_columns(
 }
 
 /// The column checks of the 1.0 body for a visual just attached, which the body did not hold yet.
-/// The document passed them before, so only the paragraph of this visual is checked. `columned`
-/// tells which compiled sections, and which sections of the spec, have several columns.
+/// The document passed them before, so only the paragraph of this visual is checked.
+/// `columned` tells which `sections[]` entries of the spec have several columns; the checks apply to
+/// the whole entry, on both sides of a section break.
 fn refuse_visual_in_columns(
     spec: &DocumentSpecV2,
     document: &hwp_model::Document,
-    (columned, spec_columned): (&[bool], &[bool]),
+    columned: &[bool],
     sources: &document_spec::BodySources,
     index: usize,
     location: ResolvedLocation,
 ) -> Result<(), ComposeError> {
     let Some(from) = sources
         .spec_section(location.section, location.paragraph)
-        .filter(|&from| spec_columned[from])
+        .filter(|&from| columned[from])
     else {
         return Ok(());
     };
@@ -683,9 +689,6 @@ fn refuse_visual_in_columns(
         }
     }
     let paragraph = location.paragraph;
-    if !columned[location.section] {
-        return Ok(());
-    }
     let Some(width) = sources.column_paragraph_refusal(
         location.section,
         paragraph,
@@ -710,6 +713,7 @@ fn validate_v2(
     base_dir: &Path,
     document: &hwp_model::Document,
     body_tables: &[BodyTable],
+    in_columned_entry: &dyn Fn(usize) -> bool,
 ) -> Result<Vec<ResolvedLocation>, ComposeError> {
     let mut issues = Vec::new();
     let mut locations = Vec::with_capacity(spec.visuals.len());
@@ -860,7 +864,13 @@ fn validate_v2(
         }
     }
     placement::validate_overlap(&placed, &mut issues);
-    placement::validate_anchor_paragraphs(&anchored, document, &spec.report_blocks, &mut issues);
+    placement::validate_anchor_paragraphs(
+        &anchored,
+        document,
+        &spec.report_blocks,
+        in_columned_entry,
+        &mut issues,
+    );
     if total_raster_pixels > MAX_TOTAL_RASTER_PIXELS {
         issues.push(issue(
             "limit_exceeded",

@@ -40,8 +40,23 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - `ahwp paper build` sizes tables and pictures in a template with columns of unequal width to the
   narrowest column. Before, it left them at their own size in that layout
   ([#935](https://github.com/STAIxBWLB/agent-hwp/issues/935)).
+- `ahwp compose` applies its rules for several columns to the whole `sections[]` entry that uses them
+  (#1003). A section break inside the entry no longer ends them, so captions, floating objects,
+  equations, keep rules, tabs and line spacing under 100 percent are refused after the break as
+  they were before it. Start a new `sections[]` entry for content that needs one column.
+- `ahwp compose` refuses a table beside another text column when its columns are wider than that column
+  in the units the file stores (#1003). Some tables that fill the column exactly in millimeters, such as
+  15 columns of 5.4 mm in 81 mm, composed before and are refused now. Tables across the full body are
+  checked as before.
 
 **Fixed**
+
+- `ahwp compose` refuses a column gap that leaves no width in the stored columns, and, in an entry with
+  several columns, paragraph margins and indents that leave no text width in the column or the table
+  cell (#1002). Both composed before, with lines one unit wide or past the edge of the column. The
+  messages name the setting and the space available.
+- `ahwp compose` names the caption when it holds a line break, a tab or another control character
+  (#1003). The dry run accepted such a caption and the real run failed without saying where.
 
 - The preview of a document without saved lines keeps the outer top and bottom margins and the
   anchor's line spacing of an inline table that grows past its stored height (#969). The next

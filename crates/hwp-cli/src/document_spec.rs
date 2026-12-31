@@ -883,27 +883,10 @@ impl BodySources {
         Some(self.0.get(section)?.get(paragraph)?.section)
     }
 
-    /// The first paragraph the column layout does not support. A visual that is only too wide
-    /// comes with the width of its column in millimetres. The limit is the one [`is_wider`] uses,
-    /// so a spec gets the same answer before and after its visuals are attached.
-    pub(crate) fn unsupported_column_paragraph(
-        &self,
-        section: usize,
-        body: &hwp_model::Section,
-    ) -> Option<(usize, Option<f32>)> {
-        let column_mm = |paragraph: usize| {
-            let source = self.0.get(section)?.get(paragraph)?;
-            Some(source.column_mm)
-        };
-        let (paragraph, too_wide) =
-            hwp_render::layout::unsupported_column_paragraph(body, |paragraph, width| {
-                column_mm(paragraph).map_or(width, width_limit)
-            })?;
-        Some((paragraph, column_mm(paragraph).filter(|_| too_wide)))
-    }
-
-    /// The same check for one paragraph of a compiled section that has several columns: the
-    /// refusal, with the column width for a visual that is only too wide.
+    /// What the column layout does not support in one paragraph of a `sections[]` entry with
+    /// several columns. A visual that is only too wide comes with the width of its column in
+    /// millimetres. The limit is the one [`is_wider`] uses, so a spec gets the same answer before
+    /// and after its visuals are attached.
     pub(crate) fn column_paragraph_refusal(
         &self,
         section: usize,
@@ -1461,6 +1444,7 @@ fn validate_with(
         text_chars: 0,
         body_width_override: body_width_mm,
         in_columns: false,
+        stored_body_width: 0,
         styles_checked,
     };
     validator.validate();
@@ -1483,6 +1467,8 @@ struct Validator<'a> {
     body_width_override: Option<f32>,
     /// The blocks belong to the body of a section with several columns anywhere.
     in_columns: bool,
+    /// The body width the file stores for the section being checked, in HWPUNIT.
+    stored_body_width: i32,
     styles_checked: bool,
 }
 
@@ -1655,6 +1641,9 @@ impl Validator<'_> {
                 self.validate_header_footer(footer, &format!("{path}.footer"), 0, body_width_mm);
             }
             self.in_columns = section.multi_column();
+            self.stored_body_width = self
+                .body_width_override
+                .map_or_else(|| page_def(*page).body_width(), mm_to_hwp);
             self.validate_blocks(
                 &section.blocks,
                 &format!("{path}.blocks"),
@@ -2000,6 +1989,27 @@ impl Validator<'_> {
         {
             self.issue("invalid_value", format!("{path}.gap_mm"),
                 "choose a gap of 0 to 115 mm that leaves room for every column, or zero for one column");
+        } else if columns.count > 1 {
+            // Widths and gaps are rounded one by one when they are stored, so a gap that leaves
+            // a sliver in millimetres can still leave nothing in the file. A stored line is
+            // rounded down to 4 HWPUNIT, so a narrower column has no line either.
+            let count = i32::from(columns.count);
+            let gaps = mm_to_hwp(columns.gap_mm) * (count - 1);
+            if self.stored_body_width - gaps < 4 * count {
+                let body_mm = hwpunit_to_mm_f32(self.stored_body_width);
+                let largest = ((self.stored_body_width - 4 * count) / (count - 1)).max(0);
+                // Rounded down, so that the gap named here is accepted.
+                let largest_mm = (hwpunit_to_mm_f32(largest) * 1000.0).floor() / 1000.0;
+                self.issue(
+                    "invalid_value",
+                    format!("{path}.gap_mm"),
+                    format!(
+                        "gap_mm {} leaves no room for {count} columns: the gaps take {:.3} mm of the {body_mm:.3} mm body; choose a gap of at most {largest_mm:.3} mm",
+                        columns.gap_mm,
+                        hwpunit_to_mm_f32(gaps)
+                    ),
+                );
+            }
         }
         if let Some(edge) = &columns.divider {
             if columns.count == 1 {
@@ -2712,11 +2722,20 @@ impl Validator<'_> {
             );
             column_sum += column.width_mm;
         }
+        // The file stores each column rounded by itself, so a table of many columns can be stored
+        // wider than its lengths add up to. In a text column it would reach into the next one.
+        // Across the full body the difference stays in the page margin, and an exact fit is common.
+        let stored_sum = columns_width(columns);
+        // A text column is at most half of the body, so rounding does not decide this.
+        let beside_a_column =
+            self.in_columns && mm_to_hwp(body_width_mm) < self.stored_body_width / 4 * 3;
+        let stored_too_wide = !is_wider(column_sum, body_width_mm)
+            && beside_a_column
+            && stored_sum > width_limit(body_width_mm);
+        let too_wide = stored_too_wide || is_wider(column_sum, body_width_mm);
         if let Some(margins) = outer_margin_mm {
             let [left, right, ..] = margins.sides();
-            if !is_wider(column_sum, body_width_mm)
-                && is_wider(column_sum + left + right, body_width_mm)
-            {
+            if !too_wide && is_wider(column_sum + left + right, body_width_mm) {
                 self.overflow(
                     format!("{path}.outer_margin_mm"),
                     column_sum + left + right,
@@ -2724,12 +2743,19 @@ impl Validator<'_> {
                 );
             }
         }
-        if is_wider(column_sum, body_width_mm) {
+        if too_wide {
+            // Lengths that look equal need the numbers that differ.
+            let stored = if stored_too_wide {
+                let column = mm_to_hwp(body_width_mm);
+                format!(" (stored as {stored_sum} and {column} HWPUNIT)")
+            } else {
+                String::new()
+            };
             self.overflow(
                 format!("{path}.columns"),
                 column_sum,
                 format!(
-                    "column widths total {column_sum:.2} mm; available column width is {body_width_mm:.2} mm; reduce the column widths to fit or place the table in a wider column"
+                    "column widths total {column_sum:.2} mm; available column width is {body_width_mm:.2} mm{stored}; reduce the column widths to fit or place the table in a wider column"
                 ),
             );
         }
@@ -2927,6 +2953,20 @@ impl Validator<'_> {
                 format!("{path}.caption_en"),
                 format!("English caption must contain 1..={MAX_SHORT_TEXT_CHARS} characters"),
             );
+        }
+        // A caption is written as plain text, and U+0000 to U+001F read back as something else.
+        for (field, text) in [
+            ("text", Some(&caption.text)),
+            ("caption_en", caption.caption_en.as_ref()),
+        ] {
+            if text.is_some_and(|text| text.chars().any(|c| c < ' ')) {
+                self.issue(
+                    "invalid_value",
+                    format!("{path}.{field}"),
+                    "a caption cannot store control characters; remove the line breaks, tabs and \
+                     other characters below U+0020",
+                );
+            }
         }
     }
 
@@ -4722,10 +4762,35 @@ impl<'a> Compiler<'a> {
             extras: Vec::new(),
         });
         self.body_sources.0.push(sources);
+        // The checks apply to the whole `sections[]` entry, on both sides of a section break.
+        if !section.multi_column() {
+            return Ok(output);
+        }
         let first = self.blocks.document.sections.len();
         for (offset, part) in output.iter().enumerate() {
             let at = first + offset;
-            if let Some((index, width)) = self.body_sources.unsupported_column_paragraph(at, part) {
+            for (index, paragraph) in part.paragraphs.iter().enumerate() {
+                let width = mm_to_hwp(self.body_sources.0[at][index].column_mm);
+                if let Some(message) =
+                    without_text_width(&self.blocks.document, paragraph, index, width, "column")
+                {
+                    return Err(ComposeError::Compile {
+                        path: self.body_sources.path(at, index),
+                        message,
+                    });
+                }
+            }
+            let refusal = part
+                .paragraphs
+                .iter()
+                .enumerate()
+                .find_map(|(index, paragraph)| {
+                    let width = self
+                        .body_sources
+                        .column_paragraph_refusal(at, index, paragraph)?;
+                    Some((index, width))
+                });
+            if let Some((index, width)) = refusal {
                 return Err(ComposeError::Compile {
                     path: self.body_sources.path(at, index),
                     message: match width {
@@ -5371,6 +5436,59 @@ fn page_number_position_code(position: PageNumberPosition) -> u8 {
 
 fn hwpunit_to_mm_f32(value: i32) -> f32 {
     (f64::from(value) * 25.4 / f64::from(hwp_model::HwpUnit::PER_INCH)) as f32
+}
+
+/// Why a paragraph has no room for text: its margins and indent take the whole width of the body
+/// column, or of the table cell that holds it. `width` and `place` describe that column or cell.
+/// A paragraph without margins or indent passes whatever the width is.
+fn without_text_width(
+    document: &hwp_model::Document,
+    paragraph: &hwp_model::Paragraph,
+    index: usize,
+    width: i32,
+    place: &str,
+) -> Option<String> {
+    if let Some(shape) = document
+        .header
+        .para_shapes
+        .get(paragraph.para_shape.0 as usize)
+    {
+        // A paragraph shape stores twice the length.
+        let settings = [
+            ("margin_left_mm", shape.margin_left / 2),
+            ("margin_right_mm", shape.margin_right / 2),
+            ("indent_first_line_mm", shape.indent / 2),
+        ];
+        let taken: i32 = settings.iter().map(|(_, value)| value.abs()).sum();
+        // A stored line is rounded down to 4 HWPUNIT, so less than that is no width.
+        if taken > 0 && width - taken < 4 {
+            let named = settings
+                .iter()
+                .filter(|(_, value)| *value != 0)
+                .map(|(name, value)| format!("{name} {:.2}", hwpunit_to_mm_f32(*value)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Some(format!(
+                "paragraph {index} has no room for text in the {:.2} mm width of its {place} ({named}); reduce the margins or the indent, or use a wider {place}",
+                hwpunit_to_mm_f32(width)
+            ));
+        }
+    }
+    paragraph.controls.iter().find_map(|control| {
+        let hwp_model::Control::Table(table) = control else {
+            return None;
+        };
+        table.cells.iter().find_map(|cell| {
+            let [left, right, ..] = table.cell_margins(cell);
+            let width = cell.width.0 - i32::from(left) - i32::from(right);
+            cell.paragraphs
+                .iter()
+                .enumerate()
+                .find_map(|(index, paragraph)| {
+                    without_text_width(document, paragraph, index, width, "table cell")
+                })
+        })
+    })
 }
 
 pub(crate) fn mm_to_hwp(value: f32) -> i32 {
