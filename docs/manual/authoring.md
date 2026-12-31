@@ -297,9 +297,9 @@ in the line. A full-page picture behind the cover title:
 
 Use `paper` or `page` with `behind_text` or `in_front_of_text`, and `paragraph` with `square` or
 `top_and_bottom`. Give each direction an `offset_mm` or an `align`. Compose refuses a box that leaves
-the paper or the column, and boxes at one paragraph that overlap without `allow_overlap` on both. When
+the paper or the column, and boxes at one body paragraph that overlap without `allow_overlap` on both. When
 two with the same `wrap` do overlap, the higher `z_order` is on top; `in_front_of_text` is always above
-`behind_text`. A picture at the paper or page needs a paragraph without a table or an inline object.
+`behind_text`. A body picture at the paper or page needs a paragraph without a table or an inline object.
 Choose a short one near the top of its page: `ahwp render` draws the picture in the text when its
 paragraph crosses a page or moves to the next one.
 Floating shapes are stored as pictures with a white background only, so set

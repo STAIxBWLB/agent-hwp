@@ -1595,6 +1595,16 @@ fn an_unsupported_header_or_footer_visual_says_what_is_supported() {
                 "$.visuals[0].placement.horizontal",
             );
         }
+        let mut margin = behind();
+        margin["outer_margin_mm"] = json!(3.0);
+        let message = refused(
+            &dir,
+            &one(furniture_image("photo", field, "default", margin)),
+            "unsupported_placement",
+            "$.visuals[0].placement.outer_margin_mm",
+        );
+        assert!(message.contains("Remove outer_margin_mm"), "{message}");
+        assert!(!message.contains("square"), "{message}");
         let mut note = furniture_image("note", field, "default", behind());
         note["content"] = json!({"type": "text_box", "text": "Note"});
         note["policy"] = json!({"hwp": "prefer_native", "hwpx": "prefer_native"});

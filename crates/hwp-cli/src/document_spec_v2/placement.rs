@@ -269,10 +269,19 @@ pub(super) fn validate(
             "outer margin must be finite and within 0..=100 mm",
         ));
     } else if margin > 0.0 && (floating.anchor, floating.wrap) != (Paragraph, Square) {
+        // A header or footer takes no square wrap, so the body's advice would lead nowhere.
+        let message = match visual.location.header_footer() {
+            Some((name, ..)) => format!(
+                "an outer margin is not supported in a {name}. Remove outer_margin_mm or set it to 0."
+            ),
+            None => {
+                "an outer margin is supported for a paragraph anchor with square wrap only".into()
+            }
+        };
         issues.push(issue(
             "unsupported_placement",
             format!("{path}.outer_margin_mm"),
-            "an outer margin is supported for a paragraph anchor with square wrap only",
+            message,
         ));
     }
 }

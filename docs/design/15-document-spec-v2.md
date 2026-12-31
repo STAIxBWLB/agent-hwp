@@ -213,10 +213,10 @@ not know, such as `tight`, fails as `parse_error`, and the message lists the kno
   the body height.
 - Boxes at the same paragraph may overlap only when both set `allow_overlap`, otherwise the later one gets
   `visual_overlap`. With the same `wrap` they also need different `z_order` values
-  (`ambiguous_z_order`); the higher number is painted later. Boxes at different paragraphs are not
+  (`ambiguous_z_order`); the higher number is painted later. Boxes at different body paragraphs are not
   compared, because their pages are known after layout only. `ahwp render` draws those in
   paragraph order, whatever their `z_order` (#1024).
-- A visual at `paper` or `page` needs a paragraph without a table, an inline object or a visual anchored
+- A body visual at `paper` or `page` needs a paragraph without a table, an inline object or a visual anchored
   to the paragraph, otherwise it fails with `unsupported_placement` at `placement.anchor`. The overlap of
   the two is not known before layout, and `ahwp render` would move the visual into the text.
 - A visual cannot stand at or after a column break in its section, at a heading that
@@ -268,15 +268,17 @@ page its header or footer shows on, such as a chapter tab:
   footer box instead, because Hangul measures both anchors from there, so `ahwp cat --format json` reports
   the stored distances.
 - Hangul paints the body's `behind_text` pictures first, then the header's, then the footer's, and all
-  text above them. `z_order` orders only the pictures of one of the three. A full-page body picture
-  therefore never hides a chapter tab.
+  text above them. `z_order` orders only the pictures of one of the three. A full-page
+  `behind_text` body picture therefore never hides a chapter tab.
 - Boxes certain to share a page need `allow_overlap` on both, as in the body: two in headers or footers
   shown on the same pages, or one in the body and one in the section's only header or footer.
 - A header belongs to one section, so give each chapter its own section. `page_number.start` is stated
   for each section. Adding a page to one chapter does not renumber the next.
 
-`ahwp render` paints in the same order, with one difference: on a page that has a body picture behind the
+`ahwp render` paints in the same order, with two differences. On a page that has a body picture behind the
 text, pictures behind the text also cover paragraph shading, which Hangul paints above them (#992).
+Header and footer text is drawn after an `in_front_of_text` body picture, so it stays visible on top of
+the picture; how Hangul orders those two is not measured yet (#1024).
 
 ## Images in table cells in 2.1
 

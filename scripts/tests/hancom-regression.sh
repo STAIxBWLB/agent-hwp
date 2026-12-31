@@ -202,6 +202,74 @@ else
   fail 'second publication' "status=$status target $before_target -> $after_target, stray links $stray"
 fi
 
+# --- 3c. a command that fails around the publication --------------------------
+# Exit 1 promises that nothing was published. Each case puts one failing command first
+# in PATH. Permissions cannot do it: they do not stop root.
+stub_command() { # name, condition on "$*" or $calls that makes the call fail
+  local dir="$ROOT/stub-$1-$((stubs += 1))"
+  STUB_DIR="$dir"
+  mkdir -p "$dir"
+  cat >"$dir/$1" <<STUB
+#!/usr/bin/env bash
+calls=\$((\$(cat "$dir/calls" 2>/dev/null || echo 0) + 1))
+echo "\$calls" >"$dir/calls"
+if $2; then echo "$1: stubbed failure" >&2; exit 1; fi
+exec "$(command -v "$1")" "\$@"
+STUB
+  chmod +x "$dir/$1"
+}
+stubs=0
+late="$ROOT/late"
+mkdir -p "$late"
+run_gate "$late" >/dev/null
+first="$(readlink "$late/current")"
+echo 'observed' >"$late/current/receipts/kept.txt"
+
+# A failed step before the swap: exit 1, `current` and its receipts stay, nothing is left over.
+nothing_published() { # title, status
+  local extra
+  extra="$(find "$late" -mindepth 1 -maxdepth 1 ! -name current ! -name "${first%/}" | wc -l | tr -d ' ')"
+  if [[ "$2" == '1' && "$(readlink "$late/current")" == "$first" \
+    && -f "$late/current/receipts/kept.txt" && "$extra" == '0' ]]; then
+    pass "$1"
+  else
+    fail "$1" "status=$2 current=$(readlink "$late/current") leftovers=$extra"
+  fi
+}
+sleep 1 # a generation is named by the second
+stub_command python3 '[[ "$*" == *current.new* ]]'
+status="$(run_gate "$late" PATH="$STUB_DIR:$PATH")"
+nothing_published 'a failed swap publishes nothing and leaves no link' "$status"
+
+sleep 1
+stub_command readlink '((calls >= 2))'
+status="$(run_gate "$late" PATH="$STUB_DIR:$PATH")"
+nothing_published 'an unreadable current link stops the run before the swap' "$status"
+
+# A failed step after the swap: the run still reports the generation it published.
+sleep 1
+stub_command readlink '((calls >= 3))'
+status="$(run_gate "$late" PATH="$STUB_DIR:$PATH")"
+second="$(readlink "$late/current")"
+if [[ "$status" == '3' && "$second" != "$first" && -f "$late/current/$INDEX_NAME" \
+  && -f "$late/${first%/}/receipts/kept.txt" ]]; then
+  pass 'cleanup keeps the published generation when current cannot be read'
+else
+  fail 'cleanup after publication' "status=$status target $first -> $second"
+fi
+
+sleep 1
+mkdir "$late/gen-00000000T000000Z"
+stub_command rm '[[ "$*" == *gen-00000000T000000Z* ]]'
+status="$(run_gate "$late" PATH="$STUB_DIR:$PATH")"
+third="$(readlink "$late/current")"
+if [[ "$status" == '3' && "$third" != "$second" && -f "$late/current/$INDEX_NAME" ]] \
+  && grep -F 'gen-00000000T000000Z could not be removed' "$late.log" >/dev/null; then
+  pass 'a failed prune warns and keeps the exit status of the publication'
+else
+  fail 'failed prune' "status=$status target $second -> $third"
+fi
+
 # --- 4. an interruption between staging and publish ---------------------------
 # SIGKILL cannot be trapped, so the guarantee under test is not cleanup but the
 # publish protocol: `current` is either absent or a complete generation. A

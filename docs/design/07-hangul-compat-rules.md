@@ -736,9 +736,11 @@ Hangul 12.30.0 on macOS (2026-12-28, #880) treats a picture in a header or foote
   pictures, paragraph backgrounds, text, and the body's IN_FRONT_OF_TEXT pictures. `z_order` decides
   only among pictures of the same body, header or footer. Text in the body, header and footer covers a
   header or footer picture even when that picture is stored as IN_FRONT_OF_TEXT.
-- Compose writes and the renderer places PAPER and PAGE pictures by these rules. One difference
-  remains (#992): under a BEHIND_TEXT body picture the renderer moves paragraph backgrounds below every
-  behind-text picture (row B20), and header and footer pictures then cover them too.
+- Compose writes and the renderer places PAPER and PAGE pictures by these rules. Two differences
+  remain. Under a BEHIND_TEXT body picture the renderer moves paragraph backgrounds below every
+  behind-text picture (row B20), and header and footer pictures then cover them too
+  (#992). Header and footer text is drawn after an IN_FRONT_OF_TEXT body picture; Hangul's order for
+  that pair is not measured (#1024).
 - HWP5 stores the header or footer box size in its LIST_HEADER. Compose fills it from the page
   settings, and an edit of a document compose wrote treats the filled and the empty form as the same.
 

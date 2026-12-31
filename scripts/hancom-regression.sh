@@ -242,6 +242,7 @@ CURRENT="$DEST/current"
 GEN_STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 GEN="$DEST/.staging-$GEN_STAMP.$$"
 GEN_FINAL=""
+CURRENT_NEW=""
 
 # The destination must hold nothing this script does not manage. `current` is
 # either absent or a relative symlink to a gen-* directory beside it; anything
@@ -268,13 +269,18 @@ STAGE="$GEN"   # every artifact is generated straight into the new generation
 
 # shellcheck disable=SC2329  # invoked by the EXIT trap below
 cleanup() {
-  rm -rf "$WORK" "$GEN"
+  # A failure in here must not replace the status the run already has.
+  rm -rf "$WORK" "$GEN" || true
+  [[ -z "$CURRENT_NEW" ]] || rm -f "$CURRENT_NEW" || true
   # A generation renamed into place but never linked from `current` is an
-  # orphan. Remove it so the destination only ever holds published sets.
+  # orphan. Remove it so the destination only ever holds published sets, but
+  # keep it when `current` cannot be read: it may be the published one.
   if [[ -n "$GEN_FINAL" && -d "$GEN_FINAL" ]]; then
-    if [[ "$(readlink "$CURRENT" 2>/dev/null)" != "$(basename "$GEN_FINAL")" ]]; then
-      rm -rf "$GEN_FINAL"
+    local target=''
+    if [[ -L "$CURRENT" ]]; then
+      target="$(readlink "$CURRENT")" || return 0
     fi
+    [[ "$target" == "$(basename "$GEN_FINAL")" ]] || rm -rf "$GEN_FINAL" || true
   fi
 }
 trap cleanup EXIT
@@ -1085,13 +1091,24 @@ for directory in ([os.path.join(gen, "fonts")] if font_manifest != "none" else [
 # Two renames, both atomic, in this order: the finished generation becomes an
 # immutable gen-<timestamp> directory, then `current` swings onto it. Until the
 # second rename lands, every reader still sees the previous generation whole.
+[[ -e "$DEST/gen-$GEN_STAMP" ]] \
+  && { echo "generation already exists: $DEST/gen-$GEN_STAMP" >&2; exit 1; }
+# Read before the swap: pruning must know which generation to keep.
+CURRENT_PREVIOUS=''
+if [[ -L "$CURRENT" ]]; then
+  CURRENT_PREVIOUS="$(readlink "$CURRENT")" \
+    || { echo "$CURRENT could not be read; nothing was published." >&2; exit 1; }
+fi
 GEN_FINAL="$DEST/gen-$GEN_STAMP"
-[[ -e "$GEN_FINAL" ]] && { echo "generation already exists: $GEN_FINAL" >&2; exit 1; }
 mv "$GEN" "$GEN_FINAL"
-CURRENT_PREVIOUS="$(readlink "$CURRENT" 2>/dev/null || true)"
-ln -s "$(basename "$GEN_FINAL")" "$CURRENT.new.$$"
+CURRENT_NEW="$CURRENT.new.$$"
+ln -s "$(basename "$GEN_FINAL")" "$CURRENT_NEW"
 # Not `mv`: it follows `current` and drops the link inside the old generation.
-python3 -I -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$CURRENT.new.$$" "$CURRENT"
+python3 -I -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$CURRENT_NEW" "$CURRENT" \
+  || { echo "$CURRENT could not be switched; nothing was published." >&2; exit 1; }
+
+# Published. Exit 1 means that nothing was, so no later failure may end the run.
+set +e
 
 # Keep the generation `current` points at plus the one before it: the owner may
 # have written receipts into the previous generation, and losing those to a
@@ -1102,7 +1119,8 @@ for stale in "$DEST"/gen-*; do
   stale_name="$(basename "$stale")"
   [[ "$stale_name" == "$(basename "$GEN_FINAL")" ]] && continue
   [[ -n "$CURRENT_PREVIOUS" && "$stale_name" == "${CURRENT_PREVIOUS%/}" ]] && continue
-  rm -rf "$stale"
+  rm -rf "$stale" \
+    || echo "warning: the old generation $stale could not be removed; remove it by hand." >&2
 done
 
 echo
