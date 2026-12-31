@@ -2013,9 +2013,10 @@ fn restore_unchanged_controls(
                 hwp_model::Control::Table(synthesized_table),
             ) => {
                 // Another row or the table's margins can change the width of an unchanged cell.
-                let same_width: Vec<bool> = hwp_render::lineseg::cell_text_widths(original_table)
+                let same_width: Vec<bool> = original_table
+                    .cell_text_widths()
                     .into_iter()
-                    .zip(hwp_render::lineseg::cell_text_widths(edited_table))
+                    .zip(edited_table.cell_text_widths())
                     .map(|(original, edited)| original == edited)
                     .collect();
                 for (((original_cell, edited_cell), synthesized_cell), same_width) in original_table

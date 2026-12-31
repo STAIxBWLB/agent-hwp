@@ -888,6 +888,48 @@ impl Table {
     pub fn cell_margins(&self, cell: &Cell) -> [u16; 4] {
         cell.resolved_margins(self.default_cell_margins())
     }
+
+    /// The width Hangul lays each cell out at (#1022): that of its columns, or its own stored width
+    /// where that is larger or a column's width is not known. A column is as wide as the widest of
+    /// its cells that span one column.
+    pub fn cell_widths(&self) -> Vec<i32> {
+        let mut columns: Vec<i32> = Vec::new();
+        for cell in self.cells.iter().filter(|cell| cell.col_span == 1) {
+            let col = usize::from(cell.col);
+            if columns.len() <= col {
+                columns.resize(col + 1, 0);
+            }
+            columns[col] = cell.width.0.max(columns[col]);
+        }
+        let width = |cell: &Cell| {
+            let first = usize::from(cell.col);
+            let columns = columns.get(first..first + usize::from(cell.col_span.max(1)));
+            let columns = columns.filter(|columns| columns.iter().all(|&width| width > 0));
+            // Saturating: a file can state any i32 as the width.
+            let columns = columns.map_or(0, |columns| {
+                columns.iter().fold(0i32, |sum, &w| sum.saturating_add(w))
+            });
+            cell.width.0.max(columns)
+        };
+        self.cells.iter().map(width).collect()
+    }
+
+    /// The width between the left and right margins of each cell, the one its text is laid out in
+    /// (#1022). It depends on the table's margins and on the other cells of its columns too, so an
+    /// edit of another row can change it.
+    pub fn cell_text_widths(&self) -> Vec<i32> {
+        let defaults = self.default_cell_margins();
+        let cells = self.cells.iter().zip(self.cell_widths());
+        cells
+            .map(|(cell, width)| {
+                // The margins are resolved on a copy: identity writes need the stored ones.
+                let margins = cell.resolved_margins(defaults);
+                width
+                    .saturating_sub(i32::from(margins[0]) + i32::from(margins[1]))
+                    .max(1)
+            })
+            .collect()
+    }
 }
 
 impl Cell {

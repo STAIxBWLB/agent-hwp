@@ -209,62 +209,21 @@ pub(crate) fn grown_inline_table_line(
     region_table_height(doc, para, width, height, store, warnings).filter(|&line| line > stored)
 }
 
-/// Whether every cell is painted at the width its text is measured with, [`cell_width`].
+/// Whether every cell is painted at the width its text is measured with, [`Table::cell_widths`].
 ///
 /// ponytail: the preview scales the columns to the widest row
 /// ([`crate::layout::table_col_widths`]), which files saved by Hangul do not show, so a table whose
 /// rows have different widths can break its text differently from its measured height. Remove this
 /// check once the preview takes the columns unscaled.
 fn paints_what_it_measures(table: &Table) -> bool {
-    let measured = column_widths(table);
     let painted = crate::layout::table_col_widths(table, table.cols.max(1).into(), 0.0);
-    let mut cells = table.cells.iter().filter(|cell| in_columns(table, cell));
-    cells.all(|cell| {
+    let cells = table.cells.iter().zip(table.cell_widths());
+    let mut cells = cells.filter(|(cell, _)| in_columns(table, cell));
+    cells.all(|(cell, measured)| {
         let columns = painted.iter().skip(cell.col.into());
         let width: f32 = columns.take(cell.col_span.into()).sum();
-        cell_width(&measured, cell) == (width * 100.0).round() as i32
+        measured == (width * 100.0).round() as i32
     })
-}
-
-/// The width of each column: the widest of its cells that span one column, 0 where there is none.
-fn column_widths(table: &Table) -> Vec<i32> {
-    let mut columns = Vec::new();
-    for cell in table.cells.iter().filter(|cell| cell.col_span == 1) {
-        let col = usize::from(cell.col);
-        if columns.len() <= col {
-            columns.resize(col + 1, 0);
-        }
-        columns[col] = cell.width.0.max(columns[col]);
-    }
-    columns
-}
-
-/// The width Hangul lays a cell out at (#1022): that of its columns, or its own stored width where
-/// that is larger or a column's width is not known.
-fn cell_width(columns: &[i32], cell: &hwp_model::Cell) -> i32 {
-    let first = usize::from(cell.col);
-    let columns = columns.get(first..first + usize::from(cell.col_span.max(1)));
-    let columns = columns.filter(|columns| columns.iter().all(|&width| width > 0));
-    let columns = columns.map_or(0, |columns| {
-        columns.iter().fold(0i32, |sum, &w| sum.saturating_add(w))
-    });
-    cell.width.0.max(columns)
-}
-
-/// The width between the left and right margins of each cell of `table`, the one its text is laid
-/// out in (#1022). It depends on the table's margins and on the other cells of its columns too, so
-/// an edit of another row can change it.
-pub fn cell_text_widths(table: &Table) -> Vec<i32> {
-    let (columns, defaults) = (column_widths(table), table.default_cell_margins());
-    let text_width = |cell: &hwp_model::Cell| {
-        // The margins are resolved on a copy: identity writes need the stored ones.
-        let margins = cell.resolved_margins(defaults);
-        // Saturating: a file can state any i32 as the width.
-        cell_width(&columns, cell)
-            .saturating_sub(i32::from(margins[0]) + i32::from(margins[1]))
-            .max(1)
-    };
-    table.cells.iter().map(text_width).collect()
 }
 
 /// The height an inline table without a saved line takes in its line (#954): the sum of its rows,
@@ -1649,7 +1608,7 @@ fn fill_nested(
                         warnings,
                     );
                 }
-                let widths = cell_text_widths(t);
+                let widths = t.cell_text_widths();
                 for (cell, w) in t.cells.iter_mut().zip(widths) {
                     fill_list(
                         &mut cell.paragraphs,

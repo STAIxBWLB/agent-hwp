@@ -804,10 +804,9 @@ pub fn add_rows_at(
     if count == 0 {
         return Ok(());
     }
-    with_nth_table(doc, table_index, |t| {
+    restructure_nth_table(doc, table_index, |t| {
         add_rows_in_table(t, at, count, template_row)
     })
-    .unwrap_or_else(|| Err(format!("표 #{table_index}를 찾을 수 없습니다")))
 }
 
 /// Returns (row count, column count) of zero-based table_index, used by data-driven fills to
@@ -820,8 +819,7 @@ pub fn table_dims(doc: &mut Document, table_index: usize) -> Option<(u16, u16)> 
 /// row_cell_counts. Refuses merged cells or rows covered by vertical merges to avoid breaking the
 /// grid.
 pub fn delete_table_row(doc: &mut Document, table_index: usize, row: u16) -> Result<(), String> {
-    with_nth_table(doc, table_index, |t| delete_row_in_table(t, row))
-        .unwrap_or_else(|| Err(format!("표 #{table_index}를 찾을 수 없습니다")))
+    restructure_nth_table(doc, table_index, |t| delete_row_in_table(t, row))
 }
 
 fn delete_row_in_table(table: &mut hwp_model::Table, row: u16) -> Result<(), String> {
@@ -1111,10 +1109,9 @@ pub fn merge_cells(
     r2: u16,
     c2: u16,
 ) -> Result<(), String> {
-    with_nth_table(doc, table_index, |t| {
+    restructure_nth_table(doc, table_index, |t| {
         merge_cells_in_table(t, r1, c1, r2, c2)
     })
-    .unwrap_or_else(|| Err(format!("표 #{table_index}를 찾을 수 없습니다")))
 }
 
 fn merge_cells_in_table(
@@ -1216,8 +1213,7 @@ pub fn split_cell(
     row: u16,
     col: u16,
 ) -> Result<(), String> {
-    with_nth_table(doc, table_index, |t| split_cell_in_table(t, row, col))
-        .unwrap_or_else(|| Err(format!("표 #{table_index}를 찾을 수 없습니다")))
+    restructure_nth_table(doc, table_index, |t| split_cell_in_table(t, row, col))
 }
 
 fn split_cell_in_table(table: &mut hwp_model::Table, row: u16, col: u16) -> Result<(), String> {
@@ -1321,7 +1317,7 @@ pub fn add_table_columns(
     if count == 0 {
         return Err("추가 열 수는 1 이상이어야 합니다".to_string());
     }
-    with_nth_table(doc, table_index, |t| {
+    restructure_nth_table(doc, table_index, |t| {
         let cols = t.cols;
         let at = at_col.unwrap_or(cols);
         if at > cols {
@@ -1337,7 +1333,6 @@ pub fn add_table_columns(
         *t = work;
         Ok(())
     })
-    .unwrap_or_else(|| Err(format!("표 #{table_index}를 찾을 수 없습니다")))
 }
 
 fn add_table_column_in_table(
@@ -1520,8 +1515,7 @@ fn add_col_append_uniform(table: &mut hwp_model::Table, count: u16) -> Result<()
 /// solely in that column are removed. Preserve total table width by redistributing the removed
 /// width proportionally. Refuse deletion of the last remaining column.
 pub fn delete_table_column(doc: &mut Document, table_index: usize, col: u16) -> Result<(), String> {
-    with_nth_table(doc, table_index, |t| delete_table_column_in_table(t, col))
-        .unwrap_or_else(|| Err(format!("표 #{table_index}를 찾을 수 없습니다")))
+    restructure_nth_table(doc, table_index, |t| delete_table_column_in_table(t, col))
 }
 
 fn delete_table_column_in_table(table: &mut hwp_model::Table, col: u16) -> Result<(), String> {
@@ -1612,6 +1606,36 @@ pub(crate) fn with_nth_table<R, F: FnOnce(&mut hwp_model::Table) -> R>(
     f: F,
 ) -> Option<R> {
     walk_nth_table_root(doc, index, true, f)
+}
+
+/// Applies a change of rows, columns or merges to the table, and drops the saved lines of the cells
+/// whose text width it changed (#1022). That can be a cell the change did not touch, because the
+/// widest cell of a column sets its width. Cells move, so the lines of one stay valid when some cell
+/// held the same paragraphs at the same text width before.
+fn restructure_nth_table(
+    doc: &mut Document,
+    table_index: usize,
+    change: impl FnOnce(&mut hwp_model::Table) -> Result<(), String>,
+) -> Result<(), String> {
+    with_nth_table(doc, table_index, |table| {
+        let (widths, cells) = (table.cell_text_widths(), table.cells.clone());
+        change(table)?;
+        // The order of the cells is kept, so the search goes on from the last match.
+        let mut next = 0;
+        let changed = table.cell_text_widths();
+        for (cell, width) in table.cells.iter_mut().zip(changed) {
+            if cell.paragraphs.iter().all(|p| p.line_segs.is_empty()) {
+                continue;
+            }
+            let same = |&i: &usize| widths[i] == width && cells[i].paragraphs == cell.paragraphs;
+            match (next..cells.len()).chain(0..next).find(same) {
+                Some(found) => next = found + 1,
+                None => cell.paragraphs.iter_mut().for_each(|p| p.line_segs.clear()),
+            }
+        }
+        Ok(())
+    })
+    .unwrap_or_else(|| Err(format!("표 #{table_index}를 찾을 수 없습니다")))
 }
 
 /// Read-only variant used by table_dims; retain hwpx_raw_xml because content is unchanged.

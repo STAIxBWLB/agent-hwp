@@ -72,8 +72,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   and a cell that stores less width than its columns at their width. Its text could wrap differently
   and its row come out too tall or too short in an `.hwp` converted from an `.hwpx` without saved
   lines. The preview now also gives an inline table with such a cell the height of its rows. An edit
-  that changes the width of a column, such as deleting its widest row, measures the other cells of
-  that column again.
+  that changes the width of a column, such as deleting its widest row, drops the saved lines of the
+  other cells of that column, in `.hwp` and `.hwpx` output, so they are measured again.
 - `ahwp compose` refuses a column gap that leaves no width in the stored columns, and, in an entry with
   several columns, paragraph margins and indents that leave no text width in the column or the table
   cell (#1002). Both composed before, with lines one unit wide or past the edge of the column. The

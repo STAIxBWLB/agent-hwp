@@ -501,13 +501,18 @@ being computed, and PARA_TEXT's "last paragraph in the list" bit follows the lis
 paragraph, so inserting a sibling flips it on a paragraph nobody edited.
 
 Paragraph equality is sufficient only when its local parent context still matches. Before restoring
-cell paragraphs, the writer compares the cell's width, all four margins, `list_attr` and opaque
-`header_tail`. For a Generic paragraph list it compares the first `gso_shapes` entry's width
+cell paragraphs, the writer compares the cell's width, all four margins, `list_attr`, opaque
+`header_tail` and the text width the cell is measured with. That text width comes from the columns
+and the default margins of the table, so an edit of another row can change it (#1022): deleting the
+widest row narrows the column for the cells that stay. For a Generic paragraph list it compares the first `gso_shapes` entry's width
 (including whether that entry exists) and the list's opaque `header_data`. A mismatch puts that
 list's seam at its first paragraph: the pre-synthesis pass drops its own saved lines, and the
 post-synthesis pass keeps its new lines. This prevents `split_cell` and width-only `style_tables`
 edits from restoring a cache measured for the old box even when text and paragraph styles match.
-Cell row/column coordinates and border-only changes do not invalidate cell-local lines. Valid
+The table operations of `edit` compare the same text width before and after and drop the saved lines
+of every cell where it changed, so HWPX output, which writes the saved lines of cells, does not keep
+the old ones either. A new row or column position alone and border-only changes do not invalidate
+cell-local lines; a move to a column of another width does. Valid
 unchanged descendant controls still retain their saved records, so changing an outer cell's context
 does not require re-synthesizing an unchanged nested table's tall cells. These are local validity
 comparisons, not new interpretations of opaque list headers or new native geometry rules; the

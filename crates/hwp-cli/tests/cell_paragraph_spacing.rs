@@ -2,20 +2,24 @@
 #[path = "common/temp_path.rs"]
 mod temp_path;
 
-use hwp_model::{CharShapeId, Control, Document, HwpChar, HwpUnit, ParaShapeId, Paragraph};
+use hwp_model::{Cell, CharShapeId, Control, Document, HwpChar, HwpUnit, ParaShapeId, Paragraph};
 use hwp_render::{FontStore, RenderIssueAccumulator, lineseg};
 use temp_path::TempPath;
 
-fn cell(doc: &mut Document) -> &mut Vec<Paragraph> {
+fn table_cells(doc: &mut Document) -> &mut Vec<Cell> {
     doc.sections[0]
         .paragraphs
         .iter_mut()
         .flat_map(|p| &mut p.controls)
         .find_map(|c| match c {
-            Control::Table(t) => Some(&mut t.cells[0].paragraphs),
+            Control::Table(t) => Some(&mut t.cells),
             _ => None,
         })
         .unwrap()
+}
+
+fn cell(doc: &mut Document) -> &mut Vec<Paragraph> {
+    &mut table_cells(doc)[0].paragraphs
 }
 
 fn sample(width: i32, before: i32, after: i32) -> Document {
@@ -140,7 +144,8 @@ fn complete_native_cell_caches_and_body_lines_stay_intact() {
 }
 
 /// #1022: the text width of a cell comes from its column, so deleting the row that made the column
-/// wide measures the cells left in it again.
+/// wide measures the cells left in it again, wherever they moved, and leaves no line of the old
+/// width in an HWPX output, which is not measured.
 #[test]
 fn deleting_the_widest_row_measures_the_other_cells_of_its_column_again() {
     let mut doc = hwp_convert::from_markdown("| H |\n| --- |\n| B |\n");
@@ -162,21 +167,44 @@ fn deleting_the_widest_row_measures_the_other_cells_of_its_column_again() {
     assert_eq!(line_width(&mut native), 8000, "setup: the column's width");
 
     let input = TempPath::new("cell-spacing", "row-deletion-native.hwp");
-    let output = TempPath::new("cell-spacing", "row-deletion-edited.hwp");
     let options = hwp5::WriteOptions {
         preserve_linesegs: true,
         ..Default::default()
     };
     hwp5::write_document(&native, &input, &options).unwrap();
-    let result = std::process::Command::new(env!("CARGO_BIN_EXE_ahwp"))
-        .arg("edit")
-        .arg(&*input)
-        .arg("-o")
-        .arg(&*output)
-        .args(["--delete-row", "0:1"])
-        .output()
-        .unwrap();
-    assert!(result.status.success(), "{result:?}");
-    let mut edited = hwp5::read_document(&output).unwrap().document;
-    assert_eq!(line_width(&mut edited), 4000, "the width of the cell left");
+    let edit = |name: &str, args: &[&str]| {
+        let output = TempPath::new("cell-spacing", name);
+        let result = std::process::Command::new(env!("CARGO_BIN_EXE_ahwp"))
+            .arg("edit")
+            .arg(&*input)
+            .arg("-o")
+            .arg(&*output)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+        output
+    };
+    // The widths of the first lines of every cell; an empty list is left for Hangul to measure.
+    let line_widths = |mut doc: Document| -> Vec<Vec<i32>> {
+        let cells = table_cells(&mut doc).iter();
+        let lines = cells.map(|cell| &cell.paragraphs[0].line_segs);
+        lines
+            .map(|lines| lines.iter().map(|line| line.seg_width).collect())
+            .collect()
+    };
+    let hwp = |path: &TempPath| line_widths(hwp5::read_document(path).unwrap().document);
+    let hwpx = |path: &TempPath| line_widths(hwpx::read_document(path).unwrap().document);
+
+    let deleted = edit("row-deletion-edited.hwp", &["--delete-row", "0:1"]);
+    assert_eq!(hwp(&deleted), [[4000]], "the width of the cell left");
+    let moved = ["--add-row", "0:0:2:0", "--delete-row", "0:3"];
+    let moved = edit("row-deletion-moved.hwp", &moved);
+    assert_eq!(hwp(&moved), [[4000]; 3], "the cell left moved down");
+
+    let kept = edit("row-deletion-kept.hwpx", &["--add-row", "0:0:2:0"]);
+    let kept = hwpx(&kept);
+    assert_eq!(kept[2..], [[8000]; 2], "the widths did not change");
+    let deleted = edit("row-deletion-edited.hwpx", &["--delete-row", "0:1"]);
+    assert_eq!(hwpx(&deleted), [[0i32; 0]], "no line of the old width");
 }
