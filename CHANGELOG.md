@@ -19,8 +19,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   same paragraph that overlap without consent and any other combination are refused. Shapes, groups and charts float as pictures
   only, and a text box does not float. A visual at the paper or page needs a paragraph without a
   table, an inline object or a visual anchored to the paragraph. No visual floats at or after a column
-  break, at a heading that `section_strips` replaces, or at the empty first paragraph that `toc`
-  removes. Table
+  break, at a heading that `section_strips` replaces, or, whenever `toc` is on, at the empty first
+  paragraph it reserves. Table
   cells and the body of a section with several columns take inline visuals only, and `ahwp render`
   does not lay text out around a `square` or `top_and_bottom` picture yet.
 - Put a DocumentSpec 2.1 picture in a section's header or footer with `location.header` or
@@ -58,8 +58,6 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - `ahwp compose` starts the document at the page number of its first section (#880). A `page_number` in
   a later section replaced the document's start number, so an earlier section could show the header or
   footer of the wrong odd or even pages.
-- `scripts/hancom-regression.sh` moves `current` to the new generation on every run, not only the first,
-  and starts under the bash 3.2 that macOS ships (#880).
 - The preview of a document without saved lines keeps the outer top and bottom margins and the
   anchor's line spacing of an inline table that grows past its stored height (#969). The next
   paragraph used to start too high, so the preview could break pages in other places than the

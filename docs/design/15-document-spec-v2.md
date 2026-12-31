@@ -220,8 +220,8 @@ not know, such as `tight`, fails as `parse_error`, and the message lists the kno
   to the paragraph, otherwise it fails with `unsupported_placement` at `placement.anchor`. The overlap of
   the two is not known before layout, and `ahwp render` would move the visual into the text.
 - A visual cannot stand at or after a column break in its section, at a heading that
-  `report_blocks.section_strips` replaces, or with `report_blocks.toc` at paragraph 0 of section 0, the
-  empty paragraph that the table of contents removes. These fail with `unsupported_placement` at
+  `report_blocks.section_strips` replaces, or, whenever `report_blocks.toc` is on, at paragraph 0 of
+  section 0: the option reserves that empty paragraph, even in a document without a heading to list. These fail with `unsupported_placement` at
   `placement`. A page break is allowed.
 - When the paragraph of a `paper` or `page` visual crosses a page or moves whole to the next page,
   `ahwp render` draws the visual in the text and moves what follows (#1027). The file holds the stated
@@ -271,7 +271,9 @@ page its header or footer shows on, such as a chapter tab:
   text above them. `z_order` orders only the pictures of one of the three. A full-page
   `behind_text` body picture therefore never hides a chapter tab.
 - Boxes certain to share a page need `allow_overlap` on both, as in the body: two in headers or footers
-  shown on the same pages, or one in the body and one in the section's only header or footer.
+  shown on the same pages, or one at `paper` or `page` in the body and one in a header or footer that
+  is shown on odd and even pages alike. That is the `default` one of a section without an `odd` or `even`
+  one of the same kind. A body visual anchored to its paragraph is not compared with either.
 - A header belongs to one section, so give each chapter its own section. `page_number.start` is stated
   for each section. Adding a page to one chapter does not renumber the next.
 

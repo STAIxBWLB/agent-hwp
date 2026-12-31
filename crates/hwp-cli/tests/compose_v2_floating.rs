@@ -1579,12 +1579,29 @@ fn an_unsupported_header_or_footer_visual_says_what_is_supported() {
         assert!(message.contains(&format!("Add {field}.even")), "{message}");
         let mut outside = furniture_image("photo", field, "default", behind());
         outside["location"][field]["paragraph"] = json!(1);
-        refused(
-            &dir,
-            &one(outside),
-            "invalid_location",
-            &format!("$.visuals[0].location.{field}.paragraph"),
+        let mut outside = one(outside);
+        let mut index_refusal = |spec: &Value| {
+            refused(
+                &dir,
+                spec,
+                "invalid_location",
+                &format!("$.visuals[0].location.{field}.paragraph"),
+            )
+        };
+        let message = index_refusal(&outside);
+        assert!(message.contains("count from 0. Use 0, or"), "{message}");
+        assert!(
+            message.contains(&format!("add a paragraph to {field}.default")),
+            "{message}"
         );
+        let added = text("Second");
+        outside["document"]["sections"][0][field]["default"]
+            .as_array_mut()
+            .unwrap()
+            .push(added);
+        outside["visuals"][0]["location"][field]["paragraph"] = json!(2);
+        let message = index_refusal(&outside);
+        assert!(message.contains("Use 0 to 1, or"), "{message}");
         // The last two are past the range of a stored length: refused, not a panic.
         for (anchor, x) in [("paper", 180.0), ("paper", 1e12), ("page", -1e12)] {
             let off_paper = placement(anchor, "behind_text", x, 30.0);

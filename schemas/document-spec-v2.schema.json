@@ -134,7 +134,7 @@
         "wrap": { "enum": ["behind_text", "in_front_of_text", "square", "top_and_bottom"] },
         "z_order": { "type": "integer", "minimum": 0, "maximum": 2147483647, "default": 0, "description": "A higher number is drawn above a lower one. In the body it is compared between visuals with the same wrap at the same paragraph only. Among header and footer pictures it decides within one header or one footer. The body's behind_text visuals are drawn below the header's pictures, those below the footer's, and the body's in_front_of_text visuals above all of them, whatever the number." },
         "outer_margin_mm": { "type": "number", "minimum": 0, "maximum": 100, "default": 0 },
-        "allow_overlap": { "type": "boolean", "default": false, "description": "Needed on both visuals when their boxes overlap. Body visuals are compared at the same paragraph only. A header or footer picture is compared with every header or footer picture that shares an odd or even page with it, and with the body visuals of its section when its header or footer is shown on odd and even pages alike." }
+        "allow_overlap": { "type": "boolean", "default": false, "description": "Needed on both visuals when their boxes overlap. Body visuals are compared at the same paragraph only. A header or footer picture is compared with every header or footer picture that shares an odd or even page with it, and with the body visuals of its section anchored to the paper or page when its header or footer is shown on odd and even pages alike." }
       }
     },
     "horizontalPosition": {

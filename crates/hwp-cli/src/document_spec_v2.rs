@@ -1015,10 +1015,17 @@ fn resolve_location(
         if target.paragraph >= list.len() {
             return Err(invalid(
                 &format!(".{name}.paragraph"),
-                format!(
-                    "paragraph index is outside the {pages} {name}, which has {}",
-                    list.len()
-                ),
+                match list.len() {
+                    1 => format!(
+                        "the {pages} {name} has one paragraph, and paragraphs count from 0. Use 0, \
+                         or add a paragraph to {name}.{pages}"
+                    ),
+                    count => format!(
+                        "the {pages} {name} has {count} paragraphs, counted from 0. Use 0 to {}, or \
+                         add a paragraph to {name}.{pages}",
+                        count.saturating_sub(1)
+                    ),
+                },
             ));
         }
         return Ok(ResolvedLocation {
@@ -2544,7 +2551,7 @@ mod tests {
             ),
             (
                 include_bytes!("../../../schemas/document-spec-v2.schema.json").as_slice(),
-                "42d9ce2aaf8c9f86dfbc50d545fc39a04eb4cf3bad7eb9503450f45311c9b02a",
+                "b43be9a626f19dd3e3a7f409c32ab826a6f2b083613f16d68b6eb30861a1ce8b",
             ),
             (
                 include_bytes!("../../../schemas/document-report-v2.schema.json").as_slice(),
