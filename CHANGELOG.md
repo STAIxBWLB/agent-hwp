@@ -27,8 +27,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   The receipt records the length and SHA-256 of the input and the three files, with the page
   selection, DPI, renderer version, font coverage and font outcomes. A layout from another render is
   detected when its bytes differ, even if the page count is equal. An older receipt at that path is
-  removed before the first file is replaced and the new one is written last, so a failed run leaves
-  none. Its format is `render-receipt-v1.schema.json`; the layout and report formats are unchanged.
+  removed after the option and path checks, before the document is read, and the new one is written
+  last, so a run that fails in between leaves none. A file there that is not a receipt, or a link, is
+  refused and kept. Its format is `render-receipt-v1.schema.json`; the layout and report formats are unchanged.
 
 **Changed**
 

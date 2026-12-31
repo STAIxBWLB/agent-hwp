@@ -129,6 +129,8 @@ struct ReceiptPaths<'a> {
     receipt: &'a Path,
     layout: &'a Path,
     report: &'a Path,
+    /// The permissions of the earlier receipt [`retire_receipt`] removed.
+    permissions: Option<std::fs::Permissions>,
 }
 
 #[derive(Debug, Serialize)]
@@ -166,13 +168,18 @@ pub fn run_with_password(
     password_args: PasswordArgs,
     policy: &OutputPolicy,
 ) -> anyhow::Result<()> {
-    // Refused before a password is asked for or read from standard input.
-    receipt_paths(
+    // Refused before a password is asked for or read from standard input. Whatever fails after
+    // this leaves no receipt.
+    let mut receipt = receipt_paths(
         receipt_path,
         layout_path,
         report_path,
         format.unwrap_or_else(|| infer_format(output)),
     )?;
+    if let Some(paths) = &mut receipt {
+        check_receipt_paths(paths, input, output)?;
+        retire_receipt(paths)?;
+    }
     let password = resolve_password_args(password_args, input)?;
     run_with_report_with_options(
         input,
@@ -183,7 +190,7 @@ pub fn run_with_password(
         font_dirs,
         report_path,
         layout_path,
-        receipt_path,
+        receipt,
         &LoadOptions {
             password: password.as_ref(),
         },
@@ -201,13 +208,12 @@ fn run_with_report_with_options(
     font_dirs: Vec<PathBuf>,
     report_path: Option<&Path>,
     layout_path: Option<&Path>,
-    receipt_path: Option<&Path>,
+    receipt: Option<ReceiptPaths<'_>>,
     options: &LoadOptions<'_>,
     policy: &OutputPolicy,
 ) -> anyhow::Result<()> {
     let dpi = validated_dpi(dpi)?;
     let format = format.unwrap_or_else(|| infer_format(output));
-    let receipt = receipt_paths(receipt_path, layout_path, report_path, format)?;
     let input_report = report_path.map(|_| build_input_report(input)).transpose()?;
     let doc = load_document_with_options(input, options).map_err(anyhow::Error::new)?;
     if let Some(before) = &input_report {
@@ -386,10 +392,12 @@ fn run_with_report_with_options(
                     report_path,
                 )?;
             }
-            if let Some(paths) = &receipt {
-                prepare_receipt(paths, input, output)?;
-            }
-            write_render_bytes(output, input, &result.data)?;
+            name_failed_file(
+                write_render_bytes(output, input, &result.data),
+                receipt.is_some(),
+                "-o",
+                output,
+            )?;
             let label = Label::RenderedOutput.text(policy.language());
             let pages = selected.len();
             let bytes = result.data.len();
@@ -685,13 +693,16 @@ fn receipt_paths<'a>(
         receipt,
         layout,
         report,
+        permissions: None,
     }))
 }
 
-/// Refuses a receipt run that cannot finish and removes the receipt of an earlier one, before the
-/// first file is replaced. A rerun over unchanged input writes the same bytes again, so a receipt
-/// left behind would validate the files of a run that failed.
-fn prepare_receipt(paths: &ReceiptPaths<'_>, input: &Path, output: &Path) -> anyhow::Result<()> {
+/// Refuses a receipt run whose paths cannot work. Reads only, so a refused run changes nothing.
+fn check_receipt_paths(
+    paths: &ReceiptPaths<'_>,
+    input: &Path,
+    output: &Path,
+) -> anyhow::Result<()> {
     crate::commands::output::reject_report_aliases("-o", output, &[("INPUT", input)])?;
     crate::commands::output::reject_report_aliases(
         "--receipt",
@@ -719,6 +730,70 @@ fn prepare_receipt(paths: &ReceiptPaths<'_>, input: &Path, output: &Path) -> any
                 parent.display()
             );
         }
+    }
+    check_earlier_receipt(paths.receipt)
+}
+
+/// A receipt run removes the file at `--receipt`, so that file must be an earlier receipt. An
+/// empty file is accepted too: `mktemp` makes one.
+fn check_earlier_receipt(path: &Path) -> anyhow::Result<()> {
+    const MAX_RECEIPT_BYTES: u64 = 1024 * 1024;
+    #[derive(serde::Deserialize)]
+    struct Contract {
+        contract: String,
+    }
+    let refused = |reason: &str| {
+        anyhow::anyhow!(
+            "--receipt 경로에 {reason} ({}). 아무 파일도 쓰거나 지우지 않았습니다. --receipt에 새 파일이나 이전 렌더 영수증의 경로를 지정하세요",
+            path.display()
+        )
+    };
+    // The link itself is looked at: removing it would leave the receipt it points to.
+    let metadata = match std::fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => {
+            return Err(
+                anyhow::Error::new(error).context(refused("있는 파일을 확인할 수 없습니다"))
+            );
+        }
+    };
+    if !metadata.is_file() {
+        return Err(refused("일반 파일이 아닌 것이 있습니다"));
+    }
+    if metadata.len() == 0 {
+        return Ok(());
+    }
+    let mut bytes = Vec::new();
+    File::open(path)
+        .and_then(|file| {
+            std::io::Read::read_to_end(
+                &mut std::io::Read::take(file, MAX_RECEIPT_BYTES + 1),
+                &mut bytes,
+            )
+        })
+        .map_err(|error| {
+            anyhow::Error::new(error).context(refused("있는 파일을 읽을 수 없습니다"))
+        })?;
+    let is_receipt = bytes.len() as u64 <= MAX_RECEIPT_BYTES
+        && serde_json::from_slice::<Contract>(&bytes)
+            .is_ok_and(|found| found.contract == RENDER_RECEIPT_CONTRACT);
+    if !is_receipt {
+        return Err(refused("렌더 영수증이 아닌 파일이 있습니다"));
+    }
+    Ok(())
+}
+
+/// Removes the receipt of an earlier run before anything else of this one can fail. A rerun over
+/// unchanged input writes the same bytes again, so a receipt left behind would validate the files
+/// of a run that failed.
+fn retire_receipt(paths: &mut ReceiptPaths<'_>) -> anyhow::Result<()> {
+    // ponytail: Unix mode only. On Windows the new receipt takes the access list of its directory;
+    // keeping that of the old file needs a platform call.
+    if cfg!(unix) {
+        paths.permissions = std::fs::metadata(paths.receipt)
+            .ok()
+            .map(|metadata| metadata.permissions());
     }
     match std::fs::remove_file(paths.receipt) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
@@ -752,7 +827,7 @@ fn name_failed_file<T>(
 
 /// Publishes the receipt last, after reading the three files back: a file another process
 /// replaced in between is refused instead of being bound to this render. A replacement after the
-/// read back is not seen here; whoever uses the files hashes them again. [`prepare_receipt`] has
+/// read back is not seen here; whoever uses the files hashes them again. [`retire_receipt`] has
 /// removed the receipt of an earlier render, so a failure leaves none at the path.
 fn write_receipt(
     paths: &ReceiptPaths<'_>,
@@ -785,16 +860,25 @@ fn write_receipt(
             );
         }
     }
-    name_failed_file(
-        write_side_json(
-            paths.receipt,
-            "렌더 영수증",
-            &serde_json::to_vec_pretty(receipt)?,
-        ),
-        true,
-        "--receipt",
-        paths.receipt,
-    )?;
+    let bytes = serde_json::to_vec_pretty(receipt)?;
+    // The writer keeps the permissions of the file it replaces, so an empty one carries those of
+    // the earlier receipt.
+    let placeholder = paths.permissions.clone().map(|permissions| {
+        File::create_new(paths.receipt)
+            .and_then(|file| file.set_permissions(permissions))
+            .context("이전 영수증의 권한을 옮길 수 없습니다")
+    });
+    let written = placeholder
+        .unwrap_or(Ok(()))
+        .and_then(|()| write_side_json(paths.receipt, "렌더 영수증", &bytes));
+    if written.is_err()
+        && paths.permissions.is_some()
+        && std::fs::metadata(paths.receipt).is_ok_and(|metadata| metadata.len() == 0)
+    {
+        // Best effort: an empty file validates nothing.
+        let _ = std::fs::remove_file(paths.receipt);
+    }
+    name_failed_file(written, true, "--receipt", paths.receipt)?;
     Ok(())
 }
 

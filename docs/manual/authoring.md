@@ -216,17 +216,20 @@ ahwp render minutes.hwpx -o minutes.pdf --layout-json minutes-layout.json \
 Add `--receipt` when the PDF, its layout and its report travel together. It needs a PDF output,
 `--layout-json` and `--report`. The receipt records the length and SHA-256 of the input and of all
 three files, the selected pages, the DPI and the renderer version. `font_coverage` repeats the
-report's verdict on the document's fonts; `font_outcomes` counts every resolved font, including
-fallbacks for single characters that `font_coverage` can leave out.
+report's verdict on the document's fonts; `font_outcomes` counts the font records of the report by
+outcome, including fallbacks for single characters that `font_coverage` can leave out. It counts
+records, not characters, and covers only part of them when `font_resolution_complete` is false.
 
 To check a set, hash each file and compare it with the receipt. A layout from another render fails
 when its bytes differ, even if the page count is the same. The same pages rendered at another DPI
 have the same layout bytes, so that layout still matches.
 
-A receipt run removes an older receipt at that path before it replaces the first file, and writes
-the new one last. A failed run therefore leaves no receipt. Give each run its own output paths, and
-check the files when you use them: the receipt cannot stop another process from replacing a file
-later. It says which files belong together, not how closely the PDF matches Hangul. The format is
+A receipt run first checks the options and paths. A run refused there changes no file. It then
+removes an older receipt at the receipt path, before it reads the document, and writes the new one
+last, so a run that fails later leaves no receipt. Only a render receipt or an empty file is
+replaced: any other file, or a link, at that path is refused and kept. On macOS and Linux the new
+receipt keeps the permissions of the old one. Give each run its own output paths, and check the
+files when you use them: the receipt cannot stop another process from replacing a file later. It says which files belong together, not how closely the PDF matches Hangul. The format is
 [`render-receipt-v1.schema.json`](../../schemas/render-receipt-v1.schema.json).
 
 ### Native table formatting

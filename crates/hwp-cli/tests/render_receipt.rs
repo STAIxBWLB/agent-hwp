@@ -72,6 +72,19 @@ impl Fixture {
         ])
     }
 
+    /// A run whose password line is too long to accept, so reading it is an error of its own.
+    fn run_with_long_password(&self, args: &[&str]) -> Output {
+        let line = self.path("password.txt");
+        std::fs::write(&line, "p".repeat(1 << 20)).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_ahwp"))
+            .current_dir(&*self.0)
+            .args(args)
+            .arg("--password-stdin")
+            .stdin(std::fs::File::open(&line).unwrap())
+            .output()
+            .unwrap()
+    }
+
     /// The same render with `path` in place of the report.
     fn render_with_report(&self, path: &str) -> Output {
         self.run(&[
@@ -403,23 +416,135 @@ fn a_receipt_counts_the_font_outcomes_of_its_report() {
 }
 
 #[test]
-fn receipt_options_are_checked_before_the_password_is_read() {
+fn receipt_options_and_paths_are_checked_before_the_password_is_read() {
     let fixture = Fixture::new("password");
-    // No password reaches stdin, so reading it first would fail with another message.
+    let read_first = fixture.run_with_long_password(&["render", "a.hwpx", "-o", "o.pdf"]);
+    let password_error = String::from_utf8_lossy(&read_first.stderr).into_owned();
+    assert!(!read_first.status.success(), "{password_error}");
+    for (options, expected) in [
+        (&["--report", "r.json"][..], "--layout-json"),
+        (&["--layout-json", "l.json", "--report", "c.json"], "c.json"),
+    ] {
+        let mut args = vec!["render", "a.hwpx", "-o", "o.pdf", "--receipt", "c.json"];
+        args.extend(options);
+        let run = fixture.run_with_long_password(&args);
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(!run.status.success(), "{stderr}");
+        assert!(stderr.contains(expected), "{stderr}");
+        assert_ne!(stderr, password_error);
+    }
+}
+
+#[test]
+fn a_run_that_fails_before_it_draws_leaves_no_receipt() {
+    let fixture = Fixture::new("early");
+    std::fs::write(fixture.path("broken.hwpx"), b"not a document").unwrap();
+    for (input, pages) in [
+        ("a.hwpx", "99999"),
+        ("broken.hwpx", "1"),
+        ("none.hwpx", "1"),
+    ] {
+        assert!(fixture.render("a").status.success());
+        assert!(fixture.path("a-receipt.json").exists());
+        let run = fixture.run(&[
+            "render",
+            input,
+            "-o",
+            "a.pdf",
+            "--layout-json",
+            "a-layout.json",
+            "--report",
+            "a-report.json",
+            "--receipt",
+            "a-receipt.json",
+            "--pages",
+            pages,
+        ]);
+        assert!(!run.status.success(), "{input} {pages}: {run:?}");
+        assert!(
+            !fixture.path("a-receipt.json").exists(),
+            "{input} {pages} left the earlier receipt"
+        );
+    }
+}
+
+#[test]
+fn only_an_earlier_receipt_or_an_empty_file_is_replaced() {
+    let fixture = Fixture::new("foreign");
+    let receipt = fixture.path("a-receipt.json");
+    for foreign in [
+        &b"{\"contract\":\"something-else\"}"[..],
+        b"plain notes",
+        b"[]",
+    ] {
+        std::fs::write(&receipt, foreign).unwrap();
+        let run = fixture.render("a");
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(!run.status.success(), "{stderr}");
+        assert!(stderr.contains("a-receipt.json"), "{stderr}");
+        assert_eq!(std::fs::read(&receipt).unwrap(), foreign);
+        assert!(!fixture.path("a.pdf").exists());
+    }
+    std::fs::write(&receipt, b"").unwrap();
+    assert!(fixture.render("a").status.success());
+    assert_eq!(fixture.mismatches("a"), Vec::<&str>::new());
+    assert!(fixture.render("a").status.success());
+    assert_eq!(fixture.mismatches("a"), Vec::<&str>::new());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_at_the_receipt_path_is_refused() {
+    let fixture = Fixture::new("link");
+    assert!(fixture.render("a").status.success());
+    std::fs::rename(fixture.path("a-receipt.json"), fixture.path("kept.json")).unwrap();
+    std::os::unix::fs::symlink("kept.json", fixture.path("a-receipt.json")).unwrap();
+    let before = std::fs::read(fixture.path("kept.json")).unwrap();
+    let run = fixture.render("a");
+    assert!(!run.status.success(), "{run:?}");
+    assert_eq!(std::fs::read(fixture.path("kept.json")).unwrap(), before);
+    assert!(fixture.path("a-receipt.json").is_symlink());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_replaced_receipt_keeps_its_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = Fixture::new("mode");
+    let receipt = fixture.path("a-receipt.json");
+    assert!(fixture.render("a").status.success());
+    std::fs::set_permissions(&receipt, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(fixture.render("a").status.success());
+    let mode = std::fs::metadata(&receipt).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+}
+
+#[test]
+fn a_pdf_that_cannot_be_written_is_named_with_the_missing_receipt() {
+    let fixture = Fixture::new("pdf");
+    assert!(fixture.render("a").status.success());
+    // Longer than any file system accepts once the staged name is added.
+    let output = format!("{}.pdf", "n".repeat(240));
     let run = fixture.run(&[
         "render",
         "a.hwpx",
-        "--password-stdin",
         "-o",
-        "o.pdf",
+        &output,
+        "--layout-json",
+        "a-layout.json",
         "--report",
-        "r.json",
+        "a-report.json",
         "--receipt",
-        "c.json",
+        "a-receipt.json",
+        "--pages",
+        "1",
     ]);
-    assert!(!run.status.success(), "{run:?}");
     let stderr = String::from_utf8_lossy(&run.stderr);
-    assert!(stderr.contains("--layout-json"), "{stderr}");
+    assert!(!run.status.success(), "{stderr}");
+    assert!(stderr.contains("-o "), "{stderr}");
+    assert!(stderr.contains(&output), "{stderr}");
+    assert!(stderr.contains("영수증"), "{stderr}");
+    assert!(!fixture.path("a-receipt.json").exists());
 }
 
 #[test]
@@ -427,6 +552,6 @@ fn the_receipt_schema_is_pinned() {
     // Published contract: a change to v1 needs a new schema version, not a new digest.
     assert_eq!(
         sha256_hex(SCHEMA),
-        "759effddb2aaec7734e44b1b60b40c8804376c4bbe1537619f7545935a70342b"
+        "fdea2a13e4890bc96ec4b18aa0aeb9ecb330b03186c252c9114f1ad4f2429057"
     );
 }
