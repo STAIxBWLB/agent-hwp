@@ -3297,6 +3297,9 @@ fn synth_pictures_para(
                 // Object description BSTR, required for CommonControl >=5.0.0.5. Even an empty
                 // description must include its u16 length=0; genuine Hangul always writes it.
                 append_gso_description(&mut common, p.description.as_deref(), warnings);
+                if let Some(placement) = p.placement.as_ref().filter(|_| !p.treat_as_char) {
+                    hwp_model::control::apply_picture_settings(&mut common, placement);
+                }
                 p.common_data = common;
                 // Natural image dimensions (pixels * 7200/96). If unreadable, fall back to display
                 // size (older behavior); clipping may show only part of the image, but this is the

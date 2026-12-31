@@ -367,6 +367,7 @@ EXPECTED_CASES=(
   O_press_hwp O_press_hwpx
   P1_merge P2_split P3_compare_readonly P4_distdoc_read
   P5_set_cell_blank_line P6_set_cell_para
+  Q1_cover_hwp Q2_cover_hwpx
 )
 
 # The only reasons a case may end as `skipped`. Anything else is a failure:
@@ -684,7 +685,7 @@ fi
 
 # --- P. Document-level workflows and Phase 3.1 cell paragraphs (D-01) -------
 # These have no checklist series of their own yet; they carry a P prefix so they
-# sort after O and stay last in the index.
+# sort after O in the index.
 SAMPLE="$REPO/fixtures/samples/report-tables.hwpx"
 if [[ -f "$SAMPLE" ]]; then
   cp "$SAMPLE" "$WORK/merge_a.hwpx"
@@ -780,6 +781,13 @@ else
   fail P5_set_cell_blank_line generation "the committed fixture fixtures/samples/report-tables.hwpx is missing"
   fail P6_set_cell_para generation "the committed fixture fixtures/samples/report-tables.hwpx is missing"
 fi
+
+# --- Q. Floating pictures from DocumentSpec 2.1 -----------------------------
+COVER_SPEC="$REPO/examples/document-spec-v2/cover.json"
+emit Q1_cover_hwp "$STAGE/Q1_cover.hwp" \
+  "$HWP" compose "$COVER_SPEC" -o "$STAGE/Q1_cover.hwp"
+emit Q2_cover_hwpx "$STAGE/Q2_cover.hwpx" \
+  "$HWP" compose "$COVER_SPEC" -o "$STAGE/Q2_cover.hwpx"
 
 # --- reconcile the delegated exit status ------------------------------------
 # The legacy generator exits non-zero when one of its cases failed, and every

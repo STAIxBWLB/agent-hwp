@@ -10,8 +10,50 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 ## [Unreleased]
 
+**Added**
+
+- Float a DocumentSpec 2.1 visual at a stated place in HWP and HWPX (#880), for example a full-page
+  picture behind a cover title. Supported are the paper and the page with `behind_text` or
+  `in_front_of_text`, and a paragraph with `square` or `top_and_bottom`. Offsets, alignment, stacking
+  order and overlap are stated in the spec. A box that leaves the paper or its column, boxes at the
+  same paragraph that overlap without consent and any other combination are refused. Shapes, groups and charts float as pictures
+  only, and a text box does not float. A visual at the paper or page needs a paragraph without a
+  table, an inline object or a visual anchored to the paragraph. No visual floats at or after a column
+  break, at a heading that `section_strips` replaces, or at the empty first paragraph that `toc`
+  removes. Table
+  cells, headers, footers and sections with several columns take inline visuals only, and
+  `ahwp render` does not lay text out around a `square` or `top_and_bottom` picture yet.
+
+**Changed**
+
+- The JSON document model keeps `placement.picture_settings` for pictures in those six
+  combinations, not only for paragraph-anchored `square` ones (#880). `ahwp cat --format json` shows the
+  group on more pictures, and a conversion between HWP and HWPX keeps their text-flow and overlap
+  flags. A form plan made by an earlier version for a document with such a picture no longer matches;
+  run `ahwp slots --forms --json --occurrences` again and make a new plan.
+- `ahwp render` keeps the height of an empty paragraph that holds only pictures in front of or behind
+  the text (#880). It used the height of a text line, so the text after such a paragraph could move in
+  a file without saved line positions. Numbered paragraphs are laid out as before, and so are those
+  that follow a column break or several columns in the middle of a section. The same holds in the
+  first of two columns that start in the middle of a section, unless the pictures are placed
+  relative to the paragraph.
+- `ahwp paper build` sizes tables and pictures in a template with columns of unequal width to the
+  narrowest column. Before, it left them at their own size in that layout
+  ([#935](https://github.com/STAIxBWLB/agent-hwp/issues/935)).
+
 **Fixed**
 
+- The preview of a document without saved lines keeps the outer top and bottom margins and the
+  anchor's line spacing of an inline table that grows past its stored height (#969). The next
+  paragraph used to start too high, so the preview could break pages in other places than the
+  `.hwp` ahwp writes. This covers tables whose cells hold only text, in documents without notes or
+  keep rules. #997 lists the tables that still have the old line, such as captioned ones and those
+  with a cell that stores other margins or another width than the preview paints.
+- A table column without a single-column cell is drawn where the merged cells around it place its
+  border (#978). The renderer used to split such cells evenly, so a border that only two rows of
+  merged cells determine together was drawn in the wrong place, and an image as wide as its merged
+  cell could cross it. Tables whose stored cell widths contradict each other, or leave a border
+  open, are drawn as before.
 - Columns of unequal width keep their widths, the gaps between them and the divider when a document
   is converted between `.hwpx` and `.hwp` or a `.hwpx` file is saved again. Before, the output had
   equal columns. `ahwp render` draws saved lines, paragraph backgrounds and the divider at those
@@ -22,12 +64,6 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   [#1028](https://github.com/STAIxBWLB/agent-hwp/issues/1028)).
 - Writing `.hwp` now warns about a column kind or direction the format cannot hold instead of
   changing it silently ([#935](https://github.com/STAIxBWLB/agent-hwp/issues/935)).
-
-**Changed**
-
-- `ahwp paper build` sizes tables and pictures in a template with columns of unequal width to the
-  narrowest column. Before, it left them at their own size in that layout
-  ([#935](https://github.com/STAIxBWLB/agent-hwp/issues/935)).
 
 ## [2.9.0]
 

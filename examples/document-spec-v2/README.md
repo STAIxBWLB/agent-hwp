@@ -48,3 +48,13 @@ in a merged cell. The pictures are embedded unchanged in both formats.
 ahwp compose examples/document-spec-v2/cell-images.json --report -o cell-images.hwpx
 ahwp compose examples/document-spec-v2/cell-images.json --report -o cell-images.hwp
 ```
+
+## Cover with floating pictures in 2.1
+
+`cover.json` puts a picture over the whole paper behind the title, and a blue tab on it at the right
+edge. The tab is a shape stored as a picture, because floating shapes were not measured in Hangul.
+
+```bash
+ahwp compose examples/document-spec-v2/cover.json --report -o cover.hwpx
+ahwp compose examples/document-spec-v2/cover.json --report -o cover.hwp
+```

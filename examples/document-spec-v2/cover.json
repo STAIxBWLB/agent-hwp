@@ -1,0 +1,110 @@
+{
+  "version": "2.1",
+  "document": {
+    "version": "1.0",
+    "styles": {
+      "cover_title": {
+        "font_size_pt": 30,
+        "bold": true,
+        "align": "center",
+        "spacing_before_pt": 240
+      },
+      "cover_note": {
+        "font_size_pt": 14,
+        "align": "center",
+        "spacing_before_pt": 12
+      }
+    },
+    "sections": [
+      {
+        "page": {
+          "width_mm": 210,
+          "height_mm": 297
+        },
+        "blocks": [
+          {
+            "type": "paragraph",
+            "style": "cover_title",
+            "runs": [
+              {
+                "type": "text",
+                "text": "연간 활동 보고서"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "style": "cover_note",
+            "runs": [
+              {
+                "type": "text",
+                "text": "2026년 12월"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "visuals": [
+    {
+      "id": "background",
+      "alt": "표지 배경 사진",
+      "location": {
+        "section": 0,
+        "paragraph": 1
+      },
+      "width_mm": 210,
+      "height_mm": 297,
+      "placement": {
+        "mode": "floating",
+        "anchor": "paper",
+        "horizontal": {
+          "align": "left"
+        },
+        "vertical": {
+          "align": "top"
+        },
+        "wrap": "behind_text",
+        "z_order": 0,
+        "allow_overlap": true
+      },
+      "content": {
+        "type": "image",
+        "path": "photo.png"
+      }
+    },
+    {
+      "id": "tab",
+      "alt": "오른쪽 가장자리의 파란 색인표",
+      "location": {
+        "section": 0,
+        "paragraph": 1
+      },
+      "width_mm": 12,
+      "height_mm": 40,
+      "policy": {
+        "hwp": "force_visual_fallback",
+        "hwpx": "force_visual_fallback"
+      },
+      "placement": {
+        "mode": "floating",
+        "anchor": "paper",
+        "horizontal": {
+          "align": "right"
+        },
+        "vertical": {
+          "offset_mm": 60
+        },
+        "wrap": "behind_text",
+        "z_order": 1,
+        "allow_overlap": true
+      },
+      "content": {
+        "type": "shape",
+        "kind": "rect",
+        "fill": "#1A56DB"
+      }
+    }
+  ]
+}
