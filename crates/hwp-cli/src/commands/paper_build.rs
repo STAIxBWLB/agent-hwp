@@ -313,7 +313,7 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
         }
         let roles = body_roles(&fragment, &map, &equation_number_paragraphs);
         let actual = hwp_cli::paper_map::inspect(&template, digest.to_owned());
-        let column_width = column_width_at(&actual, body_range.section, body_range.start);
+        let column_width = column_width_at(&actual, body_range.section, body_range.start)?;
         let imported_body = replace_imported_body(
             &template,
             body_range.section,
@@ -1153,17 +1153,43 @@ fn body_roles(
         .collect()
 }
 
-fn column_width_at(map: &PaperMap, section: usize, paragraph: usize) -> Option<i32> {
-    let section = map.sections.iter().find(|entry| entry.section == section)?;
+/// The width a table at `paragraph` is fitted to: `None` when the template states no page, an
+/// error when it states one whose margins and gutter leave no body.
+fn column_width_at(
+    map: &PaperMap,
+    section: usize,
+    paragraph: usize,
+) -> anyhow::Result<Option<i32>> {
+    let Some(section) = map.sections.iter().find(|entry| entry.section == section) else {
+        return Ok(None);
+    };
+    let Some(page) = section.page else {
+        return Ok(None);
+    };
     // The page's horizontal extent follows PAGE_DEF bit 0 (landscape), as `insert_blocks` reads it.
-    let body_width =
-        i32::try_from(hwp_cli::insert_blocks::page_body_width(&section.page?)?).ok()?;
+    let body_width = hwp_cli::insert_blocks::page_body_width(&page)
+        .and_then(|width| i32::try_from(width).ok())
+        .filter(|width| *width > 0)
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "템플릿 {}번째 구역의 본문 폭을 알 수 없습니다. 쪽 크기, 왼쪽·오른쪽 여백, 제본 여백이 유효한지 확인하세요",
+                section.section + 1
+            )
+        })?;
+    Ok(column_width_in(section, body_width, paragraph))
+}
+
+fn column_width_in(
+    section: &hwp_cli::paper_map::PaperSection,
+    body_width: i32,
+    paragraph: usize,
+) -> Option<i32> {
     let Some(column) = section
         .columns
         .iter()
         .rfind(|column| column.paragraph <= paragraph)
     else {
-        return (body_width > 0).then_some(body_width);
+        return Some(body_width);
     };
     let definition = &column.definition;
     let count = i32::from(definition.count).max(1);
@@ -2269,7 +2295,7 @@ mod tests {
         let gap = definition.gap;
         let body = page.height.0 - page.margin_left.0 - page.margin_right.0 - page.gutter.0;
         assert_eq!(
-            column_width_at(&map, section, paragraph),
+            column_width_at(&map, section, paragraph).unwrap(),
             Some((body - gap) / 2),
             "the landscape column follows the page height"
         );
@@ -2285,7 +2311,7 @@ mod tests {
         definition.same_width = false;
         definition.widths = vec![24576, 8192];
         definition.gaps = vec![0, 0];
-        let width = column_width_at(&map, section, paragraph).unwrap();
+        let width = column_width_at(&map, section, paragraph).unwrap().unwrap();
         assert!((width - body / 4).abs() <= 1, "{width} of a {body} body");
     }
 

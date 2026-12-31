@@ -340,6 +340,9 @@ pub struct RenderIssueAccumulator {
     /// Optional per-pass observer for synthesized tab controls. Scratch
     /// measurements must never record placements for the final drawing.
     pub(crate) tab_placements: Option<Box<crate::lineseg::TabPlacements>>,
+    /// Display numbers of the notes in the document whose lines are being synthesized, keyed by
+    /// the address of the note control. Empty outside that pass.
+    pub(crate) note_numbers: std::collections::HashMap<usize, u32>,
     issues: BTreeMap<RenderIssueCode, Bucket>,
     info: BTreeMap<RenderIssueCode, Bucket>,
     issue_count: u64,
@@ -364,6 +367,7 @@ impl RenderIssueAccumulator {
     pub fn new() -> Self {
         Self {
             tab_placements: None,
+            note_numbers: Default::default(),
             issues: BTreeMap::new(),
             info: BTreeMap::new(),
             issue_count: 0,

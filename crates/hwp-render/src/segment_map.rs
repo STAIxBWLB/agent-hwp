@@ -2186,6 +2186,7 @@ mod tests {
             x: 10.0,
             y: 20.0,
             run: crate::shape::ShapedRun {
+                indivisible: false,
                 font: std::sync::Arc::new(crate::fonts::LoadedFont {
                     data: std::sync::Arc::new(Vec::new()),
                     index: 0,

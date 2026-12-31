@@ -23,6 +23,8 @@ pub struct Glyph {
 
 /// 같은 (폰트, 크기, 스타일)로 셰이핑된 글리프 런.
 pub struct ShapedRun {
+    /// A note number stands at one anchor: a line never breaks between its digits.
+    pub indivisible: bool,
     pub font: Arc<LoadedFont>,
     pub size_pt: f32,
     /// 장평 (1.0 = 100%)
@@ -109,6 +111,7 @@ impl ShapedRun {
             .map(|ch| ch.len_utf16() as u32)
             .sum::<u32>();
         ShapedRun {
+            indivisible: self.indivisible,
             font: self.font.clone(),
             size_pt: self.size_pt,
             x_scale: self.x_scale,
@@ -1023,6 +1026,7 @@ fn shape_with_font(
     }
 
     Some(ShapedRun {
+        indivisible: false,
         font: font.clone(),
         size_pt,
         x_scale,
@@ -1214,8 +1218,9 @@ pub(crate) fn shape_plain_with_char_shape(
     shape_with_font(&selection.font, shape, lang, text, 0, selection.faux_bold)
 }
 
-/// 각주/미주 본문 마커(윗첨자 번호). 주변 글자모양을 따라 ~65% 크기로 줄이고
-/// 베이스라인을 위로 올린다. 글리프↔WCHAR 매핑(start_wchar)은 앵커 위치로 둔다.
+/// Footnote or endnote marker in the body: a superscript number at about 65 % of the
+/// surrounding size, on a raised baseline. Its `start_wchar` stays at the anchor, and a
+/// line never breaks between its digits.
 fn note_mark_run(
     store: &mut FontStore,
     doc: &Document,
@@ -1236,13 +1241,14 @@ fn note_mark_run(
         ..CharShape::default()
     });
     cs.base_size = ((base_size as f32) * 0.65).max(500.0) as i32;
-    cs.attr = 0; // 마커엔 굵게/기울임 등 합성 효과 불필요
+    cs.attr = 0; // The marker needs no bold or italic synthesis.
     let text = number.to_string();
-    // 마커는 단일 런(숫자) — 첫 세그먼트만 취한다.
+    // Digits shape as one run, so only the first segment is taken.
     let mut run = shape_piece(store, doc, Some(&cs), 1, &text, pos)
         .into_iter()
         .next()?;
-    // 윗첨자: 위로 올림(y-up 좌표, 백엔드가 baseline-y에서 y_offset만큼 올림).
+    run.indivisible = true;
+    // Superscript: raised in y-up coordinates; the backend lifts by y_offset from the baseline.
     let raise = (base_size as f32 / 100.0) * 0.34;
     for g in &mut run.glyphs {
         g.y_offset += raise;
@@ -1268,6 +1274,7 @@ mod link_tests {
             })
             .collect();
         ShapedRun {
+            indivisible: false,
             font: Arc::new(LoadedFont {
                 data: Arc::new(Vec::new()),
                 index: 0,
@@ -1353,6 +1360,7 @@ mod link_tests {
 
     fn run_at(start: u32) -> InlineItem {
         InlineItem::Run(ShapedRun {
+            indivisible: false,
             font: empty_font(),
             size_pt: 10.0,
             x_scale: 1.0,

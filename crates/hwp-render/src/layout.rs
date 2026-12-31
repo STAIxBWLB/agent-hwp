@@ -9131,16 +9131,17 @@ fn cacheless_cell_fragment_lines(
         }
         let before = crate::lineseg::list_space_before(doc, para);
         v = v.saturating_add(before);
+        let marks = footnote::para_marks(notes, para);
         let lines = crate::lineseg::compute_box_linesegs(
-            store, doc, para, width_hu, true, &mut v, warnings,
+            store, doc, para, width_hu, true, &marks, &mut v, warnings,
         );
         let [line] = lines.as_slice() else {
             return None;
         };
-        let marks = footnote::para_marks(notes, para);
         if !marks.is_empty() {
-            // The plain cache synthesis omits note markers. Check the actual
-            // paint items against the same post-indent width before using it.
+            // One saved line can still hold a marker that does not fit, since a marker never
+            // breaks and a line keeps at least one glyph. Check the paint items against the same
+            // post-indent width before using it.
             let mut items = crate::shape::shape_range_notes(
                 store,
                 doc,
@@ -9278,6 +9279,7 @@ fn layout_box_para_iter<'a>(
         let was_uncached = para.line_segs.is_empty();
         // Keep the stored geometry of text boxes when measuring equations.
         let measure_equations = measure_equations && (cell_paragraphs || was_uncached);
+        let marks = footnote::para_marks(notes, para);
         let line_segs = if let Some(lines) = projected_lines {
             lines.as_slice()
         } else if synthesize_uncached
@@ -9297,6 +9299,7 @@ fn layout_box_para_iter<'a>(
                 para,
                 (width * 100.0).round() as i32,
                 cell_paragraphs,
+                &marks,
                 &mut v,
                 warnings,
             );
@@ -9310,7 +9313,6 @@ fn layout_box_para_iter<'a>(
             para.line_segs.as_slice()
         };
         let mut para_top: Option<f32> = None;
-        let marks = footnote::para_marks(notes, para);
         let tabs = crate::tab::tab_stops(doc, para);
         // Do not advance a list counter for a completely empty box paragraph.
         let marker = if line_segs.is_empty() && para.chars.is_empty() {
@@ -12297,7 +12299,9 @@ fn place_wrapped(
                     // overlong initial word can fall back to glyph wrapping without a blank line.
                     let line_start = line_left;
                     let occupied = i > start || piece_x > line_start;
-                    let width = if occupied {
+                    let width = if occupied && run.indivisible && i == 0 {
+                        run.width_pt
+                    } else if occupied {
                         word_widths
                             .as_ref()
                             .map_or(g.x_advance, |widths| widths[idx].1[i].max(g.x_advance))
@@ -12318,7 +12322,9 @@ fn place_wrapped(
                         previous_no_break = false;
                         continue;
                     }
-                    let break_allowed = !previous_no_break && !current_no_break;
+                    // A note number moves to the next line whole.
+                    let break_allowed =
+                        !previous_no_break && !current_no_break && (i == 0 || !run.indivisible);
                     if over && line_has_content && break_allowed {
                         if i > start {
                             let piece = run.slice_with_sources(start, i, sources);
@@ -12945,6 +12951,7 @@ mod justify_tests {
             })
             .collect();
         InlineItem::Run(crate::shape::ShapedRun {
+            indivisible: false,
             font: Arc::new(LoadedFont {
                 data: Arc::new(Vec::new()),
                 index: 0,
@@ -13650,6 +13657,7 @@ pub(crate) mod tab_width_tests {
     /// Creates a font-independent dummy run whose only meaningful field is width.
     fn dummy_run(width_pt: f32) -> InlineItem {
         InlineItem::Run(ShapedRun {
+            indivisible: false,
             font: Arc::new(LoadedFont {
                 data: Arc::new(Vec::new()),
                 index: 0,
@@ -15111,6 +15119,7 @@ mod decor_tests {
             })
             .collect();
         ShapedRun {
+            indivisible: false,
             font: Arc::new(LoadedFont {
                 data: Arc::new(Vec::new()),
                 index: 0,
@@ -15623,6 +15632,7 @@ mod cell_render_cache_tests {
             para,
             width,
             true,
+            &Default::default(),
             &mut 0,
             &mut warnings,
         );

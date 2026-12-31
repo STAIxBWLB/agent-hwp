@@ -1243,8 +1243,8 @@ fn materialize_document(
         prepare_object_instance_ids(&mut d, &mut report)?;
         // First synthesize HWP5 shape records (SHAPE_COMPONENT plus picture) for HWPX/Markdown
         // images. Populated extras prevent stripping below.
+        fill_section_head_foot(&mut d);
         if synth_pictures {
-            fill_section_head_foot(&mut d);
             synthesize_pictures(&mut d, &mut report);
         }
         if synth_gso || synth_pictures {
@@ -3155,12 +3155,10 @@ fn section_page_def(section: &Section) -> Option<hwp_model::PageDef> {
 /// without pictures in the document (#995): textWidth=body width (drawn paper minus side margins and
 /// gutter, unrounded as Hangul saves it: 45921 for 59528-4252-7087-2268), textHeight=header/footer
 /// margin. The previous work_report-derived template (textHeight=2835, list_attr=0x40) gave the
-/// wrong header height. An HWP5 source without new pictures keeps its headers as they are. The
-/// caller's semantic check applies the same projection.
+/// wrong header height. Only an empty list header is filled, whenever the writer rebuilds the
+/// document; one that already holds values stays as it is. The caller's semantic check applies the
+/// same projection.
 pub fn fill_section_head_foot(doc: &mut Document) {
-    if !synthesizes_pictures(doc) {
-        return;
-    }
     for section in &mut doc.sections {
         let Some(pg) = section_page_def(section) else {
             continue;

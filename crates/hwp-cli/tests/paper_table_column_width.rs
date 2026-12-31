@@ -816,3 +816,49 @@ fn paper_build_clears_the_margins_of_a_cell_paragraph_holding_only_a_nested_tabl
         "the nested table's cell paragraph: text, left and right margins, indent"
     );
 }
+
+#[test]
+fn a_template_with_a_negative_side_margin_or_gutter_is_refused() {
+    let source = read(&repo("fixtures/samples/journal-template.hwp"));
+    for field in ["left", "right", "gutter"] {
+        let dir = temp_path::TempPath::new("ahwp-paper-negative", "dir");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut document = source.clone();
+        let page = document.sections[0]
+            .paragraphs
+            .iter_mut()
+            .flat_map(|paragraph| &mut paragraph.controls)
+            .find_map(|control| match control {
+                Control::SectionDef(def) => def.page.as_mut(),
+                _ => None,
+            })
+            .unwrap();
+        match field {
+            "left" => page.margin_left.0 = -1000,
+            "right" => page.margin_right.0 = -1000,
+            _ => page.gutter.0 = -1000,
+        }
+        let template = dir.join("template.hwpx");
+        hwpx::write_document(&document, &template).unwrap();
+        let inputs = inputs("ahwp-paper-negative-in", &template);
+        let output = dir.join("out.hwpx");
+        let run = Command::new(env!("CARGO_BIN_EXE_ahwp"))
+            .args(["paper", "build", "--template"])
+            .arg(&template)
+            .arg("--map")
+            .arg(&inputs.map)
+            .arg("--from")
+            .arg(&inputs.manuscript)
+            .arg("-o")
+            .arg(&output)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(!run.status.success(), "{field}: built");
+        assert!(
+            stderr.contains("본문 폭을 알 수 없습니다"),
+            "{field}: {stderr}"
+        );
+        assert!(!output.exists(), "{field}: an output was written");
+    }
+}

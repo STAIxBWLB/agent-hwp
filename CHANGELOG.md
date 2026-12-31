@@ -60,8 +60,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   also when the document has no picture. Before, the box was written without them unless a picture or
   other embedded data was in the document ([#995](https://github.com/STAIxBWLB/agent-hwp/issues/995)).
 - Lines after two or more adjacent fields, such as a field next to a hyperlink, start where the text
-  breaks. Before, `ahwp` saved starts that were too early in an `.hwp`, so a line could run past the
-  right margin or its column ([#1009](https://github.com/STAIxBWLB/agent-hwp/issues/1009)).
+  breaks. So do lines that wrap inside one field when text of the same style stands before it.
+  Before, `ahwp` saved starts that were too early in an `.hwp`, so a line could run past the right
+  margin or its column. The saved lines also leave room for footnote and endnote numbers
+  ([#1009](https://github.com/STAIxBWLB/agent-hwp/issues/1009)).
 - `ahwp render` draws a footnote or endnote number where its anchor stands. Before, text of the same
   style that followed the anchor was drawn in front of the number
   ([#1009](https://github.com/STAIxBWLB/agent-hwp/issues/1009)).

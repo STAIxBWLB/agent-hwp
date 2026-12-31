@@ -1239,6 +1239,7 @@ mod tests {
             })
             .collect();
         ShapedRun {
+            indivisible: false,
             font: Arc::new(LoadedFont {
                 data: Arc::new(Vec::new()),
                 index: 0,
