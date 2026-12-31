@@ -571,23 +571,25 @@ fn extend_switch_extent(extent: &mut Vec<SwitchExtent>, page: usize, column: usi
     }
 }
 
-/// Prepend the requested dividers at the midpoints of successive gaps.
-#[allow(clippy::too_many_arguments)]
+/// The x of each divider between columns of one width: the midpoints of successive gaps.
+fn equal_divider_xs(body_left: f32, col_width: f32, col_gap: f32, count: usize) -> Vec<f32> {
+    // Right edge of column i plus half the gap gives the divider x position.
+    (0..count)
+        .map(|i| body_left + (col_width + col_gap) * (i + 1) as f32 - col_gap * 0.5)
+        .collect()
+}
+
+/// Prepend a divider at each of the given x positions.
 fn prepend_col_dividers(
     page: &mut PageList,
     divider: &hwp_model::BorderLine,
-    body_left: f32,
+    xs: &[f32],
     body_top: f32,
     body_bottom: f32,
-    col_width: f32,
-    col_gap: f32,
-    divider_count: usize,
     warnings: &mut RenderIssueAccumulator,
 ) {
     let mut items: Vec<Item> = Vec::new();
-    for i in 0..divider_count {
-        // Right edge of column i plus half the gap gives the divider x position.
-        let x = body_left + (col_width + col_gap) * (i + 1) as f32 - col_gap * 0.5;
+    for &x in xs {
         items.extend(crate::border::border_line_items(
             x,
             body_top,
@@ -1216,6 +1218,58 @@ pub(crate) fn flowing_columns(section: &Section, body_width: f32) -> bool {
         }
     }
     multi
+}
+
+/// The offset and width in points of each column of a section whose columns state their own widths
+/// (#935). `None`, so that the section renders as if its columns were equal, unless every condition
+/// holds:
+///
+/// - the first paragraph holds the only column definition, a left-to-right newspaper one;
+/// - every paragraph has saved lines, and each line fits the widest column and is narrower than the
+///   body. A line saved across the whole body was not laid out for these columns, even when the
+///   stored widths make one of them as wide as the body: `ahwp convert` writes such lines;
+/// - no paragraph uses a keep rule;
+/// - there is no control besides the section and column definitions and the headers and footers of
+///   the first paragraph. Notes, page controls, fields and objects are not measured here.
+fn placed_unequal_columns(
+    doc: &Document,
+    section: &Section,
+    body_width: i32,
+) -> Option<Vec<(f32, f32)>> {
+    let pt = |hu: i32| hu as f32 / 100.0;
+    let def = body_column_definition(section.paragraphs.first()?)?;
+    if def.kind != 0 || def.direction != 0 || section_has_keeps(doc, section) {
+        return None;
+    }
+    let columns: Vec<(f32, f32)> = def
+        .placed_columns(body_width)?
+        .iter()
+        .map(|&(x, width)| (pt(x), pt(width)))
+        .collect();
+    let widest = columns.iter().fold(0.0_f32, |widest, c| widest.max(c.1));
+    let mut definitions = 0;
+    let simple = section.paragraphs.iter().enumerate().all(|(index, para)| {
+        let geom = para_geometry(doc, para);
+        !para.line_segs.is_empty()
+            && para.line_segs.iter().all(|seg| {
+                let edge = pt(seg.col_start) + pt(seg.seg_width) + geom.right;
+                edge <= widest + 0.05 && edge < pt(body_width) - 0.05
+            })
+            && para.controls.iter().all(|control| match control {
+                Control::SectionDef(_) => true,
+                Control::Generic(g) if g.column_def.is_some() => {
+                    definitions += 1;
+                    definitions == 1
+                }
+                Control::Generic(g) => {
+                    index == 0
+                        && (matches!(&g.ctrl_id, b"head" | b"foot")
+                            || g.ctrl_id == *b"cold" && g.data.is_empty())
+                }
+                _ => false,
+            })
+    });
+    simple.then_some(columns)
 }
 
 /// The one measured switch (#710, #713): one column at the section start, then one equal-width,
@@ -1951,6 +2005,9 @@ fn layout_document_pages(
         } else {
             body_width
         };
+        // Such a section is neither `flowing` nor a measured switch, so only its saved lines are
+        // placed in columns.
+        let unequal_columns = placed_unequal_columns(doc, section, page_def.body_width());
         let mut col_band = 0usize;
         // A previously measured switch, including a B23 fallback on a
         // later pass, keeps its exact saved-line geometry (#787, #789).
@@ -2144,8 +2201,19 @@ fn layout_document_pages(
                 equation_flow = CachedEquationFlow::default();
                 has_flow_in_current_band = false;
             }
-            let column_break =
-                (kept || flowing) && has_flow_in_current_band && para.header.break_type & 0x08 != 0;
+            // Hangul can save the first line after an explicit column break without a boundary
+            // flag and no higher than the line before it, when that column holds one line. So
+            // the break itself opens the next column, or the next page after the last column. A
+            // saved page flag on that line still decides alone.
+            let placed_break = unequal_columns.is_some()
+                && para.header.break_type & 0x08 != 0
+                && para
+                    .line_segs
+                    .first()
+                    .is_some_and(|seg| seg.flags & 0x1 == 0);
+            let column_break = (kept || flowing || placed_break)
+                && has_flow_in_current_band
+                && para.header.break_type & 0x08 != 0;
             let explicit_page =
                 para.header.break_type & 0x04 != 0 || (column_break && col_count == 1);
             let switch_here = column_switch.filter(|&(index, _)| index == para_index);
@@ -2173,9 +2241,25 @@ fn layout_document_pages(
                     band: index,
                 }
             };
-            let visual = flowing
-                .then(|| crate::lineseg::column_visual(para))
-                .flatten();
+            let visual = crate::lineseg::column_visual(para);
+            // No page holds this picture or chart, whether its line is saved or placed here.
+            // The space before counts, except above a line saved at the top of a page or column.
+            let space_before = if para.line_segs.first().is_some_and(|line| line.v_pos == 0) {
+                0
+            } else {
+                crate::lineseg::list_space_before(doc, para)
+            };
+            if let Some((_, height)) = visual
+                && height.saturating_add(space_before) > body_box.height_hu
+            {
+                warnings.push_once(
+                    RenderIssueCode::ParagraphLineContentOverflow,
+                    format!(
+                        "{}",
+                        (height.saturating_add(space_before) - body_box.height_hu) / 100
+                    ),
+                );
+            }
             let needed = if kept {
                 lookahead.measure(
                     doc,
@@ -2216,7 +2300,13 @@ fn layout_document_pages(
                     )
                 })
                 .flatten()
-                .or_else(|| visual.map(|(_, height)| height))
+                .or_else(|| {
+                    // In one column, only a cacheless picture or chart that fits an empty page
+                    // moves (#994).
+                    visual.map(|(_, height)| height).filter(|height| {
+                        flowing || (para.line_segs.is_empty() && *height <= body_box.height_hu)
+                    })
+                })
                 .map(|height| height as f32 / 100.);
             // The line of a cacheless inline table that outgrew its stored height (#969). Notes
             // in the section and a keep rule anywhere in the body leave it out (#997).
@@ -2246,13 +2336,13 @@ fn layout_document_pages(
                 && needed <= body_bottom - body_top + 0.001
                 && group_top + needed > body_bottom)
                 .then_some(needed);
-            let advance_column = switched_columns
+            let advance_column = (switched_columns || placed_break)
                 && col_band + 1 < col_count
                 && moving_group.is_none_or(|needed| {
                     needed <= body_bottom - band_origin_on(switch_top, pages.len())
                 });
             let body_overflow = moving_group.is_some()
-                || (switched_columns && column_break && !explicit_page)
+                || ((switched_columns || placed_break) && column_break && !explicit_page)
                 || (content_bottom > body_bottom
                     && paras_on_page > 0
                     && (!switched_columns || (para.line_segs.is_empty() && !explicit_page)));
@@ -2378,8 +2468,6 @@ fn layout_document_pages(
             // Opened after the page-break blocks above: note blocks and page numbers are
             // emitted while finalizing the *previous* page and must stay outside this span.
             rec.begin_paragraph(section_index, para_index, para, &page);
-            // The span of the paragraph's part in `anchor_band`; `None` is the part it ends in.
-            let mut anchor_owner = rec.current_owner();
 
             // Collect directly anchored footnotes for this paragraph.
             // Held with the WCHAR offset of each anchor rather than queued straight onto the
@@ -2435,13 +2523,14 @@ fn layout_document_pages(
             // fragments when a paragraph crosses a page or column boundary (GC-9). Fragment state:
             // - bg_slice_top: current fragment's top y, set when its page's first line is placed.
             // - bg_slice_insert: insertion point in the current page's items, behind text.
-            // - bg_slice_col_x: current fragment's horizontal column offset.
+            // - bg_slice_col_x, bg_slice_col_width: current fragment's column offset and width.
             // - bg_first_slice: whether this is the first fragment, which receives the top border.
             // - bg_slice_bottom: the bottom of the current fragment's last placed text line.
             let mut bg_slice_top: Option<f32> = None;
             let mut bg_slice_bottom = body_top;
             let mut bg_slice_insert = page.items.len();
             let mut bg_slice_col_x = 0.0f32;
+            let mut bg_slice_col_width = col_width;
             let mut bg_first_slice = true;
 
             if let Some(anchors) = anchors.as_deref_mut() {
@@ -2667,8 +2756,9 @@ fn layout_document_pages(
                             layers.bg_inserted(bg_slice_insert, inserted);
                             bg_first_slice = false;
                         }
-                        if band != col_band && opens_page.is_none() && i > 0 {
-                            rec.next_column(&page);
+                        if flowing && band != col_band && opens_page.is_none() && i > 0 {
+                            rec.end_segment(&page);
+                            rec.begin_paragraph(section_index, para_index, para, &page);
                         }
                         if let Some(cut) = opens_page {
                             // Only the notes whose marker stayed on this page. The rest wait
@@ -2791,7 +2881,6 @@ fn layout_document_pages(
                         // page it ended on, not to the one it started on.
                         para_top = Some(body_top);
                         anchor_band = col_band;
-                        anchor_owner = None;
                         // Design row P16: a crossing paragraph keeps main's object placement.
                         b20_anchor = None;
                     }
@@ -2836,7 +2925,6 @@ fn layout_document_pages(
                 store.switched_top_para =
                     switched_columns.then_some(std::ptr::from_ref(para) as usize);
                 let mut grid_growth = 0.0;
-                rec.own_objects(anchor_owner);
                 let (objects_bottom, objects_split, objects_moved_whole, row_growth) =
                     layout_para_objects(
                         doc,
@@ -2890,7 +2978,7 @@ fn layout_document_pages(
                 } else {
                     para_top
                 };
-                if let (Some(top), Some((_, height))) = (line_top, visual) {
+                if flowing && let (Some(top), Some((_, height))) = (line_top, visual) {
                     let metrics = crate::lineseg::paragraph_metrics(doc, para);
                     let bottom = top + height.max(metrics.height) as f32 / 100.;
                     last_line_bottom = Some(bottom);
@@ -2999,8 +3087,9 @@ fn layout_document_pages(
                 // A one-column return can fit just one line on the first
                 // page. A second zero then starts a page without a flag. The cache
                 // decided that with the line and paragraph spacing, so do not measure
-                // the fit again.
-                let return_wrap = flowing && col_count == 1 && seg.v_pos == 0;
+                // the fit again. The same holds for a picture or chart that does not fit below
+                // the only line of a page (#994).
+                let return_wrap = (flowing || visual.is_some()) && col_count == 1 && seg.v_pos == 0;
                 let (saved_boundary, saved_page_break) = if seg.flags & 0x3 != 0 {
                     (true, seg.flags & 0x1 != 0)
                 } else if (seg.v_pos < prev_v_pos
@@ -3063,7 +3152,7 @@ fn layout_document_pages(
                             &mut page,
                             para,
                             body_left + bg_slice_col_x + geom.left,
-                            (col_width - geom.left - geom.right).max(1.0),
+                            (bg_slice_col_width - geom.left - geom.right).max(1.0),
                             bg_slice_insert,
                             top,
                             content_bottom,
@@ -3076,12 +3165,12 @@ fn layout_document_pages(
                         bg_first_slice = false;
                     }
                     if col_count > 1 && !page_break && i > 0 {
-                        rec.next_column(&page);
+                        rec.end_segment(&page);
+                        rec.begin_paragraph(section_index, para_index, para, &page);
                     }
                     if page_break {
                         // A page starts in band zero.
                         col_band = 0;
-                        anchor_owner = None;
                         flush_layers(&mut page, &mut layers, rec);
                         rec.content_end(&page);
                         if !page_notes.is_empty() {
@@ -3138,7 +3227,18 @@ fn layout_document_pages(
                     // Keep the old arithmetic for unaffected documents, including saturation.
                     let stored_baseline =
                         band_origin + seg.v_pos.saturating_add(seg.baseline_gap) as f32 / 100.0;
-                    stored_baseline.max(content_bottom + ascent)
+                    // Below 100% line spacing the next saved line starts above the bottom of the
+                    // previous one (#994). Such an overlap is not content to clear.
+                    let overlap = i.checked_sub(1).map_or(0, |previous| {
+                        let previous = &para.line_segs[previous];
+                        let advance = seg.v_pos.saturating_sub(previous.v_pos);
+                        if advance > 0 {
+                            advance.saturating_sub(previous.line_height).min(0)
+                        } else {
+                            0
+                        }
+                    });
+                    stored_baseline.max(content_bottom + overlap as f32 / 100.0 + ascent)
                 };
                 // A retained anchor can be shorter than its grown rows. Keep
                 // its saved geometry for drawing, but clear the full table.
@@ -3177,16 +3277,10 @@ fn layout_document_pages(
                     inline_shape,
                     warnings,
                 );
-                // The next saved line already accounts for a terminal hard break. In a section
-                // with columns, its one-column parts included, a second advance would lower the
-                // next region. On the equation and column paths it can also draw past the bottom
-                // before the next segment resets to the top of the following column.
-                if (flowing
-                    || column_switch.is_some()
-                    || col_count > 1
-                    || equation_flow.active
-                    || measured.grows)
-                    && i + 1 < para.line_segs.len()
+                // The next saved line already accounts for a terminal hard break. Advancing here as
+                // well would push every following line below its saved position (#994), past the
+                // page bottom, or lower the next region of a section with columns.
+                if i + 1 < para.line_segs.len()
                     && matches!(items.last(), Some(InlineItem::LineBreak(_)))
                 {
                     items.pop();
@@ -3227,18 +3321,24 @@ fn layout_document_pages(
                 };
 
                 // Current column's x offset (col_start is column-relative and zero). Zero for a single column.
-                let col_x = (col_band % col_count) as f32 * (col_width + col_gap);
+                let (col_x, line_col_width) = match &unequal_columns {
+                    Some(columns) => columns[col_band % col_count],
+                    None => (
+                        (col_band % col_count) as f32 * (col_width + col_gap),
+                        col_width,
+                    ),
+                };
                 let box_x = body_left + col_x + seg.col_start as f32 / 100.0;
                 // Start the background fragment at its page/column's first line top (GC-9).
                 if bg_slice_top.is_none() {
                     bg_slice_top = Some(baseline_y - baseline_gap_pt);
                     bg_slice_col_x = col_x;
+                    bg_slice_col_width = line_col_width;
                 }
 
                 let mut marker_advance = 0.0;
                 if i == 0 || (switched_columns && para_top.is_none()) {
                     anchor_band = col_band;
-                    anchor_owner = rec.current_owner();
                     para_top = Some(baseline_y - baseline_gap_pt);
                     if i == 0 && !b20_boundary {
                         b20_anchor = b20_anchor_at(baseline_y - baseline_gap_pt, col_band);
@@ -3339,7 +3439,6 @@ fn layout_document_pages(
 
             page_notes.extend(para_foot_notes.drain(..).map(|(_, note)| note));
             store.switched_top_para = switched_columns.then_some(std::ptr::from_ref(para) as usize);
-            rec.own_objects(anchor_owner);
             let (objects_bottom, objects_split, _, row_growth) = layout_para_objects(
                 doc,
                 store,
@@ -3405,7 +3504,7 @@ fn layout_document_pages(
                     &mut page,
                     para,
                     body_left + bg_slice_col_x + geom.left,
-                    (col_width - geom.left - geom.right).max(1.0),
+                    (bg_slice_col_width - geom.left - geom.right).max(1.0),
                     slice_insert,
                     slice_top,
                     content_bottom,
@@ -3586,12 +3685,9 @@ fn layout_document_pages(
                     prepend_col_dividers(
                         p,
                         &divider,
-                        body_left,
+                        &equal_divider_xs(body_left, width, gap, divider_count),
                         top,
                         bottom,
-                        width,
-                        gap,
-                        divider_count,
                         warnings,
                     );
                 }
@@ -3630,7 +3726,12 @@ fn layout_document_pages(
                     && bottom > top
                 {
                     prepend_col_dividers(
-                        p, &divider, body_left, top, bottom, col_width, col_gap, 1, warnings,
+                        p,
+                        &divider,
+                        &equal_divider_xs(body_left, col_width, col_gap, 1),
+                        top,
+                        bottom,
+                        warnings,
                     );
                 }
             }
@@ -3644,18 +3745,15 @@ fn layout_document_pages(
             && let Some(divider) = col_def.and_then(|c| c.divider)
             && divider.is_visible()
         {
+            let xs = match &unequal_columns {
+                Some(columns) => columns
+                    .windows(2)
+                    .map(|pair| body_left + (pair[0].0 + pair[0].1 + pair[1].0) * 0.5)
+                    .collect(),
+                None => equal_divider_xs(body_left, col_width, col_gap, col_count - 1),
+            };
             for p in &mut pages[section_first_page..] {
-                prepend_col_dividers(
-                    p,
-                    &divider,
-                    body_left,
-                    body_top,
-                    body_bottom,
-                    col_width,
-                    col_gap,
-                    col_count - 1,
-                    warnings,
-                );
+                prepend_col_dividers(p, &divider, &xs, body_top, body_bottom, warnings);
             }
         }
     }
@@ -5836,7 +5934,7 @@ fn place_b20_picture(
     // A picture that drew nothing (an empty WMF) queues nothing, so it cannot reorder the page.
     if !scratch.items.is_empty() {
         match layers {
-            Some(layers) => layers.push(plan.layer, scratch.items, rec.object_owner()),
+            Some(layers) => layers.push(plan.layer, scratch.items, rec.current_owner()),
             None => page.items.extend(scratch.items),
         }
     }
@@ -6243,7 +6341,6 @@ fn layout_para_objects<'s>(
                         }
                     }
                     Some(bytes) => {
-                        let at = page.items.len();
                         // Picture effects from tables 108-116 are reported but not yet rendered.
                         if pic.effect_flags != 0 {
                             warnings.push(
@@ -6327,10 +6424,6 @@ fn layout_para_objects<'s>(
                                     object_y = cap_bottom;
                                 }
                             }
-                        }
-                        // Pictures in a cell or box stay with the row of their own paragraph.
-                        if split.is_some() {
-                            rec.own_placed(at, page.items.len());
                         }
                     }
                     None => warnings.push(
@@ -9761,12 +9854,75 @@ fn layout_box_para_iter<'a>(
     content_bottom
 }
 
+/// Column widths in pt that draw every cell at its stored width, or `None` when there are none:
+/// two cells put a border in different places, a border some cell uses is tied to no other row, or
+/// the order of the borders is broken.
+///
+/// Each cell says that its right border lies its width after its left border. Following those
+/// relations from the left edge of the table places the borders; one that no cell uses is spread
+/// equally between its neighbours, as no saved width tells where it lies.
+fn agreed_col_widths(table: &Table, cols: usize) -> Option<Vec<f32>> {
+    /// Saved widths are whole HWPUNITs, so the sums of two rows may miss each other by a few.
+    const ROUNDING: i64 = 4;
+    let mut links: Vec<Vec<(usize, i64)>> = vec![Vec::new(); cols + 1];
+    for cell in &table.cells {
+        let left = cell.col as usize;
+        let right = left + (cell.col_span as usize).max(1);
+        let width = i64::from(cell.width.0);
+        if right > cols || width <= 0 {
+            return None;
+        }
+        links[left].push((right, width));
+        links[right].push((left, -width));
+    }
+    let mut at: Vec<Option<i64>> = vec![None; cols + 1];
+    at[0] = Some(0);
+    let mut open = vec![0];
+    while let Some(border) = open.pop() {
+        let here = at[border]?;
+        for &(other, distance) in &links[border] {
+            match at[other] {
+                Some(there) if (there - here - distance).abs() > ROUNDING => return None,
+                Some(_) => {}
+                None => {
+                    at[other] = Some(here + distance);
+                    open.push(other);
+                }
+            }
+        }
+    }
+    let mut widths = Vec::with_capacity(cols);
+    let (mut last, mut last_at) = (0, 0);
+    for border in 1..=cols {
+        let Some(here) = at[border] else {
+            // The right edge has to be known, and so does every border a cell uses.
+            if border == cols || !links[border].is_empty() {
+                return None;
+            }
+            continue;
+        };
+        if here <= last_at {
+            return None;
+        }
+        let each = (here - last_at) as f32 / 100.0 / (border - last) as f32;
+        widths.resize(border, each);
+        (last, last_at) = (border, here);
+    }
+    Some(widths)
+}
+
 /// Derive unknown columns from merged cells (col_span>1) when no col_span==1 cell defines them.
 /// Scale widths to the table's actual width, the maximum sum of cell widths in any row.
 /// If that exceeds avail_width (body/cell width), shrink to fit, matching Hangul.
 /// This fixes merged tables overflowing pages under average fallback; normal tables retain s~1.
 fn derive_col_widths(col_w: &mut [f32], table: &Table, avail_width: f32) {
     let cols = col_w.len();
+    // 0) Where every cell agrees on one set of borders, those borders are the answer (#978).
+    if col_w.iter().any(|w| *w <= 0.0)
+        && let Some(widths) = agreed_col_widths(table, cols)
+    {
+        col_w.copy_from_slice(&widths);
+    }
     // 1) Derive unknown columns from merged cells, processing smaller spans before larger spans.
     let mut spanning: Vec<_> = table.cells.iter().filter(|c| c.col_span > 1).collect();
     spanning.sort_by_key(|c| c.col_span);
@@ -11372,183 +11528,6 @@ mod cached_equation_flow_tests {
         );
         // Two lines still fit the empty right column of the first page.
         assert_eq!(position(true, 15), (1, 65));
-    }
-
-    /// The measured one-to-two-column switch (design row B22): one word, then a paragraph of 61
-    /// one-letter lines that starts the two-column body on a new page.
-    fn measured_switch() -> Document {
-        let mut doc = hwp_convert::from_markdown("A\n\nA");
-        let paras = &mut doc.sections[0].paragraphs;
-        assert_eq!(paras.len(), 2);
-        for (para, count) in paras.iter_mut().zip([1, 2]) {
-            para.line_segs.clear();
-            para.controls
-                .push(Control::Generic(hwp_model::GenericControl {
-                    ctrl_id: *b"cold",
-                    column_def: Some(keep_columns(count)),
-                    data: Vec::new(),
-                    paragraph_lists: Vec::new(),
-                    extras: Vec::new(),
-                    raw_children: Vec::new(),
-                    gso_shapes: Vec::new(),
-                    equation: None,
-                    caption: None,
-                    hwpx_raw_xml: None,
-                    chart: None,
-                    container_box: None,
-                }));
-        }
-        paras[1].header.break_type |= 0x04;
-        paras[1].chars = (0..60)
-            .flat_map(|_| [HwpChar::Text('A'), HwpChar::CharCtrl(10)])
-            .chain([HwpChar::Text('A')])
-            .collect();
-        assert!(measured_two_column_switch(&doc.sections[0]).is_some());
-        doc
-    }
-
-    /// The page, box and source range of every drawn part of the second paragraph.
-    fn switched_rows(
-        map: &crate::segment_map::SegmentMap,
-    ) -> Vec<(
-        usize,
-        crate::segment_map::BoxPt,
-        crate::segment_map::CharRange,
-    )> {
-        map.rows
-            .iter()
-            .filter(|row| row.kind == crate::segment_map::kind::PARA && row.id.ends_with(".0.1"))
-            .map(|row| {
-                let chars = row.chars.expect("a drawn part");
-                (row.page, row.bbox.expect("a drawn part"), chars)
-            })
-            .collect()
-    }
-
-    /// The planner of a measured one-to-two-column switch moves a long paragraph's own lines into
-    /// the right column of the same page, so the paragraph has one row per column there too
-    /// (#1010).
-    #[test]
-    fn a_paragraph_split_by_the_measured_switch_has_one_row_per_column() {
-        let mut doc = measured_switch();
-        let mut fonts = crate::fonts::tests::isolated_layout_font(&mut doc);
-
-        let mut warnings = RenderIssueAccumulator::new();
-        let (_, map) = layout_document_with_segments(&doc, &mut fonts, &mut warnings);
-        let rows = switched_rows(&map);
-        let [left, right, ..] = rows.as_slice() else {
-            panic!("one row per column: {rows:?}");
-        };
-        assert_eq!(left.0, right.0, "one page: {rows:?}");
-        assert!(left.1.x1 < right.1.x0, "side by side: {rows:?}");
-        assert!(left.2.end <= right.2.start, "no shared text: {rows:?}");
-    }
-
-    /// A picture is drawn after the paragraph's text, at the anchor in the left column. It is
-    /// part of the left row although the paragraph ends in the right column, with and without
-    /// saved lines.
-    #[test]
-    fn a_picture_of_a_split_paragraph_belongs_to_the_column_of_its_anchor() {
-        for saved in [false, true] {
-            let mut doc = measured_switch();
-            let picture = floating_picture(&mut doc);
-            let para = &mut doc.sections[0].paragraphs[1];
-            let at = para.controls.len() as u32;
-            para.controls.push(picture);
-            para.chars.insert(
-                0,
-                HwpChar::ExtCtrl {
-                    code: hwp_model::ctrl_char::OBJECT,
-                    ctrl_id: *b"gso ",
-                    payload: vec![0; 12],
-                    ctrl_index: Some(at),
-                },
-            );
-            if saved {
-                // 31 lines in the left column, 30 in the right one.
-                para.line_segs = (0..61)
-                    .map(|line: u32| hwp_model::LineSeg {
-                        text_start: if line == 0 { 0 } else { 8 + 2 * line },
-                        ..keep_saved_line((line % 31) as i32 * 1600, 20000, 0)
-                    })
-                    .collect();
-            }
-            let mut fonts = crate::fonts::tests::isolated_layout_font(&mut doc);
-            let mut warnings = RenderIssueAccumulator::new();
-            let (list, map) = layout_document_with_segments(&doc, &mut fonts, &mut warnings);
-            let rows = switched_rows(&map);
-            let [left, right, ..] = rows.as_slice() else {
-                panic!("one row per column, saved={saved}: {rows:?}");
-            };
-            let pictures: Vec<_> = list.pages[left.0]
-                .items
-                .iter()
-                .filter_map(|item| match item {
-                    Item::Image { x, w, .. } => Some((*x, x + w)),
-                    _ => None,
-                })
-                .collect();
-            let [(x0, x1)] = pictures[..] else {
-                panic!("one picture, saved={saved}: {pictures:?}");
-            };
-            assert!(
-                right.1.x1 - right.1.x0 < 20.0 && left.1.x1 < right.1.x0,
-                "the right row holds its letters only, saved={saved}: {rows:?}"
-            );
-            assert!(
-                left.1.x0 <= x0 + 0.1 && left.1.x1 >= x1 - 0.1,
-                "the left row holds the picture, saved={saved}: {x0}..{x1} {rows:?}"
-            );
-            assert!(x1 < right.1.x0, "drawn in the left column, saved={saved}");
-        }
-    }
-
-    /// With no gap the parts of a paragraph meet at the column boundary, on lines laid out
-    /// without saved positions too. They stay one row per column (#1010).
-    #[test]
-    fn parts_that_meet_at_a_zero_gap_stay_one_row_per_column() {
-        const LETTERS: usize = 39;
-        let mut doc = hwp_convert::from_markdown("A\n\nA");
-        let page = doc.sections[0].section_def().unwrap().page.unwrap();
-        let mut columns = keep_columns(2);
-        columns.gap = 0;
-        let paras = &mut doc.sections[0].paragraphs;
-        paras[0]
-            .controls
-            .push(Control::Generic(hwp_model::GenericControl {
-                ctrl_id: *b"cold",
-                column_def: Some(columns),
-                data: Vec::new(),
-                paragraph_lists: Vec::new(),
-                extras: Vec::new(),
-                raw_children: Vec::new(),
-                gso_shapes: Vec::new(),
-                equation: None,
-                caption: None,
-                hwpx_raw_xml: None,
-                chart: None,
-                container_box: None,
-            }));
-        paras[1].chars = vec![HwpChar::Text('A'); LETTERS * 60];
-        for para in paras.iter_mut() {
-            para.line_segs.clear();
-        }
-        let mut fonts = crate::fonts::tests::isolated_layout_font(&mut doc);
-        // A letter is 0.54 em wide, so this size fills a line of the column to its edge.
-        let size = page.body_width() as f32 / 2.0 / (LETTERS as f32 * 0.54);
-        for shape in &mut doc.header.char_shapes {
-            shape.base_size = size as i32;
-        }
-        let mut warnings = RenderIssueAccumulator::new();
-        let (_, map) = layout_document_with_segments(&doc, &mut fonts, &mut warnings);
-        let rows = switched_rows(&map);
-        let [left, right] = rows.as_slice() else {
-            panic!("one row per column: {rows:?}");
-        };
-        assert_eq!(left.0, right.0, "both on one page: {rows:?}");
-        assert!((right.1.x0 - left.1.x1).abs() <= 0.5, "they meet: {rows:?}");
-        assert_eq!((left.2.start, left.2.end), (0, right.2.start), "{rows:?}");
-        assert_eq!(right.2.end as usize, LETTERS * 60, "{rows:?}");
     }
 
     #[test]
@@ -13390,6 +13369,50 @@ mod table_width_tests {
             (col_w.iter().sum::<f32>() - 300.0).abs() < 0.5,
             "총 폭=표 실제 폭 300pt: {col_w:?}"
         );
+    }
+
+    /// Columns of 20, 20, 50, 10, 20 and 20 mm under rows of 2+2+2 and 3+3: no cell stands alone,
+    /// yet the two rows together place every border a cell uses (#978).
+    #[test]
+    fn merged_rows_place_the_borders_between_them() {
+        let rows = |second: i32| {
+            table(
+                2,
+                6,
+                vec![
+                    cell(0, 0, 2, 4000),
+                    cell(2, 0, 2, 6000),
+                    cell(4, 0, 2, 4000),
+                    cell(0, 1, 3, second),
+                    cell(3, 1, 3, 14000 - second),
+                ],
+            )
+        };
+        let borders = |t: &Table| {
+            let mut col_w = vec![0.0f32; 6];
+            derive_col_widths(&mut col_w, t, f32::MAX);
+            prefix_sums(&col_w, 0.0)
+        };
+        let drawn = borders(&rows(9000));
+        for (border, at) in [(0, 0.0), (2, 40.0), (3, 90.0), (4, 100.0), (6, 140.0)] {
+            assert!((drawn[border] - at).abs() < 0.01, "{border}: {drawn:?}");
+        }
+        // Rounding of a saved width does not break the agreement.
+        let mut rounded = rows(9000);
+        rounded.cells[4].width = HwpUnit(5002);
+        assert!((borders(&rounded)[3] - 90.0).abs() < 0.05);
+        // The second row would put its border past the third of the first: keep the equal split.
+        let crossed = borders(&rows(11000));
+        assert!((crossed[3] - 70.0).abs() < 0.5, "{crossed:?}");
+        // The rows disagree about the right edge: keep the equal split.
+        let mut conflict = rows(9000);
+        conflict.cells[4].width = HwpUnit(8000);
+        let halves: Vec<f32> = {
+            let mut col_w = vec![0.0f32; 6];
+            derive_col_widths(&mut col_w, &conflict, f32::MAX);
+            col_w
+        };
+        assert!((halves[2] - halves[3]).abs() < 0.01, "{halves:?}");
     }
 
     /// Normal tables containing only col_span==1 cells must preserve their widths (scale s=1).
