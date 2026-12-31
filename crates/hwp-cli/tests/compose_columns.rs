@@ -2680,3 +2680,76 @@ fn hard_breaks_keep_the_saved_pitch_in_one_column() {
         }
     }
 }
+
+/// 2x1 transparent GIF89a.
+const PIXEL_GIF: [u8; 43] = [
+    0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x02, 0x00, 0x01, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0xff, 0xff, 0xff, 0x21, 0xf9, 0x04, 0x01, 0x00, 0x00, 0x00, 0x00, 0x2c, 0x00, 0x00, 0x00, 0x00,
+    0x02, 0x00, 0x01, 0x00, 0x00, 0x02, 0x02, 0x44, 0x01, 0x00, 0x3b,
+];
+
+/// #994: an inline picture that no longer fits below the text, but fits an empty page or column,
+/// moves there whole in both formats, also when it is exactly as high as the body. A taller one
+/// is reported.
+#[test]
+fn an_inline_picture_that_fits_an_empty_page_moves_there() {
+    let dir = workspace("picture-page-fit");
+    std::fs::write(dir.join("p.gif"), PIXEL_GIF).unwrap();
+    for columns in [1, 2] {
+        // The body is 160 mm high and six lines stand above the picture.
+        for (height, moves) in [(100, false), (140, true), (160, true), (170, false)] {
+            let mut blocks = vec![];
+            if columns == 2 {
+                blocks.push(json!({"type":"columns","count":2,"gap_mm":8}));
+            }
+            blocks.extend((0..6).map(|_| para("Line")));
+            blocks.push(json!({"type":"image","path":"p.gif","width_mm":40,"height_mm":height}));
+            blocks.push(para("After"));
+            let mut input = spec(json!(blocks));
+            input["page"]["height_mm"] = json!(210);
+            for side in ["top", "bottom"] {
+                input["page"][format!("margin_{side}_mm")] = json!(25);
+            }
+            for side in ["header", "footer"] {
+                input["page"][format!("margin_{side}_mm")] = json!(0);
+            }
+            for file in ["picture.hwpx", "picture.hwp"] {
+                let document = compose(&dir, &input, file);
+                let name = format!("{file}, {columns} column(s), {height} mm");
+                let mut issues = hwp_render::RenderIssueAccumulator::new();
+                let (list, _) = hwp_render::layout::layout_document_with_segments(
+                    &document,
+                    &mut hwp_render::FontStore::new_isolated(),
+                    &mut issues,
+                );
+                let images: Vec<_> = list
+                    .pages
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(page, p)| p.items.iter().map(move |item| (page, item)))
+                    .filter_map(|(page, item)| match item {
+                        hwp_render::display::Item::Image { x, y, h, .. } => {
+                            Some((page, *x, *y, y + h))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                let [(page, x, top, bottom)] = images[..] else {
+                    panic!("{name}: {images:?}");
+                };
+                let moved = page > 0 || x > 74. * 72. / 25.4;
+                assert_eq!(moved, moves, "{name}: {images:?}");
+                if moves {
+                    assert!(
+                        top > 70. && bottom < 185. * 72. / 25.4 + 0.1,
+                        "{name}: {images:?}"
+                    );
+                }
+                let reported = issues.finish().issues.iter().any(|issue| {
+                    issue.code == hwp_render::RenderIssueCode::ParagraphLineContentOverflow
+                });
+                assert_eq!(reported, height > 160, "{name}");
+            }
+        }
+    }
+}

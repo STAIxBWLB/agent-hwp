@@ -2148,9 +2148,16 @@ fn layout_document_pages(
                     band: index,
                 }
             };
-            let visual = flowing
-                .then(|| crate::lineseg::column_visual(para))
-                .flatten();
+            let visual = crate::lineseg::column_visual(para);
+            // No page holds this picture or chart, whether its line is saved or placed here.
+            if let Some((_, height)) = visual
+                && height > body_box.height_hu
+            {
+                warnings.push_once(
+                    RenderIssueCode::ParagraphLineContentOverflow,
+                    format!("{}", (height - body_box.height_hu) / 100),
+                );
+            }
             let needed = if kept {
                 lookahead.measure(
                     doc,
@@ -2191,7 +2198,13 @@ fn layout_document_pages(
                     )
                 })
                 .flatten()
-                .or_else(|| visual.map(|(_, height)| height))
+                .or_else(|| {
+                    // In one column, only a cacheless picture or chart that fits an empty page
+                    // moves (#994).
+                    visual.map(|(_, height)| height).filter(|height| {
+                        flowing || (para.line_segs.is_empty() && *height <= body_box.height_hu)
+                    })
+                })
                 .map(|height| height as f32 / 100.);
             // The line of a cacheless inline table that outgrew its stored height (#969). Notes
             // in the section and a keep rule anywhere in the body leave it out (#997).
@@ -2851,7 +2864,7 @@ fn layout_document_pages(
                 } else {
                     para_top
                 };
-                if let (Some(top), Some((_, height))) = (line_top, visual) {
+                if flowing && let (Some(top), Some((_, height))) = (line_top, visual) {
                     let metrics = crate::lineseg::paragraph_metrics(doc, para);
                     let bottom = top + height.max(metrics.height) as f32 / 100.;
                     last_line_bottom = Some(bottom);

@@ -248,7 +248,9 @@ pub(crate) fn uncached_inline_table_height(table: &Table) -> Option<i32> {
         .as_ref()
         .filter(|caption| matches!(caption.side, CaptionSide::Top | CaptionSide::Bottom))
         .and_then(|caption| Some((caption.gap, caption.paragraphs.last()?)))
-        .map_or(0, |(gap, text)| para_line_block(text).saturating_add(gap.max(0)));
+        .map_or(0, |(gap, text)| {
+            para_line_block(text).saturating_add(gap.max(0))
+        });
     Some(
         table_rows_height(table, true)
             .saturating_add(spacing)
@@ -1186,7 +1188,8 @@ fn synthesize_linesegs_inner(
                     .then(|| inline_table_line_height(current))
                     .flatten()
             });
-            let visual = region.as_ref().and_then(|_| column_visual(src));
+            // A picture or chart that fits no page keeps its place (#994).
+            let visual = column_visual(src).filter(|&(_, height)| height <= content_h);
             let fit_total = visual
                 .map(|(_, h)| h)
                 .or(uncached_block)
@@ -1254,7 +1257,8 @@ fn synthesize_linesegs_inner(
             // compute_linesegs may advance less than its serialized cache can express: FIXED
             // spacing below the base (or 0) must not gain the cache's base-height floor (#509).
             // A translated floating host instead uses the stored line advance above (#590).
-            if let Some((_, height)) = visual
+            if region.is_some()
+                && let Some((_, height)) = column_visual(src)
                 && let [line] = segs.as_mut_slice()
             {
                 raise_visual_line(line, height, &mut v_pos);
