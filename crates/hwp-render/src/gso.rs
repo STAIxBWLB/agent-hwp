@@ -171,6 +171,9 @@ pub(crate) struct AnchorCtx {
     /// A paragraph of a measured switched body (#713, #730), where a floating table that fails
     /// the body-bottom fit makes the whole section keep the fallback.
     pub switched_body: bool,
+    /// The control index of the paragraph's [`TextFloat`] when the layout keeps the body text
+    /// clear of it (#989). `None` leaves a SQUARE or TOP_AND_BOTTOM picture in the text flow.
+    pub text_float: Option<usize>,
 }
 
 impl AnchorCtx {
@@ -178,6 +181,7 @@ impl AnchorCtx {
     pub(crate) fn nested(self) -> Self {
         Self {
             nested: true,
+            text_float: None,
             ..self
         }
     }
@@ -226,6 +230,10 @@ pub(crate) enum Layer {
     /// where a continued BEHIND_TEXT table or the caption of a behind picture draws, after those
     /// fills and before the first body item.
     Behind,
+    /// SQUARE or TOP_AND_BOTTOM with the text laid clear of the picture ([`text_float`]): after
+    /// every body item, so that the shading of a later paragraph does not cover the picture, and
+    /// before every `Front` object of the page.
+    Flow,
 }
 
 /// A floating object that takes the B20 placement: where it resolves from and where it paints.
@@ -289,6 +297,82 @@ fn candidate(
     Some(Candidate {
         pos,
         layer: wrap_layer(placement.text_wrap)?,
+    })
+}
+
+/// The one paragraph-anchored SQUARE or TOP_AND_BOTTOM picture of a paragraph, whose room the
+/// body text keeps clear (#989).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct TextFloat {
+    pub control_index: usize,
+    pub pos: FloatPos,
+    /// Width and height in pt.
+    pub size: (f32, f32),
+    /// Outer margins (left, right, top, bottom) in pt.
+    pub margins: [f32; 4],
+    /// TOP_AND_BOTTOM: no text beside the picture.
+    pub pushes: bool,
+}
+
+/// The paragraph's [`TextFloat`], for the configurations Hangul's saved lines were read for:
+/// - the picture is the paragraph's only laid object, comes before its text, and has no caption
+///   (Hangul puts a picture that follows text beside the line it follows);
+/// - its vertical relation is PARA and its horizontal one COLUMN or PARA;
+/// - its vertical offset is not negative (the seal files push no line for a negative one).
+pub(crate) fn text_float(para: &hwp_model::Paragraph) -> Option<TextFloat> {
+    let mut laid = para
+        .controls
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| is_laid_object(c));
+    let (control_index, hwp_model::Control::Picture(pic)) = laid.next()? else {
+        return None;
+    };
+    let placement = pic.placement.as_ref()?;
+    let pushes = match placement.text_wrap {
+        hwp_model::TextWrap::Square => false,
+        hwp_model::TextWrap::TopAndBottom => true,
+        _ => return None,
+    };
+    let before_text = para
+        .chars
+        .iter()
+        .map_while(|c| match c {
+            hwp_model::HwpChar::ExtCtrl { ctrl_index, .. } => Some(*ctrl_index),
+            _ => None,
+        })
+        .any(|index| index == Some(control_index as u32));
+    if laid.next().is_some()
+        || !before_text
+        || pic.treat_as_char
+        || placement.treat_as_char
+        || !hwp_model::control::picture_relations_named(placement)
+        || placement.vert_rel_to != 2
+        || !matches!(placement.horz_rel_to, 2 | 3)
+        || pic.vert_offset < 0
+        || pic.caption.is_some()
+        || pic.width.0 <= 0
+        || pic.height.0 <= 0
+    {
+        return None;
+    }
+    let margins = placement
+        .picture_settings
+        .as_ref()
+        .map_or(placement.out_margins, |s| s.out_margins);
+    Some(TextFloat {
+        control_index,
+        pos: FloatPos {
+            vert_rel_to: placement.vert_rel_to,
+            horz_rel_to: placement.horz_rel_to,
+            vert_align: placement.vert_align,
+            horz_align: placement.horz_align,
+            vert_offset: pic.vert_offset,
+            horz_offset: pic.horz_offset,
+        },
+        size: (pic.width.to_pt() as f32, pic.height.to_pt() as f32),
+        margins: margins.map(|m| f32::from(m) / 100.0),
+        pushes,
     })
 }
 
@@ -659,6 +743,14 @@ pub(crate) fn b20_plan(
     anchor: Option<&AnchorCtx>,
 ) -> Option<B20Plan> {
     let anchor = anchor?;
+    if anchor.text_float == Some(control_index) {
+        let float = text_float(para)?;
+        return Some(B20Plan {
+            pos: float.pos,
+            frames: anchor.frames,
+            layer: Layer::Flow,
+        });
+    }
     let c = scoped_candidate(para.controls.get(control_index)?, anchor.scope())?;
     Some(B20Plan {
         pos: c.pos,

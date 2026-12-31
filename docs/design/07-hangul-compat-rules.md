@@ -726,6 +726,25 @@ of the set the picture control comes before the paragraph text, and compose does
 12.30.0 drew a composed SQUARE picture beside the last line when its control came after the text,
 and beside the first line when it came before.
 
+The saved lines of these files and of two re-saved probes in `corpus/hancom-repro/`
+(`issue-633-round4/wrap2`, `issue-705`) give the line rules the renderer follows (#989). Lines are
+1000 high with 600 spacing, and all values are HWPUNIT:
+
+- SQUARE at the left edge of a 42520 column, 18000 wide: every line whose box overlaps the picture's box starts
+  at 18000 and is 24520 wide, in the picture's paragraph (tops 0, 1600, 3200, 4800) and in the next
+  one (6700, 8300). The first line past the picture (9900) has the full width again.
+- TOP_AND_BOTTOM at the top of its paragraph, 9000 high: the paragraph's lines start at 9000. A
+  following paragraph that would overlap the picture starts at exactly its lower edge, and the
+  space before the paragraph is absorbed.
+- SQUARE away from both edges of the column: Hangul puts text on both sides. The renderer does not.
+- TOP_AND_BOTTOM with a negative vertical offset and its control inside the text
+  (`issue-633-wrapcode5`, `issue-696`): Hangul pushed no line, and the renderer pushes none.
+
+No file shows the effect of the outer margins on the lines, of a caption, of indents and paragraph
+margins beside a picture, or of a paragraph that crosses the page or moves whole (#1027). The
+renderer widens the picture's box by the outer margins and leaves captioned and moved pictures to
+the older placement. Synthesized native line caches ignore the picture in every case.
+
 Hangul 12.30.0 on macOS (2026-12-28, #880) treats a picture in a header or footer differently:
 
 - Both PAPER and PAGE offsets start at the corner of the header or footer box. With left 15, right 25,

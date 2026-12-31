@@ -1,0 +1,599 @@
+//! Body text around a floating picture anchored to its paragraph (#989).
+//!
+//! Hangul keeps a line whose box overlaps a SQUARE picture beside it, and moves a line that
+//! overlaps a TOP_AND_BOTTOM picture to its bottom edge. The expected line positions are the ones
+//! Hangul saved, in HWPUNIT: `gt880-paragraph-square.hwpx` and `gt880-paragraph-top_and_bottom.hwpx`
+//! (an 18000 x 9000 picture at the paragraph's corner, 300 between paragraphs) and the resaved
+//! probe `issue-633-round4/wrap2` (a 5670 x 5670 picture 3000 below its paragraph's top, 300
+//! before and 150 after each paragraph). Those files stay local.
+//!
+//! The only face loaded has one letter, so no line break depends on a host font.
+
+use hwp_model::{
+    BinRef, BinStream, BorderFill, BorderFillId, Control, Document, GenericControl, GsoPlacement,
+    HwpChar, HwpUnit, LineSeg, Paragraph, Picture, TextWrap,
+};
+use hwp_render::display::Item;
+use hwp_render::{FontStore, RenderIssueAccumulator};
+
+#[path = "support/font.rs"]
+mod font;
+#[path = "../../hwp-cli/tests/common/temp_path.rs"]
+mod temp_path;
+
+/// The body width of the genuine files.
+const WIDTH: i32 = 42520;
+const LINE: i32 = 1600;
+
+/// Space before and after a paragraph, as the two kinds of genuine files have it.
+const CORNER: (i32, i32) = (0, 300);
+const PROBE: (i32, i32) = (300, 150);
+
+/// One body line: page, distance of its top from the body top, first letter's distance from the
+/// body's left edge and last letter's end, in HWPUNIT.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Line {
+    page: usize,
+    top: i32,
+    start: i32,
+    end: i32,
+}
+
+struct Drawn {
+    lines: Vec<Line>,
+    /// Page, left, top, right and bottom of each picture from the body's corner.
+    pictures: Vec<(usize, i32, i32, i32, i32)>,
+    /// Item indexes: each picture and each filled rectangle.
+    picture_items: Vec<usize>,
+    fill_items: Vec<usize>,
+}
+
+/// A cacheless document with one paragraph per entry of `words`, each of that many four-letter
+/// words. Seventeen words fill a line of the body, ten a line beside an 18000 wide picture.
+fn document(words: &[usize], (before, after): (i32, i32)) -> Document {
+    let text: Vec<String> = words.iter().map(|_| "AAAA\n".to_string()).collect();
+    let mut doc = hwp_convert::from_markdown(&text.join("\n"));
+    doc.bin_streams.push(BinStream {
+        name: "picture".to_string(),
+        data: vec![0; 16],
+    });
+    assert_eq!(doc.sections[0].paragraphs.len(), words.len());
+    for control in &mut doc.sections[0].paragraphs[0].controls {
+        if let Control::SectionDef(section) = control {
+            let page = section.page.as_mut().expect("page definition");
+            page.margin_right = HwpUnit(page.width.0 - page.margin_left.0 - WIDTH);
+        }
+    }
+    for (index, count) in words.iter().enumerate() {
+        let para = &mut doc.sections[0].paragraphs[index];
+        para.line_segs.clear();
+        para.chars
+            .retain(|c| !matches!(c, HwpChar::Text(_) | HwpChar::CharCtrl(_)));
+        let text = vec!["AAAA"; *count].join(" ");
+        para.chars.extend(text.chars().map(HwpChar::Text));
+        let shape = &mut doc.header.para_shapes[para.para_shape.0 as usize];
+        // Stored in half HWPUNITs.
+        shape.spacing_top = before * 2;
+        shape.spacing_bottom = after * 2;
+        shape.line_spacing_type = 0;
+        shape.line_spacing = 160;
+        // Left-aligned, so a line starts and ends where its letters do.
+        shape.attr1 = (shape.attr1 & !(0b111 << 2)) | (1 << 2);
+    }
+    doc
+}
+
+/// `size` in HWPUNIT, `at` the horizontal and vertical offsets from the paragraph's corner.
+fn picture(wrap: TextWrap, size: (i32, i32), at: (i32, i32)) -> Picture {
+    Picture {
+        instance_id: None,
+        common_data: Vec::new(),
+        width: HwpUnit(size.0),
+        height: HwpUnit(size.1),
+        treat_as_char: false,
+        z_order: 0,
+        vert_offset: at.1,
+        horz_offset: at.0,
+        description: None,
+        crop: None,
+        flip: 0,
+        rotation: None,
+        brightness: 0,
+        contrast: 0,
+        effect_flags: 0,
+        effects_raw: Vec::new(),
+        placement: Some(GsoPlacement {
+            vert_rel_to: 2,
+            horz_rel_to: 2,
+            horz_offset: at.0,
+            vert_offset: at.1,
+            width: size.0,
+            height: size.1,
+            text_wrap: wrap,
+            ..Default::default()
+        }),
+        caption: None,
+        bin_ref: BinRef::ItemRef("picture".to_string()),
+        extras: Vec::new(),
+    }
+}
+
+/// Anchors `pic` in paragraph `index`, before its text.
+fn anchor(doc: &mut Document, index: usize, pic: Picture) {
+    let para = &mut doc.sections[0].paragraphs[index];
+    let at = para
+        .chars
+        .iter()
+        .position(|c| matches!(c, HwpChar::Text(_)))
+        .unwrap_or(para.chars.len());
+    para.chars.insert(at, object_char(para));
+    para.controls.push(Control::Picture(pic));
+}
+
+fn object_char(para: &Paragraph) -> HwpChar {
+    HwpChar::ExtCtrl {
+        code: hwp_model::ctrl_char::OBJECT,
+        ctrl_id: *b"gso ",
+        payload: [0; 12].into(),
+        ctrl_index: Some(para.controls.len() as u32),
+    }
+}
+
+fn draw(doc: &Document) -> Drawn {
+    let mut doc = doc.clone();
+    let family = "HWP Layout Fixture";
+    let file = temp_path::TempPath::new(
+        "around-picture",
+        &format!("{:?}.ttf", std::thread::current().id()),
+    );
+    std::fs::write(&file, font::weight_font(family, 400)).unwrap();
+    let mut fonts = FontStore::new_isolated();
+    fonts.load_file(&file).unwrap();
+    for slot in &mut doc.header.fonts {
+        for face in slot {
+            face.name = family.into();
+        }
+    }
+    let page = doc.sections[0].section_def().unwrap().page.unwrap();
+    let left = page.margin_left.0;
+    let top = page.margin_top.0 + page.margin_header.0;
+    let unit = |pt: f32| (pt * 100.0).round() as i32;
+    // A saved line keeps its baseline 850 below its top; without one the preview puts it at 1.2
+    // of the letter size.
+    let saved = doc.sections[0]
+        .paragraphs
+        .iter()
+        .any(|para| !para.line_segs.is_empty());
+    let baseline = if saved { 850 } else { 1200 };
+    let mut issues = RenderIssueAccumulator::new();
+    let list = hwp_render::layout::layout_document(&doc, &mut fonts, &mut issues);
+    let mut out = Drawn {
+        lines: Vec::new(),
+        pictures: Vec::new(),
+        picture_items: Vec::new(),
+        fill_items: Vec::new(),
+    };
+    for (page, p) in list.pages.iter().enumerate() {
+        for (index, item) in p.items.iter().enumerate() {
+            match item {
+                Item::Glyphs { x, y, run } if run.text.contains('A') => {
+                    let start = unit(*x) - left;
+                    let end = start
+                        + run
+                            .text
+                            .trim_end()
+                            .chars()
+                            .map(|c| if c == 'A' { 540 } else { 300 })
+                            .sum::<i32>();
+                    let top = unit(*y) - top - baseline;
+                    match out.lines.last_mut() {
+                        Some(line) if line.page == page && (line.top - top).abs() < 3 => {
+                            line.start = line.start.min(start);
+                            line.end = line.end.max(end);
+                        }
+                        _ => out.lines.push(Line {
+                            page,
+                            top,
+                            start,
+                            end,
+                        }),
+                    }
+                }
+                Item::Image { x, y, w, h, .. } => {
+                    out.pictures.push((
+                        page,
+                        unit(*x) - left,
+                        unit(*y) - top,
+                        unit(x + w) - left,
+                        unit(y + h) - top,
+                    ));
+                    out.picture_items.push(index);
+                }
+                Item::Rect { .. } => out.fill_items.push(index),
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+fn tops(drawn: &Drawn) -> Vec<i32> {
+    drawn.lines.iter().map(|line| line.top).collect()
+}
+
+fn starts(drawn: &Drawn) -> Vec<i32> {
+    drawn.lines.iter().map(|line| line.start).collect()
+}
+
+/// Rounding between points and HWPUNIT is under 3.
+fn assert_near(got: &[i32], want: &[i32], what: &str) {
+    assert!(
+        got.len() == want.len() && got.iter().zip(want).all(|(a, b)| (a - b).abs() < 3),
+        "{what}: got {got:?}, expected {want:?}"
+    );
+}
+
+fn assert_picture(drawn: &Drawn, want: (usize, i32, i32, i32, i32), what: &str) {
+    let [got] = drawn.pictures[..] else {
+        panic!("{what}: one picture expected, got {:?}", drawn.pictures);
+    };
+    assert_eq!(got.0, want.0, "{what}: page");
+    assert_near(
+        &[got.1, got.2, got.3, got.4],
+        &[want.1, want.2, want.3, want.4],
+        what,
+    );
+}
+
+fn line_seg(v_pos: i32, col_start: i32, seg_width: i32, text_start: u32) -> LineSeg {
+    LineSeg {
+        text_start,
+        v_pos,
+        line_height: 1000,
+        text_height: 1000,
+        baseline_gap: 850,
+        line_spacing: 600,
+        col_start,
+        seg_width,
+        flags: 0x0006_0000,
+    }
+}
+
+/// The saved lines of `drawn`, with the text starts taken from the letters each line holds.
+fn save_lines(doc: &mut Document, lines: &[&[(i32, i32, i32, usize)]]) {
+    for (para, lines) in doc.sections[0].paragraphs.iter_mut().zip(lines) {
+        // Everything before the text takes eight units a control.
+        let lead = 8 * para
+            .chars
+            .iter()
+            .take_while(|c| !matches!(c, HwpChar::Text(_)))
+            .count() as u32;
+        para.line_segs = lines
+            .iter()
+            .enumerate()
+            .map(|(i, &(v, x, w, word))| {
+                let start = if i == 0 { 0 } else { lead + 5 * word as u32 };
+                line_seg(v, x, w, start)
+            })
+            .collect();
+    }
+}
+
+#[test]
+fn lines_beside_a_square_picture_are_narrowed_as_hangul_saves_them() {
+    let mut doc = document(&[36, 24, 24], CORNER);
+    anchor(
+        &mut doc,
+        0,
+        picture(TextWrap::Square, (18000, 9000), (0, 0)),
+    );
+    let drawn = draw(&doc);
+    assert_picture(&drawn, (0, 0, 0, 18000, 9000), "picture");
+    assert_near(
+        &tops(&drawn),
+        &[0, 1600, 3200, 4800, 6700, 8300, 9900, 11800, 13400],
+        "line tops",
+    );
+    assert_near(
+        &starts(&drawn),
+        &[18000, 18000, 18000, 18000, 18000, 18000, 0, 0, 0],
+        "line starts",
+    );
+    assert!(
+        drawn.lines.iter().all(|l| l.end <= WIDTH),
+        "{:?}",
+        drawn.lines
+    );
+}
+
+#[test]
+fn lines_start_below_a_top_and_bottom_picture_as_hangul_saves_them() {
+    let mut doc = document(&[36, 24, 24], CORNER);
+    let pic = picture(TextWrap::TopAndBottom, (18000, 9000), (0, 0));
+    anchor(&mut doc, 0, pic);
+    let drawn = draw(&doc);
+    assert_picture(&drawn, (0, 0, 0, 18000, 9000), "picture");
+    assert_near(
+        &tops(&drawn),
+        &[9000, 10600, 12200, 14100, 15700, 17600, 19200],
+        "line tops",
+    );
+    assert_near(&starts(&drawn), &[0; 7], "line starts");
+}
+
+#[test]
+fn a_picture_at_the_right_edge_ends_the_lines_beside_it() {
+    let mut doc = document(&[36, 24, 24], CORNER);
+    let pic = picture(TextWrap::Square, (18000, 9000), (WIDTH - 18000, 0));
+    anchor(&mut doc, 0, pic);
+    let drawn = draw(&doc);
+    assert_picture(&drawn, (0, 24520, 0, WIDTH, 9000), "picture");
+    assert_near(
+        &tops(&drawn),
+        &[0, 1600, 3200, 4800, 6700, 8300, 9900, 11800, 13400],
+        "line tops",
+    );
+    assert_near(&starts(&drawn), &[0; 9], "line starts");
+    for (index, line) in drawn.lines.iter().enumerate() {
+        let limit = if index < 6 { 24520 } else { WIDTH };
+        assert!(line.end <= limit, "line {index} crosses {limit}: {line:?}");
+    }
+}
+
+/// The probe's lines: the anchor's own line stays above the picture, and the lines of the next
+/// paragraphs whose boxes overlap it (2050, 3650, 5700 and 7300 below the anchor's line) go
+/// beside it.
+#[test]
+fn an_offset_square_picture_narrows_only_the_lines_it_overlaps() {
+    let mut doc = document(&[3, 3, 20, 20, 3], PROBE);
+    anchor(
+        &mut doc,
+        1,
+        picture(TextWrap::Square, (5670, 5670), (0, 3000)),
+    );
+    let drawn = draw(&doc);
+    let host = drawn.lines[1].top;
+    let below: Vec<i32> = tops(&drawn)[1..].iter().map(|top| top - host).collect();
+    assert_near(&below, &[0, 2050, 3650, 5700, 7300, 9350], "line tops");
+    assert_near(
+        &starts(&drawn),
+        &[0, 0, 5670, 5670, 5670, 5670, 0],
+        "line starts",
+    );
+    let top = host - 300 + 3000;
+    assert_picture(&drawn, (0, 0, top, 5670, top + 5670), "picture");
+}
+
+/// The probe's second picture: the next paragraph's first line starts exactly at the picture's
+/// bottom edge, without the paragraph's space before.
+#[test]
+fn an_offset_top_and_bottom_picture_moves_the_first_line_it_overlaps() {
+    let mut doc = document(&[3, 3, 20, 3], PROBE);
+    let pic = picture(TextWrap::TopAndBottom, (5670, 5670), (2000, 3000));
+    anchor(&mut doc, 1, pic);
+    let drawn = draw(&doc);
+    let host = drawn.lines[1].top;
+    let top = host - 300 + 3000;
+    assert_picture(&drawn, (0, 2000, top, 7670, top + 5670), "picture");
+    let below: Vec<i32> = tops(&drawn)[1..].iter().map(|top| top - host).collect();
+    assert_near(&below, &[0, 8370, 9970, 12020], "line tops");
+}
+
+#[test]
+fn an_empty_paragraph_over_a_top_and_bottom_picture_moves_below_it() {
+    let mut doc = document(&[3, 3, 0, 3], PROBE);
+    let pic = picture(TextWrap::TopAndBottom, (5670, 5670), (0, 3000));
+    anchor(&mut doc, 1, pic);
+    let drawn = draw(&doc);
+    let host = drawn.lines[1].top;
+    let below: Vec<i32> = tops(&drawn)[1..].iter().map(|top| top - host).collect();
+    // The preview gives an empty paragraph no space after it.
+    assert_near(&below, &[0, 8370 + LINE + 300], "line tops");
+}
+
+#[test]
+fn saved_lines_put_a_top_and_bottom_picture_above_its_paragraphs_text() {
+    let mut doc = document(&[36, 24, 24], CORNER);
+    let pic = picture(TextWrap::TopAndBottom, (18000, 9000), (0, 0));
+    anchor(&mut doc, 0, pic);
+    save_lines(
+        &mut doc,
+        &[
+            &[
+                (9000, 0, WIDTH, 0),
+                (10600, 0, WIDTH, 17),
+                (12200, 0, WIDTH, 34),
+            ],
+            &[(14100, 0, WIDTH, 0), (15700, 0, WIDTH, 17)],
+            &[(17600, 0, WIDTH, 0), (19200, 0, WIDTH, 17)],
+        ],
+    );
+    let drawn = draw(&doc);
+    assert_near(
+        &tops(&drawn),
+        &[9000, 10600, 12200, 14100, 15700, 17600, 19200],
+        "line tops",
+    );
+    assert_picture(&drawn, (0, 0, 0, 18000, 9000), "picture");
+}
+
+#[test]
+fn saved_lines_put_a_picture_at_its_offsets_from_the_paragraph() {
+    for wrap in [TextWrap::Square, TextWrap::TopAndBottom] {
+        let what = format!("{wrap:?}");
+        let mut doc = document(&[3, 3, 3], PROBE);
+        anchor(&mut doc, 1, picture(wrap, (5670, 5670), (2000, 3000)));
+        save_lines(
+            &mut doc,
+            &[
+                &[(300, 0, WIDTH, 0)],
+                &[(2350, 0, WIDTH, 0)],
+                &[(11000, 0, WIDTH, 0)],
+            ],
+        );
+        let drawn = draw(&doc);
+        assert_near(&tops(&drawn), &[300, 2350, 11000], &what);
+        assert_picture(&drawn, (0, 2000, 5050, 7670, 10720), &what);
+    }
+}
+
+/// Text on both sides of a picture, a negative offset and an anchor after the text have no
+/// measured rule here, so the lines stay where they were: full lines, with the next paragraph
+/// below the picture.
+#[test]
+fn unmeasured_pictures_leave_the_lines_alone() {
+    for (what, at) in [("both sides", (9000, 0)), ("negative offset", (0, -1000))] {
+        let mut doc = document(&[36, 24], CORNER);
+        anchor(&mut doc, 0, picture(TextWrap::Square, (18000, 9000), at));
+        let drawn = draw(&doc);
+        assert_near(&starts(&drawn), &[0; 5], what);
+        assert_near(&tops(&drawn), &[0, 1600, 3200, 9000, 10600], what);
+    }
+    let mut doc = document(&[36, 24], CORNER);
+    let para = &mut doc.sections[0].paragraphs[0];
+    para.chars.push(object_char(para));
+    para.controls.push(Control::Picture(picture(
+        TextWrap::Square,
+        (18000, 9000),
+        (0, 0),
+    )));
+    assert_near(&starts(&draw(&doc)), &[0; 5], "anchor after the text");
+}
+
+/// A paragraph that does not fit on the page with its picture keeps full lines (#1027).
+#[test]
+fn a_paragraph_that_crosses_the_page_keeps_full_lines() {
+    let mut doc = document(&[17 * 36, 17 * 20, 3], CORNER);
+    anchor(
+        &mut doc,
+        1,
+        picture(TextWrap::Square, (18000, 9000), (0, 0)),
+    );
+    let drawn = draw(&doc);
+    assert!(drawn.lines.last().unwrap().page > 0, "the text must cross");
+    assert_near(&starts(&drawn), &vec![0; drawn.lines.len()], "line starts");
+}
+
+/// Wherever the page ends below the picture, lines beside it are narrowed, no line is drawn over
+/// it and text on another page has nothing beside it.
+///
+/// A paragraph that moves whole to the next page is a known limit, not covered here: where Hangul
+/// draws its picture is not measured (#1027), so it keeps its old placement and its text can still
+/// be drawn over the picture.
+#[test]
+fn a_picture_narrows_no_line_of_another_page() {
+    let mut crossed = false;
+    /// The paragraph above it ends one line before the end of the page, and the space between the
+    /// two leaves too little room for that line. Longer ones fill the page themselves.
+    const MOVES_WHOLE: usize = 37;
+    for before in 28..46usize {
+        let mut doc = document(&[17 * before, 3, 17 * 12], CORNER);
+        anchor(
+            &mut doc,
+            1,
+            picture(TextWrap::Square, (18000, 3000), (0, 0)),
+        );
+        let drawn = draw(&doc);
+        let [(page, _, top, right, bottom)] = drawn.pictures[..] else {
+            panic!("{before} lines: {:?}", drawn.pictures);
+        };
+        if before == MOVES_WHOLE {
+            assert!(page == 1 && top.abs() < 3, "{:?}", drawn.pictures);
+            continue;
+        }
+        for line in &drawn.lines {
+            let beside = line.page == page && line.top + 1000 > top + 3 && line.top + 3 < bottom;
+            let start = if beside { right } else { 0 };
+            assert!(
+                (line.start - start).abs() < 3,
+                "{before} lines before: {line:?} beside {:?}",
+                drawn.pictures
+            );
+        }
+        crossed |= drawn.lines.last().unwrap().page == 1;
+    }
+    assert!(crossed, "no document had its text cross below the picture");
+}
+
+#[test]
+fn endnotes_start_below_the_picture() {
+    let mut doc = document(&[3], CORNER);
+    anchor(
+        &mut doc,
+        0,
+        picture(TextWrap::Square, (18000, 9000), (0, 0)),
+    );
+    let note = Paragraph {
+        chars: "AAAA".chars().map(HwpChar::Text).collect(),
+        ..Paragraph::default()
+    };
+    let para = &mut doc.sections[0].paragraphs[0];
+    para.chars.push(HwpChar::ExtCtrl {
+        code: hwp_model::ctrl_char::FOOTNOTE_ENDNOTE,
+        ctrl_id: *b"en  ",
+        payload: vec![0; 12],
+        ctrl_index: Some(para.controls.len() as u32),
+    });
+    para.controls.push(Control::Generic(GenericControl {
+        ctrl_id: *b"en  ",
+        data: Vec::new(),
+        paragraph_lists: vec![hwp_model::ParagraphList {
+            header_data: Vec::new(),
+            paragraphs: vec![note],
+        }],
+        extras: Vec::new(),
+        raw_children: Vec::new(),
+        gso_shapes: Vec::new(),
+        equation: None,
+        column_def: None,
+        caption: None,
+        hwpx_raw_xml: None,
+        chart: None,
+        container_box: None,
+    }));
+    let drawn = draw(&doc);
+    assert_near(
+        &starts(&drawn)[..1],
+        &[18000],
+        "the line beside the picture",
+    );
+    let note = drawn.lines.last().unwrap();
+    assert!(
+        drawn.lines.len() == 2 && note.top > 9000,
+        "the endnote is drawn over the picture: {:?}",
+        drawn.lines
+    );
+}
+
+/// The shading of a paragraph beside the picture is painted before the picture.
+#[test]
+fn shading_beside_a_picture_does_not_hide_it() {
+    let mut doc = document(&[3, 20], CORNER);
+    anchor(
+        &mut doc,
+        0,
+        picture(TextWrap::Square, (18000, 9000), (0, 0)),
+    );
+    doc.header.border_fills.push(BorderFill {
+        fill_type: 1,
+        bg_color: Some(0x00CC_CCCC),
+        ..Default::default()
+    });
+    let fill = BorderFillId(doc.header.border_fills.len() as u16);
+    let mut shape = doc.header.para_shapes[0].clone();
+    shape.border_fill_id = fill.0;
+    doc.header.para_shapes.push(shape);
+    doc.sections[0].paragraphs[1].para_shape =
+        hwp_model::ParaShapeId(doc.header.para_shapes.len() as u16 - 1);
+    let drawn = draw(&doc);
+    assert!(!drawn.fill_items.is_empty(), "the shading must draw");
+    assert!(
+        drawn
+            .fill_items
+            .iter()
+            .all(|&fill| fill < drawn.picture_items[0]),
+        "shading {:?} covers the picture {:?}",
+        drawn.fill_items,
+        drawn.picture_items
+    );
+}

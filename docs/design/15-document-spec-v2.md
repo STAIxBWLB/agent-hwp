@@ -248,7 +248,10 @@ not know, such as `tight`, fails as `parse_error`, and the message lists the kno
   background, so a shape without a fill hides what lies behind its box.
 
 Hangul lays text out around a `square` or `top_and_bottom` picture when it opens the file. `ahwp render`
-does not yet: it ignores the offsets of a paragraph anchor and can draw text over such a picture.
+does the same for body text in one column when the picture touches the left or right edge of the column:
+lines beside a `square` picture are narrowed, and lines at a `top_and_bottom` picture start below it. It
+does not yet do so, and can draw text over the picture, when text would run on both sides of it or when
+the paragraph that holds it crosses a page or moves whole to the next page (#1027).
 Pictures behind or in front of the text are drawn at their stated place and move no text.
 
 ### Headers and footers

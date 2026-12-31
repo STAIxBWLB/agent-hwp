@@ -1673,6 +1673,7 @@ impl BodyBand {
             nested: false,
             column_relations_only: self.switched && self.band.is_multiple_of(2),
             switched_body: self.switched,
+            text_float: None,
         }
     }
 }
@@ -1847,6 +1848,9 @@ fn kept_extent(
             measure_equations,
             inline_table.as_ref().map(InlineTable::shape),
             &crate::tab::tab_stops(doc, para),
+            // ponytail: a keep group is measured without a picture above it, so it can be placed
+            // at a page bottom that the picture's room no longer leaves it.
+            None,
             warnings,
         );
         if whole {
@@ -1986,6 +1990,8 @@ fn layout_document_pages(
         let mut equation_flow = CachedEquationFlow::default();
         // Flow cursor: bottom y of content actually placed on this page, in page coordinates.
         let mut content_bottom = body_top;
+        // The picture the text below keeps clear of (#989), while it is on the current page.
+        let mut text_float: Option<WrapBox> = None;
         let mut skipped_controls = 0usize;
         let mut paras_on_page = 0usize;
 
@@ -2222,6 +2228,19 @@ fn layout_document_pages(
             let explicit_page =
                 para.header.break_type & 0x04 != 0 || (column_break && col_count == 1);
             let switch_here = column_switch.filter(|&(index, _)| index == para_index);
+            // Only plain text is laid around a picture. A paragraph with an object of its own, or
+            // one that changes the columns, starts below it.
+            if let Some(placed) = text_float
+                && (placed.page != pages.len()
+                    || (para.line_segs.is_empty()
+                        && (body_column_definition(para).is_some()
+                            || para.controls.iter().any(crate::gso::is_laid_object))))
+            {
+                if placed.page == pages.len() {
+                    content_bottom = content_bottom.max(placed.bottom);
+                }
+                text_float = None;
+            }
             // #787 (B22, probes d and f-j): both columns open 1136 HWPUNIT
             // below the last saved line, independent of line and paragraph
             // spacing. Measure the first group from that same origin. A
@@ -2539,6 +2558,10 @@ fn layout_document_pages(
             };
             let mut b20_anchor: Option<crate::gso::AnchorCtx> = None;
             let mut b20_boundary = false;
+            // The serialization pass keeps the lines it wrote before #989: no saved file shows
+            // the ones beside a picture with offsets or margins.
+            let hosts_float = anchors.is_none() && single_column && !switched_columns && !flowing;
+            let mut host_float: Option<WrapBox> = None;
 
             // Paragraph background/border pass (border_fill). Split the background into per-page
             // fragments when a paragraph crosses a page or column boundary (GC-9). Fragment state:
@@ -2583,7 +2606,21 @@ fn layout_document_pages(
                 let mut equation_extra = 0.0;
                 let mut reflow_shift = None;
                 let metrics = crate::lineseg::paragraph_metrics(doc, para);
-                let line_top = content_bottom + geom.spacing_top;
+                let mut line_top = content_bottom + geom.spacing_top;
+                let height = metrics.height as f32 / 100.0;
+                if let Some(placed) = text_float
+                    && overlaps((line_top, line_top + height), (placed.top, placed.bottom))
+                    && placed
+                        .beside(
+                            (body_left, body_width),
+                            body_width - geom.left - geom.right,
+                            height,
+                            body_bottom,
+                        )
+                        .is_none()
+                {
+                    line_top = placed.bottom;
+                }
                 let fits = single_column && line_top + metrics.height as f32 / 100.0 <= body_bottom;
                 let scope = band_at(col_band, switched_columns, col_width, col_gap)
                     .anchor(geom, line_top)
@@ -2639,6 +2676,44 @@ fn layout_document_pages(
                     if !equation_wraps {
                         b20_anchor = b20_anchor_at(top, entry_band);
                     }
+                    let column = (
+                        body_left + entry_band as f32 * body_column_stride,
+                        cacheless_width,
+                    );
+                    if hosts_float
+                        && let Some(anchor) = b20_anchor
+                        && let Some((anchor, placed)) = WrapBox::of(doc, para, anchor, pages.len())
+                        && placed.bottom <= body_bottom
+                        && (placed.pushes || placed.room(column).is_some())
+                    {
+                        // Where Hangul puts a picture whose text crosses the page is not
+                        // measured, so such a paragraph keeps its placement in the flow.
+                        let mut trial = warnings.scratch();
+                        let wrap = wrap_body(
+                            store,
+                            doc,
+                            &page,
+                            para,
+                            (column.0, top),
+                            column.1,
+                            marker.as_deref(),
+                            &notes,
+                            &page_numbers,
+                            measure_equations,
+                            inline_shape,
+                            &tabs,
+                            Some((placed, body_bottom)),
+                            &mut trial,
+                        );
+                        warnings.absorb_budget(&trial);
+                        let down = wrap.push.map_or(0.0, |(_, down)| down);
+                        if wrap.lines.last().is_some_and(|line| {
+                            line.baseline + down + line.descent(wrap.max_size) <= body_bottom
+                        }) {
+                            b20_anchor = Some(anchor);
+                            host_float = Some(placed);
+                        }
+                    }
                     let WrappedBody {
                         scratch,
                         marker_items,
@@ -2648,19 +2723,24 @@ fn layout_document_pages(
                         box_bottom,
                         extra,
                         line_advance,
+                        push,
                     } = wrap_body(
                         store,
                         doc,
                         &page,
                         para,
-                        (body_left + entry_band as f32 * body_column_stride, top),
-                        cacheless_width,
+                        (column.0, top),
+                        column.1,
                         marker.as_deref(),
                         &notes,
                         &page_numbers,
                         measure_equations,
                         inline_shape,
                         &tabs,
+                        host_float
+                            .or(text_float)
+                            .filter(|_| !equation_wraps)
+                            .map(|placed| (placed, body_bottom)),
                         warnings,
                     );
                     let descent = max_size * 0.4;
@@ -2700,6 +2780,10 @@ fn layout_document_pages(
                     for (i, line) in lines.iter().enumerate() {
                         let start_item = line.start;
                         let mut opens_page = None;
+                        // Below the picture, unless an earlier line already left its page.
+                        if let Some((_, down)) = push.filter(|&(at, _)| at == i && dy == 0.0) {
+                            dy = down;
+                        }
                         if (lines_in_band > 0 || band_has_content)
                             && line.baseline + dy + line.descent(max_size) > body_bottom
                         {
@@ -3007,6 +3091,9 @@ fn layout_document_pages(
                 let bg_closed_by_split = bg_slice_top.is_some() && split_ctx.bg_slice.is_none();
                 if bg_closed_by_split && !objects_split {
                     bg_slice_top = None;
+                }
+                if b20_anchor.is_some() && host_float.is_some() {
+                    text_float = host_float;
                 }
                 content_bottom = objects_bottom;
                 equation_flow.shift += row_growth;
@@ -3401,7 +3488,24 @@ fn layout_document_pages(
                     anchor_band = col_band;
                     para_top = Some(baseline_y - baseline_gap_pt);
                     if i == 0 && !b20_boundary {
-                        b20_anchor = b20_anchor_at(baseline_y - baseline_gap_pt, col_band);
+                        let line_top = baseline_y - baseline_gap_pt;
+                        b20_anchor = b20_anchor_at(line_top, col_band);
+                        if hosts_float
+                            && let Some((anchor, placed)) = saved_float(
+                                |top| {
+                                    let anchor = b20_anchor_at(top + geom.spacing_top, col_band)?;
+                                    WrapBox::of(doc, para, anchor, pages.len())
+                                },
+                                (line_top, line_top + seg.line_height as f32 / 100.0),
+                                (box_x, box_x + seg.seg_width as f32 / 100.0),
+                                (line_top - geom.spacing_top).max(body_top),
+                                content_bottom,
+                            )
+                            && placed.bottom <= body_bottom + 0.01
+                        {
+                            b20_anchor = Some(anchor);
+                            host_float = Some(placed);
+                        }
                     }
                 }
                 if i == 0
@@ -3548,6 +3652,9 @@ fn layout_document_pages(
                 None,
             );
             store.switched_top_para = None;
+            if b20_anchor.is_some() && host_float.is_some() {
+                text_float = host_float;
+            }
             content_bottom = objects_bottom;
             equation_flow.shift += row_growth;
             equation_flow.active |= row_growth > 0.0;
@@ -3622,6 +3729,9 @@ fn layout_document_pages(
         // note height, preserving last-page footnote space and opening as many
         // continuation pages as required.
         if !pending_endnotes.is_empty() {
+            if let Some(placed) = text_float.filter(|placed| placed.page == pages.len()) {
+                content_bottom = content_bottom.max(placed.bottom);
+            }
             let heights: Vec<f32> = pending_endnotes
                 .iter()
                 .map(|note| measure_note_height(doc, store, &page, note, body_left, body_width))
@@ -3886,6 +3996,8 @@ struct PageLayers {
 /// One B20 object's items and the segment span (paragraph) that owns them.
 struct LayerEntry {
     items: Vec<Item>,
+    /// A [`crate::gso::Layer::Flow`] object: ahead of the other entries of `front`.
+    flow: bool,
     owner: Option<usize>,
     /// A crossing table's cell and paragraph spans are placed with this entry.
     carried: CarriedSegments,
@@ -3912,13 +4024,22 @@ impl PageLayers {
     ) {
         let entry = LayerEntry {
             items,
+            flow: layer == crate::gso::Layer::Flow,
             owner,
             carried: CarriedSegments::default(),
             unmeasured,
         };
+        self.insert(layer, entry);
+    }
+
+    fn insert(&mut self, layer: crate::gso::Layer, entry: LayerEntry) {
         match layer {
             crate::gso::Layer::Front => self.front.push(entry),
             crate::gso::Layer::Behind => self.behind.push(entry),
+            crate::gso::Layer::Flow => {
+                let at = self.front.partition_point(|e| e.flow);
+                self.front.insert(at, entry);
+            }
         }
     }
 
@@ -3944,10 +4065,7 @@ fn flush_layers(page: &mut PageList, layers: &mut PageLayers, rec: &mut SegmentR
     let carry = std::mem::take(&mut layers.carry);
     flush_page_layers(page, layers, rec);
     for (layer, entry) in carry {
-        match layer {
-            crate::gso::Layer::Front => layers.front.push(entry),
-            crate::gso::Layer::Behind => layers.behind.push(entry),
-        }
+        layers.insert(layer, entry);
     }
 }
 
@@ -5977,6 +6095,7 @@ fn place_b23_crossing<'s>(
         plan.layer,
         LayerEntry {
             items: rest,
+            flow: false,
             owner: rec.current_owner(),
             carried,
             // A continuation that draws nothing (a blank rest without fill or border) has no order.
@@ -7385,10 +7504,13 @@ struct WrappedBody {
     box_bottom: f32,
     extra: f32,
     line_advance: f32,
+    /// The first line that goes below a picture, and how far down it and the lines after it move.
+    push: Option<(usize, f32)>,
 }
 
 /// Wrap once with the same dynamic content for both measurement and placement.
-/// The caller chooses which lines to keep and where to start a new page.
+/// The caller chooses which lines to keep and where to start a new page. `float` is the picture
+/// the lines keep clear of, with the bottom of the body.
 #[allow(clippy::too_many_arguments)]
 fn wrap_body(
     store: &mut FontStore,
@@ -7403,6 +7525,7 @@ fn wrap_body(
     measure_equations: bool,
     inline_shape: Option<(usize, f32, f32)>,
     tabs: &[TabStop],
+    float: Option<(WrapBox, f32)>,
     warnings: &mut RenderIssueAccumulator,
 ) -> WrappedBody {
     let marks = footnote::para_marks(notes, para);
@@ -7427,6 +7550,16 @@ fn wrap_body(
     let left = column_left + geom.left;
     let avail = (width - geom.left - geom.right).max(4.0);
     let baseline_y = top + max_size * 1.2;
+    let (first, rest) = line_indents(&geom, 0.0);
+    let beside = float.and_then(|(placed, body_bottom)| {
+        placed.beside(
+            (column_left, width),
+            avail - first.max(rest).clamp(0.0, avail * 0.8),
+            max_size,
+            body_bottom,
+        )
+    });
+    let start = LineStart { x: left, beside };
     // A fallback paragraph carries no cached line geometry, so no line here can
     // declare a page boundary the way the cached band's `LineSeg` flags do.
     // Wrap into a scratch page first, then move whole lines onto real pages,
@@ -7448,7 +7581,11 @@ fn wrap_body(
             store,
             doc,
             m,
-            (left, baseline_y, marker_size(doc, para, &items)),
+            (
+                start.frame(baseline_y, avail).0,
+                baseline_y,
+                marker_size(doc, para, &items),
+            ),
             warnings,
         );
     }
@@ -7484,7 +7621,7 @@ fn wrap_body(
     let last_y = place_cacheless_paragraph(
         &mut scratch,
         items,
-        left,
+        start,
         tab_origin,
         baseline_y,
         avail,
@@ -7506,7 +7643,19 @@ fn wrap_body(
     if let Some(first) = lines.first_mut() {
         first.start = 0;
     }
+    // ponytail: an inline object moves lines down after they were narrowed beside a picture, so
+    // one that leaves the picture stays narrow. Wrap again once a saved file shows such a line.
     let extra = reserve_inline_lines(&mut scratch, &mut lines, max_size);
+    let push = float.filter(|_| beside.is_none()).and_then(|(placed, _)| {
+        lines.iter().enumerate().find_map(|(index, line)| {
+            let top = line.baseline - line.ascent(max_size);
+            overlaps(
+                (top, line.box_bottom(max_size)),
+                (placed.top, placed.bottom),
+            )
+            .then_some((index, placed.bottom - top))
+        })
+    });
     // Taken before the trim below: a trailing line that draws nothing still takes its place.
     let box_bottom = lines
         .last()
@@ -7532,6 +7681,7 @@ fn wrap_body(
         box_bottom,
         extra,
         line_advance,
+        push,
     }
 }
 
@@ -13406,6 +13556,160 @@ fn reserve_inline_lines(page: &mut PageList, lines: &mut [WrappedLine], text_siz
             .map_or(0.0, |line| line.descent(text_size) - text_size * 0.4)
 }
 
+/// The picture box the lines of one paragraph are laid beside (#989): it touches one edge of the
+/// column, and a line whose box overlaps it loses `shift` at its start or `trim` at its end.
+#[derive(Debug, Clone, Copy)]
+struct Beside {
+    top: f32,
+    bottom: f32,
+    shift: f32,
+    trim: f32,
+    /// The paragraph's largest text size: a line box runs that far down from the line's top.
+    // ponytail: one height for every line; a line of smaller text next to the box edge is judged
+    // by the largest size. Measure each line once a mixed-size paragraph is saved by Hangul.
+    size: f32,
+    /// A line that does not fit above this goes to the next page, clear of the picture.
+    body_bottom: f32,
+}
+
+/// The room a paragraph's picture takes on page `page`, outer margins included (#989). The body
+/// text of its paragraph and of the ones after it keeps clear of it.
+// ponytail: no saved file shows what the outer margins do to the lines; they widen the box.
+#[derive(Debug, Clone, Copy)]
+struct WrapBox {
+    page: usize,
+    left: f32,
+    top: f32,
+    right: f32,
+    bottom: f32,
+    /// No text beside the picture (TOP_AND_BOTTOM).
+    pushes: bool,
+}
+
+impl WrapBox {
+    /// The box of `para`'s picture under `anchor`, and the anchor that places the picture there.
+    fn of(
+        doc: &Document,
+        para: &Paragraph,
+        anchor: crate::gso::AnchorCtx,
+        page: usize,
+    ) -> Option<(crate::gso::AnchorCtx, Self)> {
+        let float = crate::gso::text_float(para)?;
+        let Control::Picture(pic) = &para.controls[float.control_index] else {
+            return None;
+        };
+        // A picture whose data is missing is drawn as a placeholder in the flow.
+        doc.resolve_bin(&pic.bin_ref)?;
+        let (x, y) = crate::gso::resolve_float_origin(&float.pos, float.size, &anchor.frames);
+        let [left, right, top, bottom] = float.margins;
+        Some((
+            crate::gso::AnchorCtx {
+                text_float: Some(float.control_index),
+                ..anchor
+            },
+            Self {
+                page,
+                left: x - left,
+                top: y - top,
+                right: x + float.size.0 + right,
+                bottom: y + float.size.1 + bottom,
+                pushes: float.pushes,
+            },
+        ))
+    }
+
+    /// What a line in `column` (left edge, width) loses at its start and at its end. `None` for a
+    /// picture that leaves text on both sides, which is not laid out (#989).
+    fn room(&self, (left, width): (f32, f32)) -> Option<(f32, f32)> {
+        if self.left <= left + 0.5 {
+            Some(((self.right - left).max(0.0), 0.0))
+        } else if self.right >= left + width - 0.5 {
+            Some((0.0, (left + width - self.left).max(0.0)))
+        } else {
+            None
+        }
+    }
+
+    /// The narrowed lines beside the picture, or `None` when lines go below it: for a
+    /// TOP_AND_BOTTOM picture, or when less than one character of `avail` is left.
+    fn beside(
+        &self,
+        column: (f32, f32),
+        avail: f32,
+        size: f32,
+        body_bottom: f32,
+    ) -> Option<Beside> {
+        let (shift, trim) = self.room(column).filter(|_| !self.pushes)?;
+        (avail - shift - trim >= size).then_some(Beside {
+            top: self.top,
+            bottom: self.bottom,
+            shift,
+            trim,
+            size,
+            body_bottom,
+        })
+    }
+}
+
+/// Where a paragraph with saved lines has its picture (#989). The lines are Hangul's; the paragraph
+/// top is not saved. It is the first line's top less the space before, unless the picture there
+/// covers that line: then the picture moved the line down to its bottom edge, and the top follows
+/// from that. `None` when neither fits below `flow_bottom`, the end of the text above.
+fn saved_float(
+    anchor_at: impl Fn(f32) -> Option<(crate::gso::AnchorCtx, WrapBox)>,
+    line: (f32, f32),
+    span: (f32, f32),
+    top: f32,
+    flow_bottom: f32,
+) -> Option<(crate::gso::AnchorCtx, WrapBox)> {
+    let (anchor, placed) = anchor_at(top)?;
+    let covers = overlaps(line, (placed.top, placed.bottom))
+        && (placed.pushes || overlaps(span, (placed.left, placed.right)));
+    if !covers {
+        return Some((anchor, placed));
+    }
+    let top = top - (placed.bottom - line.0);
+    // One point absorbs the rounding of the saved line above.
+    if top < flow_bottom - 1.0 {
+        return None;
+    }
+    anchor_at(top)
+}
+
+/// Where the lines of a wrap start: `x`, less the room a picture takes beside them.
+#[derive(Debug, Clone, Copy)]
+struct LineStart {
+    x: f32,
+    beside: Option<Beside>,
+}
+
+impl From<f32> for LineStart {
+    fn from(x: f32) -> Self {
+        Self { x, beside: None }
+    }
+}
+
+impl LineStart {
+    /// The start and the right limit of the line on `baseline`.
+    fn frame(self, baseline: f32, max_width: f32) -> (f32, f32) {
+        let (shift, trim) = self
+            .beside
+            .filter(|b| {
+                let top = baseline - b.size * 1.2;
+                overlaps((top, top + b.size), (b.top, b.bottom))
+                    && baseline + b.size * 0.4 <= b.body_bottom
+            })
+            .map_or((0.0, 0.0), |b| (b.shift, b.trim));
+        (self.x + shift, self.x + max_width - trim)
+    }
+}
+
+/// Whether two vertical ranges share more than a rounding error: Hangul lets a line start exactly
+/// on the bottom edge of a picture.
+fn overlaps(a: (f32, f32), b: (f32, f32)) -> bool {
+    a.1 > b.0 + 0.01 && a.0 < b.1 - 0.01
+}
+
 /// Places a cacheless paragraph in both cacheless contexts (body and nested lists). A right or
 /// center aligned paragraph aligns each visual line on its own, soft wrap or forced break alike,
 /// within that line's indented box and by its visible width (#662, #668).
@@ -13419,7 +13723,7 @@ fn reserve_inline_lines(page: &mut PageList, lines: &mut [WrappedLine], text_siz
 fn place_cacheless_paragraph(
     page: &mut PageList,
     items: Vec<InlineItem>,
-    left: f32,
+    left: impl Into<LineStart>,
     tab_origin: Option<f32>,
     baseline: f32,
     available: f32,
@@ -13433,6 +13737,11 @@ fn place_cacheless_paragraph(
     mut lines: Option<&mut Vec<WrappedLine>>,
     warnings: &mut RenderIssueAccumulator,
 ) -> f32 {
+    let left = left.into();
+    let rest = LineStart {
+        x: left.x + rest_indent,
+        ..left
+    };
     // Hancom aligns every visual line of a right or centered paragraph inside its own indented
     // line, by its visible width without trailing ordinary spaces (rule B17, #668): the right
     // edge stays at the paragraph's right margin and a center sits at the midpoint of
@@ -13441,8 +13750,7 @@ fn place_cacheless_paragraph(
     if matches!(align, 2 | 3) {
         let factor = if align == 3 { 0.5 } else { 1.0 };
         let mut baseline = baseline;
-        let x = left + rest_indent;
-        let wrap_width = (left + available - x).max(1.0);
+        let wrap_width = (left.x + available - rest.x).max(1.0);
         let mut indent = first_indent - rest_indent;
         let mut remaining = items.into_iter();
         loop {
@@ -13461,7 +13769,7 @@ fn place_cacheless_paragraph(
             let end = place_wrapped(
                 page,
                 span,
-                x,
+                rest,
                 None,
                 baseline,
                 wrap_width,
@@ -13485,7 +13793,7 @@ fn place_cacheless_paragraph(
     place_wrapped(
         page,
         items,
-        left + rest_indent,
+        rest,
         tab_origin,
         baseline,
         (available - rest_indent).max(1.0),
@@ -13523,7 +13831,7 @@ fn place_cacheless_paragraph(
 fn place_wrapped(
     page: &mut PageList,
     mut items: Vec<InlineItem>,
-    x0: f32,
+    start: impl Into<LineStart>,
     tab_origin: Option<f32>,
     first_baseline_y: f32,
     max_width: f32,
@@ -13536,13 +13844,14 @@ fn place_wrapped(
     warnings: &mut RenderIssueAccumulator,
     align_each_line: Option<f32>,
 ) -> f32 {
-    let limit = x0 + max_width;
+    let origin = start.into();
+    let (mut x0, mut limit) = origin.frame(first_baseline_y, max_width);
     // #898 measures the first line only: this holds that line's column edge until the pen starts
     // another line, which keeps the line-start origin every later line had before that issue.
     // Being measured is carried by `Some`, so a first line that starts on the column edge keeps
     // it. The distance from that edge to the line start is read off `line_left` at the tab, since
     // `line_left` - not `x0` - is the start of the line being placed.
-    let mut first_line_edge = tab_origin;
+    let mut first_line_edge = tab_origin.map(|edge| edge + (x0 - origin.x));
     let mut first_item = page.items.len();
     let word_widths = (wrap_hangul_words && max_width.is_finite())
         .then(|| crate::shape::hangul_word_widths(&items));
@@ -13681,6 +13990,7 @@ fn place_wrapped(
                             first_item = page.items.len();
                         }
                         y += line_advance;
+                        (x0, limit) = origin.frame(y, max_width);
                         if let Some(lines) = lines.as_deref_mut() {
                             let mut line = WrappedLine::new(page.items.len(), y);
                             let offset = sources[..i]
@@ -13746,6 +14056,7 @@ fn place_wrapped(
                         first_item = page.items.len();
                     }
                     y += line_advance;
+                    (x0, limit) = origin.frame(y, max_width);
                     if let Some(lines) = lines.as_deref_mut() {
                         lines.push(WrappedLine::new(page.items.len(), y));
                     }
@@ -13798,6 +14109,7 @@ fn place_wrapped(
                     // on its own line. The alignment slack is zero, so it cannot move left.
                     first_item = page.items.len();
                     y += line_advance;
+                    (x0, limit) = origin.frame(y, max_width);
                     if let Some(lines) = lines.as_deref_mut() {
                         lines.push(WrappedLine::new(page.items.len(), y));
                     }
@@ -13870,6 +14182,7 @@ fn place_wrapped(
                     first_item = page.items.len();
                 }
                 y += line_advance;
+                (x0, limit) = origin.frame(y, max_width);
                 if let Some(lines) = lines.as_deref_mut() {
                     lines.push(WrappedLine::new(page.items.len(), y));
                 }
