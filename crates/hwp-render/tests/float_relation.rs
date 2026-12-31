@@ -1206,9 +1206,9 @@ fn rect_indices(list: &DisplayList, page: usize, color: u32) -> Vec<usize> {
 const BG: u32 = 0x0000_ff00;
 
 #[test]
-fn z3_behind_pictures_paint_above_every_paragraph_background() {
+fn z3_behind_pictures_paint_below_every_paragraph_background() {
     // P0 has no background, P1 an opaque one, and P2 anchors a behind picture: the picture
-    // paints above P1's fill (main drew it visibly) and below every body item.
+    // paints below P1's fill, as in Hangul (#992), and below every other body item.
     let doc = with_background(
         with_body_tables(with_pictures(
             3,
@@ -1227,8 +1227,8 @@ fn z3_behind_pictures_paint_above_every_paragraph_background() {
     assert!(!fills.is_empty(), "setup: P1 draws its background");
     let (_, index, ..) = images(&list)[0];
     assert!(
-        fills.iter().all(|&f| f < index),
-        "Z3: picture {index} above backgrounds {fills:?}"
+        fills.iter().all(|&f| index < f),
+        "Z3: picture {index} below backgrounds {fills:?}"
     );
     let body: Vec<usize> = body_indices(&list, 0)
         .into_iter()
@@ -1238,6 +1238,56 @@ fn z3_behind_pictures_paint_above_every_paragraph_background() {
         !body.is_empty() && body.iter().all(|&b| index < b),
         "Z3: picture {index} below body {body:?}"
     );
+}
+
+/// A shaded paragraph that continues onto a second page or column keeps its shading above a
+/// behind picture there too (#992).
+#[test]
+fn z3_a_continued_background_paints_above_behind_pictures() {
+    // The shaded paragraph's second cached line opens the next page (0x1) or column (0x2). The
+    // picture's own paragraph neither crosses a page nor stands in the two columns: there it
+    // would leave the layer (#1027, P19).
+    for (columns, shaded, host) in [(false, 0, 1), (true, 1, 0)] {
+        let mut doc = with_background(document(3), shaded, BG);
+        let paras = &mut doc.sections[0].paragraphs;
+        if columns {
+            paras[0].controls.push(column_def(1));
+            paras[shaded].controls.push(column_def(2));
+        }
+        let top = 1600 * shaded as i32;
+        for (at, para) in paras.iter_mut().enumerate() {
+            para.line_segs = vec![cached_line(1600 * at as i32)];
+        }
+        let mut second = cached_line(if columns { top } else { 0 });
+        second.text_start = 2;
+        second.flags = if columns { 0x2 } else { 0x1 };
+        paras[shaded].line_segs.push(second);
+        // Without a picture, the background draws its two slices.
+        let slices = |list: &DisplayList| -> Vec<(usize, usize)> {
+            (0..list.pages.len())
+                .flat_map(|page| {
+                    rect_indices(list, page, BG)
+                        .into_iter()
+                        .map(move |i| (page, i))
+                })
+                .collect()
+        };
+        let pages: Vec<usize> = slices(&layout(&doc))
+            .iter()
+            .map(|&(page, _)| page)
+            .collect();
+        let want = if columns { [0, 0] } else { [0, 1] };
+        assert_eq!(pages, want, "setup: columns {columns}");
+        let list = layout(&layered(&doc, host, TextWrap::BehindText));
+        let (page, picture, ..) = images(&list)[0];
+        let mut fills = slices(&list);
+        fills.retain(|&(p, _)| p == page);
+        assert_eq!(fills.len(), if columns { 2 } else { 1 }, "setup: {columns}");
+        assert!(
+            fills.iter().all(|&(_, fill)| picture < fill),
+            "columns {columns}: picture {picture}, backgrounds {fills:?}"
+        );
+    }
 }
 
 /// The rows of two documents that differ only in the picture's layer must match exactly: the
@@ -1258,10 +1308,10 @@ fn assert_same_rows(behind: &Document, front_doc: &Document, what: &str) {
     }
 }
 
-/// Many behind pictures and background slices on one page: the layer flush moves every fill to
-/// the front in order, then every behind picture in document order, then the rest of the page in
-/// its order, and no row changes. The front-layer document is the reference order (the front
-/// layer only appends), so this compares the reordered page against the order it came from.
+/// Many behind pictures and background slices on one page: the layer flush puts every behind
+/// picture at the head in document order, then the page in its order, backgrounds included, and
+/// no row changes. The front-layer document is the reference order (the front
+/// layer only appends), so this compares the page against the order it came from.
 #[test]
 fn z3_many_behind_pictures_and_fills_keep_the_reference_order_and_rows() {
     fn build(wrap: TextWrap) -> Document {
@@ -1287,7 +1337,6 @@ fn z3_many_behind_pictures_and_fills_keep_the_reference_order_and_rows() {
     assert_eq!(images(&list_b).len(), 8, "setup: eight pictures draw");
     assert_eq!(list_b.pages.len(), list_f.pages.len());
     for (page, (pb, pf)) in list_b.pages.iter().zip(&list_f.pages).enumerate() {
-        let is_fill = |item: &Item| matches!(item, Item::Rect { fill, .. } if *fill == BG);
         let is_image = |item: &Item| matches!(item, Item::Image { .. });
         // Items have no Debug or PartialEq: identify each by its variant and position.
         let key = |item: &Item| match item {
@@ -1296,19 +1345,10 @@ fn z3_many_behind_pictures_and_fills_keep_the_reference_order_and_rows() {
             Item::Image { x, y, w, h, .. } => format!("i {x} {y} {w} {h}"),
             other => format!("o {:?}", std::mem::discriminant(other)),
         };
-        let mut want: Vec<String> = pf.items.iter().filter(|i| is_fill(i)).map(key).collect();
-        want.extend(pf.items.iter().filter(|i| is_image(i)).map(key));
-        want.extend(
-            pf.items
-                .iter()
-                .filter(|i| !is_fill(i) && !is_image(i))
-                .map(key),
-        );
+        let mut want: Vec<String> = pf.items.iter().filter(|i| is_image(i)).map(key).collect();
+        want.extend(pf.items.iter().filter(|i| !is_image(i)).map(key));
         let got: Vec<String> = pb.items.iter().map(key).collect();
-        assert_eq!(
-            got, want,
-            "page {page}: fills, then behind pictures, then the rest"
-        );
+        assert_eq!(got, want, "page {page}: behind pictures, then the rest");
     }
     assert_same_rows(&behind, &front_doc, "many behind pictures and fills");
 }

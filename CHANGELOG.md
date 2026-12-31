@@ -28,9 +28,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   Supported are the paper and the page with `behind_text`. `ahwp render` now draws such pictures at
   their stated place, above the body's behind-text pictures and below the text, instead of stacking
   them at the left margin. `examples/document-spec-v2/chapter-tabs.json` has a cover and two chapters.
-  On a page with a body picture behind the text, `ahwp render` still paints behind-text pictures over
-  paragraph shading, which Hangul does not (#992). The page-hiding control does not hide them yet, and
-  the order of pictures with different wraps in one header is not verified against Hangul (#1032).
+  The page-hiding control does not hide them yet, and the order of pictures with different wraps in
+  one header is not verified against Hangul (#1032).
 
 **Changed**
 
@@ -60,6 +59,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- `ahwp render` paints the shading of a paragraph above every picture behind the text, as Hangul does
+  (#992). A page with such a picture in its body used to move the shading of all its paragraphs below
+  the behind-text pictures, those of the header and footer included, so the picture hid the shading.
 - `ahwp compose` writes a `.hwp` file that has a header or footer together with a picture, chart or
   shape (#880). It failed its own check of the finished file ("합성 문서 의미 검증 실패"): the
   writer gives the header or footer a box size when the document has a picture, and the check

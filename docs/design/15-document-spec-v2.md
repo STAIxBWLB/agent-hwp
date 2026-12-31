@@ -277,10 +277,9 @@ page its header or footer shows on, such as a chapter tab:
 - A header belongs to one section, so give each chapter its own section. `page_number.start` is stated
   for each section. Adding a page to one chapter does not renumber the next.
 
-`ahwp render` paints in the same order, with two differences. On a page that has a body picture behind the
-text, pictures behind the text also cover paragraph shading, which Hangul paints above them (#992).
-Header and footer text is drawn after an `in_front_of_text` body picture, so it stays visible on top of
-the picture; how Hangul orders those two is not measured yet (#1024).
+`ahwp render` paints in the same order. One pair is not measured in Hangul yet: `ahwp render` draws
+header and footer text after an `in_front_of_text` body picture, so the text stays visible on top of
+the picture (#1024).
 
 ## Images in table cells in 2.1
 

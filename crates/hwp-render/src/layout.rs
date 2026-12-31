@@ -2774,7 +2774,6 @@ fn layout_document_pages(
                                 warnings,
                             );
                             rec.items_inserted(bg_slice_insert, inserted);
-                            layers.bg_inserted(bg_slice_insert, inserted);
                             bg_first_slice = false;
                         }
                         if flowing && band != col_band && opens_page.is_none() && i > 0 {
@@ -3073,7 +3072,6 @@ fn layout_document_pages(
                         None
                     };
                     rec.items_inserted_for(owner, slice_insert, inserted);
-                    layers.bg_inserted(slice_insert, inserted);
                 }
                 if let Some(shift) = reflow_shift {
                     equation_flow.shift = shift + row_growth;
@@ -3190,7 +3188,6 @@ fn layout_document_pages(
                             warnings,
                         );
                         rec.items_inserted(bg_slice_insert, inserted);
-                        layers.bg_inserted(bg_slice_insert, inserted);
                         bg_first_slice = false;
                     }
                     if col_count > 1 && !page_break && i > 0 {
@@ -3555,7 +3552,6 @@ fn layout_document_pages(
                     None
                 };
                 rec.items_inserted_for(owner, slice_insert, inserted);
-                layers.bg_inserted(slice_insert, inserted);
             }
             rec.end_segment(&page);
         }
@@ -3833,23 +3829,20 @@ fn layout_document_pages(
 /// The B20 paint layers of the page being filled (rule B20, #633; design rows Z1-Z5).
 ///
 /// A B20 object's items wait here instead of in `page.items`, and [`flush_layers`] places them
-/// when the page's body content ends: BEHIND_TEXT items after every paragraph background fill
-/// on the page and before its first body item, IN_FRONT_OF_TEXT items after every body item
-/// and before notes and furniture. Each kind keeps document order. The display budget is
+/// when the page's body content ends: BEHIND_TEXT items before every item of the body, paragraph
+/// backgrounds included (#992), IN_FRONT_OF_TEXT items after every body item and before notes
+/// and furniture. Each kind keeps document order. The display budget is
 /// charged when the items are created, as on main, so an exhausted budget stops at the same
 /// object.
 #[derive(Default)]
 struct PageLayers {
     front: Vec<LayerEntry>,
     behind: Vec<LayerEntry>,
-    /// Indices of the paragraph background fills `draw_para_bg_slice` inserted on this page,
-    /// ascending and kept current under later inserts.
-    bg_fills: Vec<usize>,
     /// Entries for the next page (#738 D1): a switched-body crossing table's continuation. Each
     /// [`flush_layers`] moves them into the layers of the page that follows.
     carry: Vec<(crate::gso::Layer, LayerEntry)>,
-    /// How many items at the head of this page belong to its behind layer, the background fills
-    /// that moved below it included. The pictures of the header and footer go right after them.
+    /// How many items at the head of this page belong to its behind layer. The pictures of the
+    /// header and footer go right after them.
     behind_end: usize,
 }
 
@@ -3881,20 +3874,6 @@ impl PageLayers {
             crate::gso::Layer::Behind => self.behind.push(entry),
         }
     }
-
-    /// A paragraph background slice inserted `count` items (its fill) at `at` on this page.
-    /// Runs for every background slice of every page, B20 or not, so it touches only the
-    /// fills at or after `at` (none in the common append case), keeping the list sorted.
-    fn bg_inserted(&mut self, at: usize, count: usize) {
-        if count == 0 {
-            return;
-        }
-        let p = self.bg_fills.partition_point(|&i| i < at);
-        for index in &mut self.bg_fills[p..] {
-            *index += count;
-        }
-        self.bg_fills.splice(p..p, at..at + count);
-    }
 }
 
 /// Closes the page's B20 layers (rule B20, #633). Called at every page finalization site
@@ -3912,58 +3891,25 @@ fn flush_layers(page: &mut PageList, layers: &mut PageLayers, rec: &mut SegmentR
 }
 
 fn flush_page_layers(page: &mut PageList, layers: &mut PageLayers, rec: &mut SegmentRecorder) {
-    let mut bg_fills = std::mem::take(&mut layers.bg_fills);
     if layers.front.is_empty() && layers.behind.is_empty() {
         return;
     }
-    // Design row Z3: after the page border and every paragraph background on the page, before
-    // its first body item. Page borders and column dividers are prepended after layout, so they
-    // stay below. A behind layer exists, so the page's background fills move, in their order,
-    // to the front of the page (each still attributed to the segment that held it), and the
-    // behind items follow them. A page without a behind object keeps its order.
-    // The page is rebuilt once and the recorder remapped in one pass, so the flush stays
-    // linear in the page however many fills and behind objects it holds.
+    // Design row Z3, as Hangul paints it (#992): before every item of the body, paragraph
+    // backgrounds included. Page borders and column dividers are prepended after layout, so they
+    // stay below. The page is rebuilt once and the recorder remapped in one pass, so the flush
+    // stays linear in the page however many behind objects it holds.
     if !layers.behind.is_empty() {
-        // `bg_inserted` keeps the list sorted and distinct; this only drops stale indices.
-        debug_assert!(bg_fills.windows(2).all(|w| w[0] < w[1]));
-        let len = page.items.len();
-        bg_fills.retain(|&i| i < len);
-        let owners = rec.owners_at(&bg_fills, len);
         let behind = std::mem::take(&mut layers.behind);
-        let inserted: usize = behind.iter().map(|e| e.items.len()).sum();
-        let mut is_fill = vec![false; len];
-        for &i in &bg_fills {
-            is_fill[i] = true;
-        }
-        let old = std::mem::take(&mut page.items);
-        let mut head = Vec::with_capacity(bg_fills.len() + inserted);
-        let mut rest = Vec::with_capacity(len - bg_fills.len());
-        for (index, item) in old.into_iter().enumerate() {
-            if is_fill[index] {
-                head.push(item);
-            } else {
-                rest.push(item);
-            }
-        }
-        rec.page_head_reordered(&bg_fills, inserted);
-        // Each moved fill stays with the segment that held it; runs of one owner attach once.
-        let mut start = 0;
-        for end in 1..=owners.len() {
-            if end == owners.len() || owners[end] != owners[start] {
-                rec.items_attached(owners[start], start, end - start);
-                start = end;
-            }
-        }
-        let mut at = head.len();
+        let mut head = Vec::new();
         let mut entries = Vec::with_capacity(behind.len());
         for mut entry in behind {
-            let count = entry.items.len();
+            let at = head.len();
             head.append(&mut entry.items);
-            entries.push((entry, at, count));
-            at += count;
+            entries.push((entry, at, head.len() - at));
         }
         layers.behind_end += head.len();
-        head.extend(rest);
+        rec.page_head_inserted(head.len());
+        head.append(&mut page.items);
         page.items = head;
         for (mut entry, at, count) in entries {
             entry.attach(rec, at, count);
@@ -4125,7 +4071,6 @@ impl TableSplitCtx<'_, '_> {
             // The fill belongs to the paragraph even when its insertion point is also the open
             // table's first item (the fragment's lines painted nothing).
             rec.items_inserted_for(slice.owner, slice.insert, inserted);
-            self.layers.bg_inserted(slice.insert, inserted);
             // The border paths are appended after the open table's own items. Attached to the
             // paragraph, they are a hole in the table's range (`SegmentRecorder::resolve`).
             let appended = page.items.len() - before - inserted;
@@ -16897,23 +16842,6 @@ mod page_layers_tests {
                 "allowance {allowance}: the measure charged {charged}"
             );
         }
-    }
-
-    #[test]
-    fn bg_inserted_appends_and_shifts_only_the_fills_at_or_after_the_insert() {
-        let mut layers = PageLayers::default();
-        // The common case: each slice appends after the earlier ones.
-        layers.bg_inserted(2, 1);
-        layers.bg_inserted(5, 2);
-        assert_eq!(layers.bg_fills, vec![2, 5, 6]);
-        // An insert before existing fills shifts them and keeps the list sorted.
-        layers.bg_inserted(3, 2);
-        assert_eq!(layers.bg_fills, vec![2, 3, 4, 7, 8]);
-        // An insert at a fill's own index pushes that fill right.
-        layers.bg_inserted(2, 1);
-        assert_eq!(layers.bg_fills, vec![2, 3, 4, 5, 8, 9]);
-        layers.bg_inserted(0, 0);
-        assert_eq!(layers.bg_fills, vec![2, 3, 4, 5, 8, 9]);
     }
 }
 
