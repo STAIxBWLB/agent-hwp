@@ -757,9 +757,22 @@ impl SegmentRecorder {
         self.begin_para(self.para_path.clone(), para, page);
     }
 
-    /// The open body paragraph goes on in the next column of the page.
-    pub(crate) fn next_column(&mut self, page: &PageList) {
-        self.reopen_paragraph(self.column + 1, page);
+    /// The open body paragraph `para` goes on in the next column of the page. When it holds text
+    /// only and has drawn none, its open span moves there: an empty one would only use up a slot of
+    /// the row cap. An object may still be placed in the column the text left, so it keeps its span.
+    pub(crate) fn next_column(&mut self, para: &Paragraph, page: &PageList) {
+        let column = self.column + 1;
+        match self.open.last_mut() {
+            Some(open)
+                if open.start_page == self.page
+                    && open.start_item == page.items.len()
+                    && !para.controls.iter().any(crate::gso::is_laid_object) =>
+            {
+                open.part.column = column;
+                self.column = column;
+            }
+            _ => self.reopen_paragraph(column, page),
+        }
     }
 
     /// The objects of the open body paragraph that follow its text are anchored in the column the
@@ -791,10 +804,14 @@ impl SegmentRecorder {
 
     /// The next object of the paragraph [`Self::objects_in_columns`] opened is placed from the
     /// paragraph's entry (`at_entry`) or from the anchor its text reached. Opens the part there
-    /// when it is another one; does nothing inside a cell or an object.
-    pub(crate) fn object_column(&mut self, at_entry: bool, page: &PageList) {
-        let column = if at_entry { 0 } else { self.anchor };
-        if self.column == column || !self.open.last().is_some_and(|open| open.part.resumed) {
+    /// when it is another one; does nothing, and asks nothing, inside a cell or an object or for a
+    /// paragraph without such a part.
+    pub(crate) fn object_column(&mut self, at_entry: impl FnOnce() -> bool, page: &PageList) {
+        if !self.open.last().is_some_and(|open| open.part.resumed) {
+            return;
+        }
+        let column = if at_entry() { 0 } else { self.anchor };
+        if self.column == column {
             return;
         }
         self.reopen_paragraph(column, page);
@@ -2674,12 +2691,38 @@ mod tests {
             // Room for the two columns of the paragraph and nothing else.
             rec.map.rows = vec![filler.clone(); MAX_SEGMENT_ROWS - 2];
             rec.begin_paragraph(0, 0, &para, &page_with(0));
-            rec.next_column(&page_with(1));
+            rec.next_column(&para, &page_with(1));
             rec.objects_in_columns(&para, &page_with(2));
             rec.end_segment(&page_with(2));
             assert_eq!(rec.map.truncated, truncated);
             assert_eq!(rec.spans.len(), 2);
         }
+    }
+
+    /// A paragraph whose first line leaves an empty column takes one slot: the last one below the
+    /// row cap still records its text (#1010).
+    #[test]
+    fn a_first_line_that_changes_column_uses_one_slot_of_the_cap() {
+        let mut rec = SegmentRecorder::new();
+        let filler = SegmentRow {
+            page: 0,
+            kind: kind::PARA,
+            id: "x".to_string(),
+            bbox: None,
+            chars: None,
+            item_count: 0,
+        };
+        rec.map.rows = vec![filler; MAX_SEGMENT_ROWS - 1];
+        let para = Paragraph::default();
+        rec.begin_paragraph(0, 0, &para, &page_with(0));
+        rec.next_column(&para, &page_with(0));
+        rec.end_segment(&page_with(1));
+        assert!(!rec.map.truncated);
+        let [span] = rec.spans.as_slice() else {
+            panic!("one span, not {}", rec.spans.len());
+        };
+        assert_eq!((span.part.column, span.part.resumed), (1, false));
+        assert_eq!((span.start_item, span.end_item), (0, 1));
     }
 
     /// A column switch without an open span, or inside one the row cap dropped, records nothing.
@@ -2688,7 +2731,7 @@ mod tests {
         let page = page_with(0);
         let para = para_with_an_object();
         for mut rec in [SegmentRecorder::new(), SegmentRecorder::disabled()] {
-            rec.next_column(&page);
+            rec.next_column(&para, &page);
             assert_eq!(rec.objects_in_columns(&para, &page), None);
             assert!(rec.open.is_empty() && rec.spans.is_empty());
         }
@@ -2703,7 +2746,7 @@ mod tests {
         };
         rec.map.rows = vec![filler; MAX_SEGMENT_ROWS];
         rec.begin_paragraph(0, 0, &para, &page);
-        rec.next_column(&page);
+        rec.next_column(&para, &page);
         assert_eq!(rec.objects_in_columns(&para, &page), None);
         assert_eq!(rec.open.len(), 1, "the paragraph's own span stays open");
         rec.end_segment(&page);

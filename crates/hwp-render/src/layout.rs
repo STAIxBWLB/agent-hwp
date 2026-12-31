@@ -2758,7 +2758,7 @@ fn layout_document_pages(
                             bg_first_slice = false;
                         }
                         if band != col_band && opens_page.is_none() {
-                            rec.next_column(&page);
+                            rec.next_column(para, &page);
                             if i == 0 {
                                 // An object without a B20 anchor follows the first line.
                                 rec.anchor_here();
@@ -3186,14 +3186,13 @@ fn layout_document_pages(
                         bg_first_slice = false;
                     }
                     if col_count > 1 && !page_break && i > 0 {
-                        rec.next_column(&page);
+                        rec.next_column(para, &page);
                     }
                     if page_break {
-                        // A page starts in band zero, and nothing on it is anchored in a band of
-                        // the page before. No object moves: with a stride the next line sets the
-                        // anchor again, without one every band has the same left edge.
+                        // A page starts in band zero, and no row on it belongs to a band of the
+                        // page before. `anchor_band` stays: the next drawn line sets it, and
+                        // without one the objects keep the offset they had.
                         col_band = 0;
-                        anchor_band = 0;
                         rec.anchor_here();
                         flush_layers(&mut page, &mut layers, rec);
                         rec.content_end(&page);
@@ -6111,15 +6110,17 @@ fn layout_para_objects<'s>(
             anchor = None;
         }
         // A B20 anchor is the paragraph's entry, which its first line may have left.
-        let at_entry = match control {
-            Control::Table(_) => {
-                anchor.is_some()
-                    && (b23_origins.get(control_index).copied().flatten().is_some()
-                        || crossings.get(control_index).copied().flatten().is_some())
-            }
-            _ => crate::gso::b20_plan(para, control_index, anchor).is_some(),
-        };
-        rec.object_column(at_entry, page);
+        rec.object_column(
+            || match control {
+                Control::Table(_) => {
+                    anchor.is_some()
+                        && (b23_origins.get(control_index).copied().flatten().is_some()
+                            || crossings.get(control_index).copied().flatten().is_some())
+                }
+                _ => crate::gso::b20_plan(para, control_index, anchor).is_some(),
+            },
+            page,
+        );
         if let Some(ctx) = split.as_deref_mut()
             && matches!(control, Control::Generic(g) if footnote::is_text_box(g))
         {
@@ -12084,6 +12085,97 @@ mod cached_equation_flow_tests {
             .map(|row| (row.page, row.chars.map(|c| (c.start, c.end))))
             .collect();
         assert_eq!(rows, [(0, Some((8, 69))), (1, Some((70, 129)))]);
+    }
+
+    /// A paragraph starts in the right column of a measured switch and its last saved line opens
+    /// the next page. An empty line there draws nothing and leaves the picture at the right
+    /// column's offset; a line with a letter moves it to the column that line is in (#1010).
+    #[test]
+    fn a_picture_follows_only_a_drawn_line_to_the_next_page() {
+        for empty in [true, false] {
+            let mut doc = measured_switch();
+            let control = floating_picture(&mut doc);
+            let paras = &mut doc.sections[0].paragraphs;
+            paras[1].chars.truncate(2 * 31 - 1);
+            paras[1].line_segs = (0..31)
+                .map(|line: u32| hwp_model::LineSeg {
+                    text_start: 2 * line,
+                    ..keep_saved_line(line as i32 * 1600, 20000, 0)
+                })
+                .collect();
+            let mut last = Paragraph {
+                chars: vec![
+                    HwpChar::ExtCtrl {
+                        code: hwp_model::ctrl_char::OBJECT,
+                        ctrl_id: control.ctrl_id(),
+                        payload: vec![0; 12],
+                        ctrl_index: Some(0),
+                    },
+                    HwpChar::Text('A'),
+                    HwpChar::CharCtrl(10),
+                ],
+                controls: vec![control],
+                ..paras[1].clone()
+            };
+            if !empty {
+                last.chars.push(HwpChar::Text('A'));
+            }
+            last.header.break_type = 0;
+            last.line_segs = [0, 10]
+                .map(|text_start| hwp_model::LineSeg {
+                    text_start,
+                    ..keep_saved_line(0, 20000, 0)
+                })
+                .to_vec();
+            assert_eq!(last.wchar_len() == 10, empty);
+            paras.push(last);
+            assert!(measured_two_column_switch(&doc.sections[0]).is_some());
+
+            let mut fonts = crate::fonts::tests::isolated_layout_font(&mut doc);
+            let mut warnings = RenderIssueAccumulator::new();
+            let (list, map) = layout_document_with_segments(&doc, &mut fonts, &mut warnings);
+            // The left edges of the two columns, from the letters of the second paragraph's page
+            // and the third paragraph's first line.
+            let rows: Vec<_> = map
+                .rows
+                .iter()
+                .filter(|row| row.kind == crate::segment_map::kind::PARA)
+                .filter_map(|row| Some((row.id.as_str(), row.page, row.bbox?.x0, row.chars?)))
+                .collect();
+            let edge = |id: &str, start: u32| {
+                rows.iter()
+                    .find(|row| row.0.ends_with(id) && row.3.start == start)
+                    .unwrap_or_else(|| panic!("{id} from {start}, empty={empty}: {rows:?}"))
+            };
+            let (left, right) = (edge(".0.1", 0), edge(".0.2", 8));
+            assert_eq!(left.1, right.1, "one page, empty={empty}: {rows:?}");
+            assert!(left.2 < right.2, "two columns, empty={empty}: {rows:?}");
+            let pictures: Vec<_> = list
+                .pages
+                .iter()
+                .enumerate()
+                .flat_map(|(at, page)| page.items.iter().map(move |item| (at, item)))
+                .filter_map(|(at, item)| match item {
+                    Item::Image { x, .. } => Some((at, *x)),
+                    _ => None,
+                })
+                .collect();
+            let [(at, x)] = pictures[..] else {
+                panic!("one picture, empty={empty}: {pictures:?}");
+            };
+            assert_eq!(at, right.1 + 1, "on the next page, empty={empty}");
+            let (near, far) = if empty {
+                (right.2, left.2)
+            } else {
+                (left.2, right.2)
+            };
+            assert!(
+                (x - near).abs() < (x - far).abs(),
+                "empty={empty}: picture at {x}, columns at {} and {}",
+                left.2,
+                right.2
+            );
+        }
     }
 
     /// With no gap the parts of a paragraph meet at the column boundary, on lines laid out
