@@ -17,6 +17,7 @@
     "total_pages",
     "selected_pages",
     "font_coverage",
+    "font_outcomes",
     "font_resolution_complete"
   ],
   "properties": {
@@ -65,6 +66,18 @@
         "substitution_free": { "type": "boolean" }
       },
       "description": "Copied from the render report, so a font warning stays visible without opening it."
+    },
+    "font_outcomes": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["matched", "substituted", "missing", "coverage_substituted"],
+      "properties": {
+        "matched": { "type": "integer", "minimum": 0 },
+        "substituted": { "type": "integer", "minimum": 0 },
+        "missing": { "type": "integer", "minimum": 0 },
+        "coverage_substituted": { "type": "integer", "minimum": 0 }
+      },
+      "description": "Entries of the report's fonts by outcome. missing and coverage_substituted count glyphs that fell back to another font, which font_coverage can leave out: they may be above zero while substitution_free is true."
     },
     "font_resolution_complete": { "type": "boolean" }
   },

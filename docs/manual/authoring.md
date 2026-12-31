@@ -213,13 +213,20 @@ ahwp render minutes.hwpx -o minutes.pdf --layout-json minutes-layout.json \
   --report minutes-report.json --receipt minutes-receipt.json
 ```
 
-Add `--receipt` when the PDF, its layout and its report travel together. The receipt records the
-length and SHA-256 of the input and of all three files, the selected pages, the DPI, the renderer
-version and the font coverage. It needs a PDF output, `--layout-json` and `--report`. To check a
-set, hash each file and compare it with the receipt; a layout from another render fails even when
-the page count is the same. The receipt is written last. If the run fails, no new receipt appears,
-and an older one no longer matches any file that changed. It says which files belong together, not
-how closely the PDF matches Hangul. The format is
+Add `--receipt` when the PDF, its layout and its report travel together. It needs a PDF output,
+`--layout-json` and `--report`. The receipt records the length and SHA-256 of the input and of all
+three files, the selected pages, the DPI and the renderer version. `font_coverage` repeats the
+report's verdict on the document's fonts; `font_outcomes` counts every resolved font, including
+fallbacks for single characters that `font_coverage` can leave out.
+
+To check a set, hash each file and compare it with the receipt. A layout from another render fails
+when its bytes differ, even if the page count is the same. The same pages rendered at another DPI
+have the same layout bytes, so that layout still matches.
+
+A receipt run removes an older receipt at that path before it replaces the first file, and writes
+the new one last. A failed run therefore leaves no receipt. Give each run its own output paths, and
+check the files when you use them: the receipt cannot stop another process from replacing a file
+later. It says which files belong together, not how closely the PDF matches Hangul. The format is
 [`render-receipt-v1.schema.json`](../../schemas/render-receipt-v1.schema.json).
 
 ### Native table formatting

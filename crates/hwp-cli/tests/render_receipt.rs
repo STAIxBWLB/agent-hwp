@@ -66,6 +66,27 @@ impl Fixture {
             &file("-report.json"),
             "--receipt",
             &file("-receipt.json"),
+            // One page each: the total page count depends on the fonts of the host.
+            "--pages",
+            "1",
+        ])
+    }
+
+    /// The same render with `path` in place of the report.
+    fn render_with_report(&self, path: &str) -> Output {
+        self.run(&[
+            "render",
+            "a.hwpx",
+            "-o",
+            "a.pdf",
+            "--layout-json",
+            "a-layout.json",
+            "--report",
+            path,
+            "--receipt",
+            "a-receipt.json",
+            "--pages",
+            "1",
         ])
     }
 
@@ -140,8 +161,10 @@ fn a_layout_from_another_render_does_not_match_the_receipt() {
         assert!(run.status.success(), "{run:?}");
     }
     // The control: page counts alone do not tell the two renders apart.
-    let pages = |name: &str| fixture.json(&format!("{name}-receipt.json"))["total_pages"].clone();
-    assert_eq!(pages("a"), pages("b"));
+    for name in ["a", "b"] {
+        let receipt = fixture.json(&format!("{name}-receipt.json"));
+        assert_eq!(receipt["selected_pages"], json!([1]), "{name}");
+    }
 
     std::fs::copy(fixture.path("b-layout.json"), fixture.path("a-layout.json")).unwrap();
     assert_eq!(fixture.mismatches("a"), ["layout"]);
@@ -151,7 +174,36 @@ fn a_layout_from_another_render_does_not_match_the_receipt() {
 fn a_receipt_that_cannot_bind_all_three_files_is_refused_before_writing() {
     let fixture = Fixture::new("refused");
     let document = std::fs::read(fixture.path("a.hwpx")).unwrap();
-    let cases: [(&[&str], &str); 8] = [
+    let all = |output: &'static str| {
+        [
+            "-o",
+            output,
+            "--format",
+            "pdf",
+            "--layout-json",
+            "l.json",
+            "--report",
+            "r.json",
+            "--receipt",
+            "c.json",
+        ]
+    };
+    let replacing = |flag: &str, path: &'static str| {
+        let mut options = all("o.pdf");
+        let at = options.iter().position(|option| *option == flag).unwrap();
+        options[at + 1] = path;
+        options
+    };
+    let cases: [(&[&str], &str); 14] = [
+        (&all("a.hwpx"), "INPUT"),
+        (&all("./a.hwpx"), "INPUT"),
+        (&replacing("-o", "missing/o.pdf"), "-o"),
+        (
+            &replacing("--layout-json", "missing/l.json"),
+            "--layout-json",
+        ),
+        (&replacing("--report", "missing/r.json"), "--report"),
+        (&replacing("--receipt", "missing/c.json"), "--receipt"),
         (
             &["-o", "o.pdf", "--report", "r.json", "--receipt", "c.json"],
             "--layout-json",
@@ -267,45 +319,107 @@ fn a_receipt_that_cannot_bind_all_three_files_is_refused_before_writing() {
     }
 }
 
+/// The input can also be reached through a link, whose own path differs.
+#[cfg(unix)]
 #[test]
-fn a_failed_render_leaves_no_receipt_that_matches() {
-    let fixture = Fixture::new("failed");
-    // The report cannot be written, so the PDF and the layout stand alone.
-    let run = fixture.run(&[
-        "render",
-        "a.hwpx",
-        "-o",
-        "a.pdf",
-        "--layout-json",
-        "a-layout.json",
-        "--report",
-        "missing/report.json",
-        "--receipt",
-        "a-receipt.json",
-    ]);
+fn a_receipt_run_does_not_write_the_output_over_the_linked_input() {
+    let fixture = Fixture::new("linked");
+    let document = std::fs::read(fixture.path("a.hwpx")).unwrap();
+    std::os::unix::fs::symlink(fixture.path("a.hwpx"), fixture.path("a.pdf")).unwrap();
+    let run = fixture.render("a");
     assert!(!run.status.success(), "{run:?}");
-    assert!(!fixture.path("a-receipt.json").exists());
+    assert_eq!(std::fs::read(fixture.path("a.hwpx")).unwrap(), document);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(stderr.contains("INPUT"), "{stderr}");
+}
 
-    // An earlier receipt stays on disk but no longer matches what a later run replaced.
+#[test]
+fn a_failed_render_leaves_no_receipt() {
+    let fixture = Fixture::new("failed");
+    // A valid file name with no room for the suffix of its temporary file: the checks before the
+    // first write accept it, and its write fails after the PDF and the layout.
+    let report = "n".repeat(240);
+    let check = |run: Output| {
+        assert!(!run.status.success(), "{run:?}");
+        assert!(
+            fixture.path("a.pdf").exists(),
+            "the failure came too early to test a partial run"
+        );
+        assert!(!fixture.path("a-receipt.json").exists());
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(
+            stderr.contains("--report") && stderr.contains(&report),
+            "{stderr}"
+        );
+    };
+    check(fixture.render_with_report(&report));
+
+    // The input is the same, so the receipt of the first run would still match the PDF and
+    // the layout of the second.
     let run = fixture.render("a");
     assert!(run.status.success(), "{run:?}");
-    std::fs::copy(fixture.path("b.hwpx"), fixture.path("a.hwpx")).unwrap();
+    check(fixture.render_with_report(&report));
+}
+
+#[test]
+fn the_input_format_comes_from_the_content() {
+    let fixture = Fixture::new("format");
+    std::fs::copy(fixture.path("a.hwpx"), fixture.path("a.hwp")).unwrap();
     let run = fixture.run(&[
         "render",
-        "a.hwpx",
+        "a.hwp",
         "-o",
         "a.pdf",
         "--layout-json",
         "a-layout.json",
         "--report",
-        "missing/report.json",
+        "a-report.json",
         "--receipt",
         "a-receipt.json",
     ]);
-    assert!(!run.status.success(), "{run:?}");
-    if fixture.path("a-receipt.json").exists() {
-        assert!(fixture.mismatches("a").contains(&"output"));
+    assert!(run.status.success(), "{run:?}");
+    for name in ["a-receipt.json", "a-report.json"] {
+        assert_eq!(fixture.json(name)["input"]["format"], "hwpx", "{name}");
     }
+}
+
+#[test]
+fn a_receipt_counts_the_font_outcomes_of_its_report() {
+    let fixture = Fixture::new("outcomes");
+    let run = fixture.render("a");
+    assert!(run.status.success(), "{run:?}");
+    let report = fixture.json("a-report.json");
+    let fonts = report["fonts"].as_array().unwrap();
+    let receipt = fixture.json("a-receipt.json");
+    let counts = receipt["font_outcomes"].as_object().unwrap();
+    for (outcome, count) in counts {
+        let listed = fonts
+            .iter()
+            .filter(|font| font["outcome"] == outcome.as_str());
+        assert_eq!(count, listed.count(), "{outcome}");
+    }
+    let counted: u64 = counts.values().map(|count| count.as_u64().unwrap()).sum();
+    assert_eq!(counted, fonts.len() as u64);
+}
+
+#[test]
+fn receipt_options_are_checked_before_the_password_is_read() {
+    let fixture = Fixture::new("password");
+    // No password reaches stdin, so reading it first would fail with another message.
+    let run = fixture.run(&[
+        "render",
+        "a.hwpx",
+        "--password-stdin",
+        "-o",
+        "o.pdf",
+        "--report",
+        "r.json",
+        "--receipt",
+        "c.json",
+    ]);
+    assert!(!run.status.success(), "{run:?}");
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(stderr.contains("--layout-json"), "{stderr}");
 }
 
 #[test]
@@ -313,6 +427,6 @@ fn the_receipt_schema_is_pinned() {
     // Published contract: a change to v1 needs a new schema version, not a new digest.
     assert_eq!(
         sha256_hex(SCHEMA),
-        "080c368062c1a424535947eb306fac10809113217796d40bc92724ebb31787f3"
+        "759effddb2aaec7734e44b1b60b40c8804376c4bbe1537619f7545935a70342b"
     );
 }

@@ -11,6 +11,7 @@ use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
 use crate::commands::cat::{LoadOptions, load_document_with_options, resolve_password_args};
+use anyhow::Context as _;
 use hwp_cli::certification::{
     RenderIssueReportEntry, canonical_render_issue_sha256, map_render_issue,
 };
@@ -103,7 +104,18 @@ struct RenderReceiptFile {
     total_pages: usize,
     selected_pages: Vec<usize>,
     font_coverage: RenderFontCoverage,
+    font_outcomes: RenderFontOutcomes,
     font_resolution_complete: bool,
+}
+
+/// How many font requests ended in each outcome. `font_coverage` describes the text runs as a
+/// whole; a request that drew single glyphs from another font shows only here and in the report.
+#[derive(Debug, Default, PartialEq, Eq, Serialize)]
+struct RenderFontOutcomes {
+    matched: usize,
+    substituted: usize,
+    missing: usize,
+    coverage_substituted: usize,
 }
 
 #[derive(Debug, Serialize)]
@@ -154,6 +166,13 @@ pub fn run_with_password(
     password_args: PasswordArgs,
     policy: &OutputPolicy,
 ) -> anyhow::Result<()> {
+    // Refused before a password is asked for or read from standard input.
+    receipt_paths(
+        receipt_path,
+        layout_path,
+        report_path,
+        format.unwrap_or_else(|| infer_format(output)),
+    )?;
     let password = resolve_password_args(password_args, input)?;
     run_with_report_with_options(
         input,
@@ -368,16 +387,7 @@ fn run_with_report_with_options(
                 )?;
             }
             if let Some(paths) = &receipt {
-                crate::commands::output::reject_report_aliases(
-                    "--receipt",
-                    paths.receipt,
-                    &[
-                        ("INPUT", input),
-                        ("-o", output),
-                        ("--report", paths.report),
-                        ("--layout-json", paths.layout),
-                    ],
-                )?;
+                prepare_receipt(paths, input, output)?;
             }
             write_render_bytes(output, input, &result.data)?;
             let label = Label::RenderedOutput.text(policy.language());
@@ -392,24 +402,34 @@ fn run_with_report_with_options(
             let font_coverage = result.report.font_coverage();
             let mut layout_artifact = None;
             if let Some(layout_path) = layout_path {
-                layout_artifact = Some(write_layout(layout_path, &doc, &opts, &selected)?);
+                layout_artifact = Some(name_failed_file(
+                    write_layout(layout_path, &doc, &opts, &selected),
+                    receipt.is_some(),
+                    "--layout-json",
+                    layout_path,
+                )?);
                 policy.diagnostic(Label::LayoutReport, &layout_path.display().to_string());
             }
             let mut report_artifact = None;
             if let Some(report_path) = report_path {
                 ensure_report_not_on_layout(report_path, layout_path)?;
-                report_artifact = Some(write_report(
+                report_artifact = Some(name_failed_file(
+                    write_report(
+                        report_path,
+                        input_report
+                            .clone()
+                            .expect("report path guarantees an input report"),
+                        "pdf",
+                        dpi,
+                        total,
+                        selected.clone(),
+                        &result.fonts,
+                        result.font_resolution_complete,
+                        result.report,
+                    ),
+                    receipt.is_some(),
+                    "--report",
                     report_path,
-                    input_report
-                        .clone()
-                        .expect("report path guarantees an input report"),
-                    "pdf",
-                    dpi,
-                    total,
-                    selected.clone(),
-                    &result.fonts,
-                    result.font_resolution_complete,
-                    result.report,
                 )?);
                 policy.diagnostic(Label::RenderReport, &report_path.display().to_string());
             }
@@ -429,6 +449,7 @@ fn run_with_report_with_options(
                     total_pages: total,
                     selected_pages: selected,
                     font_coverage: font_coverage.into(),
+                    font_outcomes: font_outcomes(&result.fonts),
                     font_resolution_complete: result.font_resolution_complete,
                 };
                 write_receipt(paths, output, &receipt)?;
@@ -440,7 +461,7 @@ fn run_with_report_with_options(
 }
 
 fn build_input_report(input: &Path) -> anyhow::Result<RenderInputReport> {
-    let mut file = File::open(input).map_err(|error| {
+    let file = File::open(input).map_err(|error| {
         anyhow::anyhow!("렌더 입력을 열 수 없습니다 ({}): {error}", input.display())
     })?;
     let bytes = file
@@ -452,45 +473,68 @@ fn build_input_report(input: &Path) -> anyhow::Result<RenderInputReport> {
             )
         })?
         .len();
-    let mut hasher = Sha256::new();
-    let mut observed = 0u64;
-    let mut buffer = [0u8; 64 * 1024];
-    loop {
-        let read = file.read(&mut buffer).map_err(|error| {
-            anyhow::anyhow!(
-                "렌더 입력을 읽을 수 없습니다 ({}): {error}",
-                input.display()
-            )
-        })?;
-        if read == 0 {
-            break;
-        }
-        observed = observed
-            .checked_add(read as u64)
-            .ok_or_else(|| anyhow::anyhow!("렌더 입력 크기 overflow"))?;
-        hasher.update(&buffer[..read]);
-    }
-    if observed != bytes {
-        anyhow::bail!("렌더 입력이 해시 계산 중 바뀌었습니다: {observed} != {bytes} bytes");
+    let found = hash_at_most(file, bytes.saturating_add(1)).map_err(|error| {
+        anyhow::anyhow!(
+            "렌더 입력을 읽을 수 없습니다 ({}): {error}",
+            input.display()
+        )
+    })?;
+    if found.bytes != bytes {
+        anyhow::bail!(
+            "렌더 입력이 해시 계산 중 바뀌었습니다: {} != {bytes} bytes",
+            found.bytes
+        );
     }
     Ok(RenderInputReport {
         format: input_format(input),
+        bytes,
+        sha256: found.sha256,
+    })
+}
+
+/// The format the loader reads the input as, whatever its extension says.
+fn input_format(input: &Path) -> &'static str {
+    match crate::format::detect(input) {
+        Ok(crate::format::FileFormat::Hwp5) => "hwp5",
+        Ok(crate::format::FileFormat::Hwpx) => "hwpx",
+        Err(_) => "unknown",
+    }
+}
+
+/// Hashes at most `limit` bytes in fixed-size pieces, so a file that grew costs no memory.
+fn hash_at_most(reader: impl std::io::Read, limit: u64) -> std::io::Result<RenderArtifact> {
+    let mut reader = reader.take(limit);
+    let mut hasher = Sha256::new();
+    let mut bytes = 0u64;
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let read = reader.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        bytes += read as u64;
+        hasher.update(&buffer[..read]);
+    }
+    Ok(RenderArtifact {
         bytes,
         sha256: hex_digest(hasher.finalize().as_slice()),
     })
 }
 
-fn input_format(input: &Path) -> &'static str {
-    match input
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .map(str::to_ascii_lowercase)
-        .as_deref()
-    {
-        Some("hwp") => "hwp5",
-        Some("hwpx") => "hwpx",
-        _ => "unknown",
+fn font_outcomes(fonts: &[hwp_render::FontResolution]) -> RenderFontOutcomes {
+    let mut counts = RenderFontOutcomes::default();
+    for font in fonts {
+        let count = match font.outcome {
+            hwp_render::FontResolutionOutcome::Matched => &mut counts.matched,
+            hwp_render::FontResolutionOutcome::Substituted => &mut counts.substituted,
+            hwp_render::FontResolutionOutcome::Missing => &mut counts.missing,
+            hwp_render::FontResolutionOutcome::CoverageSubstituted => {
+                &mut counts.coverage_substituted
+            }
+        };
+        *count += 1;
     }
+    counts
 }
 
 fn format_issue_report(source: hwp_render::RenderIssueReport) -> RenderReportIssueChannels {
@@ -644,9 +688,72 @@ fn receipt_paths<'a>(
     }))
 }
 
+/// Refuses a receipt run that cannot finish and removes the receipt of an earlier one, before the
+/// first file is replaced. A rerun over unchanged input writes the same bytes again, so a receipt
+/// left behind would validate the files of a run that failed.
+fn prepare_receipt(paths: &ReceiptPaths<'_>, input: &Path, output: &Path) -> anyhow::Result<()> {
+    crate::commands::output::reject_report_aliases("-o", output, &[("INPUT", input)])?;
+    crate::commands::output::reject_report_aliases(
+        "--receipt",
+        paths.receipt,
+        &[
+            ("INPUT", input),
+            ("-o", output),
+            ("--report", paths.report),
+            ("--layout-json", paths.layout),
+        ],
+    )?;
+    for (flag, path) in [
+        ("-o", output),
+        ("--layout-json", paths.layout),
+        ("--report", paths.report),
+        ("--receipt", paths.receipt),
+    ] {
+        let parent = match path.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent,
+            _ => Path::new("."),
+        };
+        if !parent.is_dir() {
+            anyhow::bail!(
+                "{flag} 경로의 디렉터리가 없습니다 ({}). 아무 파일도 쓰지 않았습니다. 디렉터리를 만들거나 {flag}에 있는 디렉터리의 경로를 지정하세요",
+                parent.display()
+            );
+        }
+    }
+    match std::fs::remove_file(paths.receipt) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            Err(anyhow::Error::new(error).context(format!(
+                "--receipt 경로의 이전 파일을 지울 수 없습니다 ({}). 아무 파일도 쓰지 않았습니다. 권한을 확인하거나 --receipt에 다른 경로를 지정하세요",
+                paths.receipt.display()
+            )))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Names the flag of a file that failed in a receipt run, and what to do. Other runs keep their
+/// message.
+fn name_failed_file<T>(
+    result: anyhow::Result<T>,
+    in_receipt_run: bool,
+    flag: &str,
+    path: &Path,
+) -> anyhow::Result<T> {
+    if !in_receipt_run {
+        return result;
+    }
+    result.with_context(|| {
+        format!(
+            "{flag} 파일을 쓰지 못해 영수증을 남기지 않았습니다 ({}). 경로가 쓸 수 있는 파일인지와 남은 공간을 확인하고 다시 렌더하세요",
+            path.display()
+        )
+    })
+}
+
 /// Publishes the receipt last, after reading the three files back: a file another process
-/// replaced in between is refused instead of being bound to this render. A receipt an earlier
-/// render left at the path is not removed on failure; it names the digests of that render.
+/// replaced in between is refused instead of being bound to this render. A replacement after the
+/// read back is not seen here; whoever uses the files hashes them again. [`prepare_receipt`] has
+/// removed the receipt of an earlier render, so a failure leaves none at the path.
 fn write_receipt(
     paths: &ReceiptPaths<'_>,
     output: &Path,
@@ -663,23 +770,30 @@ fn write_receipt(
         &published.map(|(flag, path, _)| (flag, path)),
     )?;
     for (flag, path, artifact) in published {
-        let found = std::fs::read(path).map_err(|error| {
-            anyhow::anyhow!(
-                "{flag} 결과를 다시 읽을 수 없어 영수증을 쓰지 않았습니다 ({}): {error}",
-                path.display()
-            )
-        })?;
-        if RenderArtifact::of(&found) != *artifact {
+        let found = File::open(path)
+            .and_then(|file| hash_at_most(file, artifact.bytes.saturating_add(1)))
+            .with_context(|| {
+                format!(
+                    "{flag} 결과를 다시 읽을 수 없어 영수증을 쓰지 않았습니다 ({}). 다른 작업이 같은 경로를 쓰는지 확인하고 다시 렌더하세요",
+                    path.display()
+                )
+            })?;
+        if found != *artifact {
             anyhow::bail!(
                 "{flag} 결과가 기록한 뒤 바뀌어 영수증을 쓰지 않았습니다 ({}). 다른 작업이 같은 경로를 쓰는지 확인하고 다시 렌더하세요",
                 path.display()
             );
         }
     }
-    write_side_json(
+    name_failed_file(
+        write_side_json(
+            paths.receipt,
+            "렌더 영수증",
+            &serde_json::to_vec_pretty(receipt)?,
+        ),
+        true,
+        "--receipt",
         paths.receipt,
-        "렌더 영수증",
-        &serde_json::to_vec_pretty(receipt)?,
     )?;
     Ok(())
 }
@@ -938,4 +1052,44 @@ fn numbered_path(base: &Path, page: usize) -> PathBuf {
     let stem = base.file_stem().and_then(|s| s.to_str()).unwrap_or("page");
     let ext = base.extension().and_then(|s| s.to_str()).unwrap_or("png");
     base.with_file_name(format!("{stem}-{page}.{ext}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The aggregate coverage can call a render free of substitutions while one request drew single
+    /// glyphs from another font. The receipt has to show that request.
+    #[test]
+    fn a_receipt_counts_the_fonts_a_clean_aggregate_hides() {
+        let font = |outcome| hwp_render::FontResolution {
+            requested: "A".into(),
+            requested_bold: false,
+            resolved: None,
+            resolved_sha256: None,
+            resolved_face_index: None,
+            outcome,
+        };
+        let counts = font_outcomes(&[
+            font(hwp_render::FontResolutionOutcome::Matched),
+            font(hwp_render::FontResolutionOutcome::CoverageSubstituted),
+            font(hwp_render::FontResolutionOutcome::Missing),
+            font(hwp_render::FontResolutionOutcome::Missing),
+        ]);
+        assert_eq!(
+            counts,
+            RenderFontOutcomes {
+                matched: 1,
+                substituted: 0,
+                missing: 2,
+                coverage_substituted: 1,
+            }
+        );
+    }
+
+    #[test]
+    fn hashing_stops_at_the_limit() {
+        let grown = hash_at_most(&b"0123456789"[..], 4).unwrap();
+        assert_eq!(grown, RenderArtifact::of(b"0123"));
+    }
 }
