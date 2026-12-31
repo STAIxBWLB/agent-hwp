@@ -228,7 +228,8 @@ A receipt run first checks the options and paths. A run refused there changes no
 removes an older receipt at the receipt path, before it reads the document, and writes the new one
 last, so a run that fails later leaves no receipt. Only a render receipt or an empty file is
 replaced: any other file, or a link, at that path is refused and kept. On macOS and Linux the new
-receipt keeps the permissions of the old one. Give each run its own output paths, and check the
+receipt keeps the permissions of the old one. On Windows it takes the access settings of its
+directory, so choose a directory with the access you want. Give each run its own output paths, and check the
 files when you use them: the receipt cannot stop another process from replacing a file later. It says which files belong together, not how closely the PDF matches Hangul. The format is
 [`render-receipt-v1.schema.json`](../../schemas/render-receipt-v1.schema.json).
 

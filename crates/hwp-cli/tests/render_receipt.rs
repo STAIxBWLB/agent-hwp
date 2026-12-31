@@ -436,6 +436,75 @@ fn receipt_options_and_paths_are_checked_before_the_password_is_read() {
 }
 
 #[test]
+fn a_refused_retry_keeps_the_earlier_receipt() {
+    let fixture = Fixture::new("retry");
+    assert!(fixture.render("a").status.success());
+    let before = std::fs::read(fixture.path("a-receipt.json")).unwrap();
+    for (layout, report, named) in [
+        ("x.json", "x.json", "--report"),
+        ("a.pdf", "x.json", "--layout-json"),
+        ("x.json", "a.hwpx", "--report"),
+    ] {
+        let run = fixture.run_with_long_password(&[
+            "render",
+            "a.hwpx",
+            "-o",
+            "a.pdf",
+            "--receipt",
+            "a-receipt.json",
+            "--layout-json",
+            layout,
+            "--report",
+            report,
+        ]);
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(!run.status.success(), "{stderr}");
+        assert!(stderr.contains(&format!("{named} 경로가")), "{stderr}");
+        assert_eq!(
+            std::fs::read(fixture.path("a-receipt.json")).ok(),
+            Some(before.clone())
+        );
+        assert!(!fixture.path("x.json").exists());
+    }
+}
+
+/// The name itself is valid; the staging name next to it is too long.
+#[test]
+fn a_receipt_that_cannot_be_written_leaves_nothing_at_its_path() {
+    let fixture = Fixture::new("long-name");
+    let long = "n".repeat(240);
+    for earlier in [false, true] {
+        if earlier {
+            assert!(fixture.render("a").status.success());
+            std::fs::rename(fixture.path("a-receipt.json"), fixture.path(&long)).unwrap();
+            for file in ["a.pdf", "l.json", "r.json"] {
+                let _ = std::fs::remove_file(fixture.path(file));
+            }
+        }
+        let run = fixture.run(&[
+            "render",
+            "a.hwpx",
+            "-o",
+            "a.pdf",
+            "--layout-json",
+            "l.json",
+            "--report",
+            "r.json",
+            "--receipt",
+            &long,
+        ]);
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(!run.status.success(), "{stderr}");
+        assert!(stderr.contains("--receipt"), "{stderr}");
+        assert!(stderr.contains(&long), "{stderr}");
+        for file in ["a.pdf", "l.json", "r.json"] {
+            assert!(fixture.path(file).exists(), "{file}: {stderr}");
+        }
+        assert!(std::fs::symlink_metadata(fixture.path(&long)).is_err());
+    }
+}
+
+#[test]
 fn a_run_that_fails_before_it_draws_leaves_no_receipt() {
     let fixture = Fixture::new("early");
     std::fs::write(fixture.path("broken.hwpx"), b"not a document").unwrap();
@@ -472,10 +541,21 @@ fn a_run_that_fails_before_it_draws_leaves_no_receipt() {
 fn only_an_earlier_receipt_or_an_empty_file_is_replaced() {
     let fixture = Fixture::new("foreign");
     let receipt = fixture.path("a-receipt.json");
+    assert!(fixture.render("b").status.success());
+    let mut extended = fixture.json("b-receipt.json");
+    extended["notes"] = "mine".into();
+    let extended = serde_json::to_vec(&extended).unwrap();
+    let values = fixture.json("b-receipt.json");
+    let values: Vec<_> = values.as_object().unwrap().values().collect();
+    let values = serde_json::to_vec(&values).unwrap();
     for foreign in [
         &b"{\"contract\":\"something-else\"}"[..],
         b"plain notes",
         b"[]",
+        b"{\"contract\":\"hwp-render-receipt-v1\",\"jobs\":[\"a\",\"b\"]}",
+        b"[\"hwp-render-receipt-v1\"]",
+        &extended,
+        &values,
     ] {
         std::fs::write(&receipt, foreign).unwrap();
         let run = fixture.render("a");
