@@ -625,8 +625,8 @@ impl SegmentRecorder {
     }
 
     /// The head of the page being filled was rebuilt in one step (rule B20's behind layer):
-    /// the items at `moved` (old indices, ascending) now open the page in their order,
-    /// `inserted` new items follow them, and every other item keeps its order after both.
+    /// the items at `moved` (old indices, ascending) and `inserted` new items now open the page,
+    /// in whatever order, and every other item keeps its order after both.
     /// Every index the recorder holds for this page maps as those remaining items do, so a
     /// boundary `v` becomes `moved.len() + inserted + v - (moved items before v)`. One pass
     /// over the spans and attached ranges that reach this page, whatever the number of moved or
@@ -640,7 +640,8 @@ impl SegmentRecorder {
     }
 
     /// The `count` pictures of the page's header and footer were put at index `at` of the page
-    /// being filled, right after its behind layer (#880). Every boundary at `at` belongs to the
+    /// being filled, right after its behind layer or after the background fills above that (#880).
+    /// Every boundary at `at` belongs to the
     /// items that followed it. The pictures belong to no segment, so they are a hole in a span
     /// that continues from the page before, whose range on this page starts at zero.
     pub(crate) fn furniture_inserted(&mut self, at: usize, count: usize) {

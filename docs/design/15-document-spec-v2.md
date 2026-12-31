@@ -268,8 +268,8 @@ page its header or footer shows on, such as a chapter tab:
 - Offsets are measured as in the table above. The file stores them from the corner of the header or
   footer box instead, because Hangul measures both anchors from there, so `ahwp cat --format json` reports
   the stored distances.
-- Hangul paints the body's `behind_text` pictures first, then the header's, then the footer's, and all
-  text above them. `z_order` orders only the pictures of one of the three. A full-page
+- Hangul paints the body's `behind_text` pictures first, then the header's, then the footer's, then
+  paragraph shading, and all text above them. `z_order` orders only the pictures of one of the three. A full-page
   `behind_text` body picture therefore never hides a chapter tab.
 - Boxes certain to share a page need `allow_overlap` on both, as in the body: two in headers or footers
   shown on the same pages, or one at `paper` or `page` in the body and one in a header or footer that
@@ -278,10 +278,9 @@ page its header or footer shows on, such as a chapter tab:
 - A header belongs to one section, so give each chapter its own section. `page_number.start` is stated
   for each section. Adding a page to one chapter does not renumber the next.
 
-`ahwp render` paints in the same order, with two differences. On a page that has a body picture behind the
-text, pictures behind the text also cover paragraph shading, which Hangul paints above them (#992).
-Header and footer text is drawn after an `in_front_of_text` body picture, so it stays visible on top of
-the picture; how Hangul orders those two is not measured yet (#1024).
+`ahwp render` paints in the same order. One pair is not measured in Hangul yet: `ahwp render` draws
+header and footer text after an `in_front_of_text` body picture, so the text stays visible on top of
+the picture (#1024).
 
 ## Images in table cells in 2.1
 
