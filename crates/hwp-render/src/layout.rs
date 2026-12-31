@@ -16655,30 +16655,22 @@ mod inline_table_anchor_cursor_tests {
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
-    /// The advance of the table paragraph of `doc` against the line synthesis gives the same table
-    /// `same`, which stores what its cells are painted with: with the outer margins and the line
-    /// spacing where the rule holds, and where it does not the painted rows or the line of the
-    /// stored height, whichever is taller.
-    fn assert_follows_rule(name: &str, doc: &Document, same: &Document, strip: usize, rule: bool) {
+    /// The advance of the table paragraph of `doc` is that of the line synthesis gives it and gives
+    /// `same`, the same table which stores what its cells are painted with.
+    fn assert_follows_rule(name: &str, doc: &Document, same: &Document, strip: usize) {
         let line = synthesized_lines(same).1[strip];
+        assert_eq!(synthesized_lines(doc).1[strip], line, "{name}: line");
         let next = para_geometry(doc, &doc.sections[0].paragraphs[strip + 1]);
         let anchor = para_geometry(doc, &doc.sections[0].paragraphs[strip]);
         let gap = ((anchor.spacing_bottom + next.spacing_top) * 100.).round() as i32;
-        let expected = if rule {
-            line.line_height + line.line_spacing
-        } else {
-            let stored = &doc.sections[0].paragraphs[strip];
-            let stored = crate::lineseg::inline_table_line_height(stored).expect("a height");
-            (line.line_height - 2 * 283).max(stored + line.line_spacing)
-        };
-        assert_eq!(table_advance(doc, strip), expected + gap, "{name}");
+        let expected = line.line_height + line.line_spacing + gap;
+        assert_eq!(table_advance(doc, strip), expected, "{name}");
     }
 
     /// #969: a cell without the own-margin flag has the margins of the table (#878), whatever it
-    /// stores. Cache synthesis measures the stored ones (#1022), so a table with such a cell keeps
-    /// its line (#997), and one whose cell stores what it is painted with follows the rule.
+    /// stores, in the preview and in cache synthesis (#1022).
     #[test]
-    fn a_grown_inline_table_keeps_its_line_where_a_cell_stores_other_margins_than_painted() {
+    fn a_grown_inline_table_follows_the_rule_where_a_cell_stores_other_margins_than_painted() {
         const OWN: u32 = hwp_model::Cell::OWN_MARGIN;
         let (small, large) = ([100, 100, 50, 50], [1200, 1200, 700, 700]);
         for (name, flag, table_margins, cell_margins, painted) in [
@@ -16699,17 +16691,16 @@ mod inline_table_anchor_cursor_tests {
             };
             let (doc, strip) = document(cell_margins);
             let (same, _) = document(painted);
-            assert_follows_rule(name, &doc, &same, strip, cell_margins == painted);
+            assert_follows_rule(name, &doc, &same, strip);
         }
     }
 
     /// #969: a cell can store less width than its column, which the widest cell of the column sets.
     /// Hangul breaks its text at the column width: in a file it saved, a cell of 13571 in a column
     /// of 23811 has lines of 22794, the column less the padding and the paragraph margins. Cache
-    /// synthesis breaks it at the stored width (#1022), so a table with such a cell keeps its line
-    /// (#997). A merged cell has the sum of its columns.
+    /// synthesis does the same (#1022). A merged cell has the sum of its columns.
     #[test]
-    fn a_grown_inline_table_keeps_its_line_where_a_cell_stores_less_than_its_column() {
+    fn a_grown_inline_table_follows_the_rule_where_a_cell_stores_less_than_its_column() {
         for (name, span, painted) in [
             ("narrower than its column", 1, 4000),
             ("narrower than its merged columns", 2, 8000),
@@ -16731,8 +16722,7 @@ mod inline_table_anchor_cursor_tests {
             };
             let (doc, strip) = document(2000);
             let (same, _) = document(painted);
-            assert_follows_rule(name, &doc, &same, strip, false);
-            assert_follows_rule(name, &same, &same, strip, true);
+            assert_follows_rule(name, &doc, &same, strip);
         }
     }
 

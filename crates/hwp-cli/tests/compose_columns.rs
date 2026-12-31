@@ -906,13 +906,7 @@ fn grown_and_captioned_tables_clear_the_next_region() {
             .unwrap();
         let cell = &table.cells[0];
         let last = cell.paragraphs.last().unwrap().line_segs.last().unwrap();
-        let margins: [u16; 4] = std::array::from_fn(|i| {
-            if cell.margins[i] == u16::MAX {
-                table.inner_margins[i]
-            } else {
-                cell.margins[i]
-            }
-        });
+        let margins = table.cell_margins(cell);
         let row = cell
             .height
             .0
@@ -1302,13 +1296,7 @@ fn grown_native_anchor_reserves_space_for_both_columns() {
             .unwrap();
         let cell = &t.cells[0];
         let last = cell.paragraphs.last().unwrap().line_segs.last().unwrap();
-        let margins: [u16; 4] = std::array::from_fn(|i| {
-            if cell.margins[i] == u16::MAX {
-                t.inner_margins[i]
-            } else {
-                cell.margins[i]
-            }
-        });
+        let margins = t.cell_margins(cell);
         let outer = t.placement.as_ref().unwrap().out_margins;
         let grown = last.v_pos
             + last.line_height
