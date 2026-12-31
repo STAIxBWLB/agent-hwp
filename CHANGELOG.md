@@ -40,9 +40,24 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - `ahwp paper build` sizes tables and pictures in a template with columns of unequal width to the
   narrowest column. Before, it left them at their own size in that layout
   ([#935](https://github.com/STAIxBWLB/agent-hwp/issues/935)).
+- `ahwp compose` applies its rules for several columns to the whole `sections[]` entry that uses them
+  (#1003). Equations and floating pictures on the other side of a section break from the columns
+  composed before and are refused now. Captions, keep rules, tabs and line spacing under 100 percent
+  were already refused there. Start a new `sections[]` entry for content that needs one column.
+- `ahwp compose` refuses a table beside another text column when its columns are wider than that column
+  in the units the file stores (#1003). Some tables that fill the column exactly in millimeters, such as
+  15 columns of 5.4 mm in 81 mm, composed before and are refused now. The left and right outer margins
+  of the table count too. Tables across the full body are
+  checked as before.
 
 **Fixed**
 
+- `ahwp compose` refuses a column gap that leaves no width in the stored columns, and, in an entry with
+  several columns, paragraph margins and indents that leave no text width in the column or the table
+  cell (#1002). Both composed before, with lines one unit wide or past the edge of the column. The
+  messages name the setting and the space available.
+- `ahwp compose` names the caption when it holds a line break, a tab, another control character,
+  U+FFFE or U+FFFF (#1003). The dry run accepted such a caption and the real run failed without saying where.
 - **Hard line breaks at spacing below 100% keep the saved pitch in one-column sections** (#994):
   `ahwp render` moved each line after a break down by a full line, so a composed page broke
   earlier in the preview than in the saved `.hwp`.
