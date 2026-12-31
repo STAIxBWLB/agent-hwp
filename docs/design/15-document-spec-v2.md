@@ -267,8 +267,8 @@ page its header or footer shows on, such as a chapter tab:
 - Offsets are measured as in the table above. The file stores them from the corner of the header or
   footer box instead, because Hangul measures both anchors from there, so `ahwp cat --format json` reports
   the stored distances.
-- Hangul paints the body's `behind_text` pictures first, then the header's, then the footer's, and all
-  text above them. `z_order` orders only the pictures of one of the three. A full-page
+- Hangul paints the body's `behind_text` pictures first, then the header's, then the footer's, then
+  paragraph shading, and all text above them. `z_order` orders only the pictures of one of the three. A full-page
   `behind_text` body picture therefore never hides a chapter tab.
 - Boxes certain to share a page need `allow_overlap` on both, as in the body: two in headers or footers
   shown on the same pages, or one at `paper` or `page` in the body and one in a header or footer that

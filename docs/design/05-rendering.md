@@ -238,12 +238,16 @@ Walks `para.controls`, placing objects vertically from `object_y` (the anchor to
   (`gso::resolve_float_origin`), with a BOTTOM caption joining the vertically aligned box. It takes
   no room in the flow (`object_y` and the paragraph bottom stay where they were), and its items go
   to the page's paint layer (`PageLayers`): IN_FRONT_OF_TEXT after every body item of the page,
-  BEHIND_TEXT before every body item, paragraph background fills included (#992).
+  BEHIND_TEXT before every paragraph background fill on the page (#992). A behind layer moves the
+  page's background fills, in their order, before its first body item; the continuation of a
+  crossing BEHIND_TEXT table follows those fills.
   `flush_layers` places them at every page finalization, before `rec.content_end` for the behind
-  layer and after it for the front layer, so notes and furniture still paint last. The segment
-  recorder attributes each placed item to the row of the segment that owns it and excludes it from
-  every other row (`SegmentRecorder::page_head_inserted`, `items_attached`); the page
-  is rebuilt once and the recorder remapped in one pass. The
+  layer and after it for the front layer, so notes and the text of headers and footers still paint
+  last. Header and footer pictures go right after the body's behind pictures
+  (`PageLayers::behind_end`), below the background fills. The segment
+  recorder attributes each placed or moved item to the row of the segment that owns it and
+  excludes it from every other row (`SegmentRecorder::items_attached`, `owners_at`,
+  `page_head_reordered`); the page is rebuilt once and the recorder remapped in one pass. The
   paragraph's anchor (`gso::AnchorCtx`) is built from its first placed line in a section that is
   still one column, or in either column after #713's measured one-to-two switch (its column
   frame is that column; the switched body may hold pictures and, since #726 and #730, text

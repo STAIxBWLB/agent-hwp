@@ -526,12 +526,86 @@ impl SegmentRecorder {
         }
     }
 
-    /// The `count` items of the page's behind layer (rule B20) were put at the head of the page
-    /// being filled. One pass over the spans and attached ranges that reach this page.
-    pub(crate) fn page_head_inserted(&mut self, count: usize) {
-        if count > 0 {
-            self.remap_page(0, |v| v + count);
+    /// The owner of each of several items on the current page, in one sweep of ascending
+    /// `indices`. An explicit attachment takes precedence over span intervals. Otherwise the
+    /// covering interval with the highest uid owns the item, since a child opens after its
+    /// parent.
+    pub(crate) fn owners_at(&self, indices: &[usize], page_len: usize) -> Vec<Option<usize>> {
+        if !self.enabled {
+            return vec![None; indices.len()];
         }
+        let page = self.page;
+        let tail = self.page_spans_from();
+        let from = self.page_attached_from();
+        self.count_visited(self.spans.len() - tail + self.attached.len() - from);
+        let mut intervals: Vec<_> = self.spans[tail..]
+            .iter()
+            .filter(|s| s.start_page <= page)
+            .map(|s| {
+                let lo = if s.start_page == page {
+                    s.start_item
+                } else {
+                    0
+                };
+                let hi = if s.end_page == page {
+                    s.end_item
+                } else {
+                    page_len
+                };
+                (lo, hi, false, s.uid)
+            })
+            .chain(
+                self.open
+                    .iter()
+                    .filter(|o| !o.dropped && o.start_page <= page)
+                    .map(|o| {
+                        let lo = if o.start_page == page {
+                            o.start_item
+                        } else {
+                            0
+                        };
+                        (lo, page_len, false, o.uid)
+                    }),
+            )
+            .chain(
+                self.attached[from..]
+                    .iter()
+                    .map(|items| (items.start, items.end, true, items.owner)),
+            )
+            .filter(|&(lo, hi, _, _)| lo < hi)
+            .collect();
+        intervals.sort_unstable();
+        let mut heap = std::collections::BinaryHeap::new();
+        let mut next = 0;
+        indices
+            .iter()
+            .map(|&index| {
+                while next < intervals.len() && intervals[next].0 <= index {
+                    let (_, hi, attached, uid) = intervals[next];
+                    heap.push((attached, uid, hi));
+                    next += 1;
+                }
+                while heap.peek().is_some_and(|&(_, _, hi)| hi <= index) {
+                    heap.pop();
+                }
+                heap.peek().map(|&(_, uid, _)| uid)
+            })
+            .collect()
+    }
+
+    /// The head of the page being filled was rebuilt in one step (rule B20's behind layer):
+    /// the items at `moved` (old indices, ascending) and `inserted` new items now open the page,
+    /// in whatever order, and every other item keeps its order after both.
+    /// Every index the recorder holds for this page maps as those remaining items do, so a
+    /// boundary `v` becomes `moved.len() + inserted + v - (moved items before v)`. One pass
+    /// over the spans and attached ranges that reach this page, whatever the number of moved or
+    /// inserted items.
+    pub(crate) fn page_head_reordered(&mut self, moved: &[usize], inserted: usize) {
+        if moved.is_empty() && inserted == 0 {
+            return;
+        }
+        let head = moved.len() + inserted;
+        self.remap_page(0, |v| head + v - moved.partition_point(|&m| m < v));
     }
 
     /// The `count` pictures of the page's header and footer were put at index `at` of the page
@@ -2065,30 +2139,26 @@ mod tests {
     }
 
     #[test]
-    fn an_explicit_fill_owner_keeps_the_fill_out_of_a_continued_table() {
+    fn an_explicit_fill_owner_survives_lookup_over_a_continued_table() {
         let mut rec = SegmentRecorder::new();
         let page = page_with(0);
-        rec.begin(kind::PARA, "p".into(), SegmentPath::default(), &page);
+        rec.begin(kind::PARA, String::new(), SegmentPath::default(), &page);
         let paragraph = rec.current_owner();
-        rec.begin(kind::TABLE, "t".into(), SegmentPath::default(), &page);
+        rec.begin(kind::TABLE, String::new(), SegmentPath::default(), &page);
+        let table = rec.current_owner();
         rec.page_pushed();
         rec.end_segment(&page_with(1));
 
-        // The table's continuation implicitly starts at zero. The fill inserted there stays with
-        // the paragraph, also when a behind layer goes below it.
+        // The table's continuation implicitly starts at zero. A behind-layer flush must
+        // keep the inserted fill with the paragraph when it looks up the fill's owner.
         rec.items_inserted_for(paragraph, 0, 1);
-        rec.page_head_inserted(1);
-        rec.items_attached(paragraph, 0, 1);
-        rec.end_segment(&page_with(3));
-        rec.resolve(&[page_with(0), page_with(3)]);
-        let map = rec.finish();
-        let table = map.rows.iter().rfind(|row| row.kind == kind::TABLE);
-        assert_eq!(table.map(|row| row.item_count), Some(1));
+        assert_eq!(rec.owners_at(&[0, 1], 2), [paragraph, table]);
     }
 
-    /// #716: with a behind object on every page, each flush (`page_head_inserted`) visits only the
-    /// spans and attached ranges that reach the page being filled, so recorder work stays linear
-    /// in the section rather than rescanning every closed span of the earlier pages.
+    /// #716: with a behind object on every page, each flush (`owners_at` then
+    /// `page_head_reordered`) visits only the spans and attached ranges that reach the page being
+    /// filled, so recorder work stays linear in the section rather than rescanning every closed
+    /// span of the earlier pages.
     #[test]
     fn a_behind_flush_visits_only_the_current_page() {
         const PAGES: usize = 200;
@@ -2104,13 +2174,17 @@ mod tests {
                 rec.end_segment(&page);
             }
             rec.visited.set(0);
-            rec.page_head_inserted(1);
+            let owners = rec.owners_at(&[0, 3], page.items.len());
+            assert!(
+                owners.iter().all(Option::is_some),
+                "setup: the page's spans own its items"
+            );
+            rec.page_head_reordered(&[2], 1);
             most = most.max(rec.visited.get());
             rec.page_pushed();
         }
-        assert!(most > 0, "setup: a flush visits the current page");
         assert!(
-            most <= 3 + 3,
+            most <= 2 * (3 + 3),
             "a flush visited {most} spans and ranges, more than the current page's own"
         );
     }
@@ -2128,7 +2202,7 @@ mod tests {
         rec.page_pushed();
         // The next page opens with one behind item, attached to the paragraph, and two of text.
         rec.end_segment(&page_with(2));
-        rec.page_head_inserted(1);
+        rec.page_head_reordered(&[], 1);
         rec.items_attached(Some(0), 0, 1);
         rec.furniture_inserted(1, 2);
         rec.resolve(&[page_with(6), page_with(5)]);

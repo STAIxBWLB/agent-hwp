@@ -1240,54 +1240,151 @@ fn z3_behind_pictures_paint_below_every_paragraph_background() {
     );
 }
 
-/// A shaded paragraph that continues onto a second page or column keeps its shading above a
-/// behind picture there too (#992).
+/// A shaded paragraph that continues onto a second page keeps its shading above a behind
+/// picture there too (#992).
 #[test]
-fn z3_a_continued_background_paints_above_behind_pictures() {
-    // The shaded paragraph's second cached line opens the next page (0x1) or column (0x2). The
-    // picture's own paragraph neither crosses a page nor stands in the two columns: there it
-    // would leave the layer (#1027, P19).
-    for (columns, shaded, host) in [(false, 0, 1), (true, 1, 0)] {
-        let mut doc = with_background(document(3), shaded, BG);
-        let paras = &mut doc.sections[0].paragraphs;
-        if columns {
-            paras[0].controls.push(column_def(1));
-            paras[shaded].controls.push(column_def(2));
-        }
-        let top = 1600 * shaded as i32;
-        for (at, para) in paras.iter_mut().enumerate() {
-            para.line_segs = vec![cached_line(1600 * at as i32)];
-        }
-        let mut second = cached_line(if columns { top } else { 0 });
-        second.text_start = 2;
-        second.flags = if columns { 0x2 } else { 0x1 };
-        paras[shaded].line_segs.push(second);
-        // Without a picture, the background draws its two slices.
-        let slices = |list: &DisplayList| -> Vec<(usize, usize)> {
-            (0..list.pages.len())
-                .flat_map(|page| {
-                    rect_indices(list, page, BG)
-                        .into_iter()
-                        .map(move |i| (page, i))
-                })
-                .collect()
-        };
-        let pages: Vec<usize> = slices(&layout(&doc))
-            .iter()
-            .map(|&(page, _)| page)
-            .collect();
-        let want = if columns { [0, 0] } else { [0, 1] };
-        assert_eq!(pages, want, "setup: columns {columns}");
-        let list = layout(&layered(&doc, host, TextWrap::BehindText));
-        let (page, picture, ..) = images(&list)[0];
-        let mut fills = slices(&list);
-        fills.retain(|&(p, _)| p == page);
-        assert_eq!(fills.len(), if columns { 2 } else { 1 }, "setup: {columns}");
-        assert!(
-            fills.iter().all(|&(_, fill)| picture < fill),
-            "columns {columns}: picture {picture}, backgrounds {fills:?}"
-        );
+fn z3_a_background_continued_on_the_next_page_paints_above_a_behind_picture() {
+    // The shaded paragraph's second cached line opens the next page, where P1 anchors the
+    // picture.
+    let mut doc = with_background(document(3), 0, BG);
+    let mut second = cached_line(0);
+    second.text_start = 2;
+    second.flags = 0x1;
+    doc.sections[0].paragraphs[0].line_segs = vec![cached_line(0), second];
+    doc.sections[0].paragraphs[1].line_segs = vec![cached_line(1600)];
+    doc.sections[0].paragraphs[2].line_segs = vec![cached_line(3200)];
+    let list = layout(&layered(&doc, 1, TextWrap::BehindText));
+    assert_eq!(
+        rect_indices(&list, 0, BG).len(),
+        1,
+        "setup: the first slice"
+    );
+    let (page, picture, ..) = images(&list)[0];
+    assert_eq!(page, 1, "setup: the picture is on the second page");
+    let fills = rect_indices(&list, 1, BG);
+    assert_eq!(fills.len(), 1, "setup: the continued slice");
+    assert!(
+        picture < fills[0],
+        "picture {picture}, background {fills:?}"
+    );
+}
+
+/// The same for a paragraph that continues in the right column of a two-column body (#992).
+#[test]
+fn z3_a_background_continued_in_the_next_column_paints_above_a_behind_picture() {
+    // Paragraph 4 starts in the left column and its second saved line opens the right one;
+    // paragraph 5 stands under that line and its picture reaches up over it.
+    let mut doc = with_background(mid_page_switch(&[0, 1600, 1600]), 4, BG);
+    let mut second = saved_line(0, 20000);
+    second.text_start = 2;
+    doc.sections[0].paragraphs[4].line_segs.push(second);
+    let mut pic = picture(placement(
+        (PARA_V, START),
+        (PARA_H, START),
+        TextWrap::BehindText,
+    ));
+    pic.vert_offset = -1000;
+    doc.sections[0].paragraphs[5]
+        .controls
+        .push(Control::Picture(pic));
+    let list = layout(&doc);
+    let (page, picture, x, y, w, h) = images(&list)[0];
+    let slices: Vec<(usize, f32, f32, f32, f32)> = rect_indices(&list, page, BG)
+        .into_iter()
+        .map(|i| match &list.pages[page].items[i] {
+            Item::Rect { x, y, w, h, .. } => (i, *x, *y, *w, *h),
+            _ => unreachable!(),
+        })
+        .collect();
+    assert_eq!(slices.len(), 2, "setup: one slice in each column");
+    let (left, right) = (slices[0], slices[1]);
+    assert!(
+        left.1 + left.3 < right.1,
+        "setup: the slices stand in two columns: {slices:?}"
+    );
+    assert!(
+        x < right.1 + right.3 && right.1 < x + w && y < right.2 + right.4 && right.2 < y + h,
+        "setup: the picture covers the continued slice: {x} {y} {w} {h}, {right:?}"
+    );
+    assert!(
+        slices.iter().all(|s| picture < s.0),
+        "picture {picture}, backgrounds {slices:?}"
+    );
+}
+
+/// A behind picture on the page moves the paragraph backgrounds below every body item, so a
+/// shape in front of the text that an earlier paragraph drew directly stays visible (#992).
+#[test]
+fn z3_a_shape_of_an_earlier_paragraph_stays_above_a_later_background() {
+    let mut doc = with_background(document(3), 1, BG);
+    let mut shape = hwpx_shape(
+        (PARA_V, START),
+        (PARA_H, START),
+        TextWrap::InFrontOfText,
+        false,
+    );
+    // Without a placement of its own the shape is no layered object.
+    shape.gso_shapes[0].placement = None;
+    doc.sections[0].paragraphs[0]
+        .controls
+        .push(Control::Generic(shape));
+    let list = layout(&layered(&doc, 2, TextWrap::BehindText));
+    let (page, picture, ..) = images(&list)[0];
+    assert_eq!(page, 0, "setup: everything is on one page");
+    let fills = rect_indices(&list, 0, BG);
+    let shape = list.pages[0]
+        .items
+        .iter()
+        .position(|item| matches!(item, Item::Path { .. }))
+        .expect("setup: the shape draws");
+    assert_eq!(fills.len(), 1, "setup: the background draws");
+    assert!(
+        picture < fills[0] && fills[0] < shape,
+        "picture {picture}, background {fills:?}, shape {shape}"
+    );
+}
+
+/// The continuation of a BEHIND_TEXT table on the next page keeps its place above the
+/// paragraph backgrounds there: #992 measured pictures only.
+#[test]
+fn z3_a_carried_behind_table_stays_above_the_backgrounds() {
+    let mut doc = crossing_doc(400, 30.0, 100.0, W_BEHIND, &[]);
+    for at in 11..400 {
+        doc = with_background(doc, at, BG);
     }
+    let list = layout(&doc);
+    let page = CROSS_PAGE + 1;
+    let table = rect_indices(&list, page, CROSS_FILL);
+    let fills = rect_indices(&list, page, BG);
+    assert!(
+        !table.is_empty() && !fills.is_empty(),
+        "setup: table {table:?}, backgrounds {}",
+        fills.len()
+    );
+    assert!(
+        fills.iter().all(|f| table.iter().all(|t| f < t)),
+        "table {table:?}, last background {:?}",
+        fills.last()
+    );
+}
+
+/// An inline equation without a stored size at the end of paragraph `at`: it draws an item with
+/// source characters and needs no font.
+fn with_inline_equation(mut doc: Document, at: usize) -> Document {
+    let mut g = list_control(*b"eqed", Vec::new());
+    g.paragraph_lists.clear();
+    g.equation = Some(Box::new(hwp_model::Equation {
+        script: "a over b".to_string(),
+        inline: true,
+        ..hwp_model::Equation::default()
+    }));
+    push_ctrl(
+        &mut doc.sections[0].paragraphs[at],
+        11,
+        *b"eqed",
+        Control::Generic(g),
+    );
+    doc
 }
 
 /// The rows of two documents that differ only in the picture's layer must match exactly: the
@@ -1296,20 +1393,15 @@ fn assert_same_rows(behind: &Document, front_doc: &Document, what: &str) {
     let (list, rows_behind) = segment_rows(behind);
     let (_, rows_front) = segment_rows(front_doc);
     assert!(!images(&list).is_empty(), "{what}: setup draws the picture");
-    assert_eq!(rows_behind.rows.len(), rows_front.rows.len(), "{what}");
-    for (a, b) in rows_behind.rows.iter().zip(&rows_front.rows) {
-        assert_eq!((a.page, &a.id), (b.page, &b.id), "{what}");
-        assert_eq!(
-            a.item_count, b.item_count,
-            "{what}: row {} p{}",
-            a.id, a.page
-        );
-        assert_eq!(a.bbox, b.bbox, "{what}: row {} p{}", a.id, a.page);
-    }
+    assert!(
+        rows_behind.rows.iter().any(|row| row.chars.is_some()),
+        "{what}: setup has rows with text"
+    );
+    assert_eq!(rows_behind, rows_front, "{what}");
 }
 
 /// Many behind pictures and background slices on one page: the layer flush puts every behind
-/// picture at the head in document order, then the page in its order, backgrounds included, and
+/// picture at the head in document order, then the backgrounds, then the rest in its order, and
 /// no row changes. The front-layer document is the reference order (the front
 /// layer only appends), so this compares the page against the order it came from.
 #[test]
@@ -1317,7 +1409,7 @@ fn z3_many_behind_pictures_and_fills_keep_the_reference_order_and_rows() {
     fn build(wrap: TextWrap) -> Document {
         let mut doc = with_body_tables(document(8));
         for at in (1..8).step_by(2) {
-            doc = with_background(doc, at, BG);
+            doc = with_background(with_inline_equation(doc, at), at, BG);
         }
         for at in (0..8).step_by(2) {
             for k in 0..2 {
@@ -1346,9 +1438,16 @@ fn z3_many_behind_pictures_and_fills_keep_the_reference_order_and_rows() {
             other => format!("o {:?}", std::mem::discriminant(other)),
         };
         let mut want: Vec<String> = pf.items.iter().filter(|i| is_image(i)).map(key).collect();
-        want.extend(pf.items.iter().filter(|i| !is_image(i)).map(key));
+        let is_fill = |item: &Item| matches!(item, Item::Rect { fill, .. } if *fill == BG);
+        want.extend(pf.items.iter().filter(|i| is_fill(i)).map(key));
+        want.extend(
+            pf.items
+                .iter()
+                .filter(|i| !is_image(i) && !is_fill(i))
+                .map(key),
+        );
         let got: Vec<String> = pb.items.iter().map(key).collect();
-        assert_eq!(got, want, "page {page}: behind pictures, then the rest");
+        assert_eq!(got, want, "page {page}: pictures, backgrounds, rest");
     }
     assert_same_rows(&behind, &front_doc, "many behind pictures and fills");
 }
@@ -1369,7 +1468,8 @@ fn layered(doc: &Document, at: usize, wrap: TextWrap) -> Document {
 fn segments_d_a_behind_picture_stays_out_of_a_continued_paragraph() {
     // Page 2 opens with P0 continued from page 1 (its second cached line starts a page), and
     // P1 on page 2 anchors the picture.
-    let mut doc = with_background(with_body_tables(document(2)), 0, BG);
+    let mut doc = with_inline_equation(with_body_tables(document(2)), 0);
+    doc = with_background(doc, 0, BG);
     let mut second = cached_line(0);
     second.text_start = 2;
     second.flags = 0x1;
@@ -1388,7 +1488,8 @@ fn segments_d_a_behind_picture_stays_out_of_a_continued_paragraph() {
 #[test]
 fn segments_e_a_behind_picture_stays_out_of_a_first_paragraph_with_a_background() {
     // P0's fill and its table both sit on the page before P1's picture.
-    let doc = with_background(with_body_tables(document(3)), 0, BG);
+    let doc = with_inline_equation(with_body_tables(document(3)), 0);
+    let doc = with_background(doc, 0, BG);
     assert_same_rows(
         &layered(&doc, 1, TextWrap::BehindText),
         &layered(&doc, 1, TextWrap::InFrontOfText),
