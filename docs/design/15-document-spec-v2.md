@@ -238,7 +238,9 @@ not know, such as `tight`, fails as `parse_error`, and the message lists the kno
   take no floating visual yet, and neither does the body of a section with several columns, even where
   it returns to the full width. The object is anchored before the paragraph text, as in files Hangul saves: Hangul measures a paragraph
   anchor from the line that holds the object. It also comes before a field or hyperlink that starts the
-  paragraph, so an edit of the field value keeps it. Objects at one paragraph are written in ascending
+  paragraph, so an edit of the field value keeps it. A header or footer that holds a picture is the exception in a
+  saved `.hwp`: an edit of its text or fields stops with `raw_backed_edit`, so change the spec and compose
+  again. Objects at one paragraph are written in ascending
   `z_order`; the report keeps the order of the spec.
 - Only pictures were measured. A shape, group or chart needs `prefer_native` or `force_visual_fallback`
   and is then stored as a picture. With `prefer_native` the reason is
@@ -310,6 +312,8 @@ The image must fit between the cell's left and right padding: the sum of the cov
 both paddings, each rounded to HWPUNIT as the writers do. The width of the image is converted the same
 way, so an image as wide as an unpadded column fits. A cell without padding of its own has the
 table's. A wider image is refused with `layout_overflow` at `$.visuals[i].width_mm`; it is never scaled.
+An `image` block in the cell has the same limit, except in a table without any formatting in a body of
+one column: there the limit is the body width, as it was before cells could be formatted.
 An unknown table or an index out of range is `invalid_location`, and an id used twice is
 `ambiguous_location`. Every index in a location, for a body paragraph too, is a whole number of zero or
 more (`1`, `1.0` and `1e0` are the same); anything else is `invalid_value` at that field. Every refusal

@@ -9,8 +9,9 @@ use hwp_render::display::{Item, PathCmd};
 use serde_json::{Value, json};
 use std::{
     fs,
+    io::Write,
     path::Path,
-    process::{Command, Output},
+    process::{Command, Output, Stdio},
 };
 use temp_path::TempPath;
 
@@ -375,6 +376,83 @@ fn an_image_wider_than_the_padded_cell_is_refused() {
     refused(&dir, &fit(20.1), "layout_overflow", "$.visuals[0].width_mm");
 }
 
+/// A spanned cell is as wide as its rounded columns (2 x 5669), one unit less than a 40 mm picture
+/// (11339). The image block of the body and the picture placed by `visuals` allow the same unit.
+#[test]
+fn a_picture_is_fitted_to_a_spanned_cell_alike_in_both_forms() {
+    let dir = workspace("spanned-width");
+    let cell_width = 2 * hu(20.0);
+    assert_eq!(hu(40.0), cell_width + 1);
+    for (over, fits) in [(0, true), (1, true), (2, false)] {
+        let width = f64::from(cell_width + over) * 25.4 / 7200.0;
+        let mut visual = image("v", "Photo", 1, 0, 0);
+        visual["width_mm"] = json!(width);
+        let mut placed = spec(vec![visual]);
+        let table = &mut placed["document"]["sections"][0]["blocks"][1];
+        table["columns"] = json!([{"width_mm": 20}, {"width_mm": 20}, {"width_mm": 30}]);
+        table["cell_defaults"] = json!({"padding_mm": [0, 0, 0, 0]});
+        table["rows"][1]["cells"][0]["blocks"] = json!([text("")]);
+        let mut block = placed["document"].clone();
+        block["sections"][0]["blocks"][1]["rows"][1]["cells"][0]["blocks"] = json!([
+            {"type": "image", "path": "photo.png", "width_mm": width, "height_mm": 12}
+        ]);
+        for (form, input) in [("visual", &placed), ("block", &block)] {
+            for target in FORMATS {
+                for dry in [true, false] {
+                    let result = compose(&dir, input, target, dry);
+                    let error = String::from_utf8_lossy(&result.stderr);
+                    assert_eq!(
+                        result.status.success(),
+                        fits,
+                        "{form}, {target}, {over} over, dry={dry}: {error}"
+                    );
+                    assert!(fits || error.contains("layout_overflow"), "{form}: {error}");
+                }
+            }
+        }
+    }
+}
+
+/// The exception: an image block in a table without any formatting, in a body of one column, keeps
+/// the limit such specs always had, the body width. A 2.1 visual there is held to the cell.
+#[test]
+fn an_image_block_of_a_plain_table_is_held_to_the_body_width() {
+    let dir = workspace("plain-table");
+    let inside = 2 * hu(20.0) - 2 * i32::from(hwp_model::control::DEFAULT_CELL_MARGINS[0]);
+    let mm = |units: i32| f64::from(units) * 25.4 / 7200.0;
+    for (width, placed_fits, block_fits) in [
+        (mm(inside + 1), true, true),
+        (mm(inside + 2), false, true),
+        // Wider than any body on the default page.
+        (205.0, false, false),
+    ] {
+        let mut visual = image("v", "Photo", 1, 0, 0);
+        visual["width_mm"] = json!(width);
+        let mut placed = spec(vec![visual]);
+        let table = &mut placed["document"]["sections"][0]["blocks"][1];
+        table["columns"] = json!([{"width_mm": 20}, {"width_mm": 20}, {"width_mm": 30}]);
+        table["rows"][1]["cells"][0]["blocks"] = json!([text("")]);
+        let mut block = placed["document"].clone();
+        block["sections"][0]["blocks"][1]["rows"][1]["cells"][0]["blocks"] = json!([
+            {"type": "image", "path": "photo.png", "width_mm": width, "height_mm": 12}
+        ]);
+        for (form, input, fits) in [
+            ("visual", &placed, placed_fits),
+            ("block", &block, block_fits),
+        ] {
+            for target in FORMATS {
+                for dry in [true, false] {
+                    let result = compose(&dir, input, target, dry);
+                    let error = String::from_utf8_lossy(&result.stderr);
+                    let case = format!("{form}, {target}, {width} mm, dry={dry}: {error}");
+                    assert_eq!(result.status.success(), fits, "{case}");
+                    assert!(fits || error.contains("layout_overflow"), "{case}");
+                }
+            }
+        }
+    }
+}
+
 /// A cell that states no padding of its own has the table's, whatever the reader makes of the
 /// table's value: the width check follows `Table::cell_margins`, not the stored cell bytes.
 #[test]
@@ -459,17 +537,156 @@ fn a_location_names_either_a_body_paragraph_or_a_cell() {
     );
 }
 
+/// A cell index directly under `location` is an unknown field, whatever its value (#983). A wrong
+/// value at the index itself still gets the index message.
+#[test]
+fn a_misplaced_cell_index_is_named_as_an_unknown_field() {
+    let dir = workspace("misplaced");
+    let mut misplaced = image("w", "Photo", 0, 1, 0);
+    misplaced["location"]["row"] = json!(0);
+    let misplaced = spec(vec![image("v", "Photo", 0, 0, 0), misplaced]);
+    for cause in [
+        "unknown field `row`",
+        "expected one of `section`, `paragraph`, `cell`",
+    ] {
+        refused(&dir, &misplaced, cause, "$.visuals[1].location.row");
+    }
+    // A list may have one of these names, and its own error stays.
+    let mut list = spec(vec![image("v", "Photo", 0, 0, 0)]);
+    list["document"]["lists"] = json!({"paragraph": {"kind": "bullet"}});
+    refused(
+        &dir,
+        &list,
+        "missing field `levels`",
+        "$.document.lists.paragraph",
+    );
+    let mut quoted = image("v", "Photo", 0, 0, 0);
+    quoted["location"]["cell"]["row"] = json!("0");
+    refused(
+        &dir,
+        &spec(vec![quoted]),
+        "Expected an integer. Use a whole number, without quotes",
+        "$.visuals[0].location.cell.row",
+    );
+}
+
+/// One `hwp_compose` dry run over JSON-RPC: whether it is refused, and the whole response line.
+fn compose_over_mcp(dir: &Path, spec: &str) -> (bool, String) {
+    let request = format!(
+        r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"hwp_compose","arguments":{{"output":"mcp.hwpx","dry_run":true,"spec":{spec}}}}}}}"#
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ahwp"))
+        .current_dir(dir)
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    writeln!(
+        child.stdin.take().unwrap(),
+        r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"2024-11-05","capabilities":{{}},"clientInfo":{{"name":"test","version":"0"}}}}}}
+{{"jsonrpc":"2.0","method":"notifications/initialized"}}
+{request}"#
+    )
+    .unwrap();
+    let output = child.wait_with_output().unwrap();
+    let answer = String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|line| line["id"] == 2)
+        .expect("an answer to the call");
+    (
+        answer["result"]["isError"] == true || answer.get("error").is_some(),
+        answer.to_string(),
+    )
+}
+
+/// Decision of #983, stated in `docs/manual/mcp-server.md`: a spec sent as an object is read with
+/// the numbers of the JSON-RPC message, which are binary64. A fraction below that precision is gone
+/// before the spec check, so only a spec sent as a string (or a file) is refused for it. A fraction
+/// that binary64 holds is refused both ways.
+#[test]
+fn an_mcp_object_spec_has_the_number_precision_of_its_message() {
+    let dir = workspace("mcp-fraction");
+    let sent = spec(vec![image("v", "Photo", 0, 7777, 0)]).to_string();
+    for (index, object_refused) in [("1.0000000000000001", false), ("1.5", true)] {
+        assert_eq!(sent.matches("7777").count(), 1);
+        let body = sent.replace("7777", index);
+        let (refused, answer) = compose_over_mcp(&dir, &body);
+        assert_eq!(refused, object_refused, "object {index}: {answer}");
+        let (refused, answer) = compose_over_mcp(&dir, &json!(body).to_string());
+        assert!(refused, "string {index}: {answer}");
+        assert!(answer.contains("location.cell.column"), "{answer}");
+    }
+}
+
+/// The picture goes to the named paragraph of the cell, not to its first one (#983).
+#[test]
+fn a_picture_at_a_later_cell_paragraph_stays_there() {
+    let dir = workspace("later-paragraph");
+    let mut spec = spec(vec![image("v", "Photo", 0, 1, 1)]);
+    spec["document"]["sections"][0]["blocks"][1]["rows"][0]["cells"][1] =
+        json!({"blocks": [text("Above"), text(""), text("Below")]});
+    for target in FORMATS {
+        let (document, _) = composed(&dir, &spec, target);
+        let paragraphs = cell(&document, 0, 1);
+        assert_eq!(paragraphs.len(), 3, "{target}");
+        assert_eq!(pictures(&paragraphs[1]).len(), 1, "{target}");
+        for (index, kept) in [(0, "Above"), (2, "Below")] {
+            assert!(paragraphs[index].controls.is_empty(), "{target}: {index}");
+            assert_eq!(words(&paragraphs[index]), kept, "{target}");
+        }
+    }
+}
+
+/// Two visuals of one source hold one stream, as the asset budget counts it (#983).
+#[test]
+fn visuals_with_equal_bytes_share_one_stream() {
+    let dir = workspace("shared-stream");
+    fs::write(dir.join("copy.png"), PHOTO).unwrap();
+    let mut copy = image("c", "Third", 0, 2, 0);
+    copy["content"]["path"] = json!("copy.png");
+    let spec = spec(vec![
+        image("a", "First", 0, 0, 0),
+        image("b", "Second", 0, 1, 0),
+        copy,
+    ]);
+    for target in FORMATS {
+        let (document, _) = composed(&dir, &spec, target);
+        let held = document
+            .bin_streams
+            .iter()
+            .filter(|stream| stream.data == PHOTO)
+            .count();
+        assert_eq!(held, 1, "{target}");
+        for (column, alt) in [(0, "First"), (1, "Second"), (2, "Third")] {
+            let found = pictures(&cell(&document, 0, column)[0]);
+            assert_eq!(found.len(), 1, "{target}: {alt}");
+            assert_eq!(found[0].description.as_deref(), Some(alt), "{target}");
+            assert_eq!(
+                document.resolve_bin(&found[0].bin_ref),
+                Some(PHOTO),
+                "{target}: {alt}"
+            );
+        }
+    }
+}
+
 #[test]
 fn an_asset_outside_the_spec_directory_is_refused() {
     let dir = workspace("unsafe-asset");
     let mut visual = image("v", "Photo", 0, 0, 0);
-    visual["content"]["path"] = json!("../photo.png");
-    refused(
-        &dir,
-        &spec(vec![visual]),
-        "invalid_asset_path",
-        "$.visuals[0].content.path",
-    );
+    for path in ["../photo.png", "./photo.png", "photo.png/."] {
+        visual["content"]["path"] = json!(path);
+        refused(
+            &dir,
+            &spec(vec![visual.clone()]),
+            "invalid_asset_path",
+            "$.visuals[0].content.path",
+        );
+    }
     // A safe path that names no file fails while the picture is read, at the same place.
     let mut visual = image("v", "Photo", 0, 0, 0);
     visual["content"]["path"] = json!("missing.png");
@@ -481,12 +698,11 @@ fn an_asset_outside_the_spec_directory_is_refused() {
     );
 }
 
-/// Lay the document out as a preview does and return the first page, refusing cell overflow.
+/// Lay the reopened document out as `ahwp render` does, without new lines first, and return the first page, refusing cell overflow.
 #[track_caller]
-fn first_page(mut document: Document, target: &str) -> Vec<Item> {
+fn first_page(document: Document, target: &str) -> Vec<Item> {
     let mut fonts = hwp_render::FontStore::new_isolated();
     let mut issues = hwp_render::RenderIssueAccumulator::new();
-    hwp_render::lineseg::synthesize_linesegs(&mut document, &mut fonts, &mut issues);
     let mut list = hwp_render::layout::layout_document(&document, &mut fonts, &mut issues);
     let report = issues.finish();
     assert!(

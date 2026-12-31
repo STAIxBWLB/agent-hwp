@@ -910,12 +910,20 @@ impl BodySources {
     }
 }
 
+/// The words of a column refusal in front of the section it names.
+pub(crate) const COLUMN_REFUSAL: &str = "cannot be combined with the multi-column layout of ";
+
 /// What a section with several columns refuses, and what to do about it.
 type ColumnRefusal = (&'static str, &'static str);
 
-pub(crate) fn column_refusal_message(section: usize, (what, remedy): ColumnRefusal) -> String {
+/// `root` is where the spec holds the body: `$` in 1.0 and `$.document` in 2.x.
+pub(crate) fn column_refusal_message(
+    root: &str,
+    section: usize,
+    (what, remedy): ColumnRefusal,
+) -> String {
     format!(
-        "{what} cannot be combined with the multi-column layout of $.sections[{section}] yet. {remedy}, or make the section single-column"
+        "{what} {COLUMN_REFUSAL}{root}.sections[{section}] yet. {remedy}, or make the section single-column"
     )
 }
 
@@ -1372,17 +1380,33 @@ fn parse_issue<E: fmt::Display>(
     let Some(serde_path_to_error::Segment::Map { key }) = error.path().iter().next_back() else {
         return parse_error();
     };
+    let segments: Vec<_> = error.path().iter().collect();
+    let within = match segments[..] {
+        [.., serde_path_to_error::Segment::Map { key }, _] => key.as_str(),
+        _ => "",
+    };
     let (code, message) = match key.as_str() {
         "char_width_percent" | "letter_spacing_percent" => (
             "invalid_value",
             format!("{key} must be an integer in the supported range"),
         ),
-        // Only the location of a v2 visual has fields of these names.
-        "section" | "paragraph" | "row" | "column" => (
-            "invalid_value",
-            "Expected an integer. Use a whole number, without quotes, that counts from 0.".into(),
-        ),
-        "indent_first_line_mm" | "position_mm" => {
+        // The indices of a v2 visual's location.
+        "section" | "paragraph" | "row" | "column"
+            if matches!(
+                (within, key.as_str()),
+                ("location", "section" | "paragraph")
+                    | ("cell", "row" | "column" | "paragraph")
+                    | ("header" | "footer", "paragraph")
+            ) =>
+        {
+            (
+                "invalid_value",
+                "Expected an integer. Use a whole number, without quotes, that counts from 0."
+                    .into(),
+            )
+        }
+        // The same names elsewhere: a misplaced index, or a list the author named so.
+        "section" | "paragraph" | "row" | "column" | "indent_first_line_mm" | "position_mm" => {
             ("parse_error", format!("{format:?}: {}", error.inner()))
         }
         _ => return parse_error(),
@@ -2923,7 +2947,9 @@ impl Validator<'_> {
                     let [left, right, ..] = cell.margins(row, cell_defaults.as_deref());
                     hwpunit_to_mm_f32(writable_cell_width(span, left, right).max(0))
                 } else if self.body_width_override.is_some() {
-                    // Preserve the original insertion threshold for specs without formatting.
+                    // Preserve the original insertion threshold for specs without formatting. The
+                    // branch below does so in a body of one column: a plain table there holds an
+                    // image up to the body width, unlike a 2.1 visual in the same cell.
                     let span_mm: f32 = span.iter().map(|c| c.width_mm).sum();
                     let margin = i32::from(hwp_model::control::DEFAULT_CELL_MARGINS[0]);
                     (span_mm - 2.0 * hwpunit_to_mm_f32(margin)).max(0.0)
@@ -3680,7 +3706,7 @@ impl<'a> BlockCompiler<'a> {
         {
             return Err(ComposeError::Compile {
                 path: path.into(),
-                message: column_refusal_message(section, refusal),
+                message: column_refusal_message("$", section, refusal),
             });
         }
         Ok(paragraphs)
@@ -4541,6 +4567,9 @@ impl<'a> BlockCompiler<'a> {
     }
 }
 
+/// The start of a chart label warning, in front of the spec path it names.
+pub(crate) const CHART_LABEL_POSITION: &str = "chart_label_position: ";
+
 /// Report the actual placement before normalization loses the authored position.
 pub(crate) fn report_chart_positions(
     data: &hwp_model::ChartData,
@@ -4552,7 +4581,7 @@ pub(crate) fn report_chart_positions(
         if position != labels.position {
             let field = series.map(|i| format!(".series[{i}]")).unwrap_or_default();
             warnings.push(format!(
-                "chart_label_position: {path}{field}.data_labels.position {} -> {}",
+                "{CHART_LABEL_POSITION}{path}{field}.data_labels.position {} -> {}",
                 serde_json::json!(labels.position),
                 serde_json::json!(position)
             ));
