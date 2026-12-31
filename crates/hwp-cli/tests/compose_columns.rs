@@ -1625,6 +1625,92 @@ fn paragraph_boxes(dir: &Path, file: &str) -> Vec<(usize, usize, f64, f64, f64)>
     out
 }
 
+/// #984: a section strip is as wide as a line of the column it stands in, in the saved table and
+/// in the drawn page, also where the heading itself changes the columns.
+#[test]
+fn a_section_strip_is_as_wide_as_its_column() {
+    let dir = workspace("strip-width");
+    let heading = |text: &str| json!({"type":"paragraph","style":"개요 3","runs":[{"type":"text","text":text}]});
+    let wrap = |blocks: Value| {
+        let mut document = spec(blocks);
+        document["styles"] = json!({"개요 3":{}});
+        json!({"version":"2.0","document":document,"report_blocks":{"section_strips":true}})
+    };
+    let two = json!({"type":"columns","count":2,"gap_mm":8});
+    let one = json!({"type":"columns","count":1});
+    let input = wrap(json!([
+        heading("1. Wide"), two, heading("2. Left"), para("Text"),
+        {"type":"break","kind":"column"}, heading("3. Right"),
+        one, heading("4. Wide")
+    ]));
+    for file in ["strips.hwpx", "strips.hwp"] {
+        let doc = compose(&dir, &input, file);
+        let strips: Vec<i32> = doc.sections[0]
+            .paragraphs
+            .iter()
+            .flat_map(|p| &p.controls)
+            .filter_map(|c| match c {
+                Control::Table(t) => Some(t.cells.iter().map(|c| c.width.0).sum()),
+                _ => None,
+            })
+            .collect();
+        // The body is 170 mm wide; two columns share what the 8 mm gap leaves of it.
+        assert_eq!(strips, [48188, 22960, 22960, 48188], "{file}");
+        let layout = layout_rows(&dir, file);
+        let tables: Vec<_> = layout["pages"][0]["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["kind"] == "table")
+            .map(|row| {
+                let x = |key: &str| row["box"][key].as_f64().unwrap();
+                (x("x0"), x("x1"))
+            })
+            .collect();
+        let left = 20.0 * 72.0 / 25.4;
+        let (body, column, step) = (481.88, 229.60, 252.28);
+        let expected = [
+            (left, left + body),
+            (left, left + column),
+            (left + step, left + step + column),
+            (left, left + body),
+        ];
+        assert_eq!(tables.len(), expected.len(), "{file}: {tables:?}");
+        for (table, expected) in tables.iter().zip(expected) {
+            // Half a point: a cell border is drawn over the edge.
+            assert!(
+                (table.0 - expected.0).abs() < 0.5 && (table.1 - expected.1).abs() < 0.5,
+                "{file}: {tables:?}"
+            );
+        }
+    }
+}
+
+/// #984: a column that leaves no room for the title beside the number of a strip is refused at
+/// the heading, and a slightly smaller gap is enough.
+#[test]
+fn a_section_strip_without_room_for_its_title_is_refused() {
+    let dir = workspace("strip-room");
+    let input = |gap: f64| {
+        let mut document = spec(json!([
+            {"type":"columns","count":4,"gap_mm":gap},
+            {"type":"paragraph","style":"개요 3","runs":[{"type":"text","text":"1. A"}]}
+        ]));
+        document["styles"] = json!({"개요 3":{}});
+        json!({"version":"2.0","document":document,"report_blocks":{"section_strips":true}})
+    };
+    for file in ["room.hwpx", "room.hwp"] {
+        // (170 - 3 * 30.6) / 4 = 19.55 mm, below the 19.597 mm a strip needs.
+        for expected in [
+            "$.document.sections[0].blocks[1]",
+            "a section strip needs a line of at least 19.597 mm",
+        ] {
+            refused(&dir, &input(30.6), file, expected);
+        }
+        compose(&dir, &input(30.5), file);
+    }
+}
+
 fn synthesized(mut doc: Document) -> Document {
     if doc.sections[0].paragraphs[0].line_segs.is_empty() {
         hwp_render::lineseg::synthesize_linesegs(
@@ -1897,8 +1983,8 @@ fn column_visuals_are_checked_against_the_usable_width() {
     }
 }
 
-/// #881 AC7: a table of contents and section strips insert objects that a section with columns
-/// does not place yet (#984), so compose refuses the combination by name.
+/// #881 AC7: a table of contents inserts a table that a section with columns does not place yet
+/// (#984), so compose refuses the combination by name.
 #[test]
 fn report_blocks_with_columns_are_refused_by_name() {
     let dir = workspace("report-blocks");
@@ -1913,7 +1999,7 @@ fn report_blocks_with_columns_are_refused_by_name() {
         .unwrap()
         .push(json!({"blocks":[para("Head"), two, para("Left")]}));
     let one = spec(json!([heading, {"type":"columns","count":1}, para("Body")]));
-    for block in ["toc", "section_strips", "body_toc"] {
+    for block in ["toc", "body_toc"] {
         let wrap = |document: &Value| {
             let mut document = document.clone();
             document["styles"] = json!({"개요 2":{},"본문":{}});

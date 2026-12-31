@@ -516,10 +516,10 @@ ahwp new --from report.md -o report.hwpx --preset report --toc --section-strips 
   Pagination depends on fonts: give the document's fonts with `--font-dir` or `HWP_FONT_DIR`,
   otherwise a warning reports the substitutions and Hangul may break pages differently.
 - In DocumentSpec v2: `"report_blocks": {"toc": true, "section_strips": true}`. Headings are
-  paragraphs whose style is named `개요 2` or `개요 3`. Neither works with a multi-column section
-  yet: compose refuses the pair, so turn the block off or keep every section in one column. A strip is
-  150 mm wide, or as wide as the text of a narrower page. A page whose text is too narrow for a strip
-  is refused. With `toc` a strip is 150 mm wide on every page.
+  paragraphs whose style is named `개요 2` or `개요 3`. The contents do not work with a
+  multi-column section yet: compose refuses the pair, so turn `toc` off or keep every section in one
+  column. A strip is 150 mm wide, or as wide as the text of a narrower page, and in a multi-column
+  section as wide as its column. A page or column too narrow for a strip is refused. With `toc` a strip is 150 mm wide on every page.
 - Contents after a cover (DocumentSpec 2.1): instead of `toc`, give the ids of the first and last body
   section, for example
   `"report_blocks": {"body_toc": {"first_section": "chapter-1", "last_section": "chapter-2"}}`.

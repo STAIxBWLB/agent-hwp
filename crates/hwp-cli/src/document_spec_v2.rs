@@ -502,10 +502,15 @@ pub fn compile_spec_v2_with_fonts(
         // The output of `toc` stays as it was, also on a narrow page.
         hwp_convert::report_blocks::apply_section_strips(&mut document)
     } else {
-        // A strip stays inside a page narrower than the one it is made for.
+        // A strip stays inside a page narrower than the one it is made for, and beside a column it
+        // is as wide as a line there (#984).
         let width = |section: usize, paragraph: usize| {
             let line = body_sources.line_width(section, paragraph);
-            line.min(hwp_convert::report_blocks::STRIP_WIDTH)
+            if in_columned_entry(section) {
+                line
+            } else {
+                line.min(hwp_convert::report_blocks::STRIP_WIDTH)
+            }
         };
         refuse_strips_without_room(&document, &body_sources, &width).map_err(under_document)?;
         hwp_convert::report_blocks::apply_section_strips_with(&mut document, width)
@@ -781,8 +786,9 @@ fn has_columns(section: &hwp_model::Section) -> bool {
         })
 }
 
-/// The table of contents and the section strips insert tables that a section with columns does
-/// not place yet (#984). A definition anywhere in the section counts, not only the first.
+/// A table of contents does not go into a section with columns yet (#984): its page break would
+/// land on a paragraph that can also change the columns. A definition anywhere in the section
+/// counts, not only the first.
 fn refuse_report_blocks_in_columns(
     blocks: &ReportBlocksSpec,
     document: &hwp_model::Document,
@@ -790,11 +796,7 @@ fn refuse_report_blocks_in_columns(
     if !document.sections.iter().any(has_columns) {
         return Ok(());
     }
-    for (on, name) in [
-        (blocks.toc, "toc"),
-        (blocks.body_toc.is_some(), "body_toc"),
-        (blocks.section_strips, "section_strips"),
-    ] {
+    for (on, name) in [(blocks.toc, "toc"), (blocks.body_toc.is_some(), "body_toc")] {
         if on {
             return Err(compile_error(
                 format!("$.report_blocks.{name}"),
@@ -807,7 +809,7 @@ fn refuse_report_blocks_in_columns(
     Ok(())
 }
 
-/// A strip has a number cell of a fixed width, so a narrow page leaves its title no room.
+/// A strip has a number cell of a fixed width, so a narrow page or column leaves its title no room.
 fn refuse_strips_without_room(
     document: &hwp_model::Document,
     sources: &document_spec::BodySources,
@@ -824,7 +826,7 @@ fn refuse_strips_without_room(
                 return Err(compile_error(
                     sources.path(at, index),
                     format!(
-                        "a section strip needs a line of at least {:.3} mm, and this page gives {:.3} mm. Use a wider page or smaller side margins, or turn section_strips off",
+                        "a section strip needs a line of at least {:.3} mm, and a line there is {:.3} mm. Use a wider page, smaller side margins or fewer columns, or turn section_strips off",
                         mm(least),
                         mm(width)
                     ),
