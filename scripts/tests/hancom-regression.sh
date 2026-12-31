@@ -203,8 +203,9 @@ seen=''
 serves_same_files "$ROOT/mutated" "$before_files" || seen='unchanged '
 echo 'changed' >>"$victim"
 serves_same_files "$ROOT/mutated" "$before_files" || seen+='changed '
-rm "$victim"
-serves_same_files "$ROOT/mutated" "$before_files" || seen+='removed'
+cp "$dest/${victim#"$ROOT/mutated/"}" "$victim" && serves_same_files "$ROOT/mutated" "$before_files" \
+  && rm "$victim" && [[ ! -e "$victim" ]] \
+  && { serves_same_files "$ROOT/mutated" "$before_files" || seen+='removed'; }
 if [[ "$seen" == 'changed removed' ]]; then
   pass 'the served file comparison sees a changed and a removed file'
 else
@@ -294,7 +295,39 @@ fi'
 nothing_published 'a switch that fails half way leaves no generation and no link' \
   "$(run_gate "$late" PATH="$STUB_DIR:$PATH")"
 
+# The same half way failure, with `current` readable only once: that look decides both the
+# status and the removal.
+patched="$ROOT/one-look-gate.sh"
+sed 's/^serves() {$/&\
+  LOOKUPS=$((${LOOKUPS:-0} + 1)); [[ "$LOOKUPS" -lt 2 ]] || return 2/' "$GATE" >"$patched"
 sleep 1
+status=0
+env PATH="$STUB_DIR:$PATH" HWP_BIN="$STUB_HWP" HWP_REGRESSION_GENERATOR="$STUB_GEN" HWP_REGRESSION_REPO="$REPO" \
+  bash "$patched" "$late" >"$late.log" 2>&1 || status=$?
+if cmp -s "$GATE" "$patched"; then
+  fail 'one look at current' 'the line this check changes is not in the script'
+else
+  nothing_published 'a failed switch leaves no generation when a later look fails' "$status"
+fi
+
+# `Current` on a volume that ignores case: the listing alone does not prove an absence.
+patched="$ROOT/spelling-gate.sh"
+sed 's/^  \[\[ "$CURRENT" -ef "$1" \]\] && return 0$/  false \&\& return 0/
+s/os\.listdir(sys\.argv\[1\])/["Current"]/' "$GATE" >"$patched"
+published_destination spelling
+status=0
+env HWP_BIN="$STUB_HWP" HWP_REGRESSION_GENERATOR="$STUB_GEN" HWP_REGRESSION_REPO="$REPO" \
+  bash "$patched" "$late" >"$late.log" 2>&1 || status=$?
+if [[ "$(diff "$GATE" "$patched" | grep -c '^>')" != '2' ]]; then
+  fail 'spelling of current' 'a line this check changes is not in the script'
+elif [[ "$status" == '4' && -f "$late/current/$INDEX_NAME" \
+  && -f "$late/$first/receipts/kept.txt" ]]; then
+  pass 'a current listed in another case is not taken for absent'
+else
+  fail 'spelling of current' "status=$status current=$(readlink "$late/current")"
+fi
+
+published_destination swap-reported
 stub_command python3 'if [[ "${!#}" == */current ]]; then "$real" "$@"; exit 1; fi'
 status="$(run_gate "$late" PATH="$STUB_DIR:$PATH")"
 second="$(readlink "$late/current")"
@@ -482,7 +515,9 @@ ln -s current "$late/gen-latest"
 mkdir "$late/gen-drafts" "$late/gen-00000000T000000Z"
 echo 'mine' >"$late/gen-drafts/note.txt"
 ln -s gen-drafts "$late/gen-00000000T000001Z"
-status="$(run_gate "$late")"
+mkdir "$late/gen-20250101t120000z"
+echo 'shopt -s nocasematch nocaseglob' >"$ROOT/nocase-env"
+status="$(run_gate "$late" BASH_ENV="$ROOT/nocase-env")"
 if [[ "$status" == '3' && "$(readlink "$late/current")" != "$first" \
   && -f "$late/$first/receipts/kept.txt" ]]; then
   pass 'a link to current does not hide the previous generation'
@@ -490,7 +525,7 @@ else
   fail 'alias of current' "status=$status previous generation $first: $(ls "$late" | tr '\n' ' ')"
 fi
 if [[ -f "$late/gen-drafts/note.txt" && -L "$late/gen-latest" \
-  && -L "$late/gen-00000000T000001Z" \
+  && -L "$late/gen-00000000T000001Z" && -d "$late/gen-20250101t120000z" \
   && ! -e "$late/gen-00000000T000000Z" ]]; then
   pass 'a prune leaves gen-* entries the script did not create'
 else
@@ -525,6 +560,13 @@ else
   fail 'no staging' "expected exit 2, got $status"
 fi
 no_temporary_left 'a destination that takes no new directory'
+stub_command mkdir 'case "$*" in */.staging-*) "$real" "$@"; exit 1 ;; esac'
+status="$(run_gate "$late" PATH="$STUB_DIR:$PATH")"
+if [[ "$status" == '2' && -z "$(ls -A "$late")" ]]; then
+  pass 'a mkdir that fails after it made the directory leaves nothing behind'
+else
+  fail 'late mkdir failure' "status=$status left: $(ls -A "$late" | tr '\n' ' ')"
+fi
 
 mkfifo "$ROOT/pipe-destination"
 exec 8<>"$ROOT/pipe-destination" # an open for reading would wait for a writer

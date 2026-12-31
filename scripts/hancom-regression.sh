@@ -60,6 +60,8 @@
 #   4  unknown: the finished set is in the destination, but the run could not
 #      confirm which generation `current` serves. No generation was removed.
 set -uo pipefail
+# BASHOPTS or BASH_ENV can turn these on, and the prune filter below must match exact names.
+shopt -u nocasematch nocaseglob
 # Under pipefail, `printf ... | grep -q` can read a match as a miss: grep -q exits on the
 # first match, printf still writing gets SIGPIPE (141), and the pipeline fails (#368).
 # Membership tests below let grep read all of its input (`grep ... >/dev/null`) instead.
@@ -294,7 +296,11 @@ elif [[ -e "$CURRENT" ]]; then
 fi
 
 # No -p: a colliding generation directory is an error, not a merge.
+collides=false
+[[ ! -e "$GEN" && ! -L "$GEN" ]] || collides=true
 mkdir "$GEN" || {
+  # A mkdir that failed after it made the directory: nothing else removes it yet.
+  "$collides" || rmdir "$GEN" 2>/dev/null || true
   echo "no directory can be created in the destination: $DEST" >&2
   echo "Check its permissions and the free space, or choose a directory you can write to." >&2
   exit 2
@@ -306,6 +312,7 @@ STAGE="$GEN"   # every artifact is generated straight into the new generation
 # A generation is deleted on the answer 1, so that one needs proof: the destination lists no
 # `current`, or it resolves to a directory of another name. A false -ef, -L or -e is no proof,
 # because a failed lookup reads the same. `ls` may color or quote a name, so Python lists them.
+# A volume that ignores case serves `Current` as `current`, so that spelling is no absence either.
 serves() {
   local target listed
   [[ -d "$1" ]] || return 2
@@ -314,7 +321,8 @@ serves() {
 import os
 import sys
 
-print("listed" if sys.argv[2] in os.listdir(sys.argv[1]) else "absent")
+names = [name.casefold() for name in os.listdir(sys.argv[1])]
+print("listed" if sys.argv[2].casefold() in names else "absent")
 ' "$DEST" "${CURRENT##*/}" 2>/dev/null)" || return 2
   [[ "$listed" != absent ]] || return 1
   [[ "$listed" == listed ]] || return 2
@@ -337,7 +345,11 @@ cleanup() {
 }
 trap cleanup EXIT
 # After the trap, so that no exit leaves it behind.
-WORK="$(mktemp -d)" || { echo "no temporary directory can be created; check TMPDIR." >&2; exit 2; }
+WORK="$(mktemp -d)" || {
+  echo "no temporary directory can be created." >&2
+  echo "Check the free space and the permissions at the path mktemp names above; TMPDIR moves it on Linux." >&2
+  exit 2
+}
 
 # --- certification font set --------------------------------------------------
 # certify renders only with the font files its policy pins in
@@ -1185,6 +1197,12 @@ trap - INT TERM HUP
 served=0
 serves "$GEN_FINAL" || served=$?
 if [[ "$served" -eq 1 ]] || [[ ! -e "$GEN_FINAL" && -d "$GEN" ]]; then
+  if [[ "$served" -eq 1 ]]; then
+    # Remove it on this proof: a second look in cleanup could fail and leave it behind.
+    rm -rf "$GEN_FINAL" \
+      || echo "warning: the unpublished $GEN_FINAL could not be removed; remove it by hand." >&2
+    GEN_FINAL=""
+  fi
   echo "$CURRENT could not be switched; nothing was published." >&2
   echo "Check the free space and the permissions of $DEST, then run again." >&2
   exit 1
