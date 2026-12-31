@@ -60,7 +60,7 @@ fn schema_hash_frozen() {
         .map(|byte| format!("{byte:02x}"))
         .collect::<String>();
     assert_eq!(
-        actual, "f1abd630e44dba0ef65fc02aae6d6efe4424eda92e7861a4080b591381fa81eb",
+        actual, "f3765fc79b6bd0c0fddde7091d844ccd0d5d1185053455eaa80e4dcc94bac316",
         "segment-envelope-v2.schema.json changed — update the pinned contract hash consciously"
     );
 }
