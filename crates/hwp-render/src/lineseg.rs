@@ -3534,6 +3534,7 @@ mod tests {
             };
             let mut table = table_with(cell(&cells[0]));
             (table.rows, table.cols) = (3, 2);
+            table.inner_margins = [0; 4];
             table.cells = cells.iter().map(cell).collect();
             native_test_widths(table)
         };
