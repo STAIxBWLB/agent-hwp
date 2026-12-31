@@ -2252,7 +2252,7 @@ fn a_cell_image_wider_than_its_cell_is_refused_in_a_multi_column_section() {
                 (json!([block, change(), para("Left")]), 0),
             ] {
                 let path = format!("$.sections[0].blocks[{at}]{cell}.width_mm");
-                refused(&dir, &spec(blocks.clone()), file, "column width 36.40 mm");
+                refused(&dir, &spec(blocks.clone()), file, "column width 36.403 mm");
                 refused(&dir, &spec(blocks), file, &path);
             }
             compose(&dir, &spec(json!([para("Head"), block])), file);
@@ -2780,7 +2780,7 @@ fn a_visual_as_wide_as_its_column_fits() {
             compose(&dir, &page(block), file);
         }
         for block in [image(52.5), sized(52.5), run_image(52.5)] {
-            refused(&dir, &page(block), file, "52.40 mm; reduce");
+            refused(&dir, &page(block), file, "52.400 mm; reduce");
         }
         // A visual of a 2.x spec follows the same limit.
         for (width, fits) in [(52.4, true), (52.41, false)] {
@@ -2876,7 +2876,7 @@ fn a_shape_picture_wider_than_its_column_is_refused() {
             if fits {
                 compose(&dir, &input, file);
             } else {
-                refused(&dir, &input, file, "81.00 mm column layout");
+                refused(&dir, &input, file, "81.000 mm column layout");
             }
         }
     }
@@ -3160,7 +3160,7 @@ fn margins_that_take_the_whole_column_are_refused() {
             &dir,
             &page(&plain, true),
             file,
-            "in the 0.00 mm width of its table cell, 3.00 mm wide with padding of 1.80 mm left and 1.80 mm right;",
+            "in the 0.00 mm width of its table cell, 3.00 mm (850 HWPUNIT) wide with padding of 1.80 mm (510 HWPUNIT) left and 1.80 mm (510 HWPUNIT) right;",
         );
         for (block, columned) in [
             (spacer(3.611, "1"), true),
@@ -3197,8 +3197,8 @@ fn a_table_is_checked_with_the_width_the_file_stores() {
         let input = page(json!([para("Head"), two(), para("Left"), sized(18, 4.5)]));
         for expected in [
             "layout_overflow",
-            "column widths total 81.00 mm; available column width is 81.00 mm",
-            "stores the total as 22968 HWPUNIT, and 81.00 mm is 22961 HWPUNIT",
+            "column widths total 81.000 mm; available column width is 81.000 mm",
+            "stores the total as 22968 HWPUNIT, and 81.000 mm is 22961 HWPUNIT",
         ] {
             refused(&dir, &input, file, expected);
         }
@@ -3220,22 +3220,22 @@ fn a_table_is_checked_with_the_width_the_file_stores() {
         };
         for expected in [
             "$.sections[0].blocks[3].outer_margin_mm",
-            "stores the total as 23248 HWPUNIT, and 82.00 mm is 23244 HWPUNIT",
+            "stores the total as 23248 HWPUNIT, and 82.000 mm is 23244 HWPUNIT",
         ] {
             refused(&dir, &margined(1.0), file, expected);
         }
         compose(&dir, &margined(0.98), file);
         // The totals are named too when the lengths alone are too wide: 1.01 mm is stored as 286.
         for expected in [
-            "table and outer margins total 82.01 mm and exceed available column width 82.00 mm",
-            "stores the total as 23251 HWPUNIT, and 82.00 mm is 23244 HWPUNIT",
+            "table and outer margins total 82.010 mm and exceed available column width 82.000 mm",
+            "stores the total as 23251 HWPUNIT, and 82.000 mm is 23244 HWPUNIT",
         ] {
             refused(&dir, &margined(1.01), file, expected);
         }
         let long = page(json!([para("Head"), two(), para("Left"), sized(2, 40.52)]));
         for expected in [
-            "column widths total 81.04 mm; available column width is 81.00 mm",
-            "stores the total as 22972 HWPUNIT, and 81.00 mm is 22961 HWPUNIT",
+            "column widths total 81.040 mm; available column width is 81.000 mm",
+            "stores the total as 22972 HWPUNIT, and 81.000 mm is 22961 HWPUNIT",
         ] {
             refused(&dir, &long, file, expected);
         }
@@ -3255,7 +3255,7 @@ fn a_table_is_checked_with_the_width_the_file_stores() {
         ] {
             for expected in [
                 path,
-                "the total is 26222 HWPUNIT, and at most 26221 HWPUNIT fits in 92.50 mm",
+                "the total is 26222 HWPUNIT, and at most 26221 HWPUNIT fits in 92.500 mm",
             ] {
                 refused(&dir, &converted(block.clone()), file, expected);
             }
@@ -3277,12 +3277,17 @@ fn a_table_is_checked_with_the_width_the_file_stores() {
         let mut declared = page(json!([para("Head"), gap, para("Left"), declared]));
         declared["page"]["margin_left_mm"] = json!(20);
         declared["page"]["margin_right_mm"] = json!(20);
-        refused(
-            &dir,
-            &declared,
-            file,
-            "table width 80.929 mm (22941 HWPUNIT) exceeds available column width 80.925 mm (22939 HWPUNIT)",
-        );
+        let too_wide = "table width 80.929 mm (22941 HWPUNIT) exceeds available column width 80.925 mm (22939 HWPUNIT)";
+        refused(&dir, &declared, file, too_wide);
+        // With the column too wide as well, both refusals give the same available width.
+        declared["sections"][0]["blocks"][3]["columns"][0]["width_mm"] = json!(80.929);
+        for expected in [
+            too_wide,
+            "column widths total 80.929 mm; available column width is 80.925 mm",
+            "stores the total as 22941 HWPUNIT, and 80.925 mm is 22939 HWPUNIT",
+        ] {
+            refused(&dir, &declared, file, expected);
+        }
         // Across the full body only the converted total is held to the limit, so the message names
         // that one also where the file stores more than the limit.
         let full = |block: Value| page(json!([para("Head"), two(), para("Left"), one(), block]));
@@ -3292,7 +3297,7 @@ fn a_table_is_checked_with_the_width_the_file_stores() {
             (sized(36, 4.51), "the total is 46023 HWPUNIT"),
             (margined, "the total is 46208 HWPUNIT"),
         ] {
-            let expected = format!("{expected}, and at most 45922 HWPUNIT fits in 162.00 mm");
+            let expected = format!("{expected}, and at most 45922 HWPUNIT fits in 162.000 mm");
             refused(&dir, &full(block), file, &expected);
         }
         // The page stores each of these two columns as 24095. The message names the nominal width,
@@ -3304,7 +3309,7 @@ fn a_table_is_checked_with_the_width_the_file_stores() {
             &dir,
             &nominal,
             file,
-            "stores the total as 24096 HWPUNIT, and 85.00 mm is 24094 HWPUNIT",
+            "stores the total as 24096 HWPUNIT, and 85.000 mm is 24094 HWPUNIT",
         );
         // The page stores a body of 10 HWPUNIT here, and half of it is rounded up to 6. The table
         // is beside another text column all the same.
@@ -3324,7 +3329,7 @@ fn a_table_is_checked_with_the_width_the_file_stores() {
             &dir,
             &narrow(0.013),
             file,
-            "stores the total as 8 HWPUNIT, and 0.02 mm is 6 HWPUNIT",
+            "stores the total as 8 HWPUNIT, and 0.020 mm is 6 HWPUNIT",
         );
         compose(&dir, &narrow(0.012), file);
         // Across the full body no text column is beside the table: 24 x 1913 = 45912 in 45921, and

@@ -2225,7 +2225,7 @@ impl Validator<'_> {
                             format!("{block_path}.width_mm"),
                             *width_mm,
                             format!(
-                                "image width exceeds available column width {body_width_mm:.2} mm; reduce width_mm to fit or place the image in a wider column"
+                                "image width exceeds available column width {body_width_mm:.3} mm; reduce width_mm to fit or place the image in a wider column"
                             ),
                         );
                     }
@@ -2271,7 +2271,7 @@ impl Validator<'_> {
                             format!("{block_path}.width_mm"),
                             *width_mm,
                             format!(
-                                "chart exceeds the available column width {body_width_mm:.2} mm; reduce width_mm to fit or place the chart in a wider column"
+                                "chart exceeds the available column width {body_width_mm:.3} mm; reduce width_mm to fit or place the chart in a wider column"
                             ),
                         );
                     }
@@ -2512,7 +2512,7 @@ impl Validator<'_> {
                     self.overflow(
                         format!("{path}.width_mm"),
                         *width_mm,
-                        format!("image width exceeds available column width {body_width_mm:.2} mm; reduce width_mm to fit or place the image in a wider column"),
+                        format!("image width exceeds available column width {body_width_mm:.3} mm; reduce width_mm to fit or place the image in a wider column"),
                     );
                 }
                 if let Some(height) = height_mm {
@@ -2802,12 +2802,12 @@ impl Validator<'_> {
             let limit = width_limit(body_width_mm);
             if beside_a_column && stored > limit {
                 format!(
-                    "the file stores the total as {stored} HWPUNIT, and {body_width_mm:.2} mm is {} HWPUNIT",
+                    "the file stores the total as {stored} HWPUNIT, and {body_width_mm:.3} mm is {} HWPUNIT",
                     mm_to_hwp(body_width_mm)
                 )
             } else {
                 format!(
-                    "the total is {} HWPUNIT, and at most {limit} HWPUNIT fits in {body_width_mm:.2} mm",
+                    "the total is {} HWPUNIT, and at most {limit} HWPUNIT fits in {body_width_mm:.3} mm",
                     mm_to_hwp(length_mm)
                 )
             }
@@ -2827,7 +2827,7 @@ impl Validator<'_> {
                     format!("{path}.outer_margin_mm"),
                     outer,
                     format!(
-                        "table and outer margins total {outer:.2} mm and exceed available column width {body_width_mm:.2} mm; reduce the left and right margins or the column widths, or place the table in a wider column ({})",
+                        "table and outer margins total {outer:.3} mm and exceed available column width {body_width_mm:.3} mm; reduce the left and right margins or the column widths, or place the table in a wider column ({})",
                         compared(outer, stored_outer)
                     ),
                 );
@@ -2838,7 +2838,7 @@ impl Validator<'_> {
                 format!("{path}.columns"),
                 column_sum,
                 format!(
-                    "column widths total {column_sum:.2} mm; available column width is {body_width_mm:.2} mm; reduce the column widths to fit or place the table in a wider column ({})",
+                    "column widths total {column_sum:.3} mm; available column width is {body_width_mm:.3} mm; reduce the column widths to fit or place the table in a wider column ({})",
                     compared(column_sum, stored_sum)
                 ),
             );
@@ -2860,7 +2860,7 @@ impl Validator<'_> {
                 self.issue(
                     "inconsistent_width",
                     format!("{path}.width_mm"),
-                    format!("table width {width:.2} mm must equal column sum {column_sum:.2} mm"),
+                    format!("table width {width:.3} mm must equal column sum {column_sum:.3} mm"),
                 );
             }
         }
@@ -5374,7 +5374,7 @@ fn width_limit(available_mm: f32) -> i32 {
 /// The error for a visual that is wider than its column.
 pub(crate) fn column_width_message(paragraph: usize, column_mm: f32) -> String {
     format!(
-        "the visual at paragraph {paragraph} is wider than its {column_mm:.2} mm column layout. Reduce width_mm to fit or place the visual in a wider column"
+        "the visual at paragraph {paragraph} is wider than its {column_mm:.3} mm column layout. Reduce width_mm to fit or place the visual in a wider column"
     )
 }
 
@@ -5620,11 +5620,10 @@ fn without_text_width(
             // Line synthesis rounds the inner width down to 4 before it takes the margins off.
             let inner = cell.width.0 - i32::from(left) - i32::from(right);
             let width = inner.div_euclid(4) * 4;
-            let [cell_mm, left_mm, right_mm] =
-                [cell.width.0, left.into(), right.into()].map(hwpunit_to_mm_f32);
-            let parts = format!(
-                ", {cell_mm:.2} mm wide with padding of {left_mm:.2} mm left and {right_mm:.2} mm right"
-            );
+            // The rounding can take a width that the lengths in mm do not show.
+            let [cell_width, left, right] = [cell.width.0, left.into(), right.into()]
+                .map(|value| format!("{:.2} mm ({value} HWPUNIT)", hwpunit_to_mm_f32(value)));
+            let parts = format!(", {cell_width} wide with padding of {left} left and {right} right");
             cell.paragraphs
                 .iter()
                 .enumerate()
