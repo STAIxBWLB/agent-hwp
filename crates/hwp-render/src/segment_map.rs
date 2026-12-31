@@ -174,15 +174,17 @@ pub struct SegmentRow {
     pub bbox: Option<BoxPt>,
     /// The source characters this row covers, or `None`.
     ///
-    /// Two different things produce a `None`. Always on `table` and `cell` rows: they span
+    /// Four different things produce a `None`. Always on `table` and `cell` rows: they span
     /// several source paragraphs, so no single paragraph's offsets describe them. Also on a
     /// `para` row whose paragraph shapes no text of its own because its content is entirely an
     /// anchored object - the paragraph carrying a table, or one holding only a drawing, text
     /// box included: a text box's glyphs belong to the rows of its own paragraphs. That second
     /// case is not rare: on `fixtures/samples/report-tables.hwpx`, 11 of the 219 published
     /// `para` ids carry `None` here - the ten table-anchoring paragraphs, six of them inside
-    /// cells and one inside a text box, and the paragraph holding that text box. A consumer
-    /// must check this on every kind, `para` included.
+    /// cells and one inside a text box, and the paragraph holding that text box. Also on a
+    /// row that draws only the generated list marker or the objects of its paragraph, whose text
+    /// is in another column or on another page, and on the one row kept for a paragraph that
+    /// drew nothing. A consumer must check this on every kind, `para` included.
     pub chars: Option<CharRange>,
     /// How many display items this row's span covers on this page, nested child segments
     /// included. Diagnostic: it is a count, never an index — the indices themselves are
@@ -228,8 +230,8 @@ struct OpenSpan {
 #[derive(Clone, Copy, Default)]
 struct Part {
     column: isize,
-    /// The part was opened again for the objects anchored in it, after the text went on in
-    /// another column. It joins the text of its column whether or not the boxes touch.
+    /// The part holds the objects of the paragraph, which are drawn after its text. It joins the
+    /// text of its column whether or not the boxes touch, and names no characters.
     resumed: bool,
 }
 
@@ -307,6 +309,9 @@ pub(crate) struct SegmentRecorder {
     /// The column the open body paragraph is being laid out in, counted from the one it started
     /// in. See [`Part`].
     column: isize,
+    /// The column of the open body paragraph its objects are anchored in: the one it started in,
+    /// until [`Self::anchor_here`] moves it.
+    anchor: isize,
     open: Vec<OpenSpan>,
     spans: Vec<Span>,
     /// Monotonic span identity, so a child can name a parent that has not closed yet.
@@ -358,6 +363,7 @@ impl SegmentRecorder {
             page: 0,
             para_path: SegmentPath::default(),
             column: 0,
+            anchor: 0,
             open: Vec::new(),
             spans: Vec::new(),
             next_uid: 0,
@@ -397,6 +403,7 @@ impl SegmentRecorder {
         fork.enabled = true;
         fork.para_path = self.para_path.clone();
         fork.column = self.column;
+        fork.anchor = self.anchor;
         fork.open = self
             .open
             .iter()
@@ -746,6 +753,7 @@ impl SegmentRecorder {
             indices: vec![para_index],
         };
         self.column = 0;
+        self.anchor = 0;
         self.begin_para(self.para_path.clone(), para, page);
     }
 
@@ -754,21 +762,27 @@ impl SegmentRecorder {
         self.reopen_paragraph(self.column + 1, page);
     }
 
-    /// The objects of the open body paragraph are placed next, `columns` columns to the right
-    /// of the one its text ended in. When that is another column and `para` has an object, opens
-    /// the paragraph's part there for them and returns the span of the text, which still owns the
-    /// background and the borders drawn after them.
-    pub(crate) fn objects_in_column(
+    /// The objects of the open body paragraph are anchored in the column its text has reached:
+    /// the paragraph went on to a new page.
+    pub(crate) fn anchor_here(&mut self) {
+        self.anchor = self.column;
+    }
+
+    /// The text of the open body paragraph of a section in columns has ended and its objects are
+    /// placed next, in the column of their anchor. When `para` has one, opens the paragraph's
+    /// part there for them, so that no letter of a caption or a chart counts as text of the
+    /// paragraph, and returns the span of the text, which still owns the background and the
+    /// borders drawn after them.
+    pub(crate) fn objects_in_columns(
         &mut self,
-        columns: isize,
         para: &Paragraph,
         page: &PageList,
     ) -> Option<usize> {
-        if columns == 0 || !para.controls.iter().any(is_object) {
+        if !para.controls.iter().any(crate::gso::is_laid_object) {
             return None;
         }
         let text = self.current_owner();
-        self.reopen_paragraph(self.column + columns, page);
+        self.reopen_paragraph(self.anchor, page);
         if let Some(open) = self.open.last_mut() {
             open.part.resumed = true;
         }
@@ -2645,7 +2659,7 @@ mod tests {
             rec.map.rows = vec![filler.clone(); MAX_SEGMENT_ROWS - 2];
             rec.begin_paragraph(0, 0, &para, &page_with(0));
             rec.next_column(&page_with(1));
-            rec.objects_in_column(-1, &para, &page_with(2));
+            rec.objects_in_columns(&para, &page_with(2));
             rec.end_segment(&page_with(2));
             assert_eq!(rec.map.truncated, truncated);
             assert_eq!(rec.spans.len(), 2);
@@ -2659,7 +2673,7 @@ mod tests {
         let para = para_with_an_object();
         for mut rec in [SegmentRecorder::new(), SegmentRecorder::disabled()] {
             rec.next_column(&page);
-            assert_eq!(rec.objects_in_column(-1, &para, &page), None);
+            assert_eq!(rec.objects_in_columns(&para, &page), None);
             assert!(rec.open.is_empty() && rec.spans.is_empty());
         }
         let mut rec = SegmentRecorder::new();
@@ -2674,7 +2688,7 @@ mod tests {
         rec.map.rows = vec![filler; MAX_SEGMENT_ROWS];
         rec.begin_paragraph(0, 0, &para, &page);
         rec.next_column(&page);
-        assert_eq!(rec.objects_in_column(-1, &para, &page), None);
+        assert_eq!(rec.objects_in_columns(&para, &page), None);
         assert_eq!(rec.open.len(), 1, "the paragraph's own span stays open");
         rec.end_segment(&page);
         assert!(rec.spans.is_empty() && rec.open.is_empty());
