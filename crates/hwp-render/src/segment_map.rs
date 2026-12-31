@@ -307,6 +307,8 @@ pub(crate) struct SegmentRecorder {
     /// paragraphs or before the first one, so its items cannot sit inside its paragraph's index
     /// span. [`Self::resolve`] adds them to that paragraph's row on that page.
     attached: Vec<AttachedItems>,
+    /// See [`Self::own_objects`].
+    object_owner: Option<usize>,
     /// The `uid` of every span [`Self::next_column`] opened, and the rows [`Self::resolve`] made
     /// of them: [`Self::finish`] keeps such a row apart from the one in the column before (#1010).
     column_spans: std::collections::HashSet<usize>,
@@ -348,6 +350,7 @@ impl SegmentRecorder {
             segmented: std::collections::HashSet::new(),
             attached: Vec::new(),
             column_spans: std::collections::HashSet::new(),
+            object_owner: None,
             column_rows: std::collections::HashSet::new(),
             #[cfg(test)]
             visited: std::cell::Cell::new(0),
@@ -511,6 +514,25 @@ impl SegmentRecorder {
             .last()
             .filter(|open| self.enabled && !open.dropped)
             .map(|open| open.uid)
+    }
+
+    /// Names the span that owns the body pictures placed from now on: the paragraph's part in the
+    /// column its objects are anchored to. `None` is the open span.
+    pub(crate) fn own_objects(&mut self, owner: Option<usize>) {
+        self.object_owner = owner;
+    }
+
+    /// The span [`Self::own_objects`] named, or the open one.
+    pub(crate) fn object_owner(&self) -> Option<usize> {
+        self.object_owner.or_else(|| self.current_owner())
+    }
+
+    /// The items placed directly on the page from `at` to `end` belong to the span
+    /// [`Self::own_objects`] named. The open span already owns what is drawn while it is open.
+    pub(crate) fn own_placed(&mut self, at: usize, end: usize) {
+        if self.object_owner.is_some() && self.object_owner != self.current_owner() {
+            self.items_attached(self.object_owner, at, end - at);
+        }
     }
 
     /// `count` items owned by span `owner` were placed at `at` on the page being filled,
@@ -728,15 +750,17 @@ impl SegmentRecorder {
 
     /// Ends the paragraph's span in one column and opens the rest of it in the next column of the
     /// same page.
-    pub(crate) fn next_column(
-        &mut self,
-        section: usize,
-        para_index: usize,
-        para: &Paragraph,
-        page: &PageList,
-    ) {
+    pub(crate) fn next_column(&mut self, page: &PageList) {
+        // Both spans are of one paragraph, so the id is not hashed again.
+        let Some((id, path)) = self
+            .open
+            .last()
+            .map(|open| (open.id.clone(), open.path.clone()))
+        else {
+            return;
+        };
         self.end_segment(page);
-        self.begin_paragraph(section, para_index, para, page);
+        self.begin(kind::PARA, id, path, page);
         if let Some(open) = self.open.last().filter(|open| !open.dropped) {
             self.column_spans.insert(open.uid);
         }
@@ -2463,7 +2487,7 @@ mod tests {
         assert!(rec.spans.is_empty());
         rec.begin_paragraph(0, 0, &para, &page_with(0));
         for _ in 0..3 {
-            rec.next_column(0, 0, &para, &page_with(0));
+            rec.next_column(&page_with(0));
         }
         assert!(
             rec.column_spans.is_empty(),
@@ -2530,7 +2554,7 @@ mod tests {
         rec.end_segment(&page);
         rec.begin_paragraph(0, 1, &para, &page);
         page.items.push(part(0.0, 10.0));
-        rec.next_column(0, 1, &para, &page);
+        rec.next_column(&page);
         page.items.push(part(100.0, 0.0));
         rec.end_segment(&page);
         rec.begin_paragraph(0, 1, &para, &page);

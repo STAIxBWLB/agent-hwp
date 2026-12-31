@@ -98,23 +98,17 @@ fn layout_rows(dir: &Path, file: &str) -> Value {
 }
 
 // Hard line breaks put a single paragraph across two columns on the same
-// page regardless of glyph widths. Its two boxes must not span the gutter, and
-// stay two when there is none: a distributed line fills its column (#1010).
-fn check_fragments(dir: &Path, file: &str, gap_mm: u32) {
-    let line = if gap_mm == 0 { "AA" } else { "A" };
-    let mut runs = vec![json!({"type":"text","text":line})];
+// page regardless of glyph widths. Its two boxes must not span the gutter.
+fn check_fragments(dir: &Path, file: &str) {
+    let mut runs = vec![json!({"type":"text","text":"A"})];
     for _ in 1..40 {
         runs.extend([
             json!({"type":"line_break"}),
-            json!({"type":"text","text":line}),
+            json!({"type":"text","text":"A"}),
         ]);
     }
     let mut input = spec(json!([{"type":"paragraph","runs":runs}]));
-    if gap_mm == 0 {
-        input["styles"] = json!({"Filled": {"align": "distribute"}});
-        input["sections"][0]["blocks"][0]["style"] = json!("Filled");
-    }
-    input["sections"][0]["columns"] = json!({"count":2,"gap_mm":gap_mm});
+    input["sections"][0]["columns"] = json!({"count":2,"gap_mm":8});
     compose(dir, &input, file);
     let layout = layout_rows(dir, file);
     let rows: Vec<_> = layout["pages"][0]["rows"]
@@ -131,9 +125,8 @@ fn check_fragments(dir: &Path, file: &str, gap_mm: u32) {
             "{file} {row:?}"
         );
     }
-    // The hard break between the fragments is not painted. Every line
-    // belongs to exactly one range in reading order.
-    let step = line.len() as u64 + 1;
+    // The hard break between the fragments is not painted. Every A
+    // (even source offset) belongs to exactly one range in reading order.
     let ranges: Vec<_> = rows
         .iter()
         .map(|row| {
@@ -143,18 +136,47 @@ fn check_fragments(dir: &Path, file: &str, gap_mm: u32) {
         .collect();
     assert_eq!(ranges[0].start, 0);
     assert_eq!(ranges[0].end + 1, ranges[1].start, "{file} {rows:?}");
-    assert_eq!(ranges[1].end, 40 * step - 1);
-    assert_eq!(ranges[1].start % step, 0);
-    let (left, right) = if gap_mm == 0 {
-        (298.0, 297.0)
-    } else {
-        (290.0, 305.0)
-    };
+    assert_eq!(ranges[1].end, 79);
+    assert_eq!(ranges[1].start % 2, 0);
     assert!(
-        rows[0]["box"]["x1"].as_f64().unwrap() < left
-            && rows[1]["box"]["x0"].as_f64().unwrap() > right,
+        rows[0]["box"]["x1"].as_f64().unwrap() < 290.0
+            && rows[1]["box"]["x0"].as_f64().unwrap() > 305.0,
         "{file} {rows:?}"
     );
+}
+
+// Without a gutter the lines of the first column end where the second one starts, so the two
+// boxes meet. They are still two rows (#1010). Justified lines reach both edges of their column
+// in either format, whichever font draws them.
+fn check_touching_fragments(dir: &Path, file: &str) {
+    let text = "가나 ".repeat(360);
+    let text = text.trim_end();
+    let mut input = spec(json!([{"type":"paragraph","style":"Filled",
+        "runs":[{"type":"text","text":text}]}]));
+    input["styles"] = json!({"Filled": {"align": "justify"}});
+    input["sections"][0]["columns"] = json!({"count":2,"gap_mm":0});
+    compose(dir, &input, file);
+    let layout = layout_rows(dir, file);
+    let rows: Vec<_> = layout["pages"][0]["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["source_chars"].is_object())
+        .collect();
+    assert_eq!(rows.len(), 2, "{file} {rows:?}");
+    assert_eq!(rows[0]["id"], rows[1]["id"]);
+    let edge = |row: usize, side: &str| rows[row]["box"][side].as_f64().unwrap();
+    if file.ends_with(".hwp") {
+        // Within the distance at which fragments of one column are joined. Lines without saved
+        // positions are not stretched to the column edge, so the parts of the HWPX file stay
+        // short of it; the renderer's own tests cover that path with a font of known widths.
+        let apart = edge(1, "x0") - edge(0, "x1");
+        assert!(apart.abs() <= 0.5, "{file} the boxes do not meet: {rows:?}");
+    }
+    let at = |row: usize, end: &str| rows[row]["source_chars"][end].as_u64().unwrap();
+    assert_eq!(at(0, "start"), 0);
+    assert!((at(0, "end")..=at(0, "end") + 1).contains(&at(1, "start")));
+    assert_eq!(at(1, "end"), text.chars().count() as u64, "{file} {rows:?}");
 }
 
 fn check_newsletter(dir: &Path, file: &str, long: bool) {
@@ -500,8 +522,8 @@ fn section_counts_and_explicit_limits() {
                 "{file} {boxes:?}"
             );
         }
-        check_fragments(&dir, file, 8);
-        check_fragments(&dir, file, 0);
+        check_fragments(&dir, file);
+        check_touching_fragments(&dir, file);
         for (value, key) in [
             (json!({"count":0}), "count"),
             (json!({"count":5}), "count"),

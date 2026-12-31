@@ -2378,6 +2378,8 @@ fn layout_document_pages(
             // Opened after the page-break blocks above: note blocks and page numbers are
             // emitted while finalizing the *previous* page and must stay outside this span.
             rec.begin_paragraph(section_index, para_index, para, &page);
+            // The span of the paragraph's part in `anchor_band`; `None` is the part it ends in.
+            let mut anchor_owner = rec.current_owner();
 
             // Collect directly anchored footnotes for this paragraph.
             // Held with the WCHAR offset of each anchor rather than queued straight onto the
@@ -2666,7 +2668,7 @@ fn layout_document_pages(
                             bg_first_slice = false;
                         }
                         if band != col_band && opens_page.is_none() && i > 0 {
-                            rec.next_column(section_index, para_index, para, &page);
+                            rec.next_column(&page);
                         }
                         if let Some(cut) = opens_page {
                             // Only the notes whose marker stayed on this page. The rest wait
@@ -2789,6 +2791,7 @@ fn layout_document_pages(
                         // page it ended on, not to the one it started on.
                         para_top = Some(body_top);
                         anchor_band = col_band;
+                        anchor_owner = None;
                         // Design row P16: a crossing paragraph keeps main's object placement.
                         b20_anchor = None;
                     }
@@ -2833,6 +2836,7 @@ fn layout_document_pages(
                 store.switched_top_para =
                     switched_columns.then_some(std::ptr::from_ref(para) as usize);
                 let mut grid_growth = 0.0;
+                rec.own_objects(anchor_owner);
                 let (objects_bottom, objects_split, objects_moved_whole, row_growth) =
                     layout_para_objects(
                         doc,
@@ -3072,11 +3076,12 @@ fn layout_document_pages(
                         bg_first_slice = false;
                     }
                     if col_count > 1 && !page_break && i > 0 {
-                        rec.next_column(section_index, para_index, para, &page);
+                        rec.next_column(&page);
                     }
                     if page_break {
                         // A page starts in band zero.
                         col_band = 0;
+                        anchor_owner = None;
                         flush_layers(&mut page, &mut layers, rec);
                         rec.content_end(&page);
                         if !page_notes.is_empty() {
@@ -3233,6 +3238,7 @@ fn layout_document_pages(
                 let mut marker_advance = 0.0;
                 if i == 0 || (switched_columns && para_top.is_none()) {
                     anchor_band = col_band;
+                    anchor_owner = rec.current_owner();
                     para_top = Some(baseline_y - baseline_gap_pt);
                     if i == 0 && !b20_boundary {
                         b20_anchor = b20_anchor_at(baseline_y - baseline_gap_pt, col_band);
@@ -3333,6 +3339,7 @@ fn layout_document_pages(
 
             page_notes.extend(para_foot_notes.drain(..).map(|(_, note)| note));
             store.switched_top_para = switched_columns.then_some(std::ptr::from_ref(para) as usize);
+            rec.own_objects(anchor_owner);
             let (objects_bottom, objects_split, _, row_growth) = layout_para_objects(
                 doc,
                 store,
@@ -5829,7 +5836,7 @@ fn place_b20_picture(
     // A picture that drew nothing (an empty WMF) queues nothing, so it cannot reorder the page.
     if !scratch.items.is_empty() {
         match layers {
-            Some(layers) => layers.push(plan.layer, scratch.items, rec.current_owner()),
+            Some(layers) => layers.push(plan.layer, scratch.items, rec.object_owner()),
             None => page.items.extend(scratch.items),
         }
     }
@@ -6236,6 +6243,7 @@ fn layout_para_objects<'s>(
                         }
                     }
                     Some(bytes) => {
+                        let at = page.items.len();
                         // Picture effects from tables 108-116 are reported but not yet rendered.
                         if pic.effect_flags != 0 {
                             warnings.push(
@@ -6319,6 +6327,10 @@ fn layout_para_objects<'s>(
                                     object_y = cap_bottom;
                                 }
                             }
+                        }
+                        // Pictures in a cell or box stay with the row of their own paragraph.
+                        if split.is_some() {
+                            rec.own_placed(at, page.items.len());
                         }
                     }
                     None => warnings.push(
@@ -11362,13 +11374,10 @@ mod cached_equation_flow_tests {
         assert_eq!(position(true, 15), (1, 65));
     }
 
-    /// The planner of a measured one-to-two-column switch moves a long paragraph's own lines into
-    /// the right column of the same page, so the paragraph has one row per column there too
-    /// (#1010).
-    #[test]
-    fn a_paragraph_split_by_the_measured_switch_has_one_row_per_column() {
+    /// The measured one-to-two-column switch (design row B22): one word, then a paragraph of 61
+    /// one-letter lines that starts the two-column body on a new page.
+    fn measured_switch() -> Document {
         let mut doc = hwp_convert::from_markdown("A\n\nA");
-        let mut fonts = crate::fonts::tests::isolated_layout_font(&mut doc);
         let paras = &mut doc.sections[0].paragraphs;
         assert_eq!(paras.len(), 2);
         for (para, count) in paras.iter_mut().zip([1, 2]) {
@@ -11395,24 +11404,151 @@ mod cached_equation_flow_tests {
             .chain([HwpChar::Text('A')])
             .collect();
         assert!(measured_two_column_switch(&doc.sections[0]).is_some());
+        doc
+    }
 
-        let mut warnings = RenderIssueAccumulator::new();
-        let (_, map) = layout_document_with_segments(&doc, &mut fonts, &mut warnings);
-        let rows: Vec<_> = map
-            .rows
+    /// The page, box and source range of every drawn part of the second paragraph.
+    fn switched_rows(
+        map: &crate::segment_map::SegmentMap,
+    ) -> Vec<(
+        usize,
+        crate::segment_map::BoxPt,
+        crate::segment_map::CharRange,
+    )> {
+        map.rows
             .iter()
             .filter(|row| row.kind == crate::segment_map::kind::PARA && row.id.ends_with(".0.1"))
             .map(|row| {
                 let chars = row.chars.expect("a drawn part");
                 (row.page, row.bbox.expect("a drawn part"), chars)
             })
-            .collect();
+            .collect()
+    }
+
+    /// The planner of a measured one-to-two-column switch moves a long paragraph's own lines into
+    /// the right column of the same page, so the paragraph has one row per column there too
+    /// (#1010).
+    #[test]
+    fn a_paragraph_split_by_the_measured_switch_has_one_row_per_column() {
+        let mut doc = measured_switch();
+        let mut fonts = crate::fonts::tests::isolated_layout_font(&mut doc);
+
+        let mut warnings = RenderIssueAccumulator::new();
+        let (_, map) = layout_document_with_segments(&doc, &mut fonts, &mut warnings);
+        let rows = switched_rows(&map);
         let [left, right, ..] = rows.as_slice() else {
             panic!("one row per column: {rows:?}");
         };
         assert_eq!(left.0, right.0, "one page: {rows:?}");
         assert!(left.1.x1 < right.1.x0, "side by side: {rows:?}");
         assert!(left.2.end <= right.2.start, "no shared text: {rows:?}");
+    }
+
+    /// A picture is drawn after the paragraph's text, at the anchor in the left column. It is
+    /// part of the left row although the paragraph ends in the right column, with and without
+    /// saved lines.
+    #[test]
+    fn a_picture_of_a_split_paragraph_belongs_to_the_column_of_its_anchor() {
+        for saved in [false, true] {
+            let mut doc = measured_switch();
+            let picture = floating_picture(&mut doc);
+            let para = &mut doc.sections[0].paragraphs[1];
+            let at = para.controls.len() as u32;
+            para.controls.push(picture);
+            para.chars.insert(
+                0,
+                HwpChar::ExtCtrl {
+                    code: hwp_model::ctrl_char::OBJECT,
+                    ctrl_id: *b"gso ",
+                    payload: vec![0; 12],
+                    ctrl_index: Some(at),
+                },
+            );
+            if saved {
+                // 31 lines in the left column, 30 in the right one.
+                para.line_segs = (0..61)
+                    .map(|line: u32| hwp_model::LineSeg {
+                        text_start: if line == 0 { 0 } else { 8 + 2 * line },
+                        ..keep_saved_line((line % 31) as i32 * 1600, 20000, 0)
+                    })
+                    .collect();
+            }
+            let mut fonts = crate::fonts::tests::isolated_layout_font(&mut doc);
+            let mut warnings = RenderIssueAccumulator::new();
+            let (list, map) = layout_document_with_segments(&doc, &mut fonts, &mut warnings);
+            let rows = switched_rows(&map);
+            let [left, right, ..] = rows.as_slice() else {
+                panic!("one row per column, saved={saved}: {rows:?}");
+            };
+            let pictures: Vec<_> = list.pages[left.0]
+                .items
+                .iter()
+                .filter_map(|item| match item {
+                    Item::Image { x, w, .. } => Some((*x, x + w)),
+                    _ => None,
+                })
+                .collect();
+            let [(x0, x1)] = pictures[..] else {
+                panic!("one picture, saved={saved}: {pictures:?}");
+            };
+            assert!(
+                right.1.x1 - right.1.x0 < 20.0 && left.1.x1 < right.1.x0,
+                "the right row holds its letters only, saved={saved}: {rows:?}"
+            );
+            assert!(
+                left.1.x0 <= x0 + 0.1 && left.1.x1 >= x1 - 0.1,
+                "the left row holds the picture, saved={saved}: {x0}..{x1} {rows:?}"
+            );
+            assert!(x1 < right.1.x0, "drawn in the left column, saved={saved}");
+        }
+    }
+
+    /// With no gap the parts of a paragraph meet at the column boundary, on lines laid out
+    /// without saved positions too. They stay one row per column (#1010).
+    #[test]
+    fn parts_that_meet_at_a_zero_gap_stay_one_row_per_column() {
+        const LETTERS: usize = 39;
+        let mut doc = hwp_convert::from_markdown("A\n\nA");
+        let page = doc.sections[0].section_def().unwrap().page.unwrap();
+        let mut columns = keep_columns(2);
+        columns.gap = 0;
+        let paras = &mut doc.sections[0].paragraphs;
+        paras[0]
+            .controls
+            .push(Control::Generic(hwp_model::GenericControl {
+                ctrl_id: *b"cold",
+                column_def: Some(columns),
+                data: Vec::new(),
+                paragraph_lists: Vec::new(),
+                extras: Vec::new(),
+                raw_children: Vec::new(),
+                gso_shapes: Vec::new(),
+                equation: None,
+                caption: None,
+                hwpx_raw_xml: None,
+                chart: None,
+                container_box: None,
+            }));
+        paras[1].chars = vec![HwpChar::Text('A'); LETTERS * 60];
+        for para in paras.iter_mut() {
+            para.line_segs.clear();
+        }
+        let mut fonts = crate::fonts::tests::isolated_layout_font(&mut doc);
+        // A letter is 0.54 em wide, so this size fills a line of the column to its edge.
+        let size = page.body_width() as f32 / 2.0 / (LETTERS as f32 * 0.54);
+        for shape in &mut doc.header.char_shapes {
+            shape.base_size = size as i32;
+        }
+        let mut warnings = RenderIssueAccumulator::new();
+        let (_, map) = layout_document_with_segments(&doc, &mut fonts, &mut warnings);
+        let rows = switched_rows(&map);
+        let [left, right] = rows.as_slice() else {
+            panic!("one row per column: {rows:?}");
+        };
+        assert_eq!(left.0, right.0, "both on one page: {rows:?}");
+        assert!((right.1.x0 - left.1.x1).abs() <= 0.5, "they meet: {rows:?}");
+        assert_eq!((left.2.start, left.2.end), (0, right.2.start), "{rows:?}");
+        assert_eq!(right.2.end as usize, LETTERS * 60, "{rows:?}");
     }
 
     #[test]
