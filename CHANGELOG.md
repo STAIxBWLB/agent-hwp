@@ -119,12 +119,14 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   a `para` segment in the segments output, so its layout row has an id to join to. The drawn page
   does not change.
 - `ahwp render --layout-json` no longer reports one box over both columns for a paragraph whose first
-  saved line moves to the next column while its floating picture stays in the column before: each
-  column has its own row (#1039). When a document reaches the limit of 100,000 rows, a picture alone
-  in its paragraph no longer takes two of them. In a two-column body the row of a paragraph that holds
-  only a table now follows the rows of that table, as it does in one column. The segment schema says that a paragraph holding only
-  a chart has a point segment, and that its layout row has no box when the chart is not drawn. The
-  drawn page does not change.
+  saved line moves to the next column while its floating picture stays in the column before, or that
+  starts in the right column with its picture at the left edge: each column has its own row (#1039).
+  A column in which a paragraph drew nothing no longer counts toward the 100,000 parts the report
+  records before it is cut short. In a two-column body the row of a paragraph that holds only a table
+  now follows the rows of that table, as it does in one column. The letters of a chart in a body
+  paragraph no longer count as its source characters in one column either. The segment schema says
+  that a paragraph holding only a chart has a point segment, and that its layout row has no box when
+  the chart is not drawn and the paragraph draws nothing else. The drawn page does not change.
 - Columns of unequal width keep their widths, the gaps between them and the divider when a document
   is converted between `.hwpx` and `.hwp` or a `.hwpx` file is saved again. Before, the output had
   equal columns. `ahwp render` draws saved lines, paragraph backgrounds and the divider at those

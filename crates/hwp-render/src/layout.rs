@@ -2489,6 +2489,9 @@ fn layout_document_pages(
             // Opened after the page-break blocks above: note blocks and page numbers are
             // emitted while finalizing the *previous* page and must stay outside this span.
             rec.begin_paragraph(section_index, para_index, para, &page);
+            if !switched_columns {
+                rec.anchor_at_left_edge(col_band);
+            }
 
             // Collect directly anchored footnotes for this paragraph.
             // Held with the WCHAR offset of each anchor rather than queued straight onto the
@@ -2779,7 +2782,7 @@ fn layout_document_pages(
                             bg_first_slice = false;
                         }
                         if band != col_band && opens_page.is_none() {
-                            rec.next_column(para, &page);
+                            rec.next_column(&page);
                             if i == 0 {
                                 // An object without a B20 anchor follows the first line.
                                 rec.anchor_here();
@@ -3215,7 +3218,7 @@ fn layout_document_pages(
                         bg_first_slice = false;
                     }
                     if col_count > 1 && !page_break {
-                        rec.next_column(para, &page);
+                        rec.next_column(&page);
                         if i == 0 && switched_columns {
                             // The objects follow the first line. Without a switch they stay at
                             // the left edge of the body.
@@ -7138,6 +7141,7 @@ fn layout_para_objects<'s>(
                             placement.vert_offset as f32 / 100.0,
                         )
                     };
+                    let start = page.items.len();
                     crate::chart::draw(
                         doc,
                         store,
@@ -7147,6 +7151,7 @@ fn layout_para_objects<'s>(
                         chart.reversed_categories,
                         [left, top, width, height],
                     );
+                    rec.chart_drawn(start, page);
                     if placement.treat_as_char {
                         object_y += height;
                         bottom = bottom.max(object_y);
@@ -11984,40 +11989,107 @@ mod cached_equation_flow_tests {
         para.controls.push(control);
     }
 
+    /// An inline column chart with a title.
+    fn chart_control(title: &str) -> Control {
+        let Control::Generic(mut control) = column_control(keep_columns(1)) else {
+            unreachable!()
+        };
+        control.ctrl_id = *b"chrt";
+        control.column_def = None;
+        control.chart = Some(Box::new(hwp_model::Chart {
+            description: None,
+            placement: hwp_model::GsoPlacement {
+                treat_as_char: true,
+                width: 15000,
+                height: 9000,
+                ..Default::default()
+            },
+            part_id: None,
+            data: Some(std::sync::Arc::new(
+                serde_json::from_value(serde_json::json!({
+                    "kind": "column",
+                    "title": title,
+                    "categories": ["A", "A"],
+                    "series": [{ "name": "A", "values": [2.0, 6.0] }],
+                }))
+                .unwrap(),
+            )),
+            reversed_categories: false,
+        }));
+        Control::Generic(control)
+    }
+
+    /// A paragraph that holds only a chart has the box of the chart and no characters, in a body of
+    /// one column too: the letters of the chart are not the paragraph's (#1039).
+    #[test]
+    fn a_chart_alone_names_no_characters_in_one_column() {
+        let mut doc = measured_switch();
+        let para = &mut doc.sections[0].paragraphs[1];
+        para.controls.clear();
+        para.header.break_type = 0;
+        para.chars.clear();
+        anchor_at_the_start(
+            &mut doc,
+            hwp_model::ctrl_char::OBJECT,
+            chart_control(&"A".repeat(20)),
+        );
+        let mut fonts = crate::fonts::tests::isolated_layout_font(&mut doc);
+        let mut warnings = RenderIssueAccumulator::new();
+        let (_, map) = layout_document_with_segments(&doc, &mut fonts, &mut warnings);
+        let rows: Vec<_> = map
+            .rows
+            .iter()
+            .filter(|row| row.kind == crate::segment_map::kind::PARA && row.id.ends_with(".0.1"))
+            .collect();
+        let [row] = rows.as_slice() else {
+            panic!("one row: {rows:?}");
+        };
+        assert!(row.bbox.is_some() && row.item_count > 0, "{row:?}");
+        assert_eq!(row.chars, None);
+    }
+
+    /// A paragraph starts in the right column, where the one before it ended. Its picture stays at
+    /// the left edge of the body, so the paragraph has one row per column (#1039).
+    #[test]
+    fn a_picture_of_a_paragraph_in_the_right_column_has_its_own_row() {
+        let mut doc = two_columns_from_the_start();
+        anchor_picture_in_the_left_column(&mut doc, None, true);
+        let paras = &mut doc.sections[0].paragraphs;
+        paras[0].chars = (0..32)
+            .flat_map(|_| [HwpChar::Text('A'), HwpChar::CharCtrl(10)])
+            .chain([HwpChar::Text('A')])
+            .collect();
+        paras[0].line_segs = (0..33)
+            .map(|line: u32| hwp_model::LineSeg {
+                text_start: 2 * line,
+                ..keep_saved_line((line % 31) as i32 * 1600, 20000, 0)
+            })
+            .collect();
+        paras[1].chars.truncate(2);
+        paras[1].line_segs = vec![keep_saved_line(2 * 1600, 20000, 0)];
+        let mut fonts = crate::fonts::tests::isolated_layout_font(&mut doc);
+        let mut warnings = RenderIssueAccumulator::new();
+        let (_, map) = layout_document_with_segments(&doc, &mut fonts, &mut warnings);
+        let rows: Vec<_> = map
+            .rows
+            .iter()
+            .filter(|row| row.kind == crate::segment_map::kind::PARA && row.id.ends_with(".0.1"))
+            .collect();
+        let [text, picture] = rows.as_slice() else {
+            panic!("one row per column: {rows:?}");
+        };
+        let boxes = [text, picture].map(|row| row.bbox.expect("a drawn part"));
+        assert!(boxes[1].x1 < boxes[0].x0, "{rows:?}");
+        assert_eq!(text.chars.map(|c| (c.start, c.end)), Some((8, 9)));
+        assert_eq!(picture.chars, None, "the picture holds no text");
+    }
+
     /// The letters of an object are no characters of the paragraph it is anchored in, also where
     /// the text ends in the column of the anchor: a caption on a page the paragraph went on to,
     /// and the title of a chart in the line. The lines run over the full width, or in the two
     /// columns by the measured switch (which takes no chart) or by the saved lines (#1010).
     #[test]
     fn the_letters_of_an_object_are_no_text_of_a_paragraph_in_columns() {
-        let chart = |title: &str| {
-            let Control::Generic(mut control) = column_control(keep_columns(1)) else {
-                unreachable!()
-            };
-            control.ctrl_id = *b"chrt";
-            control.column_def = None;
-            control.chart = Some(Box::new(hwp_model::Chart {
-                description: None,
-                placement: hwp_model::GsoPlacement {
-                    treat_as_char: true,
-                    width: 15000,
-                    height: 9000,
-                    ..Default::default()
-                },
-                part_id: None,
-                data: Some(std::sync::Arc::new(
-                    serde_json::from_value(serde_json::json!({
-                        "kind": "column",
-                        "title": title,
-                        "categories": ["A", "A"],
-                        "series": [{ "name": "A", "values": [2.0, 6.0] }],
-                    }))
-                    .unwrap(),
-                )),
-                reversed_categories: false,
-            }));
-            Control::Generic(control)
-        };
         // Lines per paragraph: the text ends in the left column, in the right one, and on the
         // next page in either of them.
         for (lines, layout) in [
@@ -12046,7 +12118,11 @@ mod cached_equation_flow_tests {
                     if object == "caption" {
                         anchor_picture_in_the_left_column(&mut doc, Some(&text), false);
                     } else {
-                        anchor_at_the_start(&mut doc, hwp_model::ctrl_char::OBJECT, chart(&text));
+                        anchor_at_the_start(
+                            &mut doc,
+                            hwp_model::ctrl_char::OBJECT,
+                            chart_control(&text),
+                        );
                     }
                     if layout == "saved" {
                         doc.sections[0].paragraphs[1].line_segs = lines_in_two_columns();
