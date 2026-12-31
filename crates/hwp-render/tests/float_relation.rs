@@ -1317,14 +1317,8 @@ fn z3_a_background_continued_in_the_next_column_paints_above_a_behind_picture() 
 #[test]
 fn z3_a_shape_of_an_earlier_paragraph_stays_above_a_later_background() {
     let mut doc = with_background(document(3), 1, BG);
-    let mut shape = hwpx_shape(
-        (PARA_V, START),
-        (PARA_H, START),
-        TextWrap::InFrontOfText,
-        false,
-    );
-    // Without a placement of its own the shape is no layered object.
-    shape.gso_shapes[0].placement = None;
+    // Drawn where its paragraph is laid out, not in the front layer.
+    let shape = hwp5_gso((PARA_V, START), (PARA_H, START), W_FRONT, false);
     doc.sections[0].paragraphs[0]
         .controls
         .push(Control::Generic(shape));
@@ -1401,6 +1395,58 @@ fn z3_a_page_with_a_carried_behind_table_keeps_its_order() {
              header {headers:?}"
         );
     }
+}
+
+/// A continuation that draws nothing has no order to keep: the backgrounds of its page paint above
+/// the behind pictures of the body and the header, as on every other page (#992).
+#[test]
+fn z3_a_carried_behind_table_that_draws_nothing_keeps_no_order() {
+    let behind = |size: i32, rel: (u8, u8)| {
+        let mut pic = picture(placement(rel, rel, TextWrap::BehindText));
+        pic.width = HwpUnit(size);
+        Control::Picture(pic)
+    };
+    let mut doc = crossing_doc(400, 30.0, 100.0, W_BEHIND, &[]);
+    let Control::Table(table) = &mut doc.sections[0].paragraphs[CROSS_AT].controls[0] else {
+        unreachable!()
+    };
+    table.border_fill = BorderFillId(1);
+    table.cells[0].border_fill = BorderFillId(1);
+    for at in 11..400 {
+        doc.sections[0].paragraphs[at].controls = vec![behind(3000, (PAGE, START))];
+        doc = with_background(doc, at, BG);
+    }
+    let mut header = Paragraph::default();
+    header.controls.push(behind(4000, (PAPER, START)));
+    push_ctrl(
+        &mut doc.sections[0].paragraphs[0],
+        16,
+        *b"head",
+        Control::Generic(list_control(*b"head", vec![header])),
+    );
+    let list = layout(&doc);
+    let page = CROSS_PAGE + 1;
+    let fills = rect_indices(&list, page, BG);
+    let sized = |size: f32| -> Vec<(usize, f32)> {
+        let all = images(&list).into_iter();
+        all.filter(|&(p, _, _, _, w, _)| p == page && (w - size).abs() < 0.1)
+            .map(|(_, index, x, ..)| (index, x))
+            .collect()
+    };
+    let headers = sized(40.0);
+    let body = sized(30.0);
+    // As above, the pictures of the left column stand in the flow.
+    let corner = body.iter().map(|b| b.1).fold(0.0, f32::max);
+    let layer = body.iter().filter(|b| b.1 == corner).chain(&headers);
+    let layer: Vec<usize> = layer.map(|&(index, _)| index).collect();
+    assert!(
+        headers.len() == 1 && layer.len() > 1 && !fills.is_empty(),
+        "setup: pictures {layer:?}, backgrounds {fills:?}"
+    );
+    assert!(
+        layer.iter().max() < fills.iter().min(),
+        "pictures {layer:?}, backgrounds {fills:?}"
+    );
 }
 
 /// An inline equation without a stored size at the end of paragraph `at`: it draws an item with

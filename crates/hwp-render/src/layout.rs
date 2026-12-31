@@ -3863,7 +3863,7 @@ fn layout_document_pages(
 /// A B20 object's items wait here instead of in `page.items`, and [`flush_layers`] places them
 /// when the page's body content ends: BEHIND_TEXT pictures before every paragraph background
 /// fill on the page (#992), IN_FRONT_OF_TEXT items after every body item and before notes and
-/// furniture. A page that also continues a BEHIND_TEXT table keeps the fills below the whole
+/// furniture. A page on which a continued BEHIND_TEXT table draws keeps the fills below the whole
 /// behind layer. Each kind keeps document order. The display budget is
 /// charged when the items are created, as on main, so an exhausted budget stops at the same
 /// object.
@@ -3966,7 +3966,8 @@ fn flush_page_layers(page: &mut PageList, layers: &mut PageLayers, rec: &mut Seg
         bg_fills.retain(|&i| i < len);
         let owners = rec.owners_at(&bg_fills, len);
         let behind = std::mem::take(&mut layers.behind);
-        let fills_first = behind.iter().any(|e| e.table);
+        // A continuation that draws nothing (a blank rest without fill or border) has no order.
+        let fills_first = behind.iter().any(|e| e.table && !e.items.is_empty());
         let inserted: usize = behind.iter().map(|e| e.items.len()).sum();
         let mut is_fill = vec![false; len];
         for &i in &bg_fills {
