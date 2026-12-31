@@ -597,3 +597,30 @@ fn shading_beside_a_picture_does_not_hide_it() {
         drawn.picture_items
     );
 }
+
+/// No file shows which lines Hangul stores for every case above, so the lines synthesized for a
+/// file ignore the picture.
+#[test]
+fn lines_synthesized_for_a_file_ignore_the_picture() {
+    for wrap in [TextWrap::Square, TextWrap::TopAndBottom] {
+        let plain = document(&[8, 30], (0, 0));
+        let mut with_picture = plain.clone();
+        anchor(&mut with_picture, 0, picture(wrap, (18000, 9000), (0, 0)));
+        let lines = |mut doc: Document| {
+            hwp_render::lineseg::synthesize_linesegs(
+                &mut doc,
+                &mut FontStore::new_isolated(),
+                &mut RenderIssueAccumulator::new(),
+            );
+            doc.sections[0]
+                .paragraphs
+                .iter()
+                .flat_map(|para| &para.line_segs)
+                .map(|seg| (seg.v_pos, seg.col_start, seg.seg_width))
+                .collect::<Vec<_>>()
+        };
+        let got = lines(with_picture);
+        assert!(got.len() >= 2, "{wrap:?}: {got:?}");
+        assert_eq!(got, lines(plain), "{wrap:?}");
+    }
+}

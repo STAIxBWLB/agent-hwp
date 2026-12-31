@@ -251,7 +251,8 @@ Hangul lays text out around a `square` or `top_and_bottom` picture when it opens
 does the same for body text in one column when the picture touches the left or right edge of the column:
 lines beside a `square` picture are narrowed, and lines at a `top_and_bottom` picture start below it. It
 does not yet do so, and can draw text over the picture, when text would run on both sides of it or when
-the paragraph that holds it crosses a page or moves whole to the next page (#1027).
+the paragraph that holds it crosses a page or moves whole to the next page (#1027). The same holds for a
+`.hwp` from `ahwp compose`, because the lines it stores ignore the picture: preview the `.hwpx` instead.
 Pictures behind or in front of the text are drawn at their stated place and move no text.
 
 ### Headers and footers

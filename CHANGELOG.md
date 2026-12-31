@@ -28,7 +28,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   its paragraph, in a body of one column, and a `square` picture must touch the left or right edge of
   the column. Text on both sides of a picture, a caption, a negative vertical offset and a paragraph
   that crosses the page or moves to the next one whole (#1027) keep the old drawing. The lines that
-  `ahwp` saves in a file do not change.
+  `ahwp` saves in a file do not change, so text can still be drawn over the picture in a `.hwp` that
+  `ahwp compose` or `ahwp convert` wrote: it holds lines that ignore the picture. Render the `.hwpx`
+  from `ahwp compose` instead, which holds none.
 - Put a DocumentSpec 2.1 picture in a section's header or footer with `location.header` or
   `location.footer` (#880), for example a chapter tab that repeats on every page of its chapter.
   Supported are the paper and the page with `behind_text`. `ahwp render` now draws such pictures at
