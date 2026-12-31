@@ -2489,9 +2489,6 @@ fn layout_document_pages(
             // Opened after the page-break blocks above: note blocks and page numbers are
             // emitted while finalizing the *previous* page and must stay outside this span.
             rec.begin_paragraph(section_index, para_index, para, &page);
-            if !switched_columns {
-                rec.anchor_at_left_edge(col_band);
-            }
 
             // Collect directly anchored footnotes for this paragraph.
             // Held with the WCHAR offset of each anchor rather than queued straight onto the
@@ -2578,7 +2575,13 @@ fn layout_document_pages(
             // A width overflow has no measured Hancom rule. Reflow only that paragraph
             // against its own line box; any new extent moves the following content.
             let equation_wraps = measured_lines.iter().any(|line| line.overflows);
-            if para.line_segs.is_empty() || equation_wraps {
+            let laid_by_cache = !para.line_segs.is_empty() && !equation_wraps;
+            if laid_by_cache && !switched_columns {
+                // Saved lines step to the paragraph's column and its objects do not. The fallback
+                // below draws both at the left edge of the body.
+                rec.anchor_at_left_edge(col_band);
+            }
+            if !laid_by_cache {
                 last_line_bottom = None;
                 // Cacheless body advance follows declared line spacing. Its fallback
                 // baseline and paragraph-spacing placement remain distinct from cached layout.
@@ -3004,6 +3007,7 @@ fn layout_document_pages(
                         None,
                     );
                 store.switched_top_para = None;
+                rec.paragraph_placed(&page);
                 // `break_page` took the open fragment and drew it on the page it finished. If
                 // that break then failed (an exhausted page budget), no new page opened and the
                 // final-page slice below would draw on the same page a second time.
@@ -3556,6 +3560,7 @@ fn layout_document_pages(
                 None,
             );
             store.switched_top_para = None;
+            rec.paragraph_placed(&page);
             content_bottom = objects_bottom;
             equation_flow.shift += row_growth;
             equation_flow.active |= row_growth > 0.0;
@@ -12082,6 +12087,56 @@ mod cached_equation_flow_tests {
         assert!(boxes[1].x1 < boxes[0].x0, "{rows:?}");
         assert_eq!(text.chars.map(|c| (c.start, c.end)), Some((8, 9)));
         assert_eq!(picture.chars, None, "the picture holds no text");
+    }
+
+    /// Without saved lines the text of a paragraph that starts in the right column is drawn at the
+    /// left edge of the body, where its picture is: they share one row (#1039).
+    #[test]
+    fn a_paragraph_without_saved_lines_shares_a_row_with_its_picture() {
+        let mut doc = two_columns_from_the_start();
+        anchor_picture_in_the_left_column(&mut doc, None, true);
+        let paras = &mut doc.sections[0].paragraphs;
+        paras[0].chars = (0..32)
+            .flat_map(|_| [HwpChar::Text('A'), HwpChar::CharCtrl(10)])
+            .chain([HwpChar::Text('A')])
+            .collect();
+        paras[0].line_segs = (0..33)
+            .map(|line: u32| hwp_model::LineSeg {
+                text_start: 2 * line,
+                ..keep_saved_line((line % 31) as i32 * 1600, 20000, 0)
+            })
+            .collect();
+        paras[1].chars.truncate(2);
+        paras[1].line_segs.clear();
+        let mut fonts = crate::fonts::tests::isolated_layout_font(&mut doc);
+        let mut warnings = RenderIssueAccumulator::new();
+        let (list, map) = layout_document_with_segments(&doc, &mut fonts, &mut warnings);
+        let rows: Vec<_> = map
+            .rows
+            .iter()
+            .filter(|row| row.kind == crate::segment_map::kind::PARA && row.id.ends_with(".0.1"))
+            .collect();
+        let [row] = rows.as_slice() else {
+            panic!("one row for the text and the picture: {rows:?}");
+        };
+        assert_eq!(row.chars.map(|c| (c.start, c.end)), Some((8, 9)));
+        let bbox = row.bbox.expect("a drawn paragraph");
+        let picture = list.pages[row.page]
+            .items
+            .iter()
+            .find_map(|item| match item {
+                Item::Image { x, y, w, h, .. } => Some((*x, *y, *x + *w, *y + *h)),
+                _ => None,
+            })
+            .expect("a picture");
+        assert!(
+            bbox.x0 <= picture.0 && bbox.y0 <= picture.1,
+            "{bbox:?} {picture:?}"
+        );
+        assert!(
+            bbox.x1 >= picture.2 && bbox.y1 >= picture.3,
+            "{bbox:?} {picture:?}"
+        );
     }
 
     /// The letters of an object are no characters of the paragraph it is anchored in, also where

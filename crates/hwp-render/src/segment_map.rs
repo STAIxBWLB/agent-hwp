@@ -338,6 +338,11 @@ pub(crate) struct SegmentRecorder {
     /// another column ([`Self::reopen_paragraph`]). Such a span reports nothing, so it takes no
     /// slot of the row cap - until items drawn later are attached to it, as a background is.
     idle: std::collections::HashSet<usize>,
+    /// Whether an earlier part of the open body paragraph has drawn something.
+    drew_before: bool,
+    /// The open part of a body paragraph that has drawn nothing although its text and its objects
+    /// are placed. It keeps the paragraph's row until items of an idle part need its slot.
+    empty_part: Option<usize>,
     /// Spans and attached ranges a per-page update visited, so a test can pin that the update
     /// touches only the current page's tail (#716).
     #[cfg(test)]
@@ -372,6 +377,8 @@ impl SegmentRecorder {
             para_path: SegmentPath::default(),
             column: 0,
             anchor: 0,
+            drew_before: false,
+            empty_part: None,
             open: Vec::new(),
             spans: Vec::new(),
             next_uid: 0,
@@ -551,10 +558,15 @@ impl SegmentRecorder {
     /// outside that span's own index range. Call it after any [`Self::items_inserted`] for the
     /// same insert; later inserts on the page must not precede them (rule B20 places them
     /// when the page's body content ends, so none does). An idle owner takes a slot of the row
-    /// cap again; at the cap the items stay without a row.
+    /// cap again, the one of the paragraph's empty last part first; at the cap the items stay
+    /// without a row.
     pub(crate) fn items_attached(&mut self, owner: Option<usize>, at: usize, count: usize) {
         if let Some(mut owner) = owner.filter(|_| self.enabled && count > 0) {
             if self.idle.contains(&owner) {
+                let open = self.current_owner();
+                if let Some(empty) = self.empty_part.take_if(|part| Some(*part) == open) {
+                    self.idle.insert(empty);
+                }
                 if self.full() {
                     self.map.truncated = true;
                     owner = NO_SEGMENT;
@@ -827,12 +839,49 @@ impl SegmentRecorder {
         };
         self.column = 0;
         self.anchor = 0;
+        self.drew_before = false;
+        self.empty_part = None;
         self.begin_para(self.para_path.clone(), para, page);
     }
 
-    /// The open body paragraph goes on in the next column of the page.
+    /// The open body paragraph goes on in the next column of the page. A part that has drawn
+    /// nothing moves there, unless the objects of the paragraph may still take its place.
     pub(crate) fn next_column(&mut self, page: &PageList) {
-        self.reopen_paragraph(self.column + 1, page);
+        let next = self.column + 1;
+        if self.column != self.anchor
+            && !self.part_drew(page)
+            && let Some(open) = self.open.last_mut()
+        {
+            open.part.column = next;
+            self.column = next;
+            return;
+        }
+        self.reopen_paragraph(next, page);
+    }
+
+    /// The text and the objects of the open body paragraph are placed; only its background and
+    /// its borders follow. A last part that has drawn nothing gives its slot of the row cap back,
+    /// at once when another part has drawn something and otherwise when one gets its background.
+    pub(crate) fn paragraph_placed(&mut self, page: &PageList) {
+        let Some(owner) = self.current_owner().filter(|_| !self.part_drew(page)) else {
+            return;
+        };
+        if self.drew_before {
+            self.idle.insert(owner);
+        } else {
+            self.empty_part = Some(owner);
+        }
+    }
+
+    /// Whether the innermost open span has drawn something.
+    fn part_drew(&self, page: &PageList) -> bool {
+        self.open.last().is_some_and(|open| {
+            open.start_page != self.page
+                || open.start_item != page.items.len()
+                || self.attached[self.page_attached_from()..]
+                    .iter()
+                    .any(|items| items.owner == open.uid)
+        })
     }
 
     /// The objects of the open body paragraph that follow its text are anchored in the column the
@@ -901,13 +950,10 @@ impl SegmentRecorder {
             return;
         };
         let (id, path) = (open.id.clone(), open.path.clone());
-        let drew = open.start_page != self.page
-            || open.start_item != page.items.len()
-            || self.attached[self.page_attached_from()..]
-                .iter()
-                .any(|items| items.owner == open.uid);
-        if !open.dropped && !drew {
-            self.idle.insert(open.uid);
+        if self.part_drew(page) {
+            self.drew_before = true;
+        } else if let Some(empty) = self.current_owner() {
+            self.idle.insert(empty);
         }
         self.end_segment(page);
         self.column = column;
@@ -2925,6 +2971,53 @@ mod tests {
         }
     }
 
+    /// The object of a paragraph without letters draws nothing either. Its empty part gives the
+    /// last slot to the background, which belongs to the text (#1039).
+    #[test]
+    fn an_object_that_draws_nothing_leaves_its_slot_to_the_background() {
+        let para = para_with_an_object();
+        let mut rec = nearly_full(1);
+        rec.begin_paragraph(0, 0, &para, &page_with(0));
+        rec.anchor_at_left_edge(1);
+        let text = rec.objects_in_columns(&para, &page_with(0));
+        rec.paragraph_placed(&page_with(0));
+        rec.items_inserted_for(text, 0, 1);
+        let page = page_with(1);
+        rec.end_segment(&page);
+        assert_eq!(recorded(rec, &[page]), (vec![(0, 1)], false));
+    }
+
+    /// An object that draws nothing beside the text of its paragraph takes no slot of the row
+    /// cap: the next paragraph gets it (#1039).
+    #[test]
+    fn an_empty_last_part_takes_no_slot_of_the_cap() {
+        let para = para_with_an_object();
+        let mut rec = nearly_full(2);
+        rec.begin_paragraph(0, 0, &para, &page_with(0));
+        rec.objects_in_columns(&para, &page_with(1));
+        rec.paragraph_placed(&page_with(1));
+        rec.end_segment(&page_with(1));
+        rec.begin_paragraph(0, 1, &Paragraph::default(), &page_with(1));
+        let page = page_with(2);
+        rec.end_segment(&page);
+        assert_eq!(recorded(rec, &[page]), (vec![(0, 1); 2], false));
+    }
+
+    /// A run of empty columns keeps one span for the objects and one that moves along (#1039).
+    #[test]
+    fn a_run_of_empty_columns_keeps_two_spans() {
+        let mut rec = nearly_full(1);
+        rec.begin_paragraph(0, 0, &Paragraph::default(), &page_with(0));
+        for _ in 0..100 {
+            rec.next_column(&page_with(0));
+        }
+        let page = page_with(1);
+        rec.end_segment(&page);
+        assert_eq!(rec.spans.len(), 2);
+        assert_eq!(rec.spans[1].part.column, 100);
+        assert_eq!(recorded(rec, &[page]), (vec![(0, 1)], false));
+    }
+
     /// The first line opens the next page and leaves nothing on the page before. The picture takes
     /// the last slot of the row cap, on the page it is drawn on (#1039).
     #[test]
@@ -2947,22 +3040,26 @@ mod tests {
     /// cap still records the object. One that drew text needs a second part for it (#1039).
     #[test]
     fn an_object_alone_uses_one_slot_of_the_cap() {
-        let filler = SegmentRow {
-            page: 0,
-            kind: kind::PARA,
-            id: "x".to_string(),
-            bbox: None,
-            chars: None,
-            item_count: 0,
-        };
         let para = para_with_an_object();
         for drawn_text in [0, 1] {
-            let mut rec = SegmentRecorder::new();
-            rec.map.rows = vec![filler.clone(); MAX_SEGMENT_ROWS - 1];
+            let mut rec = nearly_full(1);
             rec.begin_paragraph(0, 0, &para, &page_with(0));
             let text = rec.current_owner();
             assert_eq!(rec.objects_in_columns(&para, &page_with(drawn_text)), text);
-            rec.end_segment(&page_with(drawn_text + 1));
+            let mut page = page_with(drawn_text);
+            page.items.push(Item::Image {
+                x: 40.0,
+                y: 50.0,
+                w: 30.0,
+                h: 20.0,
+                data: Default::default(),
+                crop: None,
+                flip: 0,
+                rotation_deg: 0.0,
+                brightness: 0,
+                contrast: 0,
+            });
+            rec.end_segment(&page);
             assert_eq!(rec.map.truncated, drawn_text == 1);
             let [span] = rec.spans.as_slice() else {
                 panic!("one span, not {}", rec.spans.len());
@@ -2970,6 +3067,16 @@ mod tests {
             assert_eq!((span.start_item, span.end_item), (0, 1));
             // The letters of the object are no characters of the paragraph.
             assert_eq!(span.part.resumed, drawn_text == 0);
+            rec.resolve(&[page]);
+            let map = rec.finish();
+            let rows: Vec<_> = map.rows.iter().filter(|row| row.id != "x").collect();
+            let [row] = rows.as_slice() else {
+                panic!("one row, not {}", rows.len());
+            };
+            let bbox = row.bbox.expect("a drawn part");
+            let expected = [(40.0, 50.0, 70.0, 70.0), (0.0, 0.0, 1.0, 1.0)][drawn_text];
+            assert_eq!((bbox.x0, bbox.y0, bbox.x1, bbox.y1), expected);
+            assert_eq!((row.page, row.chars.is_none()), (0, true));
         }
     }
 
