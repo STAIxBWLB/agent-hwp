@@ -447,12 +447,14 @@ ahwp new --from report.md -o report.hwpx --preset report --toc --section-strips 
 - 표지 뒤의 목차(DocumentSpec 2.1): `toc` 대신 본문의 첫 구역과 마지막 구역 id를 적는다. 예:
   `"report_blocks": {"body_toc": {"first_section": "chapter-1", "last_section": "chapter-2"}}`.
   목차는 `first_section` 앞 구역의 끝에서 새 쪽으로 시작하고, 본문 구역의 제목만 문서 순서대로
-  나열한다. 본문 첫 쪽이 1쪽이며 번호는 `last_section`까지 이어진다. `toc`, 다단 구역, 본문 앞 구역의
+  나열한다. 본문 첫 쪽이 1쪽이며(구역이 쪽 나누기로 시작해 첫 쪽이 비어 있어도 같다) 번호는 `last_section`까지 이어진다. `toc`, 다단 구역, 본문 앞 구역의
   `page_number`, 본문 안에서 1이 아닌 `page_number.start`와는 함께 쓸 수 없다. 없는 id, 뒤바뀐 순서,
-  제목이 없는 본문, 한 쪽을 넘는 목차는 오류다.
-- 제한: 목차는 첫 쪽 본문 영역(아래 여백과 꼬리말 여백 위)에 들어가야 한다(글자처럼 취급하는 표는
+  제목이 없는 본문, 한 쪽을 넘는 목차는 오류다. `--dry-run`은 마지막 항목만 빼고 모두 검사한다. 목차가
+  한 쪽에 들어가는지는 파일을 쓸 때 알 수 있다.
+- 제한: 목차는 제목과 함께 한 쪽의 본문 영역(아래 여백과 꼬리말 여백 위)에 들어가야 한다(글자처럼 취급하는 표는
   쪽을 넘겨 나뉘지 않는다). 더 길면
-  해결 방법과 함께 거부한다. 첫 구역의 제목만 목록에 넣는다. DocumentSpec의 `page_number.start`를 1이 아닌 값으로
+  해결 방법과 함께 거부한다. `toc`는 첫 구역의 쪽을 쓰고 그 구역의 제목만 목록에
+  넣는다. `body_toc`는 본문 앞 구역의 쪽을 쓴다. DocumentSpec의 `page_number.start`를 1이 아닌 값으로
   주면 목차의 1부터 다시 시작과 충돌하므로 `toc`와 함께 쓸 때는 지정하지 않는다.
   `new --toc`는 같은 글꼴 경로를 줄 배치 캐시 합성에 사용한다. HWPX 출력은 여러 줄로 나뉜
   일반 본문 문단의 줄바꿈을 캐시에 저장한다. `cat --format markdown`은 `개요 3` 문단 아래 같은 모양의

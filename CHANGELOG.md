@@ -33,7 +33,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - Put the table of contents of a DocumentSpec 2.1 document after its cover with
   `report_blocks.body_toc` (#885). It names the first and the last body section, lists only the
   headings between them and starts the page numbers at 1 on the first body page. `report_blocks.toc`
-  keeps its output. Wrong section ids, a body without headings, a conflicting page number and contents
+  keeps its output, but contents whose title would stay alone on the page before the table are now
+  refused, as contents longer than a page are, and a tab or line break in a listed heading becomes a
+  space. Wrong section ids, a body without headings, a conflicting page number and contents
   longer than one page are refused before a file is written.
 
 **Changed**

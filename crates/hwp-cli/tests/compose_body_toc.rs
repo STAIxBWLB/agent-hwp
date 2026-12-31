@@ -490,3 +490,131 @@ fn contents_longer_than_a_page_are_refused() {
         assert!(!dir.join(target).exists(), "{target} was published");
     }
 }
+
+/// A body that opens with a page break has a blank first page. It is body page 1, so the heading
+/// after the break is on page 2, in the contents and on the page itself.
+#[test]
+fn a_blank_first_body_page_is_page_one() {
+    let dir = workspace("leading-break");
+    let mut spec = report();
+    let blocks = spec["document"]["sections"][1]["blocks"]
+        .as_array_mut()
+        .unwrap();
+    blocks.insert(0, page_break());
+    for target in FORMATS {
+        let document = composed(&dir, &spec, target);
+        let rows: Vec<String> = contents(&document, 0).into_iter().map(|(_, p)| p).collect();
+        assert_eq!(rows, ["2", "2", "3", "4", "4"], "{target}");
+        let pages = pages(&dir, &document);
+        let shown: Vec<&str> = pages[2..]
+            .iter()
+            .map(|page| page.runs.last().unwrap().as_str())
+            .collect();
+        assert_eq!(shown, ["1", "2", "3", "4", "5"], "{target}");
+    }
+}
+
+/// A tab or a line break in a heading is a space in the contents, and the file still reads back
+/// as the document that was written.
+#[test]
+fn a_heading_with_a_tab_or_a_line_break_is_listed_on_one_line() {
+    let dir = workspace("breaks");
+    let mut spec = report();
+    spec["document"]["sections"][2]["blocks"][0]["runs"] = json!([
+        {"type": "text", "text": "One\ttwo"},
+        {"type": "line_break"},
+        {"type": "text", "text": "three"},
+    ]);
+    for target in FORMATS {
+        let rows = contents(&composed(&dir, &spec, target), 0);
+        assert_eq!(rows[3], ("One two three".into(), "3".into()), "{target}");
+    }
+}
+
+/// The compose report counts the paragraphs and tables of the file, the contents included.
+#[test]
+fn the_report_counts_the_contents() {
+    fn paragraphs(list: &[Paragraph]) -> usize {
+        let cells = list.iter().flat_map(|p| &p.controls).map(|c| match c {
+            Control::Table(t) => t.cells.iter().map(|c| paragraphs(&c.paragraphs)).sum(),
+            _ => 0,
+        });
+        list.len() + cells.sum::<usize>()
+    }
+    let dir = workspace("counts");
+    let mut spec = report();
+    spec["report_blocks"]["section_strips"] = json!(false);
+    for section in spec["document"]["sections"].as_array_mut().unwrap() {
+        section.as_object_mut().unwrap().remove("header");
+    }
+    for target in FORMATS {
+        let document = composed(&dir, &spec, target);
+        let path = dir.join(target);
+        fs::remove_file(path).unwrap();
+        let output = run(&dir, &["compose", "spec.json", "-o", target, "--report"]);
+        assert!(output.status.success(), "{target}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let written: usize = document
+            .sections
+            .iter()
+            .map(|section| paragraphs(&section.paragraphs))
+            .sum();
+        assert_eq!(
+            (&report["paragraphs"], &report["tables"]),
+            (&json!(written), &json!(1)),
+            "{target}: {report}"
+        );
+    }
+}
+
+/// `count` headings after a cover and a preface whose body is `height_mm` tall.
+fn after_a_preface(count: usize, height_mm: f64) -> Value {
+    let mut spec = report();
+    let sections = spec["document"]["sections"].as_array_mut().unwrap();
+    let blocks = (0..count).map(|i| para("개요 2", &format!("Chapter {i}")));
+    sections[1]["blocks"] = blocks.collect();
+    let margins = 297.0 - height_mm - 60.0;
+    let page = json!({
+        "margin_left_mm": 50, "margin_right_mm": 40, "margin_top_mm": 30,
+        "margin_header_mm": 15, "margin_footer_mm": 15, "margin_bottom_mm": margins,
+    });
+    let preface = json!({"id": "preface", "page": page, "blocks": [para("본문", "PREFACE")]});
+    sections.insert(1, preface);
+    spec
+}
+
+/// With several sections before the body, the contents close the last of them and use its page:
+/// its width, and its height for the one-page limit. The title counts too: when only the table
+/// fits, it would move to the next page and leave the title behind.
+#[test]
+fn the_contents_use_the_page_of_the_section_before_the_body() {
+    let dir = workspace("preface");
+    // Ten rows of at least 1700 HWPUNIT are 60 mm; a line of the title is at least 3.5 mm.
+    for target in FORMATS {
+        let document = composed(&dir, &after_a_preface(8, 90.0), target);
+        let cover = &document.sections[0].paragraphs;
+        assert!(cover.iter().all(|p| table(p).is_none()), "{target}");
+        let rows = contents(&document, 1);
+        assert_eq!(rows.len(), 10, "{target}");
+        assert_eq!(rows[0], ("Chapter 0".into(), "1".into()), "{target}");
+        let preface = &document.sections[1];
+        let body = preface.section_def().unwrap().page.unwrap().body_width();
+        let toc = table(preface.paragraphs.last().unwrap()).unwrap();
+        let width: i32 = toc.cells[..2].iter().map(|cell| cell.width.0).sum();
+        assert!((width - body).abs() <= 2, "{target}: {width} in {body}");
+        let pages = pages(&dir, &document);
+        assert_eq!(pages[2].runs[0], "목차", "{target}");
+        for (name, height) in [("title", 63.0), ("table", 50.0)] {
+            let spec = after_a_preface(8, height);
+            let refused = format!("refused-{target}");
+            fs::write(dir.join("spec.json"), spec.to_string()).unwrap();
+            let output = run(&dir, &["compose", "spec.json", "-o", &refused]);
+            let error = String::from_utf8_lossy(&output.stderr);
+            assert!(!output.status.success(), "{name} was composed");
+            assert!(
+                error.contains("목차 항목이 한 쪽을 넘습니다"),
+                "{name}: {error}"
+            );
+        }
+    }
+}

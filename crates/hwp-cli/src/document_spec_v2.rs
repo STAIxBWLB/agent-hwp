@@ -515,6 +515,10 @@ pub fn compile_spec_v2_with_fonts(
         }
         None => None,
     };
+    // The report counts the contents too: one table, and its title, anchor and two cells a row.
+    let (toc_tables, toc_paragraphs) = body_toc.as_ref().map_or((0, 0), |plan| {
+        (1, plan.front_paragraphs + 2 * plan.entries.len())
+    });
     document.meta.source_format = "document-spec-v2".to_string();
     document.meta.source_version = match spec.version {
         SpecVersionV2::V2 => "2.0",
@@ -532,8 +536,8 @@ pub fn compile_spec_v2_with_fonts(
             deterministic: true,
             target_format: target.name().to_string(),
             sections: base_report.sections,
-            paragraphs: base_report.paragraphs,
-            tables: base_report.tables,
+            paragraphs: base_report.paragraphs + toc_paragraphs,
+            tables: base_report.tables + toc_tables,
             images: base_report.images
                 + reports
                     .iter()

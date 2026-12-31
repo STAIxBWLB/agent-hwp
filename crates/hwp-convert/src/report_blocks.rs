@@ -372,8 +372,9 @@ pub struct TocPlan {
     pub table_paragraph: usize,
     /// Section the numbered body starts in.
     pub body_section: usize,
-    /// Top-level paragraph index (in `body_section`) where the body starts: the first paragraph
-    /// with content after the TOC, which carries the page-number restart.
+    /// Top-level paragraph index (in `body_section`) that carries the page-number restart: with
+    /// [`insert_toc`] the first paragraph with content after the TOC, with [`insert_body_toc`] the
+    /// one that opens the section.
     pub body_start: usize,
     /// How many paragraphs were inserted (the TOC title and table). With [`insert_toc`] the
     /// section's paragraph count grows by this minus one when the old first paragraph held only
@@ -381,8 +382,14 @@ pub struct TocPlan {
     pub front_paragraphs: usize,
 }
 
-/// The text a heading lists in the TOC: its own text, or a strip's `N. Title`.
+/// The text a heading lists in the TOC: its own text, or a strip's `N. Title`. A tab or a line
+/// break in it becomes a space: a TOC row is one line of plain text.
 fn heading_title(doc: &Document, para: &Paragraph) -> String {
+    let title = heading_text(doc, para);
+    title.replace(|c: char| c.is_control(), " ")
+}
+
+fn heading_text(doc: &Document, para: &Paragraph) -> String {
     for control in &para.controls {
         if let Control::Table(t) = control
             && let Some((n, title)) = strip_heading(doc, para, t)
@@ -676,8 +683,8 @@ pub fn insert_toc(doc: &mut Document) -> Option<TocPlan> {
 }
 
 /// Lists the level-2 and level-3 headings (strips included) of the sections `body` in a TOC at
-/// the end of the section before them, on a page of its own, and restarts page numbering at 1 on
-/// the first body paragraph with content. The TOC takes the width of the page it stands on, and
+/// the end of the section before them, on a page of its own, and restarts page numbering at 1
+/// where the first body section opens, blank pages at its start included. The TOC takes the width of the page it stands on, and
 /// no existing paragraph changes its index. An error leaves the document untouched.
 ///
 /// `body` must start after the first section and end inside the document.
@@ -694,11 +701,9 @@ pub fn insert_body_toc(doc: &mut Document, body: Range<usize>) -> Result<TocPlan
             "no 개요 2 or 개요 3 heading in the body sections to list. Give the chapter headings one of these styles",
         );
     }
-    let body_start = doc.sections[body_section]
-        .paragraphs
-        .iter()
-        .position(paragraph_has_content)
-        .ok_or("the first body section has no content to start page 1 on")?;
+    if doc.sections[body_section].paragraphs.is_empty() {
+        return Err("the first body section has no paragraph to start page 1 on. Add one to it");
+    }
     let width = doc.sections[host]
         .section_def()
         .and_then(|d| d.page)
@@ -719,7 +724,7 @@ pub fn insert_body_toc(doc: &mut Document, body: Range<usize>) -> Result<TocPlan
     let front_paragraphs = front.len();
     paragraphs.extend(front);
     let table_paragraph = paragraphs.len() - 1;
-    prepend_page_restart(&mut doc.sections[body_section].paragraphs[body_start]);
+    prepend_page_restart(&mut doc.sections[body_section].paragraphs[0]);
     Ok(TocPlan {
         entries: listed
             .into_iter()
@@ -733,7 +738,7 @@ pub fn insert_body_toc(doc: &mut Document, body: Range<usize>) -> Result<TocPlan
         table_section: host,
         table_paragraph,
         body_section,
-        body_start,
+        body_start: 0,
         front_paragraphs,
     })
 }
@@ -1065,7 +1070,8 @@ mod tests {
                 at.filter(|(_, p)| has_restart(p)).map(move |(p, _)| (s, p))
             })
             .collect();
-        assert_eq!(restarts, [(1, plan.body_start)]);
+        assert_eq!(restarts, [(1, 0)]);
+        assert_eq!(plan.body_start, 0);
         assert_eq!(d.sections[2..], before.sections[2..]);
     }
 
