@@ -3862,9 +3862,9 @@ fn layout_document_pages(
 ///
 /// A B20 object's items wait here instead of in `page.items`, and [`flush_layers`] places them
 /// when the page's body content ends: BEHIND_TEXT pictures before every paragraph background
-/// fill on the page (#992), the continuation of a BEHIND_TEXT table after those fills and before
-/// the first body item, IN_FRONT_OF_TEXT items after every body item and before notes and
-/// furniture. Each kind keeps document order. The display budget is
+/// fill on the page (#992), IN_FRONT_OF_TEXT items after every body item and before notes and
+/// furniture. A page that also continues a BEHIND_TEXT table keeps the fills below the whole
+/// behind layer. Each kind keeps document order. The display budget is
 /// charged when the items are created, as on main, so an exhausted budget stops at the same
 /// object.
 #[derive(Default)]
@@ -3877,8 +3877,8 @@ struct PageLayers {
     /// Entries for the next page (#738 D1): a switched-body crossing table's continuation. Each
     /// [`flush_layers`] moves them into the layers of the page that follows.
     carry: Vec<(crate::gso::Layer, LayerEntry)>,
-    /// How many items at the head of this page are its behind pictures. The pictures of the
-    /// header and footer go right after them, below the background fills.
+    /// How many items at the head of this page the pictures of the header and footer go after:
+    /// its behind items, and the background fills too when those are below the behind items.
     behind_end: usize,
 }
 
@@ -3952,9 +3952,11 @@ fn flush_page_layers(page: &mut PageList, layers: &mut PageLayers, rec: &mut Seg
     // background on the page, as in Hangul (#992). Page borders and column dividers are prepended
     // after layout, so they stay below. A behind layer exists, so the page's background fills
     // move, in their order, before its first body item (each still attributed to the segment that
-    // held it): a shape in front of the text that an earlier paragraph drew stays above them. The
-    // continuation of a behind table keeps its place above the fills; Hangul's order for it is
-    // not measured. A page without a behind object keeps its order.
+    // held it): a shape in front of the text that an earlier paragraph drew stays above them.
+    // On a page that continues a behind table the fills stay below the whole behind layer, as
+    // before #992: Hangul's order of that table against the fills and the pictures is not
+    // measured, and the pictures cannot go below the fills without changing one of the two.
+    // A page without a behind object keeps its order.
     // The page is rebuilt once and the recorder remapped in one pass, so the flush stays
     // linear in the page however many fills and behind objects it holds.
     if !layers.behind.is_empty() {
@@ -3963,12 +3965,9 @@ fn flush_page_layers(page: &mut PageList, layers: &mut PageLayers, rec: &mut Seg
         let len = page.items.len();
         bg_fills.retain(|&i| i < len);
         let owners = rec.owners_at(&bg_fills, len);
-        let (tables, pictures): (Vec<_>, Vec<_>) = std::mem::take(&mut layers.behind)
-            .into_iter()
-            .partition(|e| e.table);
-        let count = |entries: &[LayerEntry]| entries.iter().map(|e| e.items.len()).sum::<usize>();
-        let below = count(&pictures);
-        let inserted = below + count(&tables);
+        let behind = std::mem::take(&mut layers.behind);
+        let fills_first = behind.iter().any(|e| e.table);
+        let inserted: usize = behind.iter().map(|e| e.items.len()).sum();
         let mut is_fill = vec![false; len];
         for &i in &bg_fills {
             is_fill[i] = true;
@@ -3984,32 +3983,29 @@ fn flush_page_layers(page: &mut PageList, layers: &mut PageLayers, rec: &mut Seg
             }
         }
         rec.page_head_reordered(&bg_fills, inserted);
+        let fills_at = if fills_first { 0 } else { inserted };
         // Each moved fill stays with the segment that held it; runs of one owner attach once.
         let mut start = 0;
         for end in 1..=owners.len() {
             if end == owners.len() || owners[end] != owners[start] {
-                rec.items_attached(owners[start], below + start, end - start);
+                rec.items_attached(owners[start], fills_at + start, end - start);
                 start = end;
             }
         }
         let mut head = Vec::with_capacity(fills.len() + inserted + rest.len());
-        let mut entries = Vec::with_capacity(pictures.len() + tables.len());
-        let mut place = |head: &mut Vec<Item>, group: Vec<LayerEntry>| {
-            for mut entry in group {
-                let at = head.len();
-                head.append(&mut entry.items);
-                entries.push((entry, at, head.len() - at));
-            }
-        };
-        place(&mut head, pictures);
-        layers.behind_end += below;
-        head.append(&mut fills);
-        place(&mut head, tables);
-        head.extend(rest);
-        page.items = head;
-        for (mut entry, at, count) in entries {
+        if fills_first {
+            head.append(&mut fills);
+        }
+        for mut entry in behind {
+            let at = head.len();
+            let count = entry.items.len();
+            head.append(&mut entry.items);
             entry.attach(rec, at, count);
         }
+        layers.behind_end += head.len();
+        head.append(&mut fills);
+        head.extend(rest);
+        page.items = head;
     }
     // Body content ends here: front items and everything after them are outside the open
     // spans' ranges, and each front object is attributed to its own paragraph instead.

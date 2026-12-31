@@ -239,12 +239,13 @@ Walks `para.controls`, placing objects vertically from `object_y` (the anchor to
   no room in the flow (`object_y` and the paragraph bottom stay where they were), and its items go
   to the page's paint layer (`PageLayers`): IN_FRONT_OF_TEXT after every body item of the page,
   BEHIND_TEXT before every paragraph background fill on the page (#992). A behind layer moves the
-  page's background fills, in their order, before its first body item; the continuation of a
-  crossing BEHIND_TEXT table follows those fills.
+  page's background fills, in their order, before its first body item. A page that continues
+  a crossing BEHIND_TEXT table is not measured and keeps the earlier order: the fills, then the
+  behind layer, then the pictures of headers and footers.
   `flush_layers` places them at every page finalization, before `rec.content_end` for the behind
   layer and after it for the front layer, so notes and the text of headers and footers still paint
   last. Header and footer pictures go right after the body's behind pictures
-  (`PageLayers::behind_end`), below the background fills. The segment
+  (`PageLayers::behind_end`), so they are below the background fills too, except on such a page. The segment
   recorder attributes each placed or moved item to the row of the segment that owns it and
   excludes it from every other row (`SegmentRecorder::items_attached`, `owners_at`,
   `page_head_reordered`); the page is rebuilt once and the recorder remapped in one pass. The

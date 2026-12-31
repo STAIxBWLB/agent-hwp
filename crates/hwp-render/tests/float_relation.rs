@@ -1344,28 +1344,63 @@ fn z3_a_shape_of_an_earlier_paragraph_stays_above_a_later_background() {
     );
 }
 
-/// The continuation of a BEHIND_TEXT table on the next page keeps its place above the
-/// paragraph backgrounds there: #992 measured pictures only.
+/// The page that continues a BEHIND_TEXT table keeps the order it had before #992, which
+/// measured pictures only: paragraph backgrounds, the table, body pictures behind the text,
+/// header pictures. With or without paragraph backgrounds, the table never covers a picture.
 #[test]
-fn z3_a_carried_behind_table_stays_above_the_backgrounds() {
-    let mut doc = crossing_doc(400, 30.0, 100.0, W_BEHIND, &[]);
-    for at in 11..400 {
-        doc = with_background(doc, at, BG);
+fn z3_a_page_with_a_carried_behind_table_keeps_its_order() {
+    let behind = |size: i32, rel: (u8, u8)| {
+        let mut pic = picture(placement(rel, rel, TextWrap::BehindText));
+        pic.width = HwpUnit(size);
+        Control::Picture(pic)
+    };
+    const BODY: i32 = 3000;
+    const HEADER: i32 = 4000;
+    for shaded in [true, false] {
+        let mut doc = crossing_doc(400, 30.0, 100.0, W_BEHIND, &[]);
+        for at in 11..400 {
+            doc.sections[0].paragraphs[at].controls = vec![behind(BODY, (PAGE, START))];
+            if shaded {
+                doc = with_background(doc, at, BG);
+            }
+        }
+        let mut header = Paragraph::default();
+        header.controls.push(behind(HEADER, (PAPER, START)));
+        push_ctrl(
+            &mut doc.sections[0].paragraphs[0],
+            16,
+            *b"head",
+            Control::Generic(list_control(*b"head", vec![header])),
+        );
+        let list = layout(&doc);
+        let page = CROSS_PAGE + 1;
+        // The left column resolves no anchor (P19): its pictures stand in the flow, at their own
+        // places, so only the pictures at the page's corner are in the layer.
+        let sized = |size: i32| -> Vec<usize> {
+            let of_size: Vec<_> = images(&list)
+                .into_iter()
+                .filter(|&(p, _, _, _, w, _)| p == page && (w - size as f32 / 100.0).abs() < 0.1)
+                .collect();
+            let corner = of_size.iter().map(|&(_, _, x, ..)| x).fold(0.0, f32::max);
+            let layer = of_size.iter().filter(|&&(_, _, x, ..)| x == corner);
+            layer.map(|&(_, index, ..)| index).collect()
+        };
+        let fills = rect_indices(&list, page, BG);
+        let table = rect_indices(&list, page, CROSS_FILL);
+        let (body, headers) = (sized(BODY), sized(HEADER));
+        assert_eq!(!fills.is_empty(), shaded, "setup: backgrounds {fills:?}");
+        assert!(
+            !table.is_empty() && !body.is_empty() && headers.len() == 1,
+            "setup: table {table:?}, body {body:?}, header {headers:?}"
+        );
+        let order = [&fills, &table, &body, &headers];
+        let drawn: Vec<usize> = order.into_iter().flatten().copied().collect();
+        assert!(
+            drawn.windows(2).all(|w| w[0] < w[1]),
+            "shaded {shaded}: backgrounds {fills:?}, table {table:?}, body {body:?}, \
+             header {headers:?}"
+        );
     }
-    let list = layout(&doc);
-    let page = CROSS_PAGE + 1;
-    let table = rect_indices(&list, page, CROSS_FILL);
-    let fills = rect_indices(&list, page, BG);
-    assert!(
-        !table.is_empty() && !fills.is_empty(),
-        "setup: table {table:?}, backgrounds {}",
-        fills.len()
-    );
-    assert!(
-        fills.iter().all(|f| table.iter().all(|t| f < t)),
-        "table {table:?}, last background {:?}",
-        fills.last()
-    );
 }
 
 /// An inline equation without a stored size at the end of paragraph `at`: it draws an item with
