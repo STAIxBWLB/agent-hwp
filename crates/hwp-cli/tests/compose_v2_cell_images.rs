@@ -465,13 +465,23 @@ fn a_location_names_either_a_body_paragraph_or_a_cell() {
 #[test]
 fn a_misplaced_cell_index_is_named_as_an_unknown_field() {
     let dir = workspace("misplaced");
-    let mut misplaced = image("v", "Photo", 0, 0, 0);
+    let mut misplaced = image("w", "Photo", 0, 1, 0);
     misplaced["location"]["row"] = json!(0);
-    refused(
-        &dir,
-        &spec(vec![misplaced]),
+    let misplaced = spec(vec![image("v", "Photo", 0, 0, 0), misplaced]);
+    for cause in [
         "unknown field `row`",
         "expected one of `section`, `paragraph`, `cell`",
+    ] {
+        refused(&dir, &misplaced, cause, "$.visuals[1].location.row");
+    }
+    // A list may have one of these names, and its own error stays.
+    let mut list = spec(vec![image("v", "Photo", 0, 0, 0)]);
+    list["document"]["lists"] = json!({"paragraph": {"kind": "bullet"}});
+    refused(
+        &dir,
+        &list,
+        "missing field `levels`",
+        "$.document.lists.paragraph",
     );
     let mut quoted = image("v", "Photo", 0, 0, 0);
     quoted["location"]["cell"]["row"] = json!("0");

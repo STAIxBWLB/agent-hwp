@@ -3076,13 +3076,8 @@ fn validate_relative_asset_path(value: &str) -> Result<()> {
     {
         anyhow::bail!("asset path length/content invalid");
     }
-    let path = Path::new(value);
-    if path.is_absolute()
-        || path
-            .components()
-            .any(|component| !matches!(component, std::path::Component::Normal(_)))
-    {
-        anyhow::bail!("asset path must contain only relative normal components");
+    if crate::asset_snapshot::validate_relative_path(Path::new(value)).is_err() {
+        anyhow::bail!("asset path must be relative; remove every `.` and `..` segment from it");
     }
     Ok(())
 }
@@ -4789,6 +4784,24 @@ mod tests {
             overall_status(true, OracleMode::Optional, OracleStatus::Passed),
             OverallStatus::Failed
         );
+    }
+
+    #[test]
+    fn a_dot_segment_in_a_font_path_is_refused_with_its_remedy() {
+        for (path, accepted) in [("fonts/face.ttf", true), ("fonts/./face.ttf", false)] {
+            let mut value = policy_json("disabled");
+            value["document"] = serde_json::json!({
+                "fonts": {"manifest": [{"path": path, "sha256": "0".repeat(64)}]}
+            });
+            let policy: CertificationPolicy = serde_json::from_value(value).unwrap();
+            match validate_policy(&policy) {
+                Ok(()) => assert!(accepted, "{path}"),
+                Err(error) => {
+                    assert!(!accepted, "{path}: {error}");
+                    assert!(error.to_string().contains("remove every `.`"), "{error}");
+                }
+            }
+        }
     }
 
     #[test]

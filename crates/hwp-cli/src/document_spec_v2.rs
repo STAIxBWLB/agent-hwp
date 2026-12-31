@@ -539,7 +539,7 @@ struct AssetStore<'a> {
     /// MCP sandbox allowed roots (canonicalized). When empty, asset paths get no extra check.
     roots: &'a [PathBuf],
     by_path: BTreeMap<PathBuf, Rc<[u8]>>,
-    unique_hashes: BTreeSet<[u8; 32]>,
+    by_hash: BTreeMap<[u8; 32], Rc<[u8]>>,
     total_bytes: u64,
     svg_render_work: u64,
 }
@@ -556,7 +556,7 @@ impl<'a> AssetStore<'a> {
             base_dir,
             roots,
             by_path: BTreeMap::new(),
-            unique_hashes: BTreeSet::new(),
+            by_hash: BTreeMap::new(),
             total_bytes: 0,
             svg_render_work: 0,
         }
@@ -603,7 +603,10 @@ impl<'a> AssetStore<'a> {
                 format!("asset_snapshot_{}: {error}", error.code.as_str()),
             )
         })?;
-        if self.unique_hashes.insert(snapshot.sha256) {
+        // Equal files under several names are held once, as the budget counts them.
+        let bytes = if let Some(held) = self.by_hash.get(&snapshot.sha256) {
+            Rc::clone(held)
+        } else {
             self.total_bytes = self.total_bytes.saturating_add(snapshot.data.len() as u64);
             if self.total_bytes > document_spec::MAX_TOTAL_ASSET_BYTES {
                 return Err(compile_error(
@@ -611,8 +614,10 @@ impl<'a> AssetStore<'a> {
                     "visual assets exceed the aggregate byte budget",
                 ));
             }
-        }
-        let bytes = Rc::<[u8]>::from(snapshot.data);
+            let bytes = Rc::<[u8]>::from(snapshot.data);
+            self.by_hash.insert(snapshot.sha256, Rc::clone(&bytes));
+            bytes
+        };
         self.by_path.insert(asset.to_path_buf(), Rc::clone(&bytes));
         Ok(bytes)
     }
@@ -2078,6 +2083,21 @@ fn compile_error(path: impl Into<String>, message: impl Into<String>) -> Compose
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn equal_files_under_two_names_are_held_once() {
+        let dir = std::env::temp_dir().join(format!("ahwp-equal-assets-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["one.png", "two.png"] {
+            std::fs::write(dir.join(name), b"equal bytes").unwrap();
+        }
+        let mut store = AssetStore::new(&dir, &[]);
+        let [one, two] =
+            ["one.png", "two.png"].map(|name| store.read_asset(Path::new(name), "$", 64).unwrap());
+        assert!(Rc::ptr_eq(&one, &two));
+        assert_eq!(store.total_bytes, one.len() as u64);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn unsafe_svg_is_rejected_fail_closed() {

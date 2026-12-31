@@ -1372,19 +1372,33 @@ fn parse_issue<E: fmt::Display>(
     let Some(serde_path_to_error::Segment::Map { key }) = error.path().iter().next_back() else {
         return parse_error();
     };
-    let cause = error.inner().to_string();
+    let segments: Vec<_> = error.path().iter().collect();
+    let within = match segments[..] {
+        [.., serde_path_to_error::Segment::Map { key }, _] => key.as_str(),
+        _ => "",
+    };
     let (code, message) = match key.as_str() {
         "char_width_percent" | "letter_spacing_percent" => (
             "invalid_value",
             format!("{key} must be an integer in the supported range"),
         ),
-        // Only the location of a v2 visual has fields of these names. One of them in another place
-        // is an unknown field, and keeps the cause that names it and the allowed ones.
-        "section" | "paragraph" | "row" | "column" if !cause.starts_with("unknown field") => (
-            "invalid_value",
-            "Expected an integer. Use a whole number, without quotes, that counts from 0.".into(),
-        ),
-        "indent_first_line_mm" | "position_mm" => {
+        // The indices of a v2 visual's location.
+        "section" | "paragraph" | "row" | "column"
+            if matches!(
+                (within, key.as_str()),
+                ("location", "section" | "paragraph")
+                    | ("cell", "row" | "column" | "paragraph")
+                    | ("header" | "footer", "paragraph")
+            ) =>
+        {
+            (
+                "invalid_value",
+                "Expected an integer. Use a whole number, without quotes, that counts from 0."
+                    .into(),
+            )
+        }
+        // The same names elsewhere: a misplaced index, or a list the author named so.
+        "section" | "paragraph" | "row" | "column" | "indent_first_line_mm" | "position_mm" => {
             ("parse_error", format!("{format:?}: {}", error.inner()))
         }
         _ => return parse_error(),
