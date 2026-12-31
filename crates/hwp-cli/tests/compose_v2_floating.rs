@@ -1580,7 +1580,7 @@ fn an_unsupported_header_or_footer_visual_says_what_is_supported() {
         let mut outside = furniture_image("photo", field, "default", behind());
         outside["location"][field]["paragraph"] = json!(1);
         let mut outside = one(outside);
-        let mut index_refusal = |spec: &Value| {
+        let index_refusal = |spec: &Value| {
             refused(
                 &dir,
                 spec,
