@@ -2784,6 +2784,36 @@ mod tests {
         assert_eq!((span.start_item, span.end_item), (0, 1));
     }
 
+    /// A paragraph that drew no text before its object takes one slot: the last one below the row
+    /// cap still records the object. One that drew text needs a second part for it (#1039).
+    #[test]
+    fn an_object_alone_uses_one_slot_of_the_cap() {
+        let filler = SegmentRow {
+            page: 0,
+            kind: kind::PARA,
+            id: "x".to_string(),
+            bbox: None,
+            chars: None,
+            item_count: 0,
+        };
+        let para = para_with_an_object();
+        for drawn_text in [0, 1] {
+            let mut rec = SegmentRecorder::new();
+            rec.map.rows = vec![filler.clone(); MAX_SEGMENT_ROWS - 1];
+            rec.begin_paragraph(0, 0, &para, &page_with(0));
+            let text = rec.current_owner();
+            assert_eq!(rec.objects_in_columns(&para, &page_with(drawn_text)), text);
+            rec.end_segment(&page_with(drawn_text + 1));
+            assert_eq!(rec.map.truncated, drawn_text == 1);
+            let [span] = rec.spans.as_slice() else {
+                panic!("one span, not {}", rec.spans.len());
+            };
+            assert_eq!((span.start_item, span.end_item), (0, 1));
+            // The letters of the object are no characters of the paragraph.
+            assert_eq!(span.part.resumed, drawn_text == 0);
+        }
+    }
+
     /// A column switch without an open span, or inside one the row cap dropped, records nothing.
     #[test]
     fn a_column_switch_outside_a_recorded_span_records_nothing() {
@@ -3595,9 +3625,23 @@ mod tests {
     }
 
     /// A chart is drawn but emits no markdown, so a paragraph holding only a chart has a row and
-    /// a point segment to join it to (#1010).
+    /// a point segment to join it to (#1010). The row has a box when the chart is drawn, which takes
+    /// valid data (#1039).
     #[test]
     fn a_chart_alone_joins() {
+        chart_alone_joins(None);
+        chart_alone_joins(Some(std::sync::Arc::new(
+            serde_json::from_value(serde_json::json!({
+                "kind": "column",
+                "categories": ["A", "B"],
+                "series": [{ "name": "A", "values": [2.0, 6.0] }],
+            }))
+            .unwrap(),
+        )));
+    }
+
+    fn chart_alone_joins(data: Option<std::sync::Arc<hwp_model::ChartData>>) {
+        let drawn = data.is_some();
         let mut doc = prose();
         let mut para = text_like(&doc.sections[0].paragraphs[1], "");
         let Control::Generic(mut control) = drawing(true) else {
@@ -3614,7 +3658,7 @@ mod tests {
                 ..Default::default()
             },
             part_id: None,
-            data: None,
+            data,
             reversed_categories: false,
         }));
         attach(
@@ -3625,6 +3669,31 @@ mod tests {
         assert!(always_has_para_segment(&para));
         doc.sections[0].paragraphs.push(para);
         assert_joins(&doc, "a chart alone");
+
+        let (_, segments) =
+            hwp_convert::to_markdown_with_segments_v2(&doc, &Default::default()).expect("no IO");
+        let points: Vec<_> = segments
+            .iter()
+            .filter(|s| s.kind == hwp_convert::SegmentKind::Para && s.start == s.end)
+            .collect();
+        let [point] = points.as_slice() else {
+            panic!("one point segment: {points:?}");
+        };
+        let (_, map) = lay_out(&doc);
+        let rows: Vec<_> = map.rows.iter().filter(|row| row.id == point.id).collect();
+        let [row] = rows.as_slice() else {
+            panic!("one row: {rows:?}");
+        };
+        let Some(bbox) = row.bbox else {
+            assert!(!drawn, "a drawn chart has a box");
+            return;
+        };
+        assert!(drawn, "a chart without data is not drawn");
+        // The stored size is 150 x 90 pt, and the bars are drawn inside it.
+        assert!(
+            bbox.x1 - bbox.x0 > 100.0 && bbox.y1 - bbox.y0 > 60.0,
+            "{bbox:?}"
+        );
     }
 
     /// Text the renderer never lays out - a text box whose geometry header is too short to

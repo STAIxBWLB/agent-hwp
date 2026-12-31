@@ -12242,6 +12242,48 @@ mod cached_equation_flow_tests {
         assert_eq!(rows, [(0, Some((8, 69))), (1, Some((70, 129)))]);
     }
 
+    /// The first saved line of a paragraph moves to the right column. In a body that has two
+    /// columns from the start its picture stays at the left edge, so the paragraph has one row per
+    /// column and no box spans both (#1039).
+    #[test]
+    fn a_picture_left_behind_by_the_first_saved_line_has_its_own_row() {
+        let mut doc = measured_switch();
+        anchor_picture_in_the_left_column(&mut doc, None, true);
+        let paras = &mut doc.sections[0].paragraphs;
+        paras[0].controls.pop();
+        paras[0].controls.push(column_control(keep_columns(2)));
+        paras[0].chars = (0..30)
+            .flat_map(|_| [HwpChar::Text('A'), HwpChar::CharCtrl(10)])
+            .chain([HwpChar::Text('A')])
+            .collect();
+        paras[0].line_segs = (0..31)
+            .map(|line: u32| hwp_model::LineSeg {
+                text_start: 2 * line,
+                ..keep_saved_line(line as i32 * 1600, 20000, 0)
+            })
+            .collect();
+        paras[1].header.break_type = 0;
+        // The anchor and one letter on the first saved line.
+        paras[1].chars.truncate(2);
+        paras[1].line_segs.truncate(1);
+        let mut fonts = crate::fonts::tests::isolated_layout_font(&mut doc);
+        let mut warnings = RenderIssueAccumulator::new();
+        let (_, map) = layout_document_with_segments(&doc, &mut fonts, &mut warnings);
+        let rows: Vec<_> = map
+            .rows
+            .iter()
+            .filter(|row| row.kind == crate::segment_map::kind::PARA && row.id.ends_with(".0.1"))
+            .collect();
+        let [left, right] = rows.as_slice() else {
+            panic!("one row per column: {rows:?}");
+        };
+        let boxes = [left, right].map(|row| row.bbox.expect("a drawn part"));
+        assert!(boxes[0].x1 < boxes[1].x0, "{rows:?}");
+        assert_eq!((left.page, right.page), (0, 0));
+        assert_eq!(left.chars, None, "the picture holds no text");
+        assert_eq!(right.chars.map(|c| (c.start, c.end)), Some((8, 9)));
+    }
+
     /// A paragraph starts in the right column of a measured switch and its last saved line opens
     /// the next page. An empty line there draws nothing and leaves the picture at the right
     /// column's offset; a line with a letter moves it to the column that line is in (#1010).
