@@ -755,11 +755,16 @@ impl SegmentRecorder {
     }
 
     /// The objects of the open body paragraph are placed next, `columns` columns to the right
-    /// of the one its text ended in. When that is another column, opens the paragraph's part
-    /// there for them and returns the span of the text, which still owns a background drawn
-    /// behind it later.
-    pub(crate) fn objects_in_column(&mut self, columns: isize, page: &PageList) -> Option<usize> {
-        if columns == 0 {
+    /// of the one its text ended in. When that is another column and `para` has an object, opens
+    /// the paragraph's part there for them and returns the span of the text, which still owns the
+    /// background and the borders drawn after them.
+    pub(crate) fn objects_in_column(
+        &mut self,
+        columns: isize,
+        para: &Paragraph,
+        page: &PageList,
+    ) -> Option<usize> {
+        if columns == 0 || !para.controls.iter().any(is_object) {
             return None;
         }
         let text = self.current_owner();
@@ -1224,7 +1229,9 @@ impl SegmentRecorder {
                     bbox: indices.iter().fold(None, |acc, &i| {
                         union_boxes(acc, union_bounds(std::slice::from_ref(&page.items[i])))
                     }),
-                    chars: (span.kind == kind::PARA)
+                    // A part opened for the objects holds none of the paragraph's text: glyphs
+                    // in it are a caption's or an equation's, counted in another string.
+                    chars: (span.kind == kind::PARA && !span.part.resumed)
                         .then(|| char_range(page, &own))
                         .flatten(),
                     item_count: indices.len(),
@@ -1481,16 +1488,21 @@ fn child(path: &SegmentPath, index: usize) -> SegmentPath {
 /// pins them together.
 pub fn always_has_para_segment(para: &Paragraph) -> bool {
     para.chars.iter().any(|ch| matches!(ch, HwpChar::Text(_)))
-        || para.controls.iter().any(|control| match control {
-            Control::Table(_) | Control::Picture(_) => true,
-            Control::Generic(g) => {
-                g.ctrl_id == *b"gso "
-                    || g.container_box.is_some()
-                    || !g.gso_shapes.is_empty()
-                    || g.equation.is_some()
-            }
-            _ => false,
-        })
+        || para.controls.iter().any(is_object)
+}
+
+/// A control that has a segment of its own: a table, a picture, a drawing object or an equation.
+fn is_object(control: &Control) -> bool {
+    match control {
+        Control::Table(_) | Control::Picture(_) => true,
+        Control::Generic(g) => {
+            g.ctrl_id == *b"gso "
+                || g.container_box.is_some()
+                || !g.gso_shapes.is_empty()
+                || g.equation.is_some()
+        }
+        _ => false,
+    }
 }
 
 /// The WCHAR offset of the `BOOKMARK` control character that references `control_index`, or
@@ -2588,13 +2600,66 @@ mod tests {
         );
     }
 
+    /// A paragraph that anchors a table.
+    fn para_with_an_object() -> Paragraph {
+        let table = first_table(&mut table_markdown()).clone();
+        Paragraph {
+            controls: vec![Control::Table(table)],
+            ..Default::default()
+        }
+    }
+
+    /// A part for the objects counts against the row cap, so a paragraph without an object opens
+    /// none: at the cap it would report rows as missing that no page has (#1010).
+    #[test]
+    fn a_paragraph_without_an_object_opens_no_part_for_one() {
+        let columns = GenericControl {
+            ctrl_id: *b"cold",
+            data: Vec::new(),
+            paragraph_lists: Vec::new(),
+            extras: Vec::new(),
+            raw_children: Vec::new(),
+            gso_shapes: Vec::new(),
+            equation: None,
+            column_def: None,
+            caption: None,
+            hwpx_raw_xml: None,
+            chart: None,
+            container_box: None,
+        };
+        let para = Paragraph {
+            controls: vec![Control::Generic(columns)],
+            ..Default::default()
+        };
+        let filler = SegmentRow {
+            page: 0,
+            kind: kind::PARA,
+            id: "x".to_string(),
+            bbox: None,
+            chars: None,
+            item_count: 0,
+        };
+        for (para, truncated) in [(para, false), (para_with_an_object(), true)] {
+            let mut rec = SegmentRecorder::new();
+            // Room for the two columns of the paragraph and nothing else.
+            rec.map.rows = vec![filler.clone(); MAX_SEGMENT_ROWS - 2];
+            rec.begin_paragraph(0, 0, &para, &page_with(0));
+            rec.next_column(&page_with(1));
+            rec.objects_in_column(-1, &para, &page_with(2));
+            rec.end_segment(&page_with(2));
+            assert_eq!(rec.map.truncated, truncated);
+            assert_eq!(rec.spans.len(), 2);
+        }
+    }
+
     /// A column switch without an open span, or inside one the row cap dropped, records nothing.
     #[test]
     fn a_column_switch_outside_a_recorded_span_records_nothing() {
         let page = page_with(0);
+        let para = para_with_an_object();
         for mut rec in [SegmentRecorder::new(), SegmentRecorder::disabled()] {
             rec.next_column(&page);
-            assert_eq!(rec.objects_in_column(-1, &page), None);
+            assert_eq!(rec.objects_in_column(-1, &para, &page), None);
             assert!(rec.open.is_empty() && rec.spans.is_empty());
         }
         let mut rec = SegmentRecorder::new();
@@ -2607,9 +2672,9 @@ mod tests {
             item_count: 0,
         };
         rec.map.rows = vec![filler; MAX_SEGMENT_ROWS];
-        rec.begin_paragraph(0, 0, &Paragraph::default(), &page);
+        rec.begin_paragraph(0, 0, &para, &page);
         rec.next_column(&page);
-        assert_eq!(rec.objects_in_column(-1, &page), None);
+        assert_eq!(rec.objects_in_column(-1, &para, &page), None);
         assert_eq!(rec.open.len(), 1, "the paragraph's own span stays open");
         rec.end_segment(&page);
         assert!(rec.spans.is_empty() && rec.open.is_empty());

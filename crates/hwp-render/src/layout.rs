@@ -2932,7 +2932,7 @@ fn layout_document_pages(
                 };
                 store.switched_top_para =
                     switched_columns.then_some(std::ptr::from_ref(para) as usize);
-                let text_owner = rec.objects_in_column(anchor_columns, &page);
+                let text_owner = rec.objects_in_column(anchor_columns, para, &page);
                 let mut grid_growth = 0.0;
                 let (objects_bottom, objects_split, objects_moved_whole, row_growth) =
                     layout_para_objects(
@@ -3034,6 +3034,7 @@ fn layout_document_pages(
                     } else {
                         (bg_slice_insert, top, bg_first_slice, bg_slice_col_x)
                     };
+                    let before = page.items.len();
                     let inserted = draw_para_bg_slice(
                         doc,
                         &mut page,
@@ -3053,6 +3054,11 @@ fn layout_document_pages(
                         text_owner
                     };
                     rec.items_inserted_for(owner, slice_insert, inserted);
+                    rec.items_attached(
+                        owner,
+                        before + inserted,
+                        page.items.len() - before - inserted,
+                    );
                     layers.bg_inserted(slice_insert, inserted);
                 }
                 if let Some(shift) = reflow_shift {
@@ -3177,8 +3183,11 @@ fn layout_document_pages(
                         rec.next_column(&page);
                     }
                     if page_break {
-                        // A page starts in band zero.
+                        // A page starts in band zero, and nothing on it is anchored in a band of
+                        // the page before. No object moves: with a stride the next line sets the
+                        // anchor again, without one every band has the same left edge.
                         col_band = 0;
+                        anchor_band = 0;
                         flush_layers(&mut page, &mut layers, rec);
                         rec.content_end(&page);
                         if !page_notes.is_empty() {
@@ -3448,7 +3457,8 @@ fn layout_document_pages(
 
             page_notes.extend(para_foot_notes.drain(..).map(|(_, note)| note));
             store.switched_top_para = switched_columns.then_some(std::ptr::from_ref(para) as usize);
-            let text_owner = rec.objects_in_column(anchor_band as isize - col_band as isize, &page);
+            let text_owner =
+                rec.objects_in_column(anchor_band as isize - col_band as isize, para, &page);
             let (objects_bottom, objects_split, _, row_growth) = layout_para_objects(
                 doc,
                 store,
@@ -3509,6 +3519,7 @@ fn layout_document_pages(
                 } else {
                     (bg_slice_insert, top, bg_first_slice)
                 };
+                let before = page.items.len();
                 let inserted = draw_para_bg_slice(
                     doc,
                     &mut page,
@@ -3528,6 +3539,11 @@ fn layout_document_pages(
                     text_owner
                 };
                 rec.items_inserted_for(owner, slice_insert, inserted);
+                rec.items_attached(
+                    owner,
+                    before + inserted,
+                    page.items.len() - before - inserted,
+                );
                 layers.bg_inserted(slice_insert, inserted);
             }
             rec.end_segment(&page);
@@ -11547,35 +11563,58 @@ mod cached_equation_flow_tests {
         assert!(left.2.end <= right.2.start, "no shared text: {rows:?}");
     }
 
+    /// Saved lines of the second paragraph of [`measured_switch`] behind one control of eight
+    /// characters: 31 in the left column and 30 in the right one.
+    fn lines_in_two_columns() -> Vec<hwp_model::LineSeg> {
+        (0..61)
+            .map(|line: u32| hwp_model::LineSeg {
+                text_start: if line == 0 { 0 } else { 8 + 2 * line },
+                ..keep_saved_line((line % 31) as i32 * 1600, 20000, 0)
+            })
+            .collect()
+    }
+
+    /// Anchors a floating picture at the start of the second paragraph of [`measured_switch`].
+    fn anchor_picture_in_the_left_column(doc: &mut Document, caption: Option<&str>, saved: bool) {
+        let mut control = floating_picture(doc);
+        if let Control::Picture(picture) = &mut control {
+            picture.caption = caption.map(|text| Caption {
+                side: CaptionSide::Bottom,
+                direction: hwp_model::CaptionDirection::Horizontal,
+                gap: 0,
+                width: None,
+                last_width: 0,
+                paragraphs: vec![Paragraph {
+                    chars: text.chars().map(HwpChar::Text).collect(),
+                    ..Default::default()
+                }],
+            });
+        }
+        let para = &mut doc.sections[0].paragraphs[1];
+        let at = para.controls.len() as u32;
+        para.controls.push(control);
+        para.chars.insert(
+            0,
+            HwpChar::ExtCtrl {
+                code: hwp_model::ctrl_char::OBJECT,
+                ctrl_id: *b"gso ",
+                payload: vec![0; 12],
+                ctrl_index: Some(at),
+            },
+        );
+        if saved {
+            para.line_segs = lines_in_two_columns();
+        }
+    }
+
     /// A picture is drawn after the paragraph's text, at the anchor in the left column. It is
     /// part of the left row although the paragraph ends in the right column, with and without
-    /// saved lines.
+    /// saved lines. The letters of its caption are no characters of the paragraph.
     #[test]
     fn a_picture_of_a_split_paragraph_belongs_to_the_column_of_its_anchor() {
         for saved in [false, true] {
             let mut doc = measured_switch();
-            let picture = floating_picture(&mut doc);
-            let para = &mut doc.sections[0].paragraphs[1];
-            let at = para.controls.len() as u32;
-            para.controls.push(picture);
-            para.chars.insert(
-                0,
-                HwpChar::ExtCtrl {
-                    code: hwp_model::ctrl_char::OBJECT,
-                    ctrl_id: *b"gso ",
-                    payload: vec![0; 12],
-                    ctrl_index: Some(at),
-                },
-            );
-            if saved {
-                // 31 lines in the left column, 30 in the right one.
-                para.line_segs = (0..61)
-                    .map(|line: u32| hwp_model::LineSeg {
-                        text_start: if line == 0 { 0 } else { 8 + 2 * line },
-                        ..keep_saved_line((line % 31) as i32 * 1600, 20000, 0)
-                    })
-                    .collect();
-            }
+            anchor_picture_in_the_left_column(&mut doc, Some(&"A".repeat(80)), saved);
             let mut fonts = crate::fonts::tests::isolated_layout_font(&mut doc);
             let mut warnings = RenderIssueAccumulator::new();
             let (list, map) = layout_document_with_segments(&doc, &mut fonts, &mut warnings);
@@ -11603,7 +11642,116 @@ mod cached_equation_flow_tests {
                 "the left row holds the picture, saved={saved}: {x0}..{x1} {rows:?}"
             );
             assert!(x1 < right.1.x0, "drawn in the left column, saved={saved}");
+            // The picture's anchor takes the first eight characters.
+            assert_eq!(left.2.start, 8, "saved={saved}: {rows:?}");
+            assert!(left.2.end <= right.2.start, "saved={saved}: {rows:?}");
+            assert_eq!(right.2.end, 129, "saved={saved}: {rows:?}");
         }
+    }
+
+    /// The border of the paragraph's last part is drawn after its objects. It belongs to the row
+    /// of the column it surrounds, not to the row the picture went back to (#1010).
+    #[test]
+    fn the_border_of_a_split_paragraph_stays_out_of_the_row_of_its_picture() {
+        for saved in [false, true] {
+            let mut doc = measured_switch();
+            anchor_picture_in_the_left_column(&mut doc, None, saved);
+            doc.header.border_fills.push(BorderFill {
+                sides: [hwp_model::BorderLine {
+                    line_type: 1,
+                    width: 0,
+                    color: 0,
+                }; 4],
+                ..BorderFill::default()
+            });
+            let own = doc.sections[0].paragraphs[1].para_shape.0 as usize;
+            let mut shape = doc.header.para_shapes[own].clone();
+            shape.border_fill_id = doc.header.border_fills.len() as u16;
+            doc.header.para_shapes.push(shape);
+            doc.sections[0].paragraphs[1].para_shape =
+                hwp_model::ParaShapeId(doc.header.para_shapes.len() as u16 - 1);
+            let mut fonts = crate::fonts::tests::isolated_layout_font(&mut doc);
+            let mut warnings = RenderIssueAccumulator::new();
+            let (_, map) = layout_document_with_segments(&doc, &mut fonts, &mut warnings);
+            let rows = switched_rows(&map);
+            let [left, right] = rows.as_slice() else {
+                panic!("one row per column, saved={saved}: {rows:?}");
+            };
+            assert!(
+                left.1.x1 < right.1.x0,
+                "side by side, saved={saved}: {rows:?}"
+            );
+            // The letters alone are 5.4 pt wide.
+            assert!(
+                right.1.x1 - right.1.x0 > 100.0,
+                "the right row holds its border, saved={saved}: {rows:?}"
+            );
+        }
+    }
+
+    /// The marker of a list item is no text of the paragraph: behind a tab the text starts at 8,
+    /// where a marker counted as text would start the left row at 0 (#1010).
+    #[test]
+    fn the_marker_of_a_split_list_item_names_no_characters() {
+        for saved in [false, true] {
+            let mut doc = measured_switch();
+            let own = doc.sections[0].paragraphs[1].para_shape.0 as usize;
+            let mut shape = doc.header.para_shapes[own].clone();
+            shape.attr1 |= 2 << 23;
+            doc.header.para_shapes.push(shape);
+            let para = &mut doc.sections[0].paragraphs[1];
+            para.para_shape = hwp_model::ParaShapeId(doc.header.para_shapes.len() as u16 - 1);
+            para.chars.insert(0, HwpChar::tab(1000, 0, 1));
+            if saved {
+                para.line_segs = lines_in_two_columns();
+            }
+            let mut fonts = crate::fonts::tests::isolated_layout_font(&mut doc);
+            let mut warnings = RenderIssueAccumulator::new();
+            let (_, map) = layout_document_with_segments(&doc, &mut fonts, &mut warnings);
+            let rows = switched_rows(&map);
+            let ranges: Vec<_> = rows.iter().map(|row| (row.2.start, row.2.end)).collect();
+            let [left, right] = ranges[..] else {
+                panic!("one row per column, saved={saved}: {rows:?}");
+            };
+            assert_eq!(left.0, 8, "saved={saved}: {rows:?}");
+            // The line break between the parts is not painted.
+            assert_eq!(right.0, left.1 + 1, "saved={saved}: {rows:?}");
+            assert_eq!(right.1, 129, "saved={saved}: {rows:?}");
+        }
+    }
+
+    /// A paragraph that starts in the last column of a page and ends in the first one of the next
+    /// has one row on each page: its anchor in a column of the page before is no place on the new
+    /// page (#1010).
+    #[test]
+    fn an_anchor_on_the_page_before_opens_no_row_on_the_next_page() {
+        let mut doc = measured_switch();
+        anchor_picture_in_the_left_column(&mut doc, None, true);
+        let paras = &mut doc.sections[0].paragraphs;
+        // Two columns from the start. The first paragraph fills the left column.
+        paras[0].controls.pop();
+        paras[0].controls.push(column_control(keep_columns(2)));
+        paras[0].chars = (0..30)
+            .flat_map(|_| [HwpChar::Text('A'), HwpChar::CharCtrl(10)])
+            .chain([HwpChar::Text('A')])
+            .collect();
+        paras[0].line_segs = (0..31)
+            .map(|line: u32| hwp_model::LineSeg {
+                text_start: 2 * line,
+                ..keep_saved_line(line as i32 * 1600, 20000, 0)
+            })
+            .collect();
+        paras[1].header.break_type = 0;
+        let mut fonts = crate::fonts::tests::isolated_layout_font(&mut doc);
+        let mut warnings = RenderIssueAccumulator::new();
+        let (_, map) = layout_document_with_segments(&doc, &mut fonts, &mut warnings);
+        let rows: Vec<_> = map
+            .rows
+            .iter()
+            .filter(|row| row.kind == crate::segment_map::kind::PARA && row.id.ends_with(".0.1"))
+            .map(|row| (row.page, row.chars.map(|c| (c.start, c.end))))
+            .collect();
+        assert_eq!(rows, [(0, Some((8, 69))), (1, Some((70, 129)))]);
     }
 
     /// With no gap the parts of a paragraph meet at the column boundary, on lines laid out

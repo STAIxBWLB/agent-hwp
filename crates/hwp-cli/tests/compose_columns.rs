@@ -203,10 +203,30 @@ fn a_paragraph_in_two_columns_without_a_gap_has_a_row_per_column() {
         for file in ["touching.hwp", "touching.hwpx"] {
             let path = dir.join(file);
             if file.ends_with(".hwp") {
-                hwp5::write_document(&doc, &path, &Default::default()).unwrap();
+                let options = hwp5::WriteOptions {
+                    preserve_linesegs: saved,
+                    ..Default::default()
+                };
+                hwp5::write_document(&doc, &path, &options).unwrap();
             } else {
-                hwpx::write_document(&doc, &path).unwrap();
+                let options = hwpx::HwpxWriteOptions {
+                    preserve_linesegs: saved,
+                };
+                hwpx::write_document_with(&doc, &path, &options).unwrap();
             }
+            let read = if file.ends_with(".hwp") {
+                hwp5::read_document(&path).unwrap().document
+            } else {
+                hwpx::read_document(&path).unwrap().document
+            };
+            let lines = read.sections[0]
+                .paragraphs
+                .iter()
+                .find(|p| p.own_text().contains('B'))
+                .unwrap()
+                .line_segs
+                .len();
+            assert_eq!(lines, if saved { 40 } else { 0 }, "{file} saved={saved}");
             let layout = layout_rows(&dir, file);
             let rows: Vec<_> = layout["pages"][0]["rows"]
                 .as_array()
