@@ -640,7 +640,8 @@ impl SegmentRecorder {
     }
 
     /// The `count` pictures of the page's header and footer were put at index `at` of the page
-    /// being filled, right after its behind layer (#880). Every boundary at `at` belongs to the
+    /// being filled, right after its behind layer or after the background fills above that (#880).
+    /// Every boundary at `at` belongs to the
     /// items that followed it. The pictures belong to no segment, so they are a hole in a span
     /// that continues from the page before, whose range on this page starts at zero.
     pub(crate) fn furniture_inserted(&mut self, at: usize, count: usize) {

@@ -1424,8 +1424,23 @@ fn z3_a_carried_behind_table_that_draws_nothing_keeps_no_order() {
         *b"head",
         Control::Generic(list_control(*b"head", vec![header])),
     );
-    let list = layout(&doc);
+    let (list, map) = segment_rows(&doc);
     let page = CROSS_PAGE + 1;
+    // The blank rest still has its row on the page: the same cell, without a box.
+    let cells = |page: usize| -> Vec<_> {
+        let rows = map.page(page).filter(|row| row.kind == "cell");
+        rows.map(|row| (row.id.clone(), row.bbox.is_some()))
+            .collect()
+    };
+    let carried = cells(page);
+    assert!(
+        carried.len() == 1 && !carried[0].1,
+        "the carried cell has one row without a box: {carried:?}"
+    );
+    assert!(
+        cells(CROSS_PAGE).iter().any(|cell| cell.0 == carried[0].0),
+        "the carried cell keeps its id"
+    );
     let fills = rect_indices(&list, page, BG);
     let sized = |size: f32| -> Vec<(usize, f32)> {
         let all = images(&list).into_iter();
@@ -1447,6 +1462,67 @@ fn z3_a_carried_behind_table_that_draws_nothing_keeps_no_order() {
         layer.iter().max() < fills.iter().min(),
         "pictures {layer:?}, backgrounds {fills:?}"
     );
+}
+
+#[test]
+fn z3_a_drawn_caption_keeps_the_order_of_its_pictures() {
+    // Hangul's order of a caption against a paragraph background is not measured (#992), so the
+    // page keeps the order it had: the backgrounds, the body's behind picture, the header's. A
+    // header picture's caption keeps it for the header's pictures only.
+    const CAPTION: u32 = 0x00ff_0000;
+    let paper = || placement((PAPER, START), (PAPER, START), TextWrap::BehindText);
+    let order = |body_caption: Option<bool>, header_caption: Option<bool>| {
+        let mut doc = document(3);
+        doc.header.border_fills.push(hwp_model::BorderFill {
+            bg_color: Some(CAPTION),
+            ..Default::default()
+        });
+        let fill = BorderFillId(doc.header.border_fills.len() as u16);
+        let sized = |size: i32, caption_draws: Option<bool>| {
+            let mut pic = picture(paper());
+            pic.width = HwpUnit(size);
+            pic.caption = caption_draws.map(|draws| {
+                let mut cap = caption(CaptionSide::Bottom, 850);
+                if draws {
+                    let mut t = table(2000);
+                    t.border_fill = fill;
+                    t.cells[0].border_fill = fill;
+                    cap.paragraphs[0].controls.push(Control::Table(t));
+                }
+                cap
+            });
+            Control::Picture(pic)
+        };
+        doc.sections[0].paragraphs[2]
+            .controls
+            .push(sized(3000, body_caption));
+        let mut header = Paragraph::default();
+        header.controls.push(sized(4000, header_caption));
+        push_ctrl(
+            &mut doc.sections[0].paragraphs[0],
+            16,
+            *b"head",
+            Control::Generic(list_control(*b"head", vec![header])),
+        );
+        let list = layout(&with_background(doc, 1, BG));
+        assert_eq!(
+            !rect_indices(&list, 0, CAPTION).is_empty(),
+            body_caption == Some(true) || header_caption == Some(true),
+            "setup: only a caption with a table draws"
+        );
+        let mut found: Vec<(usize, &str)> = images(&list)
+            .iter()
+            .map(|i| (i.1, if i.4 < 35.0 { "body" } else { "header" }))
+            .collect();
+        found.push((rect_indices(&list, 0, BG)[0], "shading"));
+        found.sort_unstable();
+        found.into_iter().map(|f| f.1).collect::<Vec<_>>()
+    };
+    let measured = ["body", "header", "shading"];
+    assert_eq!(order(None, None), measured);
+    assert_eq!(order(Some(false), Some(false)), measured, "blank captions");
+    assert_eq!(order(Some(true), None), ["shading", "body", "header"]);
+    assert_eq!(order(None, Some(true)), ["body", "shading", "header"]);
 }
 
 /// An inline equation without a stored size at the end of paragraph `at`: it draws an item with

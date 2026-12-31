@@ -222,8 +222,9 @@ fn scoped_candidate(control: &hwp_model::Control, scope: Scope) -> Option<Candid
 pub(crate) enum Layer {
     /// IN_FRONT_OF_TEXT: after every body item of its page, before notes and furniture.
     Front,
-    /// BEHIND_TEXT: before every paragraph background fill on the page (#992). On a page that
-    /// continues a crossing BEHIND_TEXT table, after those fills and before the first body item.
+    /// BEHIND_TEXT: before every paragraph background fill on the page (#992). On a page
+    /// where a continued BEHIND_TEXT table or the caption of a behind picture draws, after those
+    /// fills and before the first body item.
     Behind,
 }
 

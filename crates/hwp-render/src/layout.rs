@@ -707,7 +707,7 @@ impl PageNumberState {
             doc,
             store,
             page,
-            std::mem::take(&mut layers.behind_end),
+            std::mem::take(&mut layers.fills),
             self.visible_number(),
             self.logical,
             warnings,
@@ -3863,10 +3863,10 @@ fn layout_document_pages(
 /// A B20 object's items wait here instead of in `page.items`, and [`flush_layers`] places them
 /// when the page's body content ends: BEHIND_TEXT pictures before every paragraph background
 /// fill on the page (#992), IN_FRONT_OF_TEXT items after every body item and before notes and
-/// furniture. A page on which a continued BEHIND_TEXT table draws keeps the fills below the whole
-/// behind layer. Each kind keeps document order. The display budget is
-/// charged when the items are created, as on main, so an exhausted budget stops at the same
-/// object.
+/// furniture. A page on which a continued BEHIND_TEXT table or the caption of a behind picture
+/// draws keeps the fills below the whole behind layer. Each kind keeps document order. The
+/// display budget is charged when the items are created, as on main, so an exhausted budget stops
+/// at the same object.
 #[derive(Default)]
 struct PageLayers {
     front: Vec<LayerEntry>,
@@ -3877,9 +3877,10 @@ struct PageLayers {
     /// Entries for the next page (#738 D1): a switched-body crossing table's continuation. Each
     /// [`flush_layers`] moves them into the layers of the page that follows.
     carry: Vec<(crate::gso::Layer, LayerEntry)>,
-    /// How many items at the head of this page the pictures of the header and footer go after:
-    /// its behind items, and the background fills too when those are below the behind items.
-    behind_end: usize,
+    /// Where the background fills above this page's behind items stand (empty, after those items,
+    /// when the fills are below them). The pictures of the header and footer go before the range,
+    /// or after it when one of them draws a caption.
+    fills: std::ops::Range<usize>,
 }
 
 /// One B20 object's items and the segment span (paragraph) that owns them.
@@ -3888,8 +3889,9 @@ struct LayerEntry {
     owner: Option<usize>,
     /// A crossing table's cell and paragraph spans are placed with this entry.
     carried: CarriedSegments,
-    /// The continuation of a crossing table, not a picture.
-    table: bool,
+    /// Draws a crossing table's continuation or a caption: Hangul's order of these against the
+    /// background fills is not measured.
+    unmeasured: bool,
 }
 
 impl LayerEntry {
@@ -3901,12 +3903,18 @@ impl LayerEntry {
 }
 
 impl PageLayers {
-    fn push(&mut self, layer: crate::gso::Layer, items: Vec<Item>, owner: Option<usize>) {
+    fn push(
+        &mut self,
+        layer: crate::gso::Layer,
+        items: Vec<Item>,
+        owner: Option<usize>,
+        unmeasured: bool,
+    ) {
         let entry = LayerEntry {
             items,
             owner,
             carried: CarriedSegments::default(),
-            table: false,
+            unmeasured,
         };
         match layer {
             crate::gso::Layer::Front => self.front.push(entry),
@@ -3953,9 +3961,10 @@ fn flush_page_layers(page: &mut PageList, layers: &mut PageLayers, rec: &mut Seg
     // after layout, so they stay below. A behind layer exists, so the page's background fills
     // move, in their order, before its first body item (each still attributed to the segment that
     // held it): a shape in front of the text that an earlier paragraph drew stays above them.
-    // On a page that continues a behind table the fills stay below the whole behind layer, as
-    // before #992: Hangul's order of that table against the fills and the pictures is not
-    // measured, and the pictures cannot go below the fills without changing one of the two.
+    // On a page where a continued behind table or the caption of a behind picture draws, the
+    // fills stay below the whole behind layer, as before #992: Hangul's order of these against
+    // the fills and the pictures is not measured, and the pictures cannot go below the fills
+    // without changing one of the two.
     // A page without a behind object keeps its order.
     // The page is rebuilt once and the recorder remapped in one pass, so the flush stays
     // linear in the page however many fills and behind objects it holds.
@@ -3966,8 +3975,7 @@ fn flush_page_layers(page: &mut PageList, layers: &mut PageLayers, rec: &mut Seg
         bg_fills.retain(|&i| i < len);
         let owners = rec.owners_at(&bg_fills, len);
         let behind = std::mem::take(&mut layers.behind);
-        // A continuation that draws nothing (a blank rest without fill or border) has no order.
-        let fills_first = behind.iter().any(|e| e.table && !e.items.is_empty());
+        let fills_first = behind.iter().any(|e| e.unmeasured);
         let inserted: usize = behind.iter().map(|e| e.items.len()).sum();
         let mut is_fill = vec![false; len];
         for &i in &bg_fills {
@@ -4003,8 +4011,9 @@ fn flush_page_layers(page: &mut PageList, layers: &mut PageLayers, rec: &mut Seg
             head.append(&mut entry.items);
             entry.attach(rec, at, count);
         }
-        layers.behind_end += head.len();
+        layers.fills.start += head.len();
         head.append(&mut fills);
+        layers.fills.end += head.len();
         head.extend(rest);
         page.items = head;
     }
@@ -4532,7 +4541,7 @@ impl Furniture<'_> {
         doc: &Document,
         store: &mut FontStore,
         page: &mut PageList,
-        behind_end: usize,
+        fills: std::ops::Range<usize>,
         page_number: Option<u32>,
         printed: u32,
         warnings: &mut RenderIssueAccumulator,
@@ -4557,7 +4566,7 @@ impl Furniture<'_> {
                 .flat_map(|control| &control.paragraph_lists)
                 .map(move |list| (in_footer, &list.paragraphs, area))
         });
-        self.render_pictures(doc, store, page, behind_end, lists.clone(), warnings, rec);
+        self.render_pictures(doc, store, page, fills, lists.clone(), warnings, rec);
         for (_, paragraphs, (left, top, width, _)) in lists {
             layout_box_paragraphs(
                 doc,
@@ -4577,16 +4586,18 @@ impl Furniture<'_> {
     }
 
     /// Draws the floating pictures of the page's header and footer, given with their boxes. Hangul
-    /// paints them above the body's behind-text pictures, which end before the page's item
-    /// `behind_end`, and below all text, IN_FRONT_OF_TEXT included. The footer's go above the header's,
-    /// and `z_order` counts only within one of the two (#880).
+    /// paints them above the body's behind-text pictures, below the paragraph backgrounds (`fills`,
+    /// the page's items of those above such a picture) and below all text, IN_FRONT_OF_TEXT
+    /// included. The footer's go above the header's, and `z_order` counts only within one of the
+    /// two (#880). A caption's order against the backgrounds is not measured, so when one draws
+    /// the pictures stay above `fills`, as before #992.
     #[allow(clippy::too_many_arguments)]
     fn render_pictures<'p>(
         &self,
         doc: &Document,
         store: &mut FontStore,
         page: &mut PageList,
-        behind_end: usize,
+        fills: std::ops::Range<usize>,
         lists: impl Iterator<Item = (bool, &'p Vec<Paragraph>, (f32, f32, f32, f32))>,
         warnings: &mut RenderIssueAccumulator,
         rec: &mut SegmentRecorder,
@@ -4618,15 +4629,18 @@ impl Furniture<'_> {
             height_pt: page.height_pt,
             items: Vec::new(),
         };
+        let mut at = fills.start;
         for (_, pic, bytes, plan) in pictures {
-            if !place_b20_picture(
+            match place_b20_picture(
                 doc, store, &mut below, pic, bytes, &plan, None, warnings, rec,
             ) {
-                break;
+                Some(true) => at = fills.end,
+                Some(false) => {}
+                None => break,
             }
         }
-        rec.furniture_inserted(behind_end, below.items.len());
-        page.items.splice(behind_end..behind_end, below.items);
+        rec.furniture_inserted(at, below.items.len());
+        page.items.splice(at..at, below.items);
     }
 }
 
@@ -5946,6 +5960,7 @@ fn place_b23_crossing<'s>(
         }
     };
     let rest: Vec<Item> = rest;
+    let draws = !rest.is_empty();
     let offset = page.items.len();
     let placed = first.as_ref().map(|items| (offset, items.len()));
     let rest_page = usize::from(placed.is_some());
@@ -5959,7 +5974,8 @@ fn place_b23_crossing<'s>(
             items: rest,
             owner: rec.current_owner(),
             carried,
-            table: true,
+            // A continuation that draws nothing (a blank rest without fill or border) has no order.
+            unmeasured: draws,
         },
     ));
     true
@@ -6033,7 +6049,8 @@ fn b20_object_origin(
 /// (design rows P1-P7, P11, P13, F1). A BOTTOM caption joins the box that is aligned (round-2
 /// probe `floats2.hwpx` page 14: a PAGE BOTTOM picture with a BOTTOM caption ends the caption,
 /// not the picture, at the aligned edge); horizontally only the picture width counts.
-/// Returns false when the display budget stops layout, as main's picture arm does.
+/// Returns whether the caption drew anything, or `None` when the display budget stops layout, as
+/// main's picture arm does.
 #[allow(clippy::too_many_arguments)]
 fn place_b20_picture(
     doc: &Document,
@@ -6047,7 +6064,7 @@ fn place_b20_picture(
     layers: Option<&mut PageLayers>,
     warnings: &mut RenderIssueAccumulator,
     rec: &SegmentRecorder,
-) -> bool {
+) -> Option<bool> {
     let (w, h) = (pic.width.to_pt() as f32, pic.height.to_pt() as f32);
     // The picture's own items come before its bottom caption's, as in main's picture arm, so
     // a nearly exhausted display-item budget drops the caption, not the picture. Bottom and
@@ -6090,7 +6107,7 @@ fn place_b20_picture(
             != crate::wmf::WmfOutcome::Fallback;
     if !wmf_handled {
         if !warnings.charge_display_items(1) {
-            return false;
+            return None;
         }
         scratch.items.push(Item::Image {
             x,
@@ -6105,19 +6122,21 @@ fn place_b20_picture(
             contrast: pic.contrast,
         });
     }
+    let drawn = scratch.items.len();
     if let Some(cap) = pic.caption.as_ref() {
         let wrap = caption_wrap_pt(cap, w);
         let (items, ch) = layout_caption_items(doc, store, page, cap, wrap, warnings);
         place_caption_items(&mut scratch, items, ch, cap, (x, y, w, h), wrap);
     }
+    let captioned = scratch.items.len() > drawn;
     // A picture that drew nothing (an empty WMF) queues nothing, so it cannot reorder the page.
     if !scratch.items.is_empty() {
         match layers {
-            Some(layers) => layers.push(plan.layer, scratch.items, rec.current_owner()),
+            Some(layers) => layers.push(plan.layer, scratch.items, rec.current_owner(), captioned),
             None => page.items.extend(scratch.items),
         }
     }
-    true
+    Some(captioned)
 }
 
 /// Lay out paragraph-attached block objects (tables/images), returning the updated content bottom.
@@ -6529,9 +6548,10 @@ fn layout_para_objects<'s>(
                             continue;
                         }
                         let layers = split.as_deref_mut().map(|ctx| &mut *ctx.layers);
-                        if !place_b20_picture(
+                        let placed = place_b20_picture(
                             doc, store, page, pic, bytes, &plan, layers, warnings, rec,
-                        ) {
+                        );
+                        if placed.is_none() {
                             return (bottom, page_split, moved_whole, equation_row_growth);
                         }
                     }
