@@ -444,11 +444,12 @@ ahwp new --from report.md -o report.hwpx --preset report --toc --section-strips 
 - DocumentSpec v2에서는 `"report_blocks": {"toc": true, "section_strips": true}`. 제목은 스타일
   이름이 `개요 2` 또는 `개요 3`인 문단이다. 두 블록 모두 아직 다단 구역과 함께 쓸 수 없어
   조합을 거부한다. 블록을 끄거나 모든 구역을 1단으로 둔다. 띠 너비는 150mm이고, 본문 폭이 그보다 좁은
-  쪽에서는 본문 폭에 맞춘다.
+  쪽에서는 본문 폭에 맞춘다. 본문 폭이 띠를 담지 못할 만큼 좁으면 거부한다.
 - 표지 뒤의 목차(DocumentSpec 2.1): `toc` 대신 본문의 첫 구역과 마지막 구역 id를 적는다. 예:
   `"report_blocks": {"body_toc": {"first_section": "chapter-1", "last_section": "chapter-2"}}`.
   목차는 `first_section` 앞 구역의 끝에서 새 쪽으로 시작하고, 본문 구역의 제목만 문서 순서대로
-  나열한다. 본문 첫 쪽이 1쪽이며(구역이 쪽 나누기로 시작해 첫 쪽이 비어 있어도 같다) 번호는 `last_section`까지 이어진다. `toc`, 다단 구역, 본문 앞 구역의
+  나열한다. 앞 구역이 단 나누기로 끝나면 그것을 쪽 나누기로 바꾸므로 목차 앞에 빈 쪽이 생기지 않는다.
+  본문 첫 쪽이 1쪽이며(구역이 쪽 나누기로 시작해 첫 쪽이 비어 있어도 같다) 번호는 `last_section`까지 이어진다. `toc`, 다단 구역, 본문 앞 구역의
   `page_number`, 본문 안에서 1이 아닌 `page_number.start`와는 함께 쓸 수 없다. 없는 id, 뒤바뀐 순서,
   제목이 없는 본문, 한 쪽을 넘는 목차는 오류다. `--dry-run`은 마지막 항목만 빼고 모두 검사한다. 목차가
   한 쪽에 들어가는지는 파일을 쓸 때 알 수 있다.
