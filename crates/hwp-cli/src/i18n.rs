@@ -635,7 +635,7 @@ pub const KO: &[(&str, &str, &str)] = &[
     (
         "render",
         "receipt",
-        "입력, PDF, --layout-json 파일, --report 파일의 SHA-256과 선택한 쪽, 렌더러 버전, 폰트 적용 범위를 담은 영수증(hwp-render-receipt-v1)을 기록. PDF 출력과 --layout-json, --report가 모두 필요하며, 다른 파일을 모두 쓴 뒤 마지막에만 기록함",
+        "입력, PDF, --layout-json 파일, --report 파일의 SHA-256과 선택한 쪽, 렌더러 버전, 폰트 적용 범위를 담은 영수증(hwp-render-receipt-v1)을 기록. PDF 출력과 --layout-json, --report가 모두 필요하며, 다른 파일을 모두 쓴 뒤 마지막에만 기록함. 이 경로에는 아직 아무것도 없어야 하며, 있는 파일을 지우거나 덮어쓰지 않음",
     ),
     ("render", "font_dir", "추가 폰트 디렉터리 (반복 가능)"),
     // new

@@ -327,7 +327,8 @@ pub enum Cmd {
         /// Write a receipt (hwp-render-receipt-v1) with the SHA-256 digests of the input, the
         /// PDF, the --layout-json file and the --report file, together with the selected pages,
         /// the renderer version and the font coverage. It needs PDF output, --layout-json and
-        /// --report, and is written last, only when every other file was written
+        /// --report, and is written last, only when every other file was written. The path must not
+        /// exist yet; nothing there is deleted or replaced
         #[arg(long)]
         receipt: Option<PathBuf>,
         /// Additional font directory (repeatable)

@@ -6,7 +6,6 @@
 use hwp_cli::i18n::{Lang, ReportLabel as Label};
 use hwp_cli::terminal_output::OutputPolicy;
 
-use std::borrow::Cow;
 use std::fs::File;
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -18,7 +17,7 @@ use hwp_cli::certification::{
 };
 use hwp_cli::cli::{PasswordArgs, RenderFormat};
 use image::ImageEncoder as _;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 
 /// Fixed JPEG quality. D-10 fixes it deliberately so `render` carries no `--quality` flag and
@@ -66,18 +65,16 @@ struct RenderFontRecord {
     outcome: &'static str,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 struct RenderInputReport {
-    format: Cow<'static, str>,
+    format: &'static str,
     bytes: u64,
     sha256: String,
 }
 
 /// Identity of one file this run published. It carries no path, so a receipt can travel with the
 /// files it names.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 struct RenderArtifact {
     bytes: u64,
     sha256: String,
@@ -94,11 +91,10 @@ impl RenderArtifact {
 
 /// Binds the files of one PDF render to each other. A reader hashes the files it holds and
 /// compares the digests; page counts alone cannot tell two renders apart.
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Serialize)]
 struct RenderReceiptFile {
-    schema_version: Cow<'static, str>,
-    contract: Cow<'static, str>,
+    schema_version: &'static str,
+    contract: &'static str,
     renderer: RenderReceiptRenderer,
     input: RenderInputReport,
     output: RenderArtifact,
@@ -114,8 +110,7 @@ struct RenderReceiptFile {
 
 /// How many font requests ended in each outcome. `font_coverage` describes the text runs as a
 /// whole; a request that drew single glyphs from another font shows only here and in the report.
-#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Default, PartialEq, Eq, Serialize)]
 struct RenderFontOutcomes {
     matched: usize,
     substituted: usize,
@@ -123,11 +118,10 @@ struct RenderFontOutcomes {
     coverage_substituted: usize,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Serialize)]
 struct RenderReceiptRenderer {
-    name: Cow<'static, str>,
-    version: Cow<'static, str>,
+    name: &'static str,
+    version: &'static str,
 }
 
 /// The destinations a receipt needs besides the render output.
@@ -135,12 +129,9 @@ struct ReceiptPaths<'a> {
     receipt: &'a Path,
     layout: &'a Path,
     report: &'a Path,
-    /// The permissions of the earlier receipt [`retire_receipt`] removed.
-    permissions: Option<std::fs::Permissions>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Serialize)]
 struct RenderFontCoverage {
     matched: u64,
     substituted: u64,
@@ -175,17 +166,15 @@ pub fn run_with_password(
     password_args: PasswordArgs,
     policy: &OutputPolicy,
 ) -> anyhow::Result<()> {
-    // Refused before a password is asked for or read from standard input. Whatever fails after
-    // this leaves no receipt.
-    let mut receipt = receipt_paths(
+    // Refused before a password is asked for or read from standard input.
+    let receipt = receipt_paths(
         receipt_path,
         layout_path,
         report_path,
         format.unwrap_or_else(|| infer_format(output)),
     )?;
-    if let Some(paths) = &mut receipt {
+    if let Some(paths) = &receipt {
         check_receipt_paths(paths, input, output)?;
-        retire_receipt(paths)?;
     }
     let password = resolve_password_args(password_args, input)?;
     run_with_report_with_options(
@@ -450,11 +439,11 @@ fn run_with_report_with_options(
             }
             if let Some(paths) = &receipt {
                 let receipt = RenderReceiptFile {
-                    schema_version: RENDER_RECEIPT_SCHEMA_VERSION.into(),
-                    contract: RENDER_RECEIPT_CONTRACT.into(),
+                    schema_version: RENDER_RECEIPT_SCHEMA_VERSION,
+                    contract: RENDER_RECEIPT_CONTRACT,
                     renderer: RenderReceiptRenderer {
-                        name: "ahwp".into(),
-                        version: env!("CARGO_PKG_VERSION").into(),
+                        name: "ahwp",
+                        version: env!("CARGO_PKG_VERSION"),
                     },
                     input: input_report.expect("a receipt requires --report"),
                     output: RenderArtifact::of(&result.data),
@@ -501,7 +490,7 @@ fn build_input_report(input: &Path) -> anyhow::Result<RenderInputReport> {
         );
     }
     Ok(RenderInputReport {
-        format: input_format(input).into(),
+        format: input_format(input),
         bytes,
         sha256: found.sha256,
     })
@@ -700,7 +689,6 @@ fn receipt_paths<'a>(
         receipt,
         layout,
         report,
-        permissions: None,
     }))
 }
 
@@ -752,78 +740,22 @@ fn check_receipt_paths(
             );
         }
     }
-    check_earlier_receipt(paths.receipt)
+    check_receipt_path_is_free(paths.receipt)
 }
 
-/// A receipt run removes the file at `--receipt`, so that file must be an earlier receipt: every
-/// field of the contract and no other. An empty file is accepted too: `mktemp` makes one.
-fn check_earlier_receipt(path: &Path) -> anyhow::Result<()> {
-    let refused = |reason: &str| {
-        anyhow::anyhow!(
-            "--receipt 경로에 {reason} ({}). 아무 파일도 쓰거나 지우지 않았습니다. --receipt에 새 파일이나 이전 렌더 영수증의 경로를 지정하세요",
+/// A receipt run removes and replaces nothing at `--receipt`, so nothing may be there: not an
+/// earlier receipt, an empty file or a link either.
+fn check_receipt_path_is_free(path: &Path) -> anyhow::Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(anyhow::Error::new(error).context(format!(
+            "--receipt 경로를 확인할 수 없습니다 ({}). 아무 파일도 쓰지 않았습니다. 권한을 확인하거나 --receipt에 다른 경로를 지정하세요",
             path.display()
-        )
-    };
-    let unreadable = || refused("있는 파일을 읽을 수 없습니다");
-    // The link itself is looked at: removing it would leave the receipt it points to.
-    let metadata = match std::fs::symlink_metadata(path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => {
-            return Err(
-                anyhow::Error::new(error).context(refused("있는 파일을 확인할 수 없습니다"))
-            );
-        }
-    };
-    if !metadata.is_file() {
-        return Err(refused("일반 파일이 아닌 것이 있습니다"));
-    }
-    if metadata.len() == 0 {
-        return Ok(());
-    }
-    let file = File::open(path).map_err(|error| anyhow::Error::new(error).context(unreadable()))?;
-    let mut reader = std::io::BufReader::new(file);
-    // serde reads a struct from an array as well, so the first byte has to open an object.
-    let is_object = std::io::BufRead::fill_buf(&mut reader)
-        .map_err(|error| anyhow::Error::new(error).context(unreadable()))?
-        .first()
-        == Some(&b'{');
-    let is_receipt = is_object
-        && match serde_json::from_reader::<_, RenderReceiptFile>(reader) {
-            Ok(found) => {
-                found.contract == RENDER_RECEIPT_CONTRACT
-                    && found.schema_version == RENDER_RECEIPT_SCHEMA_VERSION
-            }
-            Err(error) if error.is_io() => {
-                return Err(anyhow::Error::new(error).context(unreadable()));
-            }
-            Err(_) => false,
-        };
-    if !is_receipt {
-        return Err(refused("렌더 영수증이 아닌 파일이 있습니다"));
-    }
-    Ok(())
-}
-
-/// Removes the receipt of an earlier run before anything else of this one can fail. A rerun over
-/// unchanged input writes the same bytes again, so a receipt left behind would validate the files
-/// of a run that failed.
-fn retire_receipt(paths: &mut ReceiptPaths<'_>) -> anyhow::Result<()> {
-    // ponytail: Unix mode only. On Windows the new receipt takes the access list of its directory;
-    // keeping that of the old file needs a platform call.
-    if cfg!(unix) {
-        paths.permissions = std::fs::metadata(paths.receipt)
-            .ok()
-            .map(|metadata| metadata.permissions());
-    }
-    match std::fs::remove_file(paths.receipt) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-            Err(anyhow::Error::new(error).context(format!(
-                "--receipt 경로의 이전 파일을 지울 수 없습니다 ({}). 아무 파일도 쓰지 않았습니다. 권한을 확인하거나 --receipt에 다른 경로를 지정하세요",
-                paths.receipt.display()
-            )))
-        }
-        _ => Ok(()),
+        ))),
+        Ok(_) => anyhow::bail!(
+            "--receipt 경로에 이미 파일이나 폴더, 링크가 있습니다 ({}). 있는 것을 지우거나 덮어쓰지 않으며, 아무 파일도 쓰지 않았습니다. --receipt에 새 이름을 지정하거나, 필요 없는 이전 영수증이면 직접 지운 뒤 다시 렌더하세요",
+            path.display()
+        ),
     }
 }
 
@@ -848,8 +780,7 @@ fn name_failed_file<T>(
 
 /// Publishes the receipt last, after reading the three files back: a file another process
 /// replaced in between is refused instead of being bound to this render. A replacement after the
-/// read back is not seen here; whoever uses the files hashes them again. [`retire_receipt`] has
-/// removed the receipt of an earlier render, so a failure leaves none at the path.
+/// read back is not seen here; whoever uses the files hashes them again.
 fn write_receipt(
     paths: &ReceiptPaths<'_>,
     output: &Path,
@@ -882,29 +813,30 @@ fn write_receipt(
         }
     }
     let bytes = serde_json::to_vec_pretty(receipt)?;
-    // An empty file claims the path, so a file another process put there meanwhile is kept. The
-    // writer keeps the permissions of the file it replaces, so it also carries those of the
-    // earlier receipt.
-    let placeholder = File::create_new(paths.receipt);
-    let claimed = placeholder.is_ok();
-    let written = placeholder
-        .context("영수증 파일을 새로 만들 수 없습니다")
-        .and_then(|file| match paths.permissions.clone() {
-            Some(permissions) => file
-                .set_permissions(permissions)
-                .context("이전 영수증의 권한을 옮길 수 없습니다"),
-            None => Ok(()),
-        })
-        .and_then(|()| write_side_json(paths.receipt, "렌더 영수증", &bytes));
-    if written.is_err()
-        && claimed
-        && std::fs::metadata(paths.receipt).is_ok_and(|metadata| metadata.len() == 0)
-    {
-        // Best effort: an empty file validates nothing.
-        let _ = std::fs::remove_file(paths.receipt);
+    write_new_receipt(paths.receipt, &bytes)
+}
+
+/// Creates the receipt. The file system refuses the creation when anything is at the path, so a
+/// file that another process put there after [`check_receipt_path_is_free`] is kept.
+fn write_new_receipt(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+    let mut file = File::create_new(path).with_context(|| {
+        format!(
+            "--receipt 파일을 새로 만들 수 없어 영수증을 남기지 않았습니다 ({}). 렌더하는 동안 같은 이름의 파일이 생겼는지와 디렉터리의 쓰기 권한을 확인하고, --receipt에 새 이름을 지정해 다시 렌더하세요",
+            path.display()
+        )
+    })?;
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    if written.is_err() {
+        // Best effort, through the open file: by now the path may name another one. A receipt cut
+        // short is not valid JSON, so the rest matches no file even when this fails too.
+        let _ = file.set_len(0);
     }
-    name_failed_file(written, true, "--receipt", paths.receipt)?;
-    Ok(())
+    written.with_context(|| {
+        format!(
+            "--receipt 파일을 끝까지 쓰지 못했습니다 ({}). 남은 파일은 영수증이 아니므로 직접 지우고, 남은 공간을 확인한 뒤 다시 렌더하세요",
+            path.display()
+        )
+    })
 }
 
 /// Writes one JSON side file atomically and returns the identity of what it published.
@@ -1166,6 +1098,59 @@ fn numbered_path(base: &Path, page: usize) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The path was free when the run checked it, and another process took it while the run drew.
+    #[test]
+    fn a_receipt_path_taken_during_the_render_keeps_its_file() {
+        let dir =
+            std::env::temp_dir().join(format!("hwp-cli-receipt-taken-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |name: &str| {
+            let path = dir.join(name);
+            std::fs::write(&path, name).unwrap();
+            path
+        };
+        let (output, layout, report) = (file("o.pdf"), file("l.json"), file("r.json"));
+        let taken = file("receipt.json");
+        let written = write_receipt(
+            &ReceiptPaths {
+                receipt: &taken,
+                layout: &layout,
+                report: &report,
+            },
+            &output,
+            &RenderReceiptFile {
+                schema_version: RENDER_RECEIPT_SCHEMA_VERSION,
+                contract: RENDER_RECEIPT_CONTRACT,
+                renderer: RenderReceiptRenderer {
+                    name: "ahwp",
+                    version: "0",
+                },
+                input: RenderInputReport {
+                    format: "hwpx",
+                    bytes: 0,
+                    sha256: String::new(),
+                },
+                output: RenderArtifact::of(b"o.pdf"),
+                layout: RenderArtifact::of(b"l.json"),
+                report: RenderArtifact::of(b"r.json"),
+                dpi: 96.0,
+                total_pages: 1,
+                selected_pages: vec![1],
+                font_coverage: hwp_render::FontCoverage::default().into(),
+                font_outcomes: RenderFontOutcomes::default(),
+                font_resolution_complete: true,
+            },
+        );
+        let kept = std::fs::read(&taken).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        let error = format!("{:#}", written.unwrap_err());
+        assert!(
+            error.contains("--receipt 파일을 새로 만들 수 없어"),
+            "{error}"
+        );
+        assert_eq!(kept, b"receipt.json");
+    }
 
     /// The aggregate coverage can call a render free of substitutions while one request drew single
     /// glyphs from another font. The receipt has to show that request.
