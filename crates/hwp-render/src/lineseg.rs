@@ -3287,6 +3287,16 @@ mod advance_tests {
             "the text after the fields wraps: {wrapped:?}"
         );
 
+        // One closed field, then text of the same style that breaks: both of its controls count.
+        // The start is eight more than the one saved before #1009, which missed the end.
+        let mut controls = vec![Vec::new(); 161];
+        controls[0] = vec![begin(b"%clk")];
+        controls[4] = vec![end.clone()];
+        let plain = check(&text, 160, &[], 40_000);
+        let wrapped = check(&text, 160, &controls, 40_000);
+        assert!(plain.len() > 2 && plain[1] > 4, "the text wraps: {plain:?}");
+        assert_eq!(wrapped[1], plain[1] + 16);
+
         // Every way to put none, one or two controls in the six gaps of a short text (a field with
         // a hyperlink, three fields in a row, a wrap inside, at the edge of and after a field), with
         // every style boundary and with spaces that move a break.

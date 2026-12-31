@@ -12249,7 +12249,7 @@ fn place_wrapped(
     let mut pending: Option<Vec<(f32, f32, crate::shape::ShapedRun)>> =
         align_each_line.map(|_| Vec::new());
     // Index-based walk (rather than `for item in items`) so the tab arm can look ahead at
-    // the following segment via `tab_segment_width`/`first_run_decimal_offset`. Each slot is
+    // the following segment via `tab_segment_width`/`leading_decimal_offset`. Each slot is
     // taken by value via `mem::replace`; the placeholder left behind is never read again since
     // look-ahead only ever reads forward from `idx + 1`.
     let mut idx = 0usize;
@@ -12676,9 +12676,9 @@ pub(crate) fn tab_segment_metrics(
     trailing_spaces: usize,
     need_decimal: bool,
 ) -> (f32, Option<f32>) {
-    // A field after the leading decimal does not move the separator.
+    // A field after the separator does not move it.
     let decimal = need_decimal
-        .then(|| first_run_decimal_offset(following))
+        .then(|| leading_decimal_offset(following))
         .flatten();
     let mut width = tab_segment_width(following) + extra_hu as f32 / 100.0;
     if trailing_spaces > 0 {
@@ -12727,16 +12727,33 @@ fn tab_segment_width(items: &[InlineItem]) -> f32 {
 }
 
 /// The accumulated `x_advance` up to (not including) the first glyph whose source contains a
-/// decimal separator (`.`), in the first run of the segment. `None` when
-/// that run has no separator, or the segment doesn't start with a run at all — the tab arm
+/// decimal separator (`.`), in the text that opens the segment. That text is the first run, with the
+/// runs of the same font and size that a control such as a field end cut from it: `12` and `.5` of
+/// 12.5. A run that starts where the last one ended has another style or script and is not searched.
+/// `None` when there is no separator, or the segment doesn't start with a run at all; the tab arm
 /// then falls back to right-tab placement, per a decimal tab with no decimal value.
-fn first_run_decimal_offset(items: &[InlineItem]) -> Option<f32> {
-    let InlineItem::Run(run) = items.first()? else {
-        return None;
-    };
-    let sources = crate::shape::glyph_source_sequences(run);
-    let dot_idx = sources.iter().position(|source| source.contains('.'))?;
-    Some(run.glyphs[..dot_idx].iter().map(|g| g.x_advance).sum())
+fn leading_decimal_offset(items: &[InlineItem]) -> Option<f32> {
+    let mut before = 0.0;
+    let mut last: Option<&crate::shape::ShapedRun> = None;
+    for item in items {
+        let InlineItem::Run(run) = item else {
+            return None;
+        };
+        if let Some(last) = last {
+            let end = last.start_wchar + last.text.encode_utf16().count() as u32;
+            let same_font = std::sync::Arc::ptr_eq(&last.font, &run.font);
+            if run.start_wchar == end || !same_font || last.size_pt != run.size_pt {
+                return None;
+            }
+        }
+        let sources = crate::shape::glyph_source_sequences(run);
+        if let Some(dot) = sources.iter().position(|source| source.contains('.')) {
+            return Some(before + run.glyphs[..dot].iter().map(|g| g.x_advance).sum::<f32>());
+        }
+        before += run.width_pt;
+        last = Some(run);
+    }
+    None
 }
 
 #[cfg(test)]

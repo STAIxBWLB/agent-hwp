@@ -2587,7 +2587,13 @@ fn degrade_hwpx_gso_list(paras: &mut Vec<Paragraph>, warnings: &mut WriteReport)
                 }
                 Control::Generic(g) => {
                     for l in &mut g.paragraph_lists {
+                        let before = l.paragraphs.len();
                         degrade_hwpx_gso_list(&mut l.paragraphs, warnings);
+                        // The list header was filled before the text box added its paragraphs.
+                        if l.paragraphs.len() != before && l.header_data.len() >= 2 {
+                            let count = l.paragraphs.len() as u16;
+                            l.header_data[..2].copy_from_slice(&count.to_le_bytes());
+                        }
                     }
                 }
                 _ => {}
@@ -2645,15 +2651,16 @@ fn degrade_hwpx_gso_list(paras: &mut Vec<Paragraph>, warnings: &mut WriteReport)
                 }
             }
             p.controls = kept;
-            // Remove the deleted controls' ExtCtrl characters and remap remaining ctrl_index
-            // values, as stripping does.
-            p.chars.retain(|ch| match ch {
-                HwpChar::ExtCtrl {
-                    ctrl_index: Some(i),
-                    ..
-                } => !removed.contains(i),
-                _ => true,
-            });
+            // Remove the deleted controls' ExtCtrl characters with the positions after them, and
+            // remap remaining ctrl_index values, as stripping does.
+            let drop: Vec<bool> = p
+                .chars
+                .iter()
+                .map(|ch| {
+                    matches!(ch, HwpChar::ExtCtrl { ctrl_index: Some(i), .. } if removed.contains(i))
+                })
+                .collect();
+            remove_chars_rebasing(&mut p, &drop);
             for ch in &mut p.chars {
                 if let HwpChar::ExtCtrl {
                     ctrl_index: Some(i),
@@ -3155,39 +3162,49 @@ fn section_page_def(section: &Section) -> Option<hwp_model::PageDef> {
 /// without pictures in the document (#995): textWidth=body width (drawn paper minus side margins and
 /// gutter, unrounded as Hangul saves it: 45921 for 59528-4252-7087-2268), textHeight=header/footer
 /// margin. The previous work_report-derived template (textHeight=2835, list_attr=0x40) gave the
-/// wrong header height. Only an empty list header is filled, whenever the writer rebuilds the
-/// document; one that already holds values stays as it is. The caller's semantic check applies the
-/// same projection.
+/// wrong header height; it is left only for a section that states no page, where no size is known.
+/// Only an empty list header is filled, whenever the writer rebuilds the document; one that already
+/// holds values stays as it is. The caller's semantic check applies the same projection.
 pub fn fill_section_head_foot(doc: &mut Document) {
     for section in &mut doc.sections {
-        let Some(pg) = section_page_def(section) else {
-            continue;
-        };
+        let page = section_page_def(section);
         for para in &mut section.paragraphs {
-            fill_head_foot_list_header(
-                para,
-                pg.body_width(),
-                pg.margin_header.0,
-                pg.margin_footer.0,
-            );
+            fill_head_foot_list_header(para, page.as_ref());
         }
     }
 }
 
-/// Fills empty head/foot GenericControl LIST_HEADER values from section dimensions: textWidth=body
-/// width, textHeight=header/footer margin. Leave already populated HWP5-origin header_data
-/// untouched.
-fn fill_head_foot_list_header(para: &mut Paragraph, text_width: i32, head_h: i32, foot_h: i32) {
+/// Fills the empty LIST_HEADER values of the headers and footers of `para`, in nested lists too.
+/// Leaves already populated HWP5-origin header_data untouched. The HWPX reader fills 8-byte control
+/// data (page scope plus ID); without any, 4 bytes keep the control from being stripped.
+fn fill_head_foot_list_header(para: &mut Paragraph, page: Option<&hwp_model::PageDef>) {
     for control in &mut para.controls {
-        let Control::Generic(g) = control else {
-            continue;
-        };
-        let is_head = g.ctrl_id == *b"head";
-        let is_foot = g.ctrl_id == *b"foot";
-        if !(is_head || is_foot) || !g.raw_children.is_empty() {
-            continue;
+        if let Some(caption) = semantic_caption_mut(control) {
+            for para in &mut caption.paragraphs {
+                fill_head_foot_list_header(para, page);
+            }
         }
-        let text_height = if is_head { head_h } else { foot_h };
+        let g = match control {
+            Control::Table(table) => {
+                for para in table.cells.iter_mut().flat_map(|cell| &mut cell.paragraphs) {
+                    fill_head_foot_list_header(para, page);
+                }
+                continue;
+            }
+            Control::Generic(g) if g.raw_children.is_empty() => g,
+            _ => continue,
+        };
+        for para in g.paragraph_lists.iter_mut().flat_map(|l| &mut l.paragraphs) {
+            fill_head_foot_list_header(para, page);
+        }
+        let margin = match &g.ctrl_id {
+            b"head" => page.map(|page| page.margin_header.0),
+            b"foot" => page.map(|page| page.margin_footer.0),
+            _ => continue,
+        };
+        if g.data.is_empty() {
+            g.data = vec![0; 4];
+        }
         for list in &mut g.paragraph_lists {
             if !list.header_data.is_empty() {
                 continue;
@@ -3195,9 +3212,11 @@ fn fill_head_foot_list_header(para: &mut Paragraph, text_width: i32, head_h: i32
             let mut lh = hex_to_bytes(HEADER_LIST_HEADER_TEMPLATE);
             let npara = list.paragraphs.len().max(1) as u16;
             lh[0..2].copy_from_slice(&npara.to_le_bytes());
-            lh[4..8].copy_from_slice(&0u32.to_le_bytes()); // list_attr=0, as in genuine headers.
-            lh[8..12].copy_from_slice(&text_width.to_le_bytes());
-            lh[12..16].copy_from_slice(&text_height.to_le_bytes());
+            if let (Some(page), Some(margin)) = (page, margin) {
+                lh[4..8].copy_from_slice(&0u32.to_le_bytes()); // list_attr=0, as in genuine headers.
+                lh[8..12].copy_from_slice(&page.body_width().to_le_bytes());
+                lh[12..16].copy_from_slice(&margin.to_le_bytes());
+            }
             list.header_data = lh;
         }
     }
@@ -3372,26 +3391,6 @@ fn synth_pictures_para(
                     } else {
                         // Leave the control unwritable so the strip pass reports typed loss.
                         g.equation = None;
-                    }
-                }
-                // HWPX-origin head/foot controls lack LIST_HEADER and would be stripped with their
-                // pictures. Populate the genuine LIST_HEADER template, patching paraCount to the
-                // actual count. The HWPX reader fills 8-byte data (page scope plus ID); if absent,
-                // use at least 4 bytes to prevent stripping.
-                if !bin_names.is_empty()
-                    && (g.ctrl_id == *b"head" || g.ctrl_id == *b"foot")
-                    && g.raw_children.is_empty()
-                {
-                    if g.data.is_empty() {
-                        g.data = vec![0, 0, 0, 0];
-                    }
-                    for list in &mut g.paragraph_lists {
-                        if list.header_data.is_empty() {
-                            let mut lh = hex_to_bytes(HEADER_LIST_HEADER_TEMPLATE);
-                            let npara = list.paragraphs.len().max(1) as u16;
-                            lh[0..2].copy_from_slice(&npara.to_le_bytes());
-                            list.header_data = lh;
-                        }
                     }
                 }
                 for list in &mut g.paragraph_lists {

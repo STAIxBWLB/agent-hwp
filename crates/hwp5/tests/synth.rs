@@ -745,19 +745,9 @@ fn 하이퍼링크_생성_이진_왕복() {
     );
 }
 
-/// HWPX text boxes (structured shapes plus paragraphs) degrade safely: native Hangul
-/// rejected synthesized SHAPE_COMPONENT records (check 25), so text is hoisted into
-/// the body and the shape wrapper omitted. Text survives; no gso/shape records remain.
-#[test]
-fn 글상자_hwpx출신_안전저하_텍스트보존() {
-    use hwp_model::{CharShapeId, Control, GenericControl, HwpChar, Paragraph, ParagraphList};
-
-    let mut doc = hwp_convert::from_markdown("본문 문단\n\n둘째 문단");
-    let boxed = Paragraph {
-        chars: "상자속글".chars().map(HwpChar::Text).collect(),
-        char_shape_runs: vec![(0, CharShapeId(0))],
-        ..Default::default()
-    };
+/// A text box in the form produced by the HWPX reader.
+fn text_box(paragraphs: Vec<hwp_model::Paragraph>) -> hwp_model::GenericControl {
+    use hwp_model::{GenericControl, ParagraphList};
     let shape = hwp_model::ShapeGeom {
         placement: None,
         kind: hwp_model::ShapeKind::Rect,
@@ -780,12 +770,12 @@ fn 글상자_hwpx출신_안전저하_텍스트보존() {
         text_margins: None,
         text_vert_align: None,
     };
-    let gso = GenericControl {
+    GenericControl {
         ctrl_id: *b"rect", // The form produced by the HWPX reader.
         data: Vec::new(),
         paragraph_lists: vec![ParagraphList {
             header_data: Vec::new(),
-            paragraphs: vec![boxed],
+            paragraphs,
         }],
         extras: Vec::new(),
         raw_children: Vec::new(),
@@ -796,7 +786,23 @@ fn 글상자_hwpx출신_안전저하_텍스트보존() {
         hwpx_raw_xml: None,
         chart: None,
         container_box: None,
+    }
+}
+
+/// HWPX text boxes (structured shapes plus paragraphs) degrade safely: native Hangul
+/// rejected synthesized SHAPE_COMPONENT records (check 25), so text is hoisted into
+/// the body and the shape wrapper omitted. Text survives; no gso/shape records remain.
+#[test]
+fn 글상자_hwpx출신_안전저하_텍스트보존() {
+    use hwp_model::{CharShapeId, Control, HwpChar, Paragraph};
+
+    let mut doc = hwp_convert::from_markdown("본문 문단\n\n둘째 문단");
+    let boxed = Paragraph {
+        chars: "상자속글".chars().map(HwpChar::Text).collect(),
+        char_shape_runs: vec![(0, CharShapeId(0))],
+        ..Default::default()
     };
+    let gso = text_box(vec![boxed]);
     // Attach an ExtCtrl code-11 anchor and control to the second paragraph.
     let para = &mut doc.sections[0].paragraphs[1];
     let idx = para.controls.len() as u32;
@@ -833,6 +839,176 @@ fn 글상자_hwpx출신_안전저하_텍스트보존() {
     assert!(!has_gso, "gso 래퍼는 저하로 제거돼야");
     // The corrupting payload-free control drop is replaced by text hoisting.
     assert!(!reread.plain_text().is_empty(), "유효 문서(빈 본문 아님)");
+}
+
+/// A text box taken out of a paragraph takes its eight units along, so the later line and the later
+/// style run still start at the same character (#1009).
+#[test]
+fn a_hoisted_text_box_moves_the_later_positions_of_its_paragraph() {
+    use hwp_model::{CharShapeId, Control, HwpChar, LineSeg};
+
+    let mut doc = hwp_convert::from_markdown("first\n\nabcdef");
+    let para = &mut doc.sections[0].paragraphs[1];
+    let at = para
+        .chars
+        .iter()
+        .position(|ch| *ch == HwpChar::Text('c'))
+        .unwrap();
+    para.chars.insert(
+        at,
+        HwpChar::ExtCtrl {
+            code: 11,
+            ctrl_id: *b"rect",
+            payload: vec![0; 12],
+            ctrl_index: Some(para.controls.len() as u32),
+        },
+    );
+    para.controls
+        .push(Control::Generic(text_box(vec![plain_text_paragraph(
+            "box",
+        )])));
+    // The second line and the second style run start at `e`: four letters and one control.
+    let line = |text_start| LineSeg {
+        text_start,
+        v_pos: 0,
+        line_height: 1000,
+        text_height: 1000,
+        baseline_gap: 850,
+        line_spacing: 600,
+        col_start: 0,
+        seg_width: 40000,
+        flags: 0x60000,
+    };
+    para.line_segs = vec![line(0), line(12)];
+    para.char_shape_runs = vec![(0, CharShapeId(0)), (12, CharShapeId(1))];
+
+    let out = tmp("gso_positions.hwp");
+    hwp5::write_document(&doc, &out, &hwp5::WriteOptions::default()).unwrap();
+    let reread = hwp5::read_document(&out).unwrap().document;
+    let para = (reread.sections[0].paragraphs.iter())
+        .find(|para| para.plain_text().contains("abcdef"))
+        .unwrap();
+    let lines: Vec<u32> = para.line_segs.iter().map(|line| line.text_start).collect();
+    assert_eq!(lines, [0, 4]);
+    let runs: Vec<u32> = para.char_shape_runs.iter().map(|run| run.0).collect();
+    assert_eq!(runs, [0, 4]);
+}
+
+fn plain_text_paragraph(text: &str) -> hwp_model::Paragraph {
+    hwp_model::Paragraph {
+        chars: text.chars().map(hwp_model::HwpChar::Text).collect(),
+        char_shape_runs: vec![(0, hwp_model::CharShapeId(0))],
+        ..Default::default()
+    }
+}
+
+/// The list header of a header counts the paragraphs written after it, also when a text box in the
+/// header left its text behind as a paragraph of its own (#995).
+#[test]
+fn a_header_counts_the_paragraph_that_a_text_box_leaves() {
+    use hwp_model::{Control, HwpChar, ParagraphList};
+
+    for ctrl_id in [*b"head", *b"foot"] {
+        let mut host = plain_text_paragraph("running");
+        host.chars.push(HwpChar::ExtCtrl {
+            code: 11,
+            ctrl_id: *b"rect",
+            payload: vec![0; 12],
+            ctrl_index: Some(0),
+        });
+        host.controls = vec![Control::Generic(text_box(vec![plain_text_paragraph(
+            "box",
+        )]))];
+        let mut furniture = text_box(Vec::new());
+        furniture.ctrl_id = ctrl_id;
+        furniture.data = vec![0; 8];
+        furniture.gso_shapes.clear();
+        furniture.paragraph_lists = vec![ParagraphList {
+            header_data: Vec::new(),
+            paragraphs: vec![host],
+        }];
+        let mut doc = hwp_convert::from_markdown("body");
+        let para = &mut doc.sections[0].paragraphs[0];
+        para.chars.insert(
+            0,
+            HwpChar::ExtCtrl {
+                code: 16,
+                ctrl_id,
+                payload: vec![0; 12],
+                ctrl_index: Some(para.controls.len() as u32),
+            },
+        );
+        para.controls.push(Control::Generic(furniture));
+
+        let out = tmp(&format!("head_count_{}.hwp", ctrl_id[0]));
+        hwp5::write_document(&doc, &out, &hwp5::WriteOptions::default()).unwrap();
+        let reread = hwp5::read_document(&out).unwrap().document;
+        let list = (reread.sections[0].paragraphs.iter())
+            .flat_map(|para| &para.controls)
+            .find_map(|control| match control {
+                Control::Generic(g) if g.ctrl_id == ctrl_id => g.paragraph_lists.first(),
+                _ => None,
+            })
+            .expect("the header or footer is kept");
+        assert_eq!(list.paragraphs.len(), 2);
+        assert_eq!(list.header_data[..2], [2, 0]);
+    }
+}
+
+/// A section without a page definition states no size. Its header is written with the template's
+/// size, whether or not the document holds a picture (#995).
+#[test]
+fn a_header_without_a_page_definition_is_kept() {
+    use hwp_model::{Control, HwpChar, ParagraphList};
+
+    let mut written = Vec::new();
+    for binary in [false, true] {
+        let mut doc = hwp_convert::from_markdown("body");
+        for para in &mut doc.sections[0].paragraphs {
+            for control in &mut para.controls {
+                if let Control::SectionDef(def) = control {
+                    def.page = None;
+                }
+            }
+        }
+        if binary {
+            doc.bin_streams.push(hwp_model::BinStream {
+                name: "BIN0001.png".into(),
+                data: vec![0; 8],
+            });
+        }
+        let mut furniture = text_box(Vec::new());
+        furniture.ctrl_id = *b"head";
+        furniture.gso_shapes.clear();
+        furniture.paragraph_lists = vec![ParagraphList {
+            header_data: Vec::new(),
+            paragraphs: vec![plain_text_paragraph("running")],
+        }];
+        let para = &mut doc.sections[0].paragraphs[0];
+        para.chars.insert(
+            0,
+            HwpChar::ExtCtrl {
+                code: 16,
+                ctrl_id: *b"head",
+                payload: vec![0; 12],
+                ctrl_index: Some(para.controls.len() as u32),
+            },
+        );
+        para.controls.push(Control::Generic(furniture));
+        let out = tmp(&format!("head_no_page_{binary}.hwp"));
+        hwp5::write_document(&doc, &out, &hwp5::WriteOptions::default()).unwrap();
+        let reread = hwp5::read_document(&out).unwrap().document;
+        let list = (reread.sections[0].paragraphs.iter())
+            .flat_map(|para| &para.controls)
+            .find_map(|control| match control {
+                Control::Generic(g) if g.ctrl_id == *b"head" => g.paragraph_lists.first(),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the header is kept, binary {binary}"));
+        assert_eq!(list.paragraphs[0].plain_text(), "running");
+        written.push(list.header_data.clone());
+    }
+    assert_eq!(written[0], written[1]);
 }
 
 /// Style ladder (from_markdown): lists use native BULLET/NUMBERING definitions

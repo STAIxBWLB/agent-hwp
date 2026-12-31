@@ -59,10 +59,15 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - A header or footer of an `.hwp` written from an `.hwpx` states the text width and height of its box
   also when the document has no picture. Before, the box was written without them unless a picture or
   other embedded data was in the document ([#995](https://github.com/STAIxBWLB/agent-hwp/issues/995)).
+- When an `.hwp` is written from an `.hwpx` with a text box, whose paragraphs move into the text around
+  it, the styles and lines after the box in its paragraph start at the right character, and a header
+  or footer that held the box states the right number of paragraphs
+  ([#995](https://github.com/STAIxBWLB/agent-hwp/issues/995)).
 - Lines after two or more adjacent fields, such as a field next to a hyperlink, start where the text
-  breaks. So do lines that wrap inside one field when text of the same style stands before it.
-  Before, `ahwp` saved starts that were too early in an `.hwp`, so a line could run past the right
-  margin or its column. The saved lines also leave room for footnote and endnote numbers
+  breaks. So do lines that wrap inside one field when text of the same style stands before it, and
+  lines that wrap in the text of the same style after one closed field. Before, `ahwp` saved starts
+  that were too early in an `.hwp`, so a line could run past the right margin or its column. The
+  saved lines also leave room for footnote and endnote numbers
   ([#1009](https://github.com/STAIxBWLB/agent-hwp/issues/1009)).
 - `ahwp render` draws a footnote or endnote number where its anchor stands. Before, text of the same
   style that followed the anchor was drawn in front of the number

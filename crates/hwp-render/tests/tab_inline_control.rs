@@ -576,6 +576,26 @@ fn decimal_in_the_leading_run_precedes_a_page_number() {
     );
 }
 
+/// A closed field around `12` ends the run in the middle of 12.5 (#1009). The separator still
+/// stands at the stop.
+#[test]
+fn a_field_inside_a_number_keeps_the_separator_at_the_stop() {
+    let mut fonts = FontStore::new();
+    let (mut plain, index) = page_line(b"body", 3, 100, &[], "12.5", "");
+    let expected = page_gap(&mut plain, index, &mut fonts);
+    let (mut linked, index) = page_line(b"body", 3, 100, &[], "12.5", "");
+    let line = &mut linked.sections[0].paragraphs[1];
+    let start = anchor(line, 3, Control::Generic(generic(*b"%hlk")));
+    line.chars.insert(1, start);
+    let end = HwpChar::InlineCtrl {
+        code: 4,
+        payload: vec![0; 12],
+    };
+    line.chars.insert(4, end);
+    assert_eq!(line.chars[5], HwpChar::Text('.'));
+    assert_eq!(page_gap(&mut linked, index, &mut fonts), expected);
+}
+
 #[test]
 fn centered_tab_looks_only_at_text_on_its_cached_line() {
     let mut doc = body(2);
