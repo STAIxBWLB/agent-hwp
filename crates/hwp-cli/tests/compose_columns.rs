@@ -1881,13 +1881,10 @@ fn captions_and_tight_lines_in_a_multi_column_section_are_refused() {
                     }
                 }
             }
-            // A header is laid out across the page. HWP output with a picture there fails its own
-            // check without columns too (#880).
-            if file == "tight.hwpx" || block["type"] != "image" {
-                let mut header = wrap(json!([para("Head"), change(), para("Left")]), false);
-                header["sections"][0]["header"] = json!({"default":[outer]});
-                compose(&dir, &header, file);
-            }
+            // A header is laid out across the page.
+            let mut header = wrap(json!([para("Head"), change(), para("Left")]), false);
+            header["sections"][0]["header"] = json!({"default":[outer]});
+            compose(&dir, &header, file);
             // The layout check also covers a spec that wraps this one.
             let v2 = json!({"version":"2.1","document":
                 wrap(json!([para("Head"), change(), block]), false)});
@@ -2035,7 +2032,9 @@ fn a_cell_image_wider_than_its_cell_is_refused_in_a_multi_column_section() {
     // A header is laid out across the page.
     let mut header = spec(json!([para("Head"), change(), para("Left")]));
     header["sections"][0]["header"] = json!({"default":[holder(60.0)]});
-    compose(&dir, &header, "cell.hwpx");
+    for file in ["cell.hwp", "cell.hwpx"] {
+        compose(&dir, &header, file);
+    }
 }
 
 /// #881 AC11: the row height leaves these objects out, so the next region would start inside the

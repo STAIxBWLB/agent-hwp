@@ -312,15 +312,26 @@ in the line. A full-page picture behind the cover title:
 
 Use `paper` or `page` with `behind_text` or `in_front_of_text`, and `paragraph` with `square` or
 `top_and_bottom`. Give each direction an `offset_mm` or an `align`. Compose refuses a box that leaves
-the paper or the column, and boxes at one paragraph that overlap without `allow_overlap` on both. When
+the paper or the column, and boxes at one body paragraph that overlap without `allow_overlap` on both. When
 two with the same `wrap` do overlap, the higher `z_order` is on top; `in_front_of_text` is always above
-`behind_text`. A picture at the paper or page needs a paragraph without a table or an inline object.
+`behind_text`. A body picture at the paper or page needs a paragraph without a table or an inline object.
 Choose a short one near the top of its page: `ahwp render` draws the picture in the text when its
 paragraph crosses a page or moves to the next one.
 Floating shapes are stored as pictures with a white background only, so set
 their policy to `prefer_native` or `force_visual_fallback`. A text box does not float; use a rectangle
 shape with text. See the
 [DocumentSpec v2 rules](../design/15-document-spec-v2.md#floating-visuals-in-21).
+
+To repeat a picture on every page of a chapter, such as a colored tab at the edge, put it in the chapter's
+header. Make each chapter its own section, give the section a header, and point the visual at it:
+
+```json
+"location": {"section": 1, "header": {"paragraph": 0}}
+```
+
+Use the `paper` or `page` anchor with `behind_text`. The place is still measured from the paper or the
+body. The cover keeps its own section without a header, so no tab, running header or page number shows on
+it. [chapter-tabs.json](../../examples/document-spec-v2/chapter-tabs.json) has a cover and two chapters.
 
 ## Write an official document (공문서)
 

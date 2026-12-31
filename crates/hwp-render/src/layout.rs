@@ -692,21 +692,26 @@ impl PageNumberState {
         (!self.hidden).then_some(self.logical)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn finish(
         &mut self,
         doc: &Document,
         store: &mut FontStore,
         page: &mut PageList,
+        layers: &mut PageLayers,
         furniture: &Furniture<'_>,
         warnings: &mut RenderIssueAccumulator,
+        rec: &mut SegmentRecorder,
     ) {
         furniture.render(
             doc,
             store,
             page,
+            std::mem::take(&mut layers.behind_end),
             self.visible_number(),
             self.logical,
             warnings,
+            rec,
         );
         if self.visible_number().is_some() {
             render_positioned_page_number(doc, store, page, furniture, self, warnings);
@@ -2370,7 +2375,15 @@ fn layout_document_pages(
                     warnings,
                 );
                 page_notes.clear();
-                page_numbers.finish(doc, store, &mut page, &furniture, warnings);
+                page_numbers.finish(
+                    doc,
+                    store,
+                    &mut page,
+                    &mut layers,
+                    &furniture,
+                    warnings,
+                    rec,
+                );
                 if !push_page_checked(&mut pages, &mut page, Some((w, h)), warnings, rec) {
                     // The returned pages carry content whose provenance was recorded; publishing
                     // them without resolving would silently drop it. Still-open spans are
@@ -2406,7 +2419,15 @@ fn layout_document_pages(
                     warnings,
                 );
                 page_notes.clear();
-                page_numbers.finish(doc, store, &mut page, &furniture, warnings);
+                page_numbers.finish(
+                    doc,
+                    store,
+                    &mut page,
+                    &mut layers,
+                    &furniture,
+                    warnings,
+                    rec,
+                );
                 if !push_page_checked(&mut pages, &mut page, Some((w, h)), warnings, rec) {
                     // The returned pages carry content whose provenance was recorded; publishing
                     // them without resolving would silently drop it. Still-open spans are
@@ -2785,7 +2806,15 @@ fn layout_document_pages(
                                 warnings,
                             );
                             page_notes.clear();
-                            page_numbers.finish(doc, store, &mut page, &furniture, warnings);
+                            page_numbers.finish(
+                                doc,
+                                store,
+                                &mut page,
+                                &mut layers,
+                                &furniture,
+                                warnings,
+                                rec,
+                            );
                             if !push_page_checked(
                                 &mut pages,
                                 &mut page,
@@ -3188,7 +3217,15 @@ fn layout_document_pages(
                             warnings,
                         );
                         page_notes.clear();
-                        page_numbers.finish(doc, store, &mut page, &furniture, warnings);
+                        page_numbers.finish(
+                            doc,
+                            store,
+                            &mut page,
+                            &mut layers,
+                            &furniture,
+                            warnings,
+                            rec,
+                        );
                         if !push_page_checked(&mut pages, &mut page, Some((w, h)), warnings, rec) {
                             // The returned pages carry content whose provenance was recorded; publishing
                             // them without resolving would silently drop it. Still-open spans are
@@ -3576,7 +3613,15 @@ fn layout_document_pages(
                     && (content_bottom > body_top + 0.01 || page_limit < body_bottom - 0.01)
                 {
                     rec.content_end(&page);
-                    page_numbers.finish(doc, store, &mut page, &furniture, warnings);
+                    page_numbers.finish(
+                        doc,
+                        store,
+                        &mut page,
+                        &mut layers,
+                        &furniture,
+                        warnings,
+                        rec,
+                    );
                     if !push_page_checked(&mut pages, &mut page, Some((w, h)), warnings, rec) {
                         // The returned pages carry content whose provenance was recorded; publishing
                         // them without resolving would silently drop it. Still-open spans are
@@ -3615,7 +3660,15 @@ fn layout_document_pages(
                 next = end;
                 if next < pending_endnotes.len() {
                     rec.content_end(&page);
-                    page_numbers.finish(doc, store, &mut page, &furniture, warnings);
+                    page_numbers.finish(
+                        doc,
+                        store,
+                        &mut page,
+                        &mut layers,
+                        &furniture,
+                        warnings,
+                        rec,
+                    );
                     if !push_page_checked(&mut pages, &mut page, Some((w, h)), warnings, rec) {
                         // The returned pages carry content whose provenance was recorded; publishing
                         // them without resolving would silently drop it. Still-open spans are
@@ -3635,7 +3688,15 @@ fn layout_document_pages(
         // its own, as Hancom adds one (probe X3, X4, X6, X7, X8).
         if !layers.front.is_empty() || !layers.behind.is_empty() {
             rec.content_end(&page);
-            page_numbers.finish(doc, store, &mut page, &furniture, warnings);
+            page_numbers.finish(
+                doc,
+                store,
+                &mut page,
+                &mut layers,
+                &furniture,
+                warnings,
+                rec,
+            );
             if !push_page_checked(&mut pages, &mut page, Some((w, h)), warnings, rec) {
                 rec.resolve(&pages);
                 return DisplayList { pages };
@@ -3643,7 +3704,15 @@ fn layout_document_pages(
             flush_layers(&mut page, &mut layers, rec);
         }
         rec.content_end(&page);
-        page_numbers.finish(doc, store, &mut page, &furniture, warnings);
+        page_numbers.finish(
+            doc,
+            store,
+            &mut page,
+            &mut layers,
+            &furniture,
+            warnings,
+            rec,
+        );
         if !push_page_checked(&mut pages, &mut page, None, warnings, rec) {
             // The returned pages carry content whose provenance was recorded; publishing
             // them without resolving would silently drop it. Still-open spans are
@@ -3779,6 +3848,9 @@ struct PageLayers {
     /// Entries for the next page (#738 D1): a switched-body crossing table's continuation. Each
     /// [`flush_layers`] moves them into the layers of the page that follows.
     carry: Vec<(crate::gso::Layer, LayerEntry)>,
+    /// How many items at the head of this page belong to its behind layer, the background fills
+    /// that moved below it included. The pictures of the header and footer go right after them.
+    behind_end: usize,
 }
 
 /// One B20 object's items and the segment span (paragraph) that owns them.
@@ -3890,6 +3962,7 @@ fn flush_page_layers(page: &mut PageList, layers: &mut PageLayers, rec: &mut Seg
             entries.push((entry, at, count));
             at += count;
         }
+        layers.behind_end += head.len();
         head.extend(rest);
         page.items = head;
         for (mut entry, at, count) in entries {
@@ -4076,7 +4149,7 @@ impl TableSplitCtx<'_, '_> {
         );
         self.page_notes.clear();
         self.page_numbers
-            .finish(doc, store, page, self.furniture, warnings);
+            .finish(doc, store, page, self.layers, self.furniture, warnings, rec);
         if !push_page_checked(self.pages, page, Some(self.page_dims), warnings, rec) {
             return false;
         }
@@ -4414,60 +4487,123 @@ fn select_furniture<'a>(
 }
 
 impl Furniture<'_> {
+    #[allow(clippy::too_many_arguments)]
     fn render(
         &self,
         doc: &Document,
         store: &mut FontStore,
         page: &mut PageList,
+        behind_end: usize,
         page_number: Option<u32>,
         printed: u32,
         warnings: &mut RenderIssueAccumulator,
+        rec: &mut SegmentRecorder,
     ) {
-        if let Some(h) = select_furniture(&self.header, printed) {
-            let top = self.page_def.margin_top.to_pt() as f32;
-            for list in &h.paragraph_lists {
-                layout_box_paragraphs(
-                    doc,
-                    store,
-                    page,
-                    &list.paragraphs,
-                    self.body_left,
-                    top,
-                    self.body_width,
-                    warnings,
-                    if self.measured {
-                        BoxTextKind::HeaderFooter
-                    } else {
-                        BoxTextKind::Other
-                    },
-                    page_number,
-                );
-            }
-        }
-        if let Some(f) = select_furniture(&self.footer, printed) {
-            let top = page.height_pt
-                - self.page_def.margin_bottom.to_pt() as f32
-                - self.page_def.margin_footer.to_pt() as f32;
-            for list in &f.paragraph_lists {
-                layout_box_paragraphs(
-                    doc,
-                    store,
-                    page,
-                    &list.paragraphs,
-                    self.body_left,
-                    top,
-                    self.body_width,
-                    warnings,
-                    if self.measured {
-                        BoxTextKind::HeaderFooter
-                    } else {
-                        BoxTextKind::Other
-                    },
-                    page_number,
-                );
-            }
+        let header_height = self.page_def.margin_header.to_pt() as f32;
+        let footer_height = self.page_def.margin_footer.to_pt() as f32;
+        let header_top = self.page_def.margin_top.to_pt() as f32;
+        let footer_top =
+            page.height_pt - self.page_def.margin_bottom.to_pt() as f32 - footer_height;
+        let boxes = [
+            (false, &self.header, header_top, header_height),
+            (true, &self.footer, footer_top, footer_height),
+        ]
+        .map(|(in_footer, entries, top, height)| {
+            (in_footer, select_furniture(entries, printed), top, height)
+        });
+        let lists = boxes.iter().flat_map(|&(in_footer, control, top, height)| {
+            let area = (self.body_left, top, self.body_width, height);
+            control
+                .into_iter()
+                .flat_map(|control| &control.paragraph_lists)
+                .map(move |list| (in_footer, &list.paragraphs, area))
+        });
+        self.render_pictures(doc, store, page, behind_end, lists.clone(), warnings, rec);
+        for (_, paragraphs, (left, top, width, _)) in lists {
+            layout_box_paragraphs(
+                doc,
+                store,
+                page,
+                paragraphs,
+                left,
+                top,
+                width,
+                warnings,
+                BoxTextKind::Furniture {
+                    measured: self.measured,
+                },
+                page_number,
+            );
         }
     }
+
+    /// Draws the floating pictures of the page's header and footer, given with their boxes. Hangul
+    /// paints them above the body's behind-text pictures, which are the page's first `behind_end`
+    /// items, and below all text, IN_FRONT_OF_TEXT included. The footer's go above the header's,
+    /// and `z_order` counts only within one of the two (#880).
+    #[allow(clippy::too_many_arguments)]
+    fn render_pictures<'p>(
+        &self,
+        doc: &Document,
+        store: &mut FontStore,
+        page: &mut PageList,
+        behind_end: usize,
+        lists: impl Iterator<Item = (bool, &'p Vec<Paragraph>, (f32, f32, f32, f32))>,
+        warnings: &mut RenderIssueAccumulator,
+        rec: &mut SegmentRecorder,
+    ) {
+        let paper = (page.width_pt, page.height_pt);
+        let mut pictures: Vec<_> = lists
+            .flat_map(|(in_footer, paragraphs, area)| {
+                paragraphs
+                    .iter()
+                    .flat_map(|para| &para.controls)
+                    .filter_map(move |control| {
+                        let (pic, bytes, plan) = furniture_picture(doc, control, paper, area)?;
+                        Some((in_footer, pic, bytes, plan))
+                    })
+            })
+            .collect();
+        if pictures.is_empty() {
+            return;
+        }
+        pictures.sort_by_key(|(in_footer, pic, _, plan)| {
+            (
+                *in_footer,
+                plan.layer == crate::gso::Layer::Front,
+                pic.z_order,
+            )
+        });
+        let mut below = PageList {
+            width_pt: page.width_pt,
+            height_pt: page.height_pt,
+            items: Vec::new(),
+        };
+        for (_, pic, bytes, plan) in pictures {
+            if !place_b20_picture(
+                doc, store, &mut below, pic, bytes, &plan, None, warnings, rec,
+            ) {
+                break;
+            }
+        }
+        rec.furniture_inserted(behind_end, below.items.len());
+        page.items.splice(behind_end..behind_end, below.items);
+    }
+}
+
+/// A header's or footer's picture that is placed in its box instead of the text, with its image
+/// data and plan.
+fn furniture_picture<'a>(
+    doc: &'a Document,
+    control: &'a Control,
+    paper: (f32, f32),
+    area: (f32, f32, f32, f32),
+) -> Option<(&'a hwp_model::Picture, &'a [u8], crate::gso::B20Plan)> {
+    let Control::Picture(pic) = control else {
+        return None;
+    };
+    let plan = crate::gso::furniture_plan(control, paper, area)?;
+    Some((pic, doc.resolve_bin(&pic.bin_ref)?, plan))
 }
 
 fn measure_note_height(
@@ -5054,9 +5190,12 @@ fn inline_table_right_margin_hu(table: &Table) -> Option<u16> {
 /// previous position.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BandCarrier {
-    /// No measured band: a text box, header, footer, note, caption or container, and any column of
-    /// a multi-column body.
+    /// No measured band: a text box, note, caption or container, and any column of a multi-column
+    /// body.
     Off,
+    /// A header or footer: no measured band either, and [`Furniture::render_pictures`] has already
+    /// drawn its floating pictures.
+    Furniture,
     /// The one-column body column the probes measured.
     Body,
     /// A table cell, whose probes carried no paragraph margin of their own.
@@ -5097,7 +5236,7 @@ fn inline_table_band_shift(
     grid_width: f32,
     carrier: BandCarrier,
 ) -> f32 {
-    if carrier == BandCarrier::Off {
+    if matches!(carrier, BandCarrier::Off | BandCarrier::Furniture) {
         return 0.0;
     }
     // A caption is laid out beside the object rectangle (`place_caption_items`), so a side caption
@@ -6319,6 +6458,10 @@ fn layout_para_objects<'s>(
                     }
                 }
             }
+            Control::Picture(_)
+                if band_carrier == BandCarrier::Furniture
+                    && furniture_picture(doc, control, (0.0, 0.0), (0.0, 0.0, 0.0, 0.0))
+                        .is_some() => {}
             Control::Picture(pic) => {
                 let (w, h) = (pic.width.to_pt() as f32, pic.height.to_pt() as f32);
                 if w <= 0.0 || h <= 0.0 {
@@ -9196,7 +9339,10 @@ enum BoxParaSelection {
 #[derive(Clone, Copy)]
 enum BoxTextKind {
     Cell,
-    HeaderFooter,
+    /// A header or footer. `measured`: its cache-less list gets synthesized lines, as a cell's.
+    Furniture {
+        measured: bool,
+    },
     TextBox,
     Other,
 }
@@ -9345,7 +9491,8 @@ fn layout_box_para_iter<'a>(
     let mut uncached_next_v = v_origin;
     // A mixed list still uses its saved cache and existing flow-floor contract.
     // Only wholly cache-less lists receive ephemeral synthesized geometry.
-    let synthesize_uncached = (cell_paragraphs || matches!(text_kind, BoxTextKind::HeaderFooter))
+    let synthesize_uncached = (cell_paragraphs
+        || matches!(text_kind, BoxTextKind::Furniture { measured: true }))
         && paras.clone().all(|(para, _)| para.line_segs.is_empty());
     // Enumerated before the `Empty` skip: the index is the paragraph's own position in the
     // cell, which is what the envelope's path component for it is.
@@ -9361,6 +9508,12 @@ fn layout_box_para_iter<'a>(
                 None => rec.begin_cell_paragraph(para_index, para, page),
             }
         }
+        // A header or footer draws these pictures from its box, so they leave the paragraph blank.
+        let blank = para.chars.is_empty()
+            || (matches!(text_kind, BoxTextKind::Furniture { .. })
+                && crate::gso::only_pictures(para, |control| {
+                    furniture_picture(doc, control, (0.0, 0.0), (0.0, 0.0, 0.0, 0.0)).is_some()
+                }));
         let projected_lines = adjusted_cache.and_then(|lines| lines.get(para_index));
         let saved_lines = projected_lines.map_or(para.line_segs.as_slice(), Vec::as_slice);
         let inline_table = match text_kind {
@@ -9374,7 +9527,7 @@ fn layout_box_para_iter<'a>(
                 page.height_pt,
                 notes,
             ),
-            BoxTextKind::HeaderFooter | BoxTextKind::Other => None,
+            BoxTextKind::Furniture { .. } | BoxTextKind::Other => None,
         };
         let inline_shape = inline_table.as_ref().map(InlineTable::shape);
         let mut synthesized;
@@ -9385,7 +9538,7 @@ fn layout_box_para_iter<'a>(
             lines.as_slice()
         } else if synthesize_uncached
             && inline_table.is_none()
-            && !para.chars.is_empty()
+            && !blank
             && !(measure_equations && crate::shape::has_unsized_inline_equation(para))
         {
             // Keep the logical cursor separate from the painted floor. A short
@@ -9416,7 +9569,7 @@ fn layout_box_para_iter<'a>(
         let marks = footnote::para_marks(notes, para);
         let tabs = crate::tab::tab_stops(doc, para);
         // Do not advance a list counter for a completely empty box paragraph.
-        let marker = if line_segs.is_empty() && para.chars.is_empty() {
+        let marker = if line_segs.is_empty() && blank {
             None
         } else {
             list_state
@@ -9425,7 +9578,7 @@ fn layout_box_para_iter<'a>(
         };
 
         if line_segs.is_empty() {
-            if para.chars.is_empty() {
+            if blank {
                 // An empty cacheless paragraph still owns the one line synthesis writes for it
                 // (#422). It is not synthesized here, so it stays out of the list counter and
                 // draws no marker, but it has to contribute that line: its own line bottom is
@@ -9814,10 +9967,10 @@ fn layout_box_para_iter<'a>(
                 inline_table.as_ref().map(|table| table.index),
                 // The nested probe measured a cell; a text box's inner band is unmeasured, so
                 // headers, footers, notes, captions and containers keep today's placement.
-                if matches!(text_kind, BoxTextKind::Cell) {
-                    BandCarrier::Cell
-                } else {
-                    BandCarrier::Off
+                match text_kind {
+                    BoxTextKind::Cell => BandCarrier::Cell,
+                    BoxTextKind::Furniture { .. } => BandCarrier::Furniture,
+                    BoxTextKind::TextBox | BoxTextKind::Other => BandCarrier::Off,
                 },
                 None,
             );
@@ -9838,14 +9991,14 @@ fn layout_box_para_iter<'a>(
         if synthesize_uncached && was_uncached && projected_lines.is_none() {
             // Match fill_list for measured lists (#933, #950). Generic wrapping
             // already includes spacing. Saved and projected positions stand alone.
-            if !line_segs.is_empty() || para.chars.is_empty() {
+            if !line_segs.is_empty() || blank {
                 uncached_next_v =
                     uncached_next_v.saturating_add(crate::lineseg::list_space_after(doc, para));
             }
             // Generic wrapping and detached objects can occupy space outside
             // the measured line (#738). Carry that extra extent forward,
             // without using a clamped text baseline as the logical cursor.
-            if content_bottom > before_objects || (line_segs.is_empty() && !para.chars.is_empty()) {
+            if content_bottom > before_objects || (line_segs.is_empty() && !blank) {
                 let bottom = ((content_bottom - origin_y) * 100.0).round() as i32;
                 uncached_next_v = uncached_next_v.max(v_origin.saturating_add(bottom));
             }

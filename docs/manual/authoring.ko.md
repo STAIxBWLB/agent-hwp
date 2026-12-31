@@ -285,14 +285,25 @@ ahwp render filled.hwpx -o filled.png
 ```
 
 `paper`와 `page`는 `behind_text`나 `in_front_of_text`와, `paragraph`는 `square`나 `top_and_bottom`과 함께
-씁니다. 방향마다 `offset_mm`이나 `align` 중 하나를 지정하세요. 용지나 단을 벗어나는 상자, 그리고 같은
+씁니다. 방향마다 `offset_mm`이나 `align` 중 하나를 지정하세요. 용지나 단을 벗어나는 상자, 그리고 본문의 같은
 문단에서 양쪽 모두 `allow_overlap`을 켜지 않은 채 겹치는 상자는 거부합니다. `wrap`이 같은 상자끼리 겹치면
 `z_order`가 큰 쪽이 위에 놓이고, `in_front_of_text`는 항상 `behind_text`보다 위에 놓입니다. 용지나 쪽 기준
-그림의 문단에는 표나 글자처럼 놓인 개체를 함께 둘 수 없습니다. 쪽 위쪽의 짧은 문단을 고르세요. 문단이 다음 쪽에 걸치거나 통째로
+본문 그림의 문단에는 표나 글자처럼 놓인 개체를 함께 둘 수 없습니다. 쪽 위쪽의 짧은 문단을 고르세요. 문단이 다음 쪽에 걸치거나 통째로
 넘어가면 `ahwp render`가 그림을 본문 안에 그립니다. 떠 있는
 도형은 배경이 흰 그림으로만 저장하므로 정책을 `prefer_native`나 `force_visual_fallback`으로 지정하세요. 글상자는 띄울 수
 없으니 글자를 넣은 사각형 도형을 쓰세요. 자세한 규칙은 [DocumentSpec v2 문서](../design/15-document-spec-v2.ko.md#21-떠-있는-시각-객체)에
 있습니다.
+
+가장자리의 색인표처럼 한 장의 모든 쪽에 반복할 그림은 그 장의 머리말에 넣습니다. 장마다 구역을 나누고
+머리말을 만든 다음 `location`으로 머리말을 가리키세요.
+
+```json
+"location": {"section": 1, "header": {"paragraph": 0}}
+```
+
+기준은 `paper`나 `page`, 배치 방식은 `behind_text`를 씁니다. 위치는 그대로 용지나 본문에서 잽니다. 표지는
+머리말이 없는 별도 구역으로 두면 색인표, 머리말, 쪽 번호가 나오지 않습니다. 표지와 두 장으로 된 예제는
+[chapter-tabs.json](../../examples/document-spec-v2/chapter-tabs.json)에 있습니다.
 
 ## 공문서 작성하기
 

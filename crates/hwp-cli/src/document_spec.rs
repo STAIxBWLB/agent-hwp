@@ -1080,8 +1080,10 @@ static V2_RULES: std::sync::LazyLock<serde_json::Value> = std::sync::LazyLock::n
     let index = json!({"type": "integer", "minimum": 0, "maximum": i64::MAX});
     let cell = json!({"type": "object", "properties": {"row": index, "column": index,
         "paragraph": index}, "additionalProperties": true});
+    let story = json!({"type": "object", "properties": {"paragraph": index},
+        "additionalProperties": true});
     let location = json!({"type": "object", "properties": {"section": index, "paragraph": index,
-        "cell": cell}, "additionalProperties": true});
+        "cell": cell, "header": story, "footer": story}, "additionalProperties": true});
     let placement = json!({"properties": {"z_order": index}, "additionalProperties": true});
     let visual = json!({"type": ["object", "null"],
         "properties": {"location": location, "placement": placement, "content": content},
@@ -4918,8 +4920,12 @@ impl<'a> Compiler<'a> {
             )?;
         }
         if let Some(page_number) = &section.page_number {
-            self.blocks.document.header.properties.start_numbers[0] =
-                u16::try_from(page_number.start).expect("validated page number");
+            // The document starts at the first section's number; a later one restarts with its own
+            // control.
+            if section_index == 0 {
+                self.blocks.document.header.properties.start_numbers[0] =
+                    u16::try_from(page_number.start).expect("validated page number");
+            }
             let mut new_number = Vec::with_capacity(6);
             new_number.extend_from_slice(&0_u32.to_le_bytes());
             new_number.extend_from_slice(

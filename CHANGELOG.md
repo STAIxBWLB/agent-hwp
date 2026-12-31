@@ -19,10 +19,18 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   same paragraph that overlap without consent and any other combination are refused. Shapes, groups and charts float as pictures
   only, and a text box does not float. A visual at the paper or page needs a paragraph without a
   table, an inline object or a visual anchored to the paragraph. No visual floats at or after a column
-  break, at a heading that `section_strips` replaces, or at the empty first paragraph that `toc`
-  removes. Table
-  cells, headers, footers and sections with several columns take inline visuals only, and
-  `ahwp render` does not lay text out around a `square` or `top_and_bottom` picture yet.
+  break, at a heading that `section_strips` replaces, or, whenever `toc` is on, at the empty first
+  paragraph it reserves. Table
+  cells and the body of a section with several columns take inline visuals only, and `ahwp render`
+  does not lay text out around a `square` or `top_and_bottom` picture yet.
+- Put a DocumentSpec 2.1 picture in a section's header or footer with `location.header` or
+  `location.footer` (#880), for example a chapter tab that repeats on every page of its chapter.
+  Supported are the paper and the page with `behind_text`. `ahwp render` now draws such pictures at
+  their stated place, above the body's behind-text pictures and below the text, instead of stacking
+  them at the left margin. `examples/document-spec-v2/chapter-tabs.json` has a cover and two chapters.
+  On a page with a body picture behind the text, `ahwp render` still paints behind-text pictures over
+  paragraph shading, which Hangul does not (#992). The page-hiding control does not hide them yet, and
+  the order of pictures with different wraps in one header is not verified against Hangul (#1032).
 
 **Changed**
 
@@ -33,7 +41,7 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   run `ahwp slots --forms --json --occurrences` again and make a new plan.
 - `ahwp render` keeps the height of an empty paragraph that holds only pictures in front of or behind
   the text (#880). It used the height of a text line, so the text after such a paragraph could move in
-  a file without saved line positions. Numbered paragraphs are laid out as before, and so are those
+  a file without saved line positions. In a header or footer this also holds with saved line positions. Numbered paragraphs are laid out as before, and so are those
   that follow a column break or several columns in the middle of a section. The same holds in the
   first of two columns that start in the middle of a section, unless the pictures are placed
   relative to the paragraph.
@@ -52,6 +60,13 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- `ahwp compose` writes a `.hwp` file that has a header or footer together with a picture, chart or
+  shape (#880). It failed its own check of the finished file ("합성 문서 의미 검증 실패"): the
+  writer gives the header or footer a box size when the document has a picture, and the check
+  counted that size as a change of content.
+- `ahwp compose` starts the document at the page number of its first section (#880). A `page_number` in
+  a later section replaced the document's start number, so an earlier section could show the header or
+  footer of the wrong odd or even pages.
 - `ahwp compose` refuses a column gap that leaves no width in the stored columns, and, in an entry with
   several columns, paragraph margins and indents that leave no text width in the column or the table
   cell (#1002). Both composed before, with lines one unit wide or past the edge of the column. The

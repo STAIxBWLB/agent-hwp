@@ -64,7 +64,7 @@ prove:
 - inline chart visuals starting in 2.1;
 - native inline shapes and shape groups in HWPX starting in 2.1;
 - inline images at table cell paragraphs starting in 2.1;
-- floating pictures at a stated place in the body starting in 2.1.
+- floating pictures at a stated place in the body, a header or a footer starting in 2.1.
 
 Automatic diagram layout, connectors, freeform curves, shape rotation and opacity, native
 floating shapes, SVG text, and any implicit visual fallback are outside this version. They require a later schema
@@ -213,15 +213,15 @@ not know, such as `tight`, fails as `parse_error`, and the message lists the kno
   the body height.
 - Boxes at the same paragraph may overlap only when both set `allow_overlap`, otherwise the later one gets
   `visual_overlap`. With the same `wrap` they also need different `z_order` values
-  (`ambiguous_z_order`); the higher number is painted later. Boxes at different paragraphs are not
+  (`ambiguous_z_order`); the higher number is painted later. Boxes at different body paragraphs are not
   compared, because their pages are known after layout only. `ahwp render` draws those in
   paragraph order, whatever their `z_order` (#1024).
-- A visual at `paper` or `page` needs a paragraph without a table, an inline object or a visual anchored
+- A body visual at `paper` or `page` needs a paragraph without a table, an inline object or a visual anchored
   to the paragraph, otherwise it fails with `unsupported_placement` at `placement.anchor`. The overlap of
   the two is not known before layout, and `ahwp render` would move the visual into the text.
 - A visual cannot stand at or after a column break in its section, at a heading that
-  `report_blocks.section_strips` replaces, or with `report_blocks.toc` at paragraph 0 of section 0, the
-  empty paragraph that the table of contents removes. These fail with `unsupported_placement` at
+  `report_blocks.section_strips` replaces, or, whenever `report_blocks.toc` is on, at paragraph 0 of
+  section 0: the option reserves that empty paragraph, even in a document without a heading to list. These fail with `unsupported_placement` at
   `placement`. A page break is allowed.
 - When the paragraph of a `paper` or `page` visual crosses a page or moves whole to the next page,
   `ahwp render` draws the visual in the text and moves what follows (#1027). The file holds the stated
@@ -234,9 +234,9 @@ not know, such as `tight`, fails as `parse_error`, and the message lists the kno
 - The place, the area and the overlap are those of the stated box. The outline of a shape is drawn around
   its box, so half of the line width may reach past the paper edge or into a neighbor.
 - `outer_margin_mm` applies to a paragraph anchor with `square` only.
-- `location` names a body paragraph. Table cells, headers and footers take no floating visual yet, and
-  neither does a section with several columns, even where it returns to the full width. The
-  object is anchored before the paragraph text, as in files Hangul saves: Hangul measures a paragraph
+- `location` names a body paragraph, or a header or footer paragraph as described below. Table cells
+  take no floating visual yet, and neither does the body of a section with several columns, even where
+  it returns to the full width. The object is anchored before the paragraph text, as in files Hangul saves: Hangul measures a paragraph
   anchor from the line that holds the object. It also comes before a field or hyperlink that starts the
   paragraph, so an edit of the field value keeps it. Objects at one paragraph are written in ascending
   `z_order`; the report keeps the order of the spec.
@@ -249,6 +249,38 @@ not know, such as `tight`, fails as `parse_error`, and the message lists the kno
 Hangul lays text out around a `square` or `top_and_bottom` picture when it opens the file. `ahwp render`
 does not yet: it ignores the offsets of a paragraph anchor and can draw text over such a picture.
 Pictures behind or in front of the text are drawn at their stated place and move no text.
+
+### Headers and footers
+
+`location.header` or `location.footer` replaces `location.paragraph` for a picture that repeats on every
+page its header or footer shows on, such as a chapter tab:
+
+```json
+"location": {"section": 1, "header": {"pages": "default", "paragraph": 0}}
+```
+
+- `pages` is `default` (the default), `odd` or `even`, and the section must author that header or footer.
+  `paragraph` counts its paragraphs from 0.
+- It needs version 2.1 (`header_footer_location_requires_v2_1`) and a floating placement on `paper` or
+  `page` with `behind_text`. Anything else fails with `unsupported_placement`. A paragraph of a
+  header or footer may also hold a table or an inline image.
+- Offsets are measured as in the table above. The file stores them from the corner of the header or
+  footer box instead, because Hangul measures both anchors from there, so `ahwp cat --format json` reports
+  the stored distances.
+- Hangul paints the body's `behind_text` pictures first, then the header's, then the footer's, and all
+  text above them. `z_order` orders only the pictures of one of the three. A full-page
+  `behind_text` body picture therefore never hides a chapter tab.
+- Boxes certain to share a page need `allow_overlap` on both, as in the body: two in headers or footers
+  shown on the same pages, or one at `paper` or `page` in the body and one in a header or footer that
+  is shown on odd and even pages alike. That is the `default` one of a section without an `odd` or `even`
+  one of the same kind. A body visual anchored to its paragraph is not compared with either.
+- A header belongs to one section, so give each chapter its own section. `page_number.start` is stated
+  for each section. Adding a page to one chapter does not renumber the next.
+
+`ahwp render` paints in the same order, with two differences. On a page that has a body picture behind the
+text, pictures behind the text also cover paragraph shading, which Hangul paints above them (#992).
+Header and footer text is drawn after an `in_front_of_text` body picture, so it stays visible on top of
+the picture; how Hangul orders those two is not measured yet (#1024).
 
 ## Images in table cells in 2.1
 

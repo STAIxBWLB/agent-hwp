@@ -1,0 +1,255 @@
+{
+  "version": "2.1",
+  "document": {
+    "version": "1.0",
+    "styles": {
+      "cover_title": {
+        "font_size_pt": 30,
+        "bold": true,
+        "align": "center",
+        "spacing_before_pt": 240
+      },
+      "chapter": {
+        "font_size_pt": 20,
+        "bold": true,
+        "spacing_after_pt": 12
+      },
+      "running": {
+        "font_size_pt": 9,
+        "align": "right"
+      }
+    },
+    "sections": [
+      {
+        "page": {
+          "width_mm": 210,
+          "height_mm": 297,
+          "margin_left_mm": 25,
+          "margin_right_mm": 25,
+          "margin_top_mm": 15,
+          "margin_bottom_mm": 15,
+          "margin_header_mm": 15,
+          "margin_footer_mm": 10
+        },
+        "blocks": [
+          {
+            "type": "paragraph",
+            "style": "cover_title",
+            "runs": [
+              {
+                "type": "text",
+                "text": "연간 활동 보고서"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "page": {
+          "width_mm": 210,
+          "height_mm": 297,
+          "margin_left_mm": 25,
+          "margin_right_mm": 25,
+          "margin_top_mm": 15,
+          "margin_bottom_mm": 15,
+          "margin_header_mm": 15,
+          "margin_footer_mm": 10
+        },
+        "header": {
+          "default": [
+            {
+              "type": "paragraph",
+              "style": "running",
+              "runs": [
+                {
+                  "type": "text",
+                  "text": "1장 연구"
+                }
+              ]
+            }
+          ]
+        },
+        "page_number": {
+          "position": "bottom_center",
+          "start": 1
+        },
+        "blocks": [
+          {
+            "type": "paragraph",
+            "style": "chapter",
+            "runs": [
+              {
+                "type": "text",
+                "text": "1장 연구"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "runs": [
+              {
+                "type": "text",
+                "text": "한 해 동안 진행한 연구를 정리한다."
+              }
+            ]
+          },
+          {
+            "type": "break",
+            "kind": "page"
+          },
+          {
+            "type": "paragraph",
+            "runs": [
+              {
+                "type": "text",
+                "text": "다음 해에 이어 갈 연구를 정리한다."
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "page": {
+          "width_mm": 210,
+          "height_mm": 297,
+          "margin_left_mm": 25,
+          "margin_right_mm": 25,
+          "margin_top_mm": 15,
+          "margin_bottom_mm": 15,
+          "margin_header_mm": 15,
+          "margin_footer_mm": 10
+        },
+        "header": {
+          "default": [
+            {
+              "type": "paragraph",
+              "style": "running",
+              "runs": [
+                {
+                  "type": "text",
+                  "text": "2장 교육"
+                }
+              ]
+            }
+          ]
+        },
+        "page_number": {
+          "position": "bottom_center",
+          "start": 3
+        },
+        "blocks": [
+          {
+            "type": "paragraph",
+            "style": "chapter",
+            "runs": [
+              {
+                "type": "text",
+                "text": "2장 교육"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "runs": [
+              {
+                "type": "text",
+                "text": "한 해 동안 운영한 교육을 정리한다."
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "visuals": [
+    {
+      "id": "background",
+      "alt": "표지 배경 사진",
+      "location": {
+        "section": 0,
+        "paragraph": 1
+      },
+      "width_mm": 210,
+      "height_mm": 297,
+      "placement": {
+        "mode": "floating",
+        "anchor": "paper",
+        "horizontal": {
+          "align": "left"
+        },
+        "vertical": {
+          "align": "top"
+        },
+        "wrap": "behind_text"
+      },
+      "content": {
+        "type": "image",
+        "path": "photo.png"
+      }
+    },
+    {
+      "id": "tab-1",
+      "alt": "1장 색인표",
+      "location": {
+        "section": 1,
+        "header": {
+          "paragraph": 0
+        }
+      },
+      "width_mm": 12,
+      "height_mm": 40,
+      "policy": {
+        "hwp": "force_visual_fallback",
+        "hwpx": "force_visual_fallback"
+      },
+      "placement": {
+        "mode": "floating",
+        "anchor": "paper",
+        "horizontal": {
+          "align": "right"
+        },
+        "vertical": {
+          "offset_mm": 60
+        },
+        "wrap": "behind_text"
+      },
+      "content": {
+        "type": "shape",
+        "kind": "rect",
+        "fill": "#1A56DB"
+      }
+    },
+    {
+      "id": "tab-2",
+      "alt": "2장 색인표",
+      "location": {
+        "section": 2,
+        "header": {
+          "paragraph": 0
+        }
+      },
+      "width_mm": 12,
+      "height_mm": 40,
+      "policy": {
+        "hwp": "force_visual_fallback",
+        "hwpx": "force_visual_fallback"
+      },
+      "placement": {
+        "mode": "floating",
+        "anchor": "paper",
+        "horizontal": {
+          "align": "right"
+        },
+        "vertical": {
+          "offset_mm": 100
+        },
+        "wrap": "behind_text"
+      },
+      "content": {
+        "type": "shape",
+        "kind": "rect",
+        "fill": "#B45309"
+      }
+    }
+  ]
+}
