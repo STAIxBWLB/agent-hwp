@@ -905,8 +905,11 @@ readings, are left out. The cells under "Neither" are unexplained.
 | Merged, stored wider than its columns | 15, the stored width | 0, their sum | 0 |
 
 - Most of the 632 cells store margins a few HWPUNIT from the table's (138 or 140 against 141), so
-  they hardly tell the readings apart. Three files hold cells that do follow their own margins with
-  the flag clear; the reason is not known.
+  they hardly tell the readings apart. Where the two sums differ by more than 16 HWPUNIT, no cell
+  follows its own margins in the 413 files whose ZIP package is as Hangul wrote it (116,564 follow
+  the table's). The 829 paragraphs that do, in 10 files, are all among the 72 files whose package
+  holds entries of another ZIP writer, so a later edit may have changed the flag or the margins and
+  kept the old lines. This count takes every paragraph of a cell and leaves paragraph margins on.
 - All-zero margins follow the flag too: 2,828 cells with the flag set keep zero, and 5,514 with it
   clear take the table's margins.
 - Top and bottom margins show only in the stored cell height, which is not always the height of the
