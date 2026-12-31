@@ -16,6 +16,10 @@ fn fixture(rel: &str) -> PathBuf {
 
 #[path = "../../hwp-cli/tests/common/fixture_skip.rs"]
 mod fixture_skip;
+#[path = "support/font.rs"]
+mod font;
+#[path = "../../hwp-cli/tests/common/temp_path.rs"]
+mod temp_path;
 
 /// Fixture documents are not in the repository (local only - fixtures/README.md), so a missing
 /// one is skipped, and the skip is counted (#275).
@@ -4773,6 +4777,500 @@ fn test_column_def(count: u16, gap: i32) -> hwp_model::Control {
         chart: None,
         container_box: None,
     })
+}
+
+/// #935: saved lines, paragraph backgrounds and the divider follow columns of unequal width.
+/// The numbers are Hangul's own: its "left" preset on a 42520 body stores 10339 / 1747 / 20682
+/// parts of 32768 and saves lines 13416 and 26837 wide.
+#[test]
+fn unequal_columns_place_saved_lines_backgrounds_and_the_divider() {
+    use hwp_model::{BorderFill, BorderLine, Control, HwpUnit, LineSeg, ParaShapeId};
+    use hwp_render::display::{Item, PathCmd};
+
+    const FILL: u32 = 0x00a0_4010;
+    const BODY: i32 = 42520;
+    let mut doc = hwp_convert::from_markdown("ABA\n");
+    let paragraph = &mut doc.sections[0].paragraphs[0];
+    let page = paragraph
+        .controls
+        .iter_mut()
+        .find_map(|control| match control {
+            Control::SectionDef(section) => section.page.as_mut(),
+            _ => None,
+        })
+        .expect("body page geometry");
+    page.width = HwpUnit(page.margin_left.0 + BODY + page.margin_right.0);
+    let body_left = page.margin_left.0;
+    let mut columns = test_column_def(2, 0);
+    if let Control::Generic(control) = &mut columns {
+        let def = control.column_def.as_mut().unwrap();
+        def.same_width = false;
+        def.widths = vec![10339, 20682];
+        def.gaps = vec![1747, 0];
+        def.divider = Some(BorderLine {
+            line_type: 1,
+            width: 3,
+            color: 0,
+        });
+    }
+    paragraph.controls.push(columns);
+    let before_right = paragraph
+        .chars
+        .iter()
+        .take_while(|c| !matches!(c, hwp_model::HwpChar::Text('B')))
+        .map(hwp_model::HwpChar::wchar_width)
+        .sum();
+    // One paragraph crosses the column boundary, so both background fragments are drawn: the one
+    // closed at the boundary and the one closed at the paragraph's end.
+    for (text_start, seg_width, flags) in
+        [(0, 13416, 0x0006_0003), (before_right, 26837, 0x0006_0002)]
+    {
+        paragraph.line_segs.push(LineSeg {
+            text_start,
+            v_pos: 0,
+            line_height: 1000,
+            text_height: 1000,
+            baseline_gap: 850,
+            line_spacing: 600,
+            col_start: 0,
+            seg_width,
+            flags,
+        });
+    }
+    let mut shape = doc.header.para_shapes[paragraph.para_shape.0 as usize].clone();
+    doc.header.border_fills.push(BorderFill {
+        bg_color: Some(FILL),
+        fill_type: 1,
+        ..BorderFill::default()
+    });
+    shape.border_fill_id = doc.header.border_fills.len() as u16;
+    paragraph.para_shape = ParaShapeId(doc.header.para_shapes.len() as u16);
+    doc.header.para_shapes.push(shape);
+
+    // The fixture face draws `A` whatever fonts the host has.
+    let (mut fonts, _font_file) = fixture_fonts(&mut doc, "unequal-columns");
+    let list = hwp_render::layout::layout_document(
+        &doc,
+        &mut fonts,
+        &mut hwp_render::RenderIssueAccumulator::new(),
+    );
+    assert_eq!(list.pages.len(), 1);
+    let items = &list.pages[0].items;
+    // Positions from the body's left edge, in HWPUNIT.
+    let hu = |x: f32| (x * 100.0).round() as i32 - body_left;
+    let close = |got: i32, expected: i32| (got - expected).abs() <= 4;
+
+    let mut backgrounds: Vec<(i32, i32)> = items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Rect {
+                x, w, fill: FILL, ..
+            } => Some((hu(*x), (w * 100.0).round() as i32)),
+            _ => None,
+        })
+        .collect();
+    backgrounds.sort_unstable();
+    assert!(
+        matches!(backgrounds[..], [(x0, w0), (x1, w1)]
+            if close(x0, 0) && close(w0, 13416) && close(x1, 15683) && close(w1, 26837)),
+        "column backgrounds as (x, width): {backgrounds:?}"
+    );
+
+    let text: Vec<i32> = items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Glyphs { x, .. } => Some(hu(*x)),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        text.iter().any(|&x| close(x, 0)) && text.iter().any(|&x| close(x, 15683)),
+        "each saved line starts at its column: {text:?}"
+    );
+
+    let dividers: Vec<i32> = items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Path { commands, .. } => match commands.as_slice() {
+                [PathCmd::MoveTo(x1, _), PathCmd::LineTo(x2, _)] if x1 == x2 => Some(hu(*x1)),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    // The middle of the placed gap, 13416 to 15683.
+    assert!(
+        matches!(dividers[..], [x] if close(x, 14550)),
+        "column divider: {dividers:?}"
+    );
+}
+
+/// A store that holds only the repository's test face (it has a glyph for `A`), with every face of
+/// `doc` renamed to it, so glyph positions do not depend on the host's fonts. The store reads the
+/// file when it shapes text: keep the returned path until the layout is done.
+fn fixture_fonts(
+    doc: &mut hwp_model::Document,
+    tag: &str,
+) -> (hwp_render::FontStore, temp_path::TempPath) {
+    let family = "HWP Layout Fixture";
+    let file = temp_path::TempPath::new(tag, "fixture.ttf");
+    std::fs::write(&file, font::weight_font(family, 400)).unwrap();
+    let mut fonts = hwp_render::FontStore::new_isolated();
+    fonts.load_file(&file).unwrap();
+    for face in doc.header.fonts.iter_mut().flatten() {
+        face.name = family.into();
+    }
+    (fonts, file)
+}
+
+const COLUMN_BREAK: u8 = 0x08;
+const PAGE_BREAK: u8 = 0x04;
+
+/// `v_pos`, `seg_width` and boundary flags.
+type SavedLine = (i32, i32, u32);
+
+/// One paragraph `A` per entry on a 42520 body with the unequal columns of
+/// `unequal_columns_place_saved_lines_backgrounds_and_the_divider`: 13416 and 26837 wide, the
+/// second at 15683. `lines` holds each paragraph's break and, unless its line cache is empty, the
+/// saved line's `v_pos`, width and boundary flags.
+fn unequal_column_document(
+    lines: &[(u8, Option<SavedLine>)],
+    right_aligned: bool,
+) -> hwp_model::Document {
+    use hwp_model::{Control, HwpUnit, LineSeg};
+
+    let mut doc = hwp_convert::from_markdown(&vec!["A"; lines.len()].join("\n\n"));
+    let paragraphs = &mut doc.sections[0].paragraphs;
+    assert_eq!(paragraphs.len(), lines.len());
+    let page = paragraphs[0]
+        .controls
+        .iter_mut()
+        .find_map(|control| match control {
+            Control::SectionDef(section) => section.page.as_mut(),
+            _ => None,
+        })
+        .expect("body page geometry");
+    page.width = HwpUnit(page.margin_left.0 + 42520 + page.margin_right.0);
+    let mut columns = test_column_def(2, 0);
+    if let Control::Generic(control) = &mut columns {
+        let def = control.column_def.as_mut().unwrap();
+        def.same_width = false;
+        def.widths = vec![10339, 20682];
+        def.gaps = vec![1747, 0];
+    }
+    paragraphs[0].controls.push(columns);
+    for (paragraph, &(break_type, line)) in paragraphs.iter_mut().zip(lines) {
+        paragraph.header.break_type = break_type;
+        paragraph.line_segs = line
+            .map(|(v_pos, seg_width, boundary)| LineSeg {
+                text_start: 0,
+                v_pos,
+                line_height: 1000,
+                text_height: 1000,
+                baseline_gap: 850,
+                line_spacing: 600,
+                col_start: 0,
+                seg_width,
+                flags: 0x0006_0000 | boundary,
+            })
+            .into_iter()
+            .collect();
+    }
+    if right_aligned {
+        for shape in &mut doc.header.para_shapes {
+            shape.attr1 = shape.attr1 & !(0x7 << 2) | (0x2 << 2);
+        }
+    }
+    doc
+}
+
+/// The page, the place in the body (HWPUNIT) and the baseline of every glyph.
+fn glyph_places(doc: &mut hwp_model::Document, tag: &str) -> Vec<(usize, i32, i32)> {
+    use hwp_render::display::Item;
+
+    let body_left = doc.sections[0].paragraphs[0]
+        .controls
+        .iter()
+        .find_map(|control| match control {
+            hwp_model::Control::SectionDef(section) => section.page.as_ref(),
+            _ => None,
+        })
+        .expect("body page geometry")
+        .margin_left
+        .0;
+    let (mut fonts, _font_file) = fixture_fonts(doc, tag);
+    let list = hwp_render::layout::layout_document(
+        doc,
+        &mut fonts,
+        &mut hwp_render::RenderIssueAccumulator::new(),
+    );
+    list.pages
+        .iter()
+        .enumerate()
+        .flat_map(|(page, list)| list.items.iter().map(move |item| (page, item)))
+        .filter_map(|(page, item)| match item {
+            Item::Glyphs { x, y, .. } => Some((
+                page,
+                (x * 100.0).round() as i32 - body_left,
+                (y * 100.0).round() as i32,
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+/// #935: where a paragraph in unequal columns lands, over its break, its first line's boundary
+/// flag and `v_pos` and the column before it. The break and the flag are one boundary.
+#[test]
+fn a_break_in_unequal_columns_opens_one_column_or_page() {
+    const COLUMNS: [(i32, i32); 2] = [(0, 13416), (15683, 26837)];
+    // The advance of the fixture font's `A` at 10 pt.
+    const GLYPH: i32 = 540;
+    let mut cases = 0;
+    for from in [0_usize, 1] {
+        for break_type in [0, COLUMN_BREAK, PAGE_BREAK | COLUMN_BREAK] {
+            for flag in [0_u32, 0x2, 0x1] {
+                for v_pos in [0, 500, 1600] {
+                    for right_aligned in [false, true] {
+                        // Without a break or a flag, a line that is not below the one before
+                        // it says nothing Hangul has been seen to save in unequal columns. A
+                        // flag alone after the last column can also open a region below.
+                        if break_type == 0 && flag == 0 && v_pos != 1600
+                            || break_type == 0 && flag == 0x2 && from == 1
+                        {
+                            continue;
+                        }
+                        let new_page = break_type & PAGE_BREAK != 0 || flag == 0x1;
+                        let next = break_type != 0 || flag != 0;
+                        let (page, column) = if new_page || next && from == 1 {
+                            (1, 0)
+                        } else if next {
+                            (0, 1)
+                        } else {
+                            (0, from)
+                        };
+                        let (left, width) = COLUMNS[column];
+                        let mut lines = vec![(0, Some((0, COLUMNS[0].1, 0x3)))];
+                        if from == 1 {
+                            lines.push((COLUMN_BREAK, Some((0, COLUMNS[1].1, 0))));
+                        }
+                        lines.push((break_type, Some((v_pos, width, flag))));
+                        let mut doc = unequal_column_document(&lines, right_aligned);
+                        let places = glyph_places(&mut doc, "column-break");
+                        let x = if right_aligned {
+                            left + width - GLYPH
+                        } else {
+                            left
+                        };
+                        let case = format!(
+                            "from column {from}, break {break_type:#x}, flag {flag:#x}, v_pos \
+                                 {v_pos}, right {right_aligned}: {places:?}"
+                        );
+                        assert_eq!(places.len(), lines.len(), "{case}");
+                        let got = places[lines.len() - 1];
+                        assert_eq!(got.0, page, "{case}");
+                        assert!((got.1 - x).abs() <= 4, "expected x {x}, {case}");
+                        // Lines that share a page and a side do not cover each other.
+                        for before in &places[..lines.len() - 1] {
+                            assert!(
+                                before.0 != got.0
+                                    || (before.1 - got.1).abs() > GLYPH
+                                    || got.2 - before.2 >= 1000,
+                                "{case}"
+                            );
+                        }
+                        cases += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(cases, 94);
+}
+
+/// #935: only a section of plain saved lines takes the unequal columns. With anything else in it,
+/// the section renders as if the stored widths were not there.
+#[test]
+fn unequal_columns_leave_every_other_section_alone() {
+    use hwp_model::{Control, Document, HwpChar, ctrl_char};
+
+    fn control(doc: &mut Document, paragraph: usize, code: u16, ctrl_id: [u8; 4]) {
+        let mut control = test_column_def(1, 0);
+        if let Control::Generic(control) = &mut control {
+            control.ctrl_id = ctrl_id;
+            control.column_def = None;
+            control.data = vec![0; 16];
+            control.paragraph_lists = vec![hwp_model::ParagraphList {
+                header_data: Vec::new(),
+                paragraphs: vec![
+                    hwp_convert::from_markdown("A")
+                        .sections
+                        .remove(0)
+                        .paragraphs
+                        .remove(0),
+                ],
+            }];
+        }
+        push(doc, paragraph, code, ctrl_id, control);
+    }
+    fn push(doc: &mut Document, paragraph: usize, code: u16, ctrl_id: [u8; 4], control: Control) {
+        let paragraph = &mut doc.sections[0].paragraphs[paragraph];
+        let ctrl_index = Some(paragraph.controls.len() as u32);
+        paragraph.controls.push(control);
+        paragraph.chars.push(HwpChar::ExtCtrl {
+            code,
+            ctrl_id,
+            payload: vec![0; 12],
+            ctrl_index,
+        });
+    }
+    fn definition(doc: &mut Document) -> &mut hwp_model::ColumnDef {
+        doc.sections[0].paragraphs[0]
+            .controls
+            .iter_mut()
+            .find_map(|control| match control {
+                Control::Generic(control) => control.column_def.as_mut(),
+                _ => None,
+            })
+            .expect("the column definition")
+    }
+    let layout = |doc: &mut Document| {
+        let (mut fonts, _font_file) = fixture_fonts(doc, "column-scope");
+        let warnings = &mut hwp_render::RenderIssueAccumulator::new();
+        let list = hwp_render::layout::layout_document(doc, &mut fonts, warnings);
+        hwp_render::svg::render_svg(&list)
+    };
+
+    type Change = fn(&mut Document);
+    let placed: [(&str, Change); 4] = [
+        ("plain lines", |_| {}),
+        ("lines of their column beside a wider column", |doc| {
+            definition(doc).widths = vec![10339, 34642]
+        }),
+        ("header", |doc| {
+            control(doc, 0, ctrl_char::HEADER_FOOTER, *b"head")
+        }),
+        ("footer", |doc| {
+            control(doc, 0, ctrl_char::HEADER_FOOTER, *b"foot")
+        }),
+    ];
+    /// Makes the second column wider than the body: the stored widths need not add up to it.
+    fn widen(doc: &mut Document) {
+        definition(doc).widths = vec![10339, 34642];
+    }
+    /// Replaces every saved line with the body-wide line that `ahwp convert` writes.
+    fn synthesize(doc: &mut Document) {
+        for paragraph in &mut doc.sections[0].paragraphs {
+            paragraph.line_segs.clear();
+        }
+        let (mut fonts, _font_file) = fixture_fonts(doc, "column-scope-synthesis");
+        hwp_render::lineseg::synthesize_linesegs(doc, &mut fonts, &mut Default::default());
+    }
+    let left_alone: [(&str, Change); 17] = [
+        ("body-wide line", |doc| {
+            doc.sections[0].paragraphs[2].line_segs[0].seg_width = 42520;
+        }),
+        ("body-wide line beside a wider column", |doc| {
+            widen(doc);
+            doc.sections[0].paragraphs[2].line_segs[0].seg_width = 42520;
+        }),
+        (
+            "synthesized right-aligned lines beside a wider column",
+            |doc| {
+                widen(doc);
+                for shape in &mut doc.header.para_shapes {
+                    shape.attr1 = (shape.attr1 & !(0x7 << 2)) | (2 << 2);
+                }
+                synthesize(doc);
+            },
+        ),
+        (
+            "synthesized lines with margins beside a wider column",
+            |doc| {
+                widen(doc);
+                for shape in &mut doc.header.para_shapes {
+                    shape.margin_left = 400;
+                    shape.margin_right = 400;
+                }
+                synthesize(doc);
+            },
+        ),
+        ("no saved line", |doc| {
+            doc.sections[0].paragraphs[2].line_segs.clear();
+        }),
+        ("synthesized lines", synthesize),
+        ("second definition", |doc| {
+            let paragraph = &mut doc.sections[0].paragraphs[2];
+            paragraph.controls.push(test_column_def(1, 0));
+        }),
+        ("late definition", |doc| {
+            let paragraphs = &mut doc.sections[0].paragraphs;
+            let moved = paragraphs[0].controls.pop().unwrap();
+            paragraphs[1].controls.push(moved);
+        }),
+        ("parallel columns", |doc| definition(doc).kind = 2),
+        ("right to left", |doc| definition(doc).direction = 1),
+        ("keep with next", |doc| {
+            for shape in &mut doc.header.para_shapes {
+                shape.attr1 |= 1 << 17;
+            }
+        }),
+        ("footnote", |doc| {
+            control(doc, 2, ctrl_char::FOOTNOTE_ENDNOTE, *b"fn  ")
+        }),
+        ("endnote", |doc| {
+            control(doc, 2, ctrl_char::FOOTNOTE_ENDNOTE, *b"en  ")
+        }),
+        ("later header", |doc| {
+            control(doc, 2, ctrl_char::HEADER_FOOTER, *b"head")
+        }),
+        ("page number", |doc| {
+            control(doc, 0, ctrl_char::PAGE_CONTROL, *b"nwno")
+        }),
+        ("hyperlink", |doc| {
+            control(doc, 1, ctrl_char::FIELD_START, *b"%hlk")
+        }),
+        ("table", |doc| {
+            let mut other = hwp_convert::from_markdown("| A |\n| - |\n| A |");
+            let table = other.sections[0]
+                .paragraphs
+                .iter_mut()
+                .flat_map(|paragraph| paragraph.controls.drain(..))
+                .find(|control| matches!(control, Control::Table(_)))
+                .expect("a table");
+            push(doc, 2, ctrl_char::OBJECT, *b"tbl ", table);
+        }),
+    ];
+    let cases = placed.iter().map(|case| (case, true));
+    let mut wrong = Vec::new();
+    for ((name, change), placed) in cases.chain(left_alone.iter().map(|case| (case, false))) {
+        let mut doc = unequal_column_document(
+            &[
+                (0, Some((0, 13416, 0x3))),
+                (COLUMN_BREAK, Some((0, 26837, 0))),
+                (COLUMN_BREAK, Some((0, 13416, 0))),
+            ],
+            false,
+        );
+        change(&mut doc);
+        let got = layout(&mut doc);
+        for paragraph in &mut doc.sections[0].paragraphs {
+            for control in &mut paragraph.controls {
+                if let Control::Generic(control) = control
+                    && let Some(def) = &mut control.column_def
+                {
+                    def.widths.clear();
+                }
+            }
+        }
+        if (got != layout(&mut doc)) != placed {
+            wrong.push(name);
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "placed when it must not be, or the reverse: {wrong:?}"
+    );
 }
 
 fn assert_two_column_body_transition(cached: bool) {
