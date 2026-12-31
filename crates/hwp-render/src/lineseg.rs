@@ -227,9 +227,10 @@ fn paints_what_it_stores(table: &Table) -> bool {
 
 /// The height an inline table without a saved line takes in its line (#954): the sum of its rows,
 /// each as tall as its stored cells or its text, the cell spacing counted once per row plus one,
-/// the table's own outer top and bottom margins, and a caption above or below with its gap. A
-/// caption reaches to the bottom of its last line, over all its lines and paragraphs, as a file
-/// saved by Hangul has it (#994). The stored object height is not used: Hangul replaces it whether
+/// the table's own outer top and bottom margins, and a caption above or below with its gap. A caption
+/// below reaches to the bottom of its last line, over all its lines and paragraphs, as a file saved
+/// by Hangul has it. One above counts only while it is one line: several lines above were not
+/// measured (#994). The stored object height is not used: Hangul replaces it whether
 /// it is smaller or larger than the rows. A caption beside the table adds nothing. The nested
 /// caches of the table must be filled first. `None` for a table that is not inline.
 ///
@@ -247,6 +248,10 @@ pub(crate) fn uncached_inline_table_height(table: &Table) -> Option<i32> {
         .caption
         .as_ref()
         .filter(|caption| matches!(caption.side, CaptionSide::Top | CaptionSide::Bottom))
+        .filter(|caption| {
+            caption.side == CaptionSide::Bottom
+                || matches!(&caption.paragraphs[..], [text] if text.line_segs.len() == 1)
+        })
         .and_then(|caption| Some((caption.gap, caption.paragraphs.last()?)))
         .map_or(0, |(gap, text)| {
             para_line_block(text).saturating_add(gap.max(0))
@@ -1188,8 +1193,15 @@ fn synthesize_linesegs_inner(
                     .then(|| inline_table_line_height(current))
                     .flatten()
             });
-            // A picture or chart that fits no page keeps its place (#994).
-            let visual = column_visual(src).filter(|&(_, height)| height <= content_h);
+            // A picture or chart that fits no page keeps its place (#994). The preview without saved
+            // lines keeps the space before at a page top, so in one column it counts here too.
+            let space_before = if region.is_none() {
+                list_space_before(&snap, src)
+            } else {
+                0
+            };
+            let visual = column_visual(src)
+                .filter(|&(_, height)| height.saturating_add(space_before) <= content_h);
             let fit_total = visual
                 .map(|(_, h)| h)
                 .or(uncached_block)
@@ -1550,7 +1562,8 @@ fn list_line_box(doc: &Document, para: &Paragraph, container: i32) -> LineBox {
 }
 
 /// Space before a header, footer or table-cell paragraph (#912). The first paragraph of the list
-/// has it too, unlike the first body paragraph of a page that hosts a floating object.
+/// has it too, unlike the first body paragraph of a page that hosts a floating object. The page fit
+/// of a body paragraph that holds only an inline picture counts it as well (#994).
 pub(crate) fn list_space_before(doc: &Document, para: &Paragraph) -> i32 {
     doc.header
         .para_shapes

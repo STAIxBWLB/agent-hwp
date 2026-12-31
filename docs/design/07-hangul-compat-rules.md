@@ -538,8 +538,7 @@ When Hangul lays out a paragraph that holds only an inline table and has no save
 - The line height is the object height plus the table's own top and bottom outer margins. A caption
   above or below adds its gap and its text, down to the bottom of its last line, to the line and not
   to the object. In two files saved by Hangul a 1700 table with an 850 gap and a bottom caption of two
-  paragraphs, whose last line starts at 5100 and is 1000 high, stands on a line of 8650. Several lines
-  were measured below the table only; one line measured the same above and below.
+  paragraphs, whose last line starts at 5100 and is 1000 high, stands on a line of 8650. Several lines were measured below the table only, so a caption above counts only when it is one line; one line measured the same above and below.
 
 | Rows (stored / needed by text) | Stored object | Outer margins | Line |
 | --- | ---: | ---: | ---: |

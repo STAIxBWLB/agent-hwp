@@ -2175,12 +2175,22 @@ fn layout_document_pages(
             };
             let visual = crate::lineseg::column_visual(para);
             // No page holds this picture or chart, whether its line is saved or placed here.
+            // In one column the space before counts, except above a line saved at the page top.
+            let space_before =
+                if flowing || para.line_segs.first().is_some_and(|line| line.v_pos == 0) {
+                    0
+                } else {
+                    crate::lineseg::list_space_before(doc, para)
+                };
             if let Some((_, height)) = visual
-                && height > body_box.height_hu
+                && height.saturating_add(space_before) > body_box.height_hu
             {
                 warnings.push_once(
                     RenderIssueCode::ParagraphLineContentOverflow,
-                    format!("{}", (height - body_box.height_hu) / 100),
+                    format!(
+                        "{}",
+                        (height.saturating_add(space_before) - body_box.height_hu) / 100
+                    ),
                 );
             }
             let needed = if kept {

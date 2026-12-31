@@ -2645,7 +2645,7 @@ fn a_keep_rule_elsewhere_does_not_reject_a_tall_column_picture() {
 }
 
 /// #994: in a one-column section a hard break advances the pitch of its saved line and nothing more,
-/// so both formats keep the lines at their saved distance and inside the body.
+/// so both formats keep the lines at their saved distance and break the page at the same line.
 #[test]
 fn hard_breaks_keep_the_saved_pitch_in_one_column() {
     const LINES: usize = 46;
@@ -2662,6 +2662,7 @@ fn hard_breaks_keep_the_saved_pitch_in_one_column() {
             input["page"][format!("margin_{side}_mm")] = json!(20);
         }
         let pitch = f64::from(percent) / 10.;
+        let mut formats = vec![];
         for file in ["break.hwpx", "break.hwp"] {
             compose(&dir, &input, file);
             // One box per page: the lines of the paragraph on that page.
@@ -2677,7 +2678,21 @@ fn hard_breaks_keep_the_saved_pitch_in_one_column() {
                 (drawn - saved).abs() < 3. * boxes.len() as f64,
                 "{file} at {percent}%: {drawn} instead of {saved}: {boxes:?}"
             );
+            formats.push(boxes);
         }
+        // The same page breaks: a line more on one page makes its box higher by a whole pitch. The
+        // place of the first line on a page differs between the formats and is not compared.
+        let [hwpx, hwp] = &formats[..] else {
+            unreachable!()
+        };
+        assert!(
+            hwpx.len() == hwp.len()
+                && hwpx
+                    .iter()
+                    .zip(hwp)
+                    .all(|(a, b)| { a.0 == b.0 && ((a.4 - a.3) - (b.4 - b.3)).abs() < 3. }),
+            "{percent}%: {hwpx:?} and {hwp:?}"
+        );
     }
 }
 
@@ -2688,9 +2703,39 @@ const PIXEL_GIF: [u8; 43] = [
     0x02, 0x00, 0x01, 0x00, 0x00, 0x02, 0x02, 0x44, 0x01, 0x00, 0x3b,
 ];
 
+/// The one picture a document draws, as (page, x, top, bottom), and whether the render reports a
+/// line that is taller than the page.
+fn drawn_picture(document: &Document, name: &str) -> ((usize, f32, f32, f32), bool) {
+    let mut issues = hwp_render::RenderIssueAccumulator::new();
+    let (list, _) = hwp_render::layout::layout_document_with_segments(
+        document,
+        &mut hwp_render::FontStore::new_isolated(),
+        &mut issues,
+    );
+    let images: Vec<_> = list
+        .pages
+        .iter()
+        .enumerate()
+        .flat_map(|(page, p)| p.items.iter().map(move |item| (page, item)))
+        .filter_map(|(page, item)| match item {
+            hwp_render::display::Item::Image { x, y, h, .. } => Some((page, *x, *y, y + h)),
+            _ => None,
+        })
+        .collect();
+    let [image] = images[..] else {
+        panic!("{name}: {images:?}");
+    };
+    let reported = issues
+        .finish()
+        .issues
+        .iter()
+        .any(|issue| issue.code == hwp_render::RenderIssueCode::ParagraphLineContentOverflow);
+    (image, reported)
+}
+
 /// #994: an inline picture that no longer fits below the text, but fits an empty page or column,
 /// moves there whole in both formats, also when it is exactly as high as the body. A taller one
-/// is reported.
+/// is reported. The space before its paragraph counts in the fit.
 #[test]
 fn an_inline_picture_that_fits_an_empty_page_moves_there() {
     let dir = workspace("picture-page-fit");
@@ -2716,40 +2761,54 @@ fn an_inline_picture_that_fits_an_empty_page_moves_there() {
             for file in ["picture.hwpx", "picture.hwp"] {
                 let document = compose(&dir, &input, file);
                 let name = format!("{file}, {columns} column(s), {height} mm");
-                let mut issues = hwp_render::RenderIssueAccumulator::new();
-                let (list, _) = hwp_render::layout::layout_document_with_segments(
-                    &document,
-                    &mut hwp_render::FontStore::new_isolated(),
-                    &mut issues,
-                );
-                let images: Vec<_> = list
-                    .pages
-                    .iter()
-                    .enumerate()
-                    .flat_map(|(page, p)| p.items.iter().map(move |item| (page, item)))
-                    .filter_map(|(page, item)| match item {
-                        hwp_render::display::Item::Image { x, y, h, .. } => {
-                            Some((page, *x, *y, y + h))
-                        }
-                        _ => None,
-                    })
-                    .collect();
-                let [(page, x, top, bottom)] = images[..] else {
-                    panic!("{name}: {images:?}");
-                };
+                let ((page, x, top, bottom), reported) = drawn_picture(&document, &name);
                 let moved = page > 0 || x > 74. * 72. / 25.4;
-                assert_eq!(moved, moves, "{name}: {images:?}");
+                assert_eq!(moved, moves, "{name}: {page} {x}");
                 if moves {
                     assert!(
                         top > 70. && bottom < 185. * 72. / 25.4 + 0.1,
-                        "{name}: {images:?}"
+                        "{name}: {top} {bottom}"
                     );
                 }
-                let reported = issues.finish().issues.iter().any(|issue| {
-                    issue.code == hwp_render::RenderIssueCode::ParagraphLineContentOverflow
-                });
                 assert_eq!(reported, height > 160, "{name}");
             }
+        }
+    }
+    // 5 mm before the paragraph: 154 mm still fits the body with it, 156 mm fits only without it.
+    for (height, moves) in [(154, true), (156, false)] {
+        let mut blocks: Vec<_> = (0..6).map(|_| para("Line")).collect();
+        blocks.push(json!({"type":"image","path":"p.gif","width_mm":40,"height_mm":height}));
+        blocks.push(para("After"));
+        let mut input = spec(json!(blocks));
+        for side in ["top", "bottom"] {
+            input["page"][format!("margin_{side}_mm")] = json!(25);
+        }
+        for side in ["header", "footer"] {
+            input["page"][format!("margin_{side}_mm")] = json!(0);
+        }
+        let mut document = compose(&dir, &input, "spaced.hwpx");
+        let picture = document.sections[0].paragraphs.len() - 2;
+        let mut shape = document.header.para_shapes
+            [document.sections[0].paragraphs[picture].para_shape.0 as usize]
+            .clone();
+        // Stored at twice the distance.
+        shape.spacing_top = 2 * 1417;
+        document.sections[0].paragraphs[picture].para_shape.0 =
+            document.header.para_shapes.len() as _;
+        document.header.para_shapes.push(shape);
+        for paragraph in &mut document.sections[0].paragraphs {
+            paragraph.line_segs.clear();
+        }
+        let saved = synthesized(document.clone());
+        assert!(!saved.sections[0].paragraphs[picture].line_segs.is_empty());
+        for (form, document) in [("without saved lines", document), ("saved lines", saved)] {
+            let name = format!("{form}, {height} mm after a space");
+            let ((page, _, top, bottom), reported) = drawn_picture(&document, &name);
+            assert_eq!(
+                (page > 0, reported),
+                (moves, !moves),
+                "{name}: {top} {bottom}"
+            );
         }
     }
 }
