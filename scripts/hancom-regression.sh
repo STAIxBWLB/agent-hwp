@@ -51,10 +51,14 @@
 #
 # Exit status:
 #   0  clean pass: every expected case published, no known failure, no skip.
-#   1  regression: a case failed, nothing was published, no index was written.
-#   2  usage or precondition error: the run never started generating.
+#   1  nothing was published: a case failed, or the finished set could not be
+#      put in place. `current` still serves what it served before.
+#   2  usage or precondition error, or another run holds the destination: the
+#      run never started generating.
 #   3  published, but NOT a clean pass: known failures and/or skips are present
 #      and the index says `"clean": false`. A caller must not read 3 as a pass.
+#   4  unknown: the finished set is in the destination, but the run could not
+#      confirm which generation `current` serves. No generation was removed.
 set -uo pipefail
 # Under pipefail, `printf ... | grep -q` can read a match as a miss: grep -q exits on the
 # first match, printf still writing gets SIGPIPE (141), and the pipeline fails (#368).
@@ -165,7 +169,11 @@ if [[ "$DEST_REAL" == "$REPO_REAL" || "$DEST_REAL" == "$REPO_REAL/"* ]]; then
   exit 2
 fi
 DEST="$DEST_REAL"
-mkdir -p "$DEST"
+if ! mkdir -p "$DEST" || [[ ! -d "$DEST" ]]; then
+  echo "the destination is not a directory this run can create or use: $DEST" >&2
+  echo "Choose a directory you can write to." >&2
+  exit 2
+fi
 
 # --- binary resolution -------------------------------------------------------
 # The release binary, or an executable the caller took explicit responsibility
@@ -229,6 +237,27 @@ print(json.dumps({
 }))
 ' "$HWP_PATH" "$HWP_VERSION" "$HWP_SHA256" "$HWP_EXPLICIT")"
 
+# One run at a time per destination, or one run could prune what another has just
+# published. The lock belongs to descriptor 9, so it leaves no file behind and the
+# kernel drops it once this run and every command it started have ended.
+exec 9<"$DEST" || {
+  echo "the destination cannot be read: $DEST. Check its permissions, then run again." >&2
+  exit 2
+}
+python3 -I -c '
+import fcntl
+import sys
+
+try:
+    fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    raise SystemExit("another run is using this destination: " + sys.argv[1]
+                     + ". Wait until it ends, or choose another destination.")
+except OSError as error:
+    raise SystemExit("the destination cannot be locked: %s: %s. Choose one on a local disk."
+                     % (sys.argv[1], error))
+' "$DEST" || exit 2
+
 set -e
 WORK="$(mktemp -d)"
 
@@ -248,15 +277,17 @@ GEN_FINAL=""
 # else (a real directory, a symlink aimed somewhere else) is refused rather
 # than absorbed, so a rerun can never merge into unmanaged contents.
 if [[ -L "$CURRENT" ]]; then
-  current_target="$(readlink "$CURRENT")"
-  case "$current_target" in
-    gen-*/|gen-*) ;;
-    *)
-      echo "$CURRENT is a symlink to '$current_target', which this script does not manage." >&2
-      echo "Move it aside, or choose an empty destination." >&2
-      exit 2
-      ;;
-  esac
+  current_target="$(readlink "$CURRENT")" || {
+    echo "$CURRENT could not be read." >&2
+    echo "Check the link and its permissions, or choose an empty destination." >&2
+    exit 2
+  }
+  # One name beside the link: a path through a generation is not a generation.
+  if [[ "${current_target%/}" != gen-* || "${current_target%/}" == */* ]]; then
+    echo "$CURRENT is a symlink to '$current_target', which this script does not manage." >&2
+    echo "Move it aside, or choose an empty destination." >&2
+    exit 2
+  fi
 elif [[ -e "$CURRENT" ]]; then
   echo "$CURRENT exists and is not a symlink managed by this script." >&2
   echo "Move it aside, or choose an empty destination." >&2
@@ -266,15 +297,29 @@ fi
 mkdir "$GEN"   # no -p: a colliding generation directory is an error, not a merge
 STAGE="$GEN"   # every artifact is generated straight into the new generation
 
+# Does `current` serve generation $1? 0: yes. 1: proven not to. 2: cannot tell.
+# A generation is deleted on the answer 1, so that one needs proof: `current` is absent,
+# or it resolves to a directory of another name. A false -ef alone also means a failed lookup.
+serves() {
+  local target
+  [[ -d "$1" ]] || return 2
+  [[ "$CURRENT" -ef "$1" ]] && return 0
+  [[ ! -L "$CURRENT" && ! -e "$CURRENT" ]] && return 1
+  target="$(cd -P "$CURRENT/" 2>/dev/null && pwd -P)" || return 2
+  [[ -n "$target" && "${target##*/}" != "${1##*/}" ]] && return 1
+  return 2
+}
+
 # shellcheck disable=SC2329  # invoked by the EXIT trap below
 cleanup() {
-  rm -rf "$WORK" "$GEN"
+  # A failure in here must not replace the status the run already has.
+  rm -rf "$WORK" "$GEN" || true
   # A generation renamed into place but never linked from `current` is an
   # orphan. Remove it so the destination only ever holds published sets.
-  if [[ -n "$GEN_FINAL" && -d "$GEN_FINAL" ]]; then
-    if [[ "$(readlink "$CURRENT" 2>/dev/null)" != "$(basename "$GEN_FINAL")" ]]; then
-      rm -rf "$GEN_FINAL"
-    fi
+  if [[ -n "$GEN_FINAL" ]]; then
+    local state=0
+    serves "$GEN_FINAL" || state=$?
+    [[ "$state" -ne 1 ]] || rm -rf "$GEN_FINAL" || true
   fi
 }
 trap cleanup EXIT
@@ -298,7 +343,7 @@ source, target = sys.argv[1:3]
 if not os.path.isdir(source):
     raise SystemExit("HWP_CERT_FONT_DIR is not a directory: " + source)
 os.mkdir(target, 0o755)
-# certify's limits (certification.rs MAX_FONT_FILES, MAX_FONT_FILE_BYTES,
+# The limits of certify (certification.rs MAX_FONT_FILES, MAX_FONT_FILE_BYTES,
 # MAX_FONT_TOTAL_BYTES): a set past them would publish policies certify refuses.
 MAX_FILES, MAX_FILE_BYTES, MAX_TOTAL_BYTES = 128, 32 * 1024 * 1024, 128 * 1024 * 1024
 manifest, seen, total = [], set(), 0
@@ -310,11 +355,11 @@ for name in sorted(os.listdir(source)):
         data = handle.read()
     total += len(data)
     if len(data) > MAX_FILE_BYTES:
-        raise SystemExit("HWP_CERT_FONT_DIR font exceeds certify's 32 MiB per-file limit: " + name)
+        raise SystemExit("HWP_CERT_FONT_DIR font exceeds the 32 MiB per-file limit of certify: " + name)
     if total > MAX_TOTAL_BYTES:
-        raise SystemExit("HWP_CERT_FONT_DIR fonts exceed certify's 128 MiB total limit")
+        raise SystemExit("HWP_CERT_FONT_DIR fonts exceed the 128 MiB total limit of certify")
     if len(manifest) >= MAX_FILES:
-        raise SystemExit("HWP_CERT_FONT_DIR holds more than certify's 128-font limit")
+        raise SystemExit("HWP_CERT_FONT_DIR holds more than the 128-font limit of certify")
     digest = hashlib.sha256(data).hexdigest()
     # certify refuses a manifest pinning the same bytes twice.
     if digest in seen:
@@ -1085,31 +1130,90 @@ for directory in ([os.path.join(gen, "fonts")] if font_manifest != "none" else [
 # Two renames, both atomic, in this order: the finished generation becomes an
 # immutable gen-<timestamp> directory, then `current` swings onto it. Until the
 # second rename lands, every reader still sees the previous generation whole.
-GEN_FINAL="$DEST/gen-$GEN_STAMP"
-[[ -e "$GEN_FINAL" ]] && { echo "generation already exists: $GEN_FINAL" >&2; exit 1; }
-mv "$GEN" "$GEN_FINAL"
-CURRENT_PREVIOUS="$(readlink "$CURRENT" 2>/dev/null || true)"
-ln -s "$(basename "$GEN_FINAL")" "$CURRENT.new.$$"
-mv -f "$CURRENT.new.$$" "$CURRENT"
+GEN_NAME="gen-$GEN_STAMP"
+if [[ -e "$DEST/$GEN_NAME" || -L "$DEST/$GEN_NAME" ]]; then
+  echo "generation already exists: $DEST/$GEN_NAME; nothing was published. Run again." >&2
+  exit 1
+fi
+
+# Pruning keeps the generation `current` serves now, so find it before the swap.
+PREVIOUS=""
+for candidate in "$DEST"/gen-*; do
+  if [[ -d "$candidate" && "$CURRENT" -ef "$candidate" ]]; then
+    PREVIOUS="$candidate"
+  fi
+done
+
+# From here on the exit status says what `current` serves, so every exit names its status:
+# a failing command must not end the run, nor a reader of its output that has gone away.
+set +e
+trap '' PIPE
+# A signal between the two renames would run cleanup while the helper is still at work.
+trap '' INT TERM HUP
+GEN_FINAL="$DEST/$GEN_NAME"
+swap_status=0
+# The new link starts inside the generation, so it goes away with it if the swap fails.
+# Not `mv` for the swap: it follows `current` and drops the link inside the old generation.
+python3 -I -c '
+import os
+import sys
+
+staged, final, current = sys.argv[1:4]
+os.symlink(os.path.basename(final), os.path.join(staged, ".current"))
+os.rename(staged, final)
+os.replace(os.path.join(final, ".current"), current)
+' "$GEN" "$GEN_FINAL" "$CURRENT" || swap_status=$?
+trap - INT TERM HUP
+
+# The helper can fail after the swap took effect, so ask `current`, not its status.
+served=0
+serves "$GEN_FINAL" || served=$?
+if [[ "$served" -eq 1 ]] || [[ ! -e "$GEN_FINAL" && -d "$GEN" ]]; then
+  echo "$CURRENT could not be switched; nothing was published." >&2
+  echo "Check the free space and the permissions of $DEST, then run again." >&2
+  exit 1
+fi
+if [[ "$served" -ne 0 || ! -f "$CURRENT/$INDEX_NAME" ]]; then
+  GEN_FINAL=""   # keep it: cleanup may read `current` again and decide otherwise
+  echo "cannot confirm which generation $CURRENT serves; the new one is $DEST/$GEN_NAME." >&2
+  echo 'No generation was removed. Check the link by hand before using the set.' >&2
+  exit 4
+fi
+GEN_FINAL=""   # published: no longer an orphan, whatever a later look at `current` says
+[[ "$swap_status" -eq 0 ]] \
+  || echo "warning: the switch reported status $swap_status, but $CURRENT serves the new generation." >&2
 
 # Keep the generation `current` points at plus the one before it: the owner may
 # have written receipts into the previous generation, and losing those to a
 # rerun would destroy real observations. Anything older is removed, so the
 # destination never accumulates orphan artifacts.
+# Without a generation before it, any of the others may be the one with the receipts.
+unpruned=0
 for stale in "$DEST"/gen-*; do
-  [[ -d "$stale" ]] || continue
-  stale_name="$(basename "$stale")"
-  [[ "$stale_name" == "$(basename "$GEN_FINAL")" ]] && continue
-  [[ -n "$CURRENT_PREVIOUS" && "$stale_name" == "${CURRENT_PREVIOUS%/}" ]] && continue
-  rm -rf "$stale"
+  [[ "$stale" != "$DEST/$GEN_NAME" ]] || continue
+  if [[ -z "$PREVIOUS" ]]; then
+    unpruned=$((unpruned + 1))
+    continue
+  fi
+  # An unreadable previous generation must not make its own entry look stale.
+  [[ -d "$PREVIOUS" && "$stale" != "$PREVIOUS" && ! "$stale" -ef "$PREVIOUS" ]] || continue
+  state=0
+  serves "$stale" || state=$?
+  [[ "$state" -eq 1 ]] || continue
+  rm -rf "$stale" \
+    || echo "warning: the old generation $stale could not be removed; remove it by hand." >&2
 done
+if [[ "$unpruned" -gt 0 ]]; then
+  echo "warning: $CURRENT served no generation this run could find, so no old generation was removed." >&2
+  echo "Remove the ones you do not need by hand; look for receipts in them first." >&2
+fi
 
 echo
 echo "=== regeneration report ==="
 [[ ${#REPORT[@]} -eq 0 ]] || printf '%s\n' "${REPORT[@]}"
 echo
-echo "Published: $published artifact(s) in generation $(basename "$GEN_FINAL")"
-echo "Current: $CURRENT -> $(basename "$GEN_FINAL")"
+echo "Published: $published artifact(s) in generation $GEN_NAME"
+echo "Current: $CURRENT -> $GEN_NAME"
 echo "Index: $CURRENT/$INDEX_NAME"
 echo "Receipts directory (empty): $CURRENT/receipts"
 if [[ "$FONT_MANIFEST_JSON" == '"none"' ]]; then

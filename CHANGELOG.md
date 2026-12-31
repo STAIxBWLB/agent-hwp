@@ -107,6 +107,11 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   [#1028](https://github.com/STAIxBWLB/agent-hwp/issues/1028)).
 - Writing `.hwp` now warns about a column kind or direction the format cannot hold instead of
   changing it silently ([#935](https://github.com/STAIxBWLB/agent-hwp/issues/935)).
+- The Hancom checklist script (`scripts/hancom-regression.sh`) switches `current` to the new
+  generation on every run; a second run used to leave it on the old one. It removes a generation only
+  when `current` demonstrably serves another, refuses a destination another run is using, exits 4
+  when it cannot confirm what `current` serves, and parses under the bash 3.2 of macOS
+  ([#1040](https://github.com/STAIxBWLB/agent-hwp/issues/1040)).
 - Reading `.hwpx` skips elements inside a table's `hp:inMargin`, and keeps an empty paragraph that a
   table cell writes as a self-closing `hp:p`
   ([#991](https://github.com/STAIxBWLB/agent-hwp/issues/991)).
