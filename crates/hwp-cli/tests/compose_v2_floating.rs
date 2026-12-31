@@ -2,6 +2,8 @@
 //! boxes only, never glyphs.
 #[path = "common/fixture_skip.rs"]
 mod fixture_skip;
+#[path = "../../hwp-render/tests/support/font.rs"]
+mod font;
 #[path = "common/temp_path.rs"]
 mod temp_path;
 
@@ -139,7 +141,13 @@ fn laid_out(mut document: Document) -> hwp_render::display::DisplayList {
 }
 
 fn laid_out_as_stored(document: &Document) -> hwp_render::display::DisplayList {
-    let mut fonts = hwp_render::FontStore::new_isolated();
+    laid_out_with(document, hwp_render::FontStore::new_isolated())
+}
+
+fn laid_out_with(
+    document: &Document,
+    mut fonts: hwp_render::FontStore,
+) -> hwp_render::display::DisplayList {
     let mut issues = hwp_render::RenderIssueAccumulator::new();
     hwp_render::layout::layout_document(document, &mut fonts, &mut issues)
 }
@@ -1934,14 +1942,19 @@ fn the_chapter_example_keeps_each_tab_to_its_chapter() {
         .join("../../examples/document-spec-v2/chapter-tabs.json");
     let spec: Value = serde_json::from_slice(&fs::read(example).unwrap()).unwrap();
     // An existing paragraph grows past the end of its page: 60 lines, where a page holds about 40.
+    // The lines need a face to have a height, and the synthetic one draws "A".
+    let family = "HWP Layout Fixture";
+    let face = dir.join("fixture.ttf");
+    fs::write(&face, font::weight_font(family, 400)).unwrap();
     let mut longer = spec.clone();
-    let runs = longer["document"]["sections"][1]["blocks"][1]["runs"]
-        .as_array_mut()
-        .unwrap();
+    longer["document"]["styles"]["longer"] = json!({"font_family": family, "font_size_pt": 10});
+    let paragraph = &mut longer["document"]["sections"][1]["blocks"][1];
+    paragraph["style"] = json!("longer");
+    let runs = paragraph["runs"].as_array_mut().unwrap();
     for _ in 0..60 {
         runs.extend([
             json!({"type": "line_break"}),
-            json!({"type": "text", "text": "Added"}),
+            json!({"type": "text", "text": "A"}),
         ]);
     }
     let mut rebound = spec.clone();
@@ -1988,7 +2001,9 @@ fn the_chapter_example_keeps_each_tab_to_its_chapter() {
             ),
         ] {
             // As each format stores it: composed HWPX holds no lines, and `ahwp render` adds none.
-            let pages = picture_boxes(&laid_out_as_stored(&document));
+            let mut fonts = hwp_render::FontStore::new_isolated();
+            fonts.load_file(&face).unwrap();
+            let pages = picture_boxes(&laid_out_with(&document, fonts));
             assert_eq!(pages.len(), expected.len(), "{target}");
             for (page, expected) in pages.iter().zip(expected) {
                 assert_places(page, &[expected], target);
