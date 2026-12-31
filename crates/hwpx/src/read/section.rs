@@ -185,12 +185,8 @@ pub fn read_raw_run_object(raw: &str, in_ctrl: bool) -> Vec<Control> {
     }
 }
 
-/// Consumes one hp:p element.
-fn parse_paragraph(
-    reader: &mut XmlReader<'_>,
-    start: &BytesStart<'_>,
-    warnings: &mut Vec<String>,
-) -> Result<Paragraph> {
+/// The paragraph the attributes of an hp:p tag describe, without content.
+fn paragraph_header(start: &BytesStart<'_>) -> Paragraph {
     let mut para = Paragraph {
         para_shape: ParaShapeId(attr_u16(start, "paraPrIDRef").unwrap_or(0)),
         style: StyleId(attr_u16(start, "styleIDRef").unwrap_or(0)),
@@ -203,6 +199,17 @@ fn parse_paragraph(
     if attr(start, "columnBreak").as_deref() == Some("1") {
         para.header.break_type |= 0x08;
     }
+    para
+}
+
+/// Consumes one hp:p element through its end tag. A self-closing hp:p has no end tag, so it must
+/// not come here: [`paragraph_header`] is all of it.
+fn parse_paragraph(
+    reader: &mut XmlReader<'_>,
+    start: &BytesStart<'_>,
+    warnings: &mut Vec<String>,
+) -> Result<Paragraph> {
+    let mut para = paragraph_header(start);
     let mut wchar_pos = 0u32;
     let mut last_shape: Option<u16> = None;
 
@@ -1325,7 +1332,9 @@ fn parse_table(
     let mut inheriting = Vec::new();
 
     loop {
-        match next_event(reader)? {
+        let event = next_event(reader)?;
+        let paired = matches!(event, Event::Start(_));
+        match event {
             // This table's inner margins, ordered left/right/top/bottom, as one tag or as a pair.
             // parse_cell consumes nested tables inside tc, so only this table's reach this loop.
             Event::Start(e) | Event::Empty(e)
@@ -1336,6 +1345,10 @@ fn parse_table(
                     if let Some(value) = attr_margin(&e, name) {
                         table.inner_margins[side] = value;
                     }
+                }
+                // The element has no content of its own, so nothing inside a pair is this table's.
+                if paired {
+                    skip_subtree(reader, b"inMargin")?;
                 }
             }
             Event::Start(e) => match e.local_name().as_ref().as_bytes() {
@@ -1511,7 +1524,9 @@ fn parse_cell(
         paragraphs: Vec::new(),
     };
     loop {
-        match next_event(reader)? {
+        let event = next_event(reader)?;
+        let empty = matches!(event, Event::Empty(_));
+        match event {
             Event::Start(e) | Event::Empty(e) => match e.local_name().as_ref().as_bytes() {
                 b"cellAddr" => {
                     cell.col = attr_u16(&e, "colAddr").unwrap_or(0);
@@ -1547,9 +1562,11 @@ fn parse_cell(
                     };
                     cell.list_attr |= va << 5;
                 }
-                b"p" => {
-                    cell.paragraphs.push(parse_paragraph(reader, &e, warnings)?);
-                }
+                b"p" => cell.paragraphs.push(if empty {
+                    paragraph_header(&e)
+                } else {
+                    parse_paragraph(reader, &e, warnings)?
+                }),
                 _ => {}
             },
             Event::End(e) if e.local_name().as_ref().as_bytes() == b"tc" => break,

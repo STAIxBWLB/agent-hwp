@@ -92,6 +92,12 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   [#1028](https://github.com/STAIxBWLB/agent-hwp/issues/1028)).
 - Writing `.hwp` now warns about a column kind or direction the format cannot hold instead of
   changing it silently ([#935](https://github.com/STAIxBWLB/agent-hwp/issues/935)).
+- Reading `.hwpx` skips elements inside a table's `hp:inMargin`, and keeps an empty paragraph that a
+  table cell writes as a self-closing `hp:p`
+  ([#991](https://github.com/STAIxBWLB/agent-hwp/issues/991)).
+- Converting to `.hwp` reports `text_wrap_unrepresentable` once for a table that has a text wrap but
+  whose stored object data is too short to hold it, also when `.hwp` has no code for that wrap
+  ([#981](https://github.com/STAIxBWLB/agent-hwp/issues/981)).
 
 ## [2.9.0]
 
@@ -120,12 +126,15 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - A report path that names the input or the output document makes `edit`, `redact`, `render`,
   `convert`, `split` and MCP `hwp_edit` fail instead of replacing that document. Most such runs stop
   before anything is written. When only the volume makes two names one file (NFC and NFD on macOS),
-  or the report names a picture that a Markdown export extracts, some files can already be written:
-  check which files exist before running again with another report path
+  or the report names a picture that a Markdown export extracts, some files can already be written.
+  Check what those files hold before running again with another report path, not only that they
+  exist: after `split --loss-report` the shared file can hold only the JSON report, and after
+  `edit --report` it holds the edited document
   ([#900](https://github.com/STAIxBWLB/agent-hwp/issues/900)).
 - A table row that only merged cells cover is now sized from those cells, as Hangul does. This
   applies when the table's cells hold only text and inline pictures, each picture alone in its
-  paragraph without a caption or outer margins; #1013 lists what still keeps the old height. Such a
+  paragraph without a caption or outer margins and with its affect-line-spacing setting off; #1013
+  lists what still keeps the old height. Such a
   table can get shorter or taller in the preview, and the line height written for an inline one
   without a saved line can change, so page counts can change. When a merged cell covers such a row
   and none of its rows states `height_mm`, `compose` now stores at least the height of all its rows
@@ -232,11 +241,13 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - Draw a table row that no single-row cell sizes at the height its merged cells leave it, as Hangul
   does (#1011). The preview gave such a row the average height of the other rows, so the table came
   out too tall or too short and could overlap the text after it. The line that `ahwp` writes for an
-  inline table without a saved line now uses the same row height instead of one line of text. When
+  inline table without a saved line now uses the same row height; for a table that stores no height
+  it used one line of text before. When
   the rows state no `height_mm`, `ahwp compose` now stores at least the height of all its rows on a
   merged cell that covers such a row; it stored one row's height per paragraph before. All of this
   applies to tables whose cells hold only text and inline pictures, each picture alone in its
-  paragraph without a caption or outer margins. A table with a nested table, an equation, a shape, a
+  paragraph without a caption or outer margins and with its affect-line-spacing setting off. A table
+  with a nested table, an equation, a shape, a
   chart, any other picture, or text that ends in a line break keeps the row heights it had (#1013).
   With line spacing below 100 percent or mixed font sizes in a line, the line written to `.hwp` can
   still be shorter than the drawn table (#987). A cell that starts outside the table's columns,
@@ -292,7 +303,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   IN_FRONT_OF_TEXT 3, as measured on Hancom 12.30.0). Hangul saved TIGHT and THROUGH with SQUARE's
   code there, and the writer does the same, so a `.hwp` round trip turns those two into SQUARE
   (#802). The default wrap is TOP_AND_BOTTOM, as in every fixture: a table without a placement, and
-  a `hp:tbl` without `textWrap`, keep the 0x082A high half. When a `.hwp` table's placement wrap is
+  a `hp:tbl` without `textWrap`, keep the 0x082A high half (0x282A with a caption, which sets bit
+  29). When a `.hwp` table's placement wrap is
   edited after the read, only bits 21-23 of its stored object-common attributes are patched; an
   unedited table stays byte-identical. A TIGHT or THROUGH table written to `.hwp`, and an HWP5-code
   table written to HWPX, is reported as `text_wrap_unrepresentable` instead of changing silently. A
