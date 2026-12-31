@@ -492,7 +492,8 @@ ahwp new --from report.md -o report.hwpx --preset report --toc --section-strips 
   otherwise a warning reports the substitutions and Hangul may break pages differently.
 - In DocumentSpec v2: `"report_blocks": {"toc": true, "section_strips": true}`. Headings are
   paragraphs whose style is named `개요 2` or `개요 3`. Neither works with a multi-column section
-  yet: compose refuses the pair, so turn the block off or keep every section in one column.
+  yet: compose refuses the pair, so turn the block off or keep every section in one column. A strip is
+  150 mm wide, or as wide as the text of a narrower page.
 - Contents after a cover (DocumentSpec 2.1): instead of `toc`, give the ids of the first and last body
   section, for example
   `"report_blocks": {"body_toc": {"first_section": "chapter-1", "last_section": "chapter-2"}}`.

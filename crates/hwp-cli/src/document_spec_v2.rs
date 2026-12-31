@@ -497,7 +497,13 @@ pub fn compile_spec_v2_with_fonts(
         }
     }
     let strips = if spec.report_blocks.section_strips {
-        hwp_convert::report_blocks::apply_section_strips(&mut document)
+        // A strip stays inside a page narrower than the one it is made for.
+        let width = |section: usize, paragraph: usize| {
+            let line = body_sources.line_width(section, paragraph);
+            line.min(hwp_convert::report_blocks::STRIP_WIDTH)
+        };
+        refuse_strips_without_room(&document, &body_sources, &width).map_err(under_document)?;
+        hwp_convert::report_blocks::apply_section_strips_with(&mut document, width)
     } else {
         0
     };
@@ -791,6 +797,34 @@ fn refuse_report_blocks_in_columns(
 
 /// The path of a 1.0 compiler error starts at the root of its own document, which a 2.x spec holds
 /// under `document`. Its messages are right already (`root` of `compile_spec_with_options`).
+/// A strip has a number cell of a fixed width, so a narrow page leaves its title no room.
+fn refuse_strips_without_room(
+    document: &hwp_model::Document,
+    sources: &document_spec::BodySources,
+    width: &impl Fn(usize, usize) -> i32,
+) -> Result<(), ComposeError> {
+    let least = hwp_convert::report_blocks::MIN_STRIP_WIDTH;
+    for (at, section) in document.sections.iter().enumerate() {
+        for (index, paragraph) in section.paragraphs.iter().enumerate() {
+            let width = width(at, index);
+            if width < least
+                && hwp_convert::report_blocks::section_strip_heading(document, paragraph).is_some()
+            {
+                let mm = |unit: i32| f64::from(unit) * 25.4 / 7200.;
+                return Err(compile_error(
+                    sources.path(at, index),
+                    format!(
+                        "a section strip needs a line of at least {:.3} mm, and this page gives {:.3} mm. Use a wider page or smaller side margins, or turn section_strips off",
+                        mm(least),
+                        mm(width)
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn under_document(mut error: ComposeError) -> ComposeError {
     let place = |path: &mut String| {
         if path.starts_with('$') {

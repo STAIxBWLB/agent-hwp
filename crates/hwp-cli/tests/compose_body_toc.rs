@@ -567,13 +567,28 @@ fn the_report_counts_the_contents() {
     for section in spec["document"]["sections"].as_array_mut().unwrap() {
         section.as_object_mut().unwrap().remove("header");
     }
-    for target in FORMATS {
-        let document = composed(&dir, &spec, target);
+    // `toc` lists the first section, so it gets the spec without the cover.
+    let mut front = spec.clone();
+    let sections = front["document"]["sections"].as_array_mut().unwrap();
+    sections.remove(0);
+    front["report_blocks"] = json!({"section_strips": true, "toc": true});
+    for (spec, target) in [&spec, &front]
+        .into_iter()
+        .flat_map(|s| FORMATS.map(|t| (s, t)))
+    {
+        let document = composed(&dir, spec, target);
         let path = dir.join(target);
         fs::remove_file(path).unwrap();
-        let output = run(&dir, &["compose", "spec.json", "-o", target, "--report"]);
+        let args = ["compose", "spec.json", "-o", target, "--report"];
+        let output = run(&dir, &args);
         assert!(output.status.success(), "{target}");
         let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        fs::remove_file(dir.join(target)).unwrap();
+        let output = run(&dir, &[&args[..], &["--dry-run"]].concat());
+        let dry: Value = serde_json::from_slice(&output.stdout).unwrap();
+        for count in ["paragraphs", "tables"] {
+            assert_eq!(dry[count], report[count], "{target}: {count}");
+        }
         let written: usize = document
             .sections
             .iter()
@@ -628,17 +643,16 @@ fn the_contents_use_the_page_of_the_section_before_the_body() {
         assert!((width - body).abs() <= 2, "{target}: {width} in {body}");
         let pages = pages(&dir, &document);
         assert_eq!(pages[2].runs[0], "목차", "{target}");
-        for (name, height) in [("title", 63.0), ("table", 50.0)] {
+        let apart = "목차 제목과 목차 표(항목 10개)가 같은 쪽에 들어가지 않습니다";
+        let long = "목차 항목이 한 쪽을 넘습니다";
+        for (name, height, reason) in [("title", 63.0, apart), ("table", 50.0, long)] {
             let spec = after_a_preface(8, height);
             let refused = format!("refused-{target}");
             fs::write(dir.join("spec.json"), spec.to_string()).unwrap();
             let output = run(&dir, &["compose", "spec.json", "-o", &refused]);
             let error = String::from_utf8_lossy(&output.stderr);
             assert!(!output.status.success(), "{name} was composed");
-            assert!(
-                error.contains("목차 항목이 한 쪽을 넘습니다"),
-                "{name}: {error}"
-            );
+            assert!(error.contains(reason), "{name}: {error}");
         }
     }
 }
@@ -662,4 +676,72 @@ fn contents_at_the_front_may_leave_their_title_on_the_page_before() {
         let pages = pages(&dir, &document);
         assert_eq!(pages[0].runs, ["목차"], "{target}");
     }
+}
+
+/// A column break that ends the section before the body gives the contents one fresh page, both
+/// when a kept paragraph makes the layout follow it and when nothing does.
+#[test]
+fn a_final_column_break_leaves_no_blank_page_before_the_contents() {
+    let dir = workspace("column-break");
+    for (keep, target) in [true, false]
+        .into_iter()
+        .flat_map(|k| FORMATS.map(|t| (k, t)))
+    {
+        let mut spec = report();
+        let mut cover = para("본문", "COVER");
+        if keep {
+            cover["keep_lines"] = json!(true);
+        }
+        spec["document"]["sections"][0]["blocks"] =
+            json!([cover, {"type": "break", "kind": "column"}]);
+        let document = composed(&dir, &spec, target);
+        let pages = pages(&dir, &document);
+        let first: Vec<_> = pages[..3].iter().map(|page| page.runs.first()).collect();
+        let first: Vec<_> = first
+            .into_iter()
+            .map(|run| run.map(String::as_str))
+            .collect();
+        assert_eq!(
+            first,
+            [Some("COVER"), Some("목차"), Some("Overview")],
+            "{target}, keep_lines {keep}"
+        );
+    }
+}
+
+/// A strip is as wide as the text of a page narrower than the one it is made for, whatever the
+/// width of the contents, and a page without room for its title is refused at the heading.
+#[test]
+fn a_strip_stays_inside_a_narrow_page() {
+    let dir = workspace("strip");
+    let strip = |document: &Document, section: usize| -> i32 {
+        let blocks = &document.sections[section].paragraphs;
+        let table = blocks.iter().find_map(table).expect("a strip");
+        assert_eq!(table.cells.len(), 3);
+        table.cells.iter().map(|cell| cell.width.0).sum()
+    };
+    let mut spec = report();
+    let page = |right: f64| json!({"margin_left_mm": 40, "margin_right_mm": right});
+    spec["document"]["sections"][1]["page"] = page(62.0);
+    for target in FORMATS {
+        let document = composed(&dir, &spec, target);
+        let body = document.sections[1].section_def().unwrap().page.unwrap();
+        let body = body.body_width();
+        let width = strip(&document, 1);
+        assert!(
+            (0..4).contains(&(body - width)),
+            "{target}: {width} in {body}"
+        );
+        assert_eq!(strip(&document, 2), 42520, "{target}");
+    }
+    spec["document"]["sections"][1]["page"] = page(155.5);
+    fs::write(dir.join("spec.json"), spec.to_string()).unwrap();
+    let output = run(&dir, &["compose", "spec.json", "-o", "narrow.hwpx"]);
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(
+        error.contains("$.document.sections[1].blocks[1]")
+            && error.contains("a section strip needs a line of at least"),
+        "{error}"
+    );
 }

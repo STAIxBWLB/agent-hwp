@@ -888,6 +888,11 @@ impl BodySources {
         }
     }
 
+    /// The width a line has at a body paragraph, in HWPUNIT.
+    pub(crate) fn line_width(&self, section: usize, paragraph: usize) -> i32 {
+        self.0[section][paragraph].line_width
+    }
+
     /// The spec section a compiled paragraph comes from.
     pub(crate) fn spec_section(&self, section: usize, paragraph: usize) -> Option<usize> {
         Some(self.0.get(section)?.get(paragraph)?.section)
@@ -5651,7 +5656,8 @@ fn pt_to_hwp(value: f32) -> i32 {
     (f64::from(value) * f64::from(hwp_model::HwpUnit::PER_PT)).round() as i32
 }
 
-fn count_document_paragraphs(document: &hwp_model::Document) -> usize {
+/// Paragraphs of the body, the tables and the nested lists of `document`.
+pub fn count_document_paragraphs(document: &hwp_model::Document) -> usize {
     fn count(paragraph: &hwp_model::Paragraph) -> usize {
         1 + paragraph
             .controls

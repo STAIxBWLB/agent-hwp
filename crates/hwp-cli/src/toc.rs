@@ -200,7 +200,12 @@ fn toc_fits_one_page(
             }
         }
     });
-    if page.is_none() || title_apart || clipped {
+    if title_apart && !clipped && page.is_some() {
+        anyhow::bail!(
+            "{switch}: 목차 제목과 목차 표(항목 {rows}개)가 같은 쪽에 들어가지 않습니다\n해결: 본문 앞 구역의 쪽 높이를 늘리거나 위아래 여백을 줄이세요. 목차에 넣을 제목(개요 2·개요 3)을 줄여도 됩니다"
+        );
+    }
+    if page.is_none() || clipped {
         anyhow::bail!(
             "{switch}: 목차 항목이 한 쪽을 넘습니다 (항목 {rows}개). 목차 표는 쪽을 넘겨 나뉘지 않아 넘친 항목이 잘립니다\n해결: 목차에 넣을 제목(`##`·`###`, 개요 2·개요 3)을 줄이거나 {switch}를 끄고 생성한 뒤 한글에서 목차를 넣으세요"
         );

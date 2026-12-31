@@ -443,7 +443,8 @@ ahwp new --from report.md -o report.hwpx --preset report --toc --section-strips 
   지정하지 않으면 대체 글꼴 경고가 나오고 한글과 쪽 나눔이 다를 수 있다.
 - DocumentSpec v2에서는 `"report_blocks": {"toc": true, "section_strips": true}`. 제목은 스타일
   이름이 `개요 2` 또는 `개요 3`인 문단이다. 두 블록 모두 아직 다단 구역과 함께 쓸 수 없어
-  조합을 거부한다. 블록을 끄거나 모든 구역을 1단으로 둔다.
+  조합을 거부한다. 블록을 끄거나 모든 구역을 1단으로 둔다. 띠 너비는 150mm이고, 본문 폭이 그보다 좁은
+  쪽에서는 본문 폭에 맞춘다.
 - 표지 뒤의 목차(DocumentSpec 2.1): `toc` 대신 본문의 첫 구역과 마지막 구역 id를 적는다. 예:
   `"report_blocks": {"body_toc": {"first_section": "chapter-1", "last_section": "chapter-2"}}`.
   목차는 `first_section` 앞 구역의 끝에서 새 쪽으로 시작하고, 본문 구역의 제목만 문서 순서대로

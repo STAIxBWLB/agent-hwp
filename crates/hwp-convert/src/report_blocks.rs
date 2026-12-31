@@ -42,6 +42,11 @@ const WHITE: u32 = 0x00FF_FFFF;
 /// Number and spacer cell widths: 12 mm and 2 mm in HWPUNIT (1 mm = 283.465 HWPUNIT).
 const NUMBER_WIDTH: i32 = 3402;
 const GAP_WIDTH: i32 = 567;
+/// The width of a section strip: the body of an A4 page with the default margins.
+pub const STRIP_WIDTH: i32 = BODY_WIDTH;
+/// The least width of a section strip whose title cell still has room for text between its left
+/// and right margins: one step of 4, the unit line synthesis rounds a line to.
+pub const MIN_STRIP_WIDTH: i32 = NUMBER_WIDTH + GAP_WIDTH + 2 * CELL_MARGIN as i32 + 4;
 const STRIP_HEIGHT: i32 = 2268;
 /// The placeholder a TOC page cell holds until [`fill_toc`] runs.
 pub const TOC_PLACEHOLDER: &str = "0";
@@ -271,8 +276,14 @@ pub fn section_strip_heading(doc: &Document, para: &Paragraph) -> Option<(String
 
 /// Replaces every level-3 heading of the form `N. Title` with a 1x3 section strip. Returns how
 /// many headings became strips. Headings without a leading number, and headings in nested
-/// lists, stay as they are.
+/// lists, stay as they are. A strip is [`STRIP_WIDTH`] wide.
 pub fn apply_section_strips(doc: &mut Document) -> usize {
+    apply_section_strips_with(doc, |_, _| STRIP_WIDTH)
+}
+
+/// [`apply_section_strips`] with the width of the strip that replaces a paragraph, by section and
+/// paragraph index. The caller keeps it at [`MIN_STRIP_WIDTH`] or more.
+pub fn apply_section_strips_with(doc: &mut Document, width: impl Fn(usize, usize) -> i32) -> usize {
     let Some(h3) = style_index(doc, "개요 3") else {
         return 0;
     };
@@ -291,7 +302,7 @@ pub fn apply_section_strips(doc: &mut Document) -> usize {
             };
             let s = shapes.get_or_insert_with(|| strip_shapes(doc, heading_shape));
             let style = StyleId(h3);
-            let title_width = BODY_WIDTH - NUMBER_WIDTH - GAP_WIDTH;
+            let title_width = width(si, pi) - NUMBER_WIDTH - GAP_WIDTH;
             let cells = vec![
                 cell(
                     0,
@@ -688,8 +699,9 @@ pub fn insert_toc(doc: &mut Document) -> Option<TocPlan> {
 
 /// Lists the level-2 and level-3 headings (strips included) of the sections `body` in a TOC at
 /// the end of the section before them, on a page of its own, and restarts page numbering at 1
-/// where the first body section opens, blank pages at its start included. The TOC takes the width of the page it stands on, and
-/// no existing paragraph changes its index. An error leaves the document untouched.
+/// where the first body section opens, blank pages at its start included. The TOC takes the width
+/// of the page it stands on, and no existing paragraph changes its index. A column break that ends
+/// the section before the TOC becomes a page break. An error leaves the document untouched.
 ///
 /// `body` must start after the first section and end inside the document.
 pub fn insert_body_toc(doc: &mut Document, body: Range<usize>) -> Result<TocPlan, &'static str> {
@@ -722,12 +734,18 @@ pub fn insert_body_toc(doc: &mut Document, body: Range<usize>) -> Result<TocPlan
     let [mut toc_title, toc_para] = toc_front(doc, &listed, width)
         .ok_or("the body has more headings than one table can list")?;
     let paragraphs = &mut doc.sections[host].paragraphs;
-    // A section with nothing on its page yet, or one that ends with a page break, already gives
-    // the TOC a fresh page; a second break would leave a blank one.
-    let fresh_page = !paragraphs.iter().any(paragraph_has_content)
-        || paragraphs
-            .last()
-            .is_some_and(|p| p.header.break_type & 0x04 != 0 && !paragraph_has_content(p));
+    // A section with nothing on its page yet, or one that ends with a break, gives the TOC a
+    // fresh page; a second break would leave a blank one. A column break opens a page here only
+    // when the layout follows it, so the final one becomes a page break.
+    let mut fresh_page = !paragraphs.iter().any(paragraph_has_content);
+    if !fresh_page
+        && let Some(last) = paragraphs.last_mut()
+        && last.header.break_type & 0x0C != 0
+        && !paragraph_has_content(last)
+    {
+        last.header.break_type = last.header.break_type & !0x08 | 0x04;
+        fresh_page = true;
+    }
     if !fresh_page {
         toc_title.header.break_type |= 0x04;
     }
@@ -1092,15 +1110,28 @@ mod tests {
         let mut page_break = Paragraph::default();
         page_break.header.break_type = 0x04;
         broken.sections[0].paragraphs.push(page_break);
+        let mut column = broken.clone();
+        column.sections[0]
+            .paragraphs
+            .last_mut()
+            .unwrap()
+            .header
+            .break_type = 0x08;
         let mut empty = sections(&["표지\n", "## 개요\n"]);
         for p in &mut empty.sections[0].paragraphs {
             p.chars.retain(|c| !matches!(c, HwpChar::Text(_)));
         }
-        for (name, mut d) in [("page break", broken), ("empty", empty)] {
+        for (name, last, mut d) in [
+            ("page break", 0x04, broken),
+            ("column break", 0x04, column),
+            ("empty", 0, empty),
+        ] {
             let at = d.sections[0].paragraphs.len();
             insert_body_toc(&mut d, 1..2).expect("a heading in the range");
             let title = &d.sections[0].paragraphs[at];
             assert_eq!(title.header.break_type & 0x04, 0, "{name}");
+            let before = &d.sections[0].paragraphs[at - 1];
+            assert_eq!(before.header.break_type & 0x0C, last, "{name}");
         }
     }
 

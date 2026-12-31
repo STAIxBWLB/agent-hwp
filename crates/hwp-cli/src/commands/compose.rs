@@ -305,9 +305,6 @@ fn execute_spec_v2_with_source(
         font_files,
         &mut report.warnings,
     )?;
-    if dry_run {
-        return Ok(report);
-    }
     let mut document = compiled.document;
     let mut toc_warnings = Vec::new();
     let toc = match compiled.body_toc {
@@ -319,11 +316,18 @@ fn execute_spec_v2_with_source(
                     "report_blocks.toc: 목차에 넣을 개요 2·개요 3 제목이 첫 구역에 없어(또는 65535개를 넘어) 목차를 만들지 않았습니다. 해결: 제목 문단의 스타일을 개요 2·개요 3으로 지정하세요"
                         .to_string(),
                 );
+            } else {
+                report.paragraphs = document_spec::count_document_paragraphs(&document);
+                report.tables += 1;
             }
             plan.map(|plan| (plan, "report_blocks.toc"))
         }
         None => None,
     };
+    if dry_run {
+        report.warnings.extend(toc_warnings);
+        return Ok(report);
+    }
     if let Some((plan, switch)) = toc {
         // The CLI lays out from HWP_FONT_DIR like `render`; hermetic font files (MCP)
         // lay out from exactly those files with no system fallback.

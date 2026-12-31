@@ -37,7 +37,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   ids, a body without headings, a conflicting page number, a page too narrow for the contents, and
   contents that do not fit on one page with their title are refused before a file is written. A
   section strip keeps a tab or line break of its heading instead of failing the check of the written
-  file, and the compose report counts the tables and paragraphs of the strips.
+  file, and on a page with less than 150 mm of text the strip is as wide as that text. The compose
+  report counts the tables and paragraphs of the strips and of the contents, also with `toc`; a dry
+  run counts them too, and warns when `toc` finds no heading to list.
 
 **Changed**
 
