@@ -481,15 +481,7 @@ pub(crate) fn reject_report_aliases(
     report_path: &Path,
     others: &[(&str, &Path)],
 ) -> anyhow::Result<()> {
-    let report_key = crate::commands::convert::normalize_for_alias_compare(report_path);
-    for (name, other) in others {
-        if report_key == crate::commands::convert::normalize_for_alias_compare(other) {
-            anyhow::bail!(
-                "{flag} 경로가 {name} 경로와 같은 파일입니다: {}. 아무 파일도 쓰지 않았습니다. {flag}에 다른 경로를 지정하세요",
-                report_path.display()
-            );
-        }
-    }
+    reject_same_name(flag, report_path, others)?;
     let refused = |names: &str| {
         format!("{flag} 경로를 {names} 경로와 함께 쓸 수 없습니다. {flag}에 다른 경로를 지정하세요")
     };
@@ -501,6 +493,24 @@ pub(crate) fn reject_report_aliases(
     })?;
     for (name, other) in others {
         reject_output_alias(report_path, &snapshot, other).with_context(|| refused(name))?;
+    }
+    Ok(())
+}
+
+/// The part of [`reject_report_aliases`] that compares names only and opens no file.
+pub(crate) fn reject_same_name(
+    flag: &str,
+    path: &Path,
+    others: &[(&str, &Path)],
+) -> anyhow::Result<()> {
+    let key = crate::commands::convert::normalize_for_alias_compare(path);
+    for (name, other) in others {
+        if key == crate::commands::convert::normalize_for_alias_compare(other) {
+            anyhow::bail!(
+                "{flag} 경로가 {name} 경로와 같은 파일입니다: {}. 아무 파일도 쓰지 않았습니다. {flag}에 다른 경로를 지정하세요",
+                path.display()
+            );
+        }
     }
     Ok(())
 }
@@ -556,6 +566,69 @@ fn reach_same_file(left: &Path, right: &Path) -> anyhow::Result<bool> {
         (Some(left), Some(right)) => left.same_file(&right),
         _ => false,
     })
+}
+
+/// A file that is only ever created, never written over another one (`render --receipt`, #971).
+///
+/// The content is written and synchronized in a private directory beside the destination, and
+/// appears there by a rename the file system refuses when the name is taken. Until then nothing is
+/// at the destination, so a failed write leaves nothing there. Dropping it removes the private
+/// directory.
+pub(crate) struct NewFile(StagedOutput);
+
+impl NewFile {
+    /// Prepares the private directory, and checks there that the file system can publish without
+    /// replacing. Call it before the other files of the run are published, so that a refusal
+    /// leaves none of them.
+    pub(crate) fn stage(destination: &Path) -> anyhow::Result<Self> {
+        let staged = StagedOutput::create_workspace(
+            Emitted::Other,
+            destination,
+            DestinationSnapshot::Missing,
+        )?;
+        let mut probe = staged.path().as_os_str().to_owned();
+        probe.push(".probe");
+        let probe = PathBuf::from(probe);
+        fs::write(&probe, b"")
+            .map_err(anyhow::Error::from)
+            .and_then(|()| super::corpus::rename_noreplace(&probe, staged.path()))
+            .context("기존 파일을 덮어쓰지 않고 새 파일을 만들 수 있는지 확인하지 못했습니다")?;
+        Ok(Self(staged))
+    }
+
+    /// Whether the volume of this file takes `other` for the same name, although the spelling
+    /// differs (case, Unicode normalization). Neither file has to exist.
+    pub(crate) fn shares_name_with(&self, other: &Path) -> anyhow::Result<bool> {
+        let parent = |path: &Path| {
+            path.parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."))
+                .to_path_buf()
+        };
+        let identity = |path: &Path| {
+            FileIdentity::from_metadata(&fs::metadata(path).context(ALIAS_PROBE_CONTEXT)?, path)
+        };
+        if !identity(&parent(&self.0.destination))?.same_file(&identity(&parent(other))?) {
+            return Ok(false);
+        }
+        let name = other
+            .file_name()
+            .context("출력 파일 이름이 없습니다. 파일 경로를 지정하세요")?;
+        reach_same_file(self.0.path(), &self.0.workspace.join(name))
+    }
+
+    /// Writes and synchronizes the content, then publishes it. An error means that nothing was
+    /// published; `Some` is a warning about a file that was.
+    pub(crate) fn publish(self, bytes: &[u8]) -> anyhow::Result<Option<String>> {
+        fs::write(self.0.path(), bytes)?;
+        self.0.sync_file()?;
+        #[cfg(windows)]
+        windows_apply_parent_default_dacl(self.0.path(), &self.0.destination, false)?;
+        super::corpus::rename_noreplace(self.0.path(), &self.0.destination)?;
+        Ok(sync_parent_directory(&self.0.destination)
+            .err()
+            .map(|error| format!("{error:#}")))
+    }
 }
 
 /// Prepares and verifies multiple files, then replaces them as one recoverable publication unit.

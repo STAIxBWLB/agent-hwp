@@ -388,6 +388,10 @@ fn run_with_report_with_options(
                     report_path,
                 )?;
             }
+            let new_receipt = receipt
+                .as_ref()
+                .map(|paths| stage_receipt(paths, output))
+                .transpose()?;
             name_failed_file(
                 write_render_bytes(output, input, &result.data),
                 receipt.is_some(),
@@ -437,7 +441,7 @@ fn run_with_report_with_options(
                 )?);
                 policy.diagnostic(Label::RenderReport, &report_path.display().to_string());
             }
-            if let Some(paths) = &receipt {
+            if let (Some(paths), Some(new_receipt)) = (&receipt, new_receipt) {
                 let receipt = RenderReceiptFile {
                     schema_version: RENDER_RECEIPT_SCHEMA_VERSION,
                     contract: RENDER_RECEIPT_CONTRACT,
@@ -456,7 +460,7 @@ fn run_with_report_with_options(
                     font_outcomes: font_outcomes(&result.fonts),
                     font_resolution_complete: result.font_resolution_complete,
                 };
-                write_receipt(paths, output, &receipt)?;
+                write_receipt(paths, new_receipt, output, &receipt)?;
                 policy.diagnostic(Label::RenderReceipt, &paths.receipt.display().to_string());
             }
         }
@@ -693,33 +697,19 @@ fn receipt_paths<'a>(
 }
 
 /// Refuses a receipt run whose paths cannot work. Reads only, so a refused run changes nothing.
+/// The receipt path is settled by name and metadata before any file content is read.
 fn check_receipt_paths(
     paths: &ReceiptPaths<'_>,
     input: &Path,
     output: &Path,
 ) -> anyhow::Result<()> {
-    crate::commands::output::reject_report_aliases("-o", output, &[("INPUT", input)])?;
-    crate::commands::output::reject_report_aliases(
+    crate::commands::output::reject_same_name(
         "--receipt",
         paths.receipt,
         &[
             ("INPUT", input),
             ("-o", output),
             ("--report", paths.report),
-            ("--layout-json", paths.layout),
-        ],
-    )?;
-    crate::commands::output::reject_report_aliases(
-        "--layout-json",
-        paths.layout,
-        &[("INPUT", input), ("-o", output)],
-    )?;
-    crate::commands::output::reject_report_aliases(
-        "--report",
-        paths.report,
-        &[
-            ("INPUT", input),
-            ("-o", output),
             ("--layout-json", paths.layout),
         ],
     )?;
@@ -740,7 +730,22 @@ fn check_receipt_paths(
             );
         }
     }
-    check_receipt_path_is_free(paths.receipt)
+    check_receipt_path_is_free(paths.receipt)?;
+    crate::commands::output::reject_report_aliases("-o", output, &[("INPUT", input)])?;
+    crate::commands::output::reject_report_aliases(
+        "--layout-json",
+        paths.layout,
+        &[("INPUT", input), ("-o", output)],
+    )?;
+    crate::commands::output::reject_report_aliases(
+        "--report",
+        paths.report,
+        &[
+            ("INPUT", input),
+            ("-o", output),
+            ("--layout-json", paths.layout),
+        ],
+    )
 }
 
 /// A receipt run removes and replaces nothing at `--receipt`, so nothing may be there: not an
@@ -757,6 +762,35 @@ fn check_receipt_path_is_free(path: &Path) -> anyhow::Result<()> {
             path.display()
         ),
     }
+}
+
+/// The last checks of a receipt run before its first file is published. The PDF, the layout and the
+/// report replace what is at their paths, so none of them may share a name with the receipt on its
+/// volume: a file that another process puts there during the run would be replaced with them.
+fn stage_receipt(
+    paths: &ReceiptPaths<'_>,
+    output: &Path,
+) -> anyhow::Result<crate::commands::output::NewFile> {
+    check_receipt_path_is_free(paths.receipt)?;
+    let staged = crate::commands::output::NewFile::stage(paths.receipt).with_context(|| {
+        format!(
+            "--receipt 파일을 만들 준비를 하지 못했습니다 ({}). 아무 파일도 쓰지 않았습니다. 디렉터리의 쓰기 권한과 남은 공간을 확인하거나, --receipt에 다른 디스크의 경로를 지정하세요",
+            paths.receipt.display()
+        )
+    })?;
+    for (flag, path) in [
+        ("-o", output),
+        ("--layout-json", paths.layout),
+        ("--report", paths.report),
+    ] {
+        if staged.shares_name_with(path)? {
+            anyhow::bail!(
+                "--receipt 경로가 {flag} 경로와 같은 파일입니다 (파일시스템이 같은 이름으로 취급): {}. 아무 파일도 쓰지 않았습니다. --receipt에 다른 이름을 지정하세요",
+                paths.receipt.display()
+            );
+        }
+    }
+    Ok(staged)
 }
 
 /// Names the flag of a file that failed in a receipt run, and what to do. Other runs keep their
@@ -783,6 +817,7 @@ fn name_failed_file<T>(
 /// read back is not seen here; whoever uses the files hashes them again.
 fn write_receipt(
     paths: &ReceiptPaths<'_>,
+    new_receipt: crate::commands::output::NewFile,
     output: &Path,
     receipt: &RenderReceiptFile,
 ) -> anyhow::Result<()> {
@@ -791,11 +826,6 @@ fn write_receipt(
         ("--layout-json", paths.layout, &receipt.layout),
         ("--report", paths.report, &receipt.report),
     ];
-    crate::commands::output::reject_report_over_published(
-        "--receipt",
-        paths.receipt,
-        &published.map(|(flag, path, _)| (flag, path)),
-    )?;
     for (flag, path, artifact) in published {
         let found = File::open(path)
             .and_then(|file| hash_at_most(file, artifact.bytes.saturating_add(1)))
@@ -813,30 +843,16 @@ fn write_receipt(
         }
     }
     let bytes = serde_json::to_vec_pretty(receipt)?;
-    write_new_receipt(paths.receipt, &bytes)
-}
-
-/// Creates the receipt. The file system refuses the creation when anything is at the path, so a
-/// file that another process put there after [`check_receipt_path_is_free`] is kept.
-fn write_new_receipt(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
-    let mut file = File::create_new(path).with_context(|| {
+    let warning = new_receipt.publish(&bytes).with_context(|| {
         format!(
-            "--receipt 파일을 새로 만들 수 없어 영수증을 남기지 않았습니다 ({}). 렌더하는 동안 같은 이름의 파일이 생겼는지와 디렉터리의 쓰기 권한을 확인하고, --receipt에 새 이름을 지정해 다시 렌더하세요",
-            path.display()
+            "영수증을 쓰지 못해 --receipt 경로에 아무것도 남기지 않았습니다 ({}). 이번에 쓴 PDF와 레이아웃, 보고서는 그대로 있습니다. 렌더하는 동안 같은 이름의 파일이 생겼는지와 디렉터리의 쓰기 권한, 남은 공간을 확인하고 다시 렌더하세요",
+            paths.receipt.display()
         )
     })?;
-    let written = file.write_all(bytes).and_then(|()| file.sync_all());
-    if written.is_err() {
-        // Best effort, through the open file: by now the path may name another one. A receipt cut
-        // short is not valid JSON, so the rest matches no file even when this fails too.
-        let _ = file.set_len(0);
+    if let Some(warning) = warning {
+        eprintln!("경고: {warning}");
     }
-    written.with_context(|| {
-        format!(
-            "--receipt 파일을 끝까지 쓰지 못했습니다 ({}). 남은 파일은 영수증이 아니므로 직접 지우고, 남은 공간을 확인한 뒤 다시 렌더하세요",
-            path.display()
-        )
-    })
+    Ok(())
 }
 
 /// Writes one JSON side file atomically and returns the identity of what it published.
@@ -1111,13 +1127,17 @@ mod tests {
             path
         };
         let (output, layout, report) = (file("o.pdf"), file("l.json"), file("r.json"));
-        let taken = file("receipt.json");
+        let taken = dir.join("receipt.json");
+        let paths = ReceiptPaths {
+            receipt: &taken,
+            layout: &layout,
+            report: &report,
+        };
+        let staged = stage_receipt(&paths, &output).unwrap();
+        file("receipt.json");
         let written = write_receipt(
-            &ReceiptPaths {
-                receipt: &taken,
-                layout: &layout,
-                report: &report,
-            },
+            &paths,
+            staged,
             &output,
             &RenderReceiptFile {
                 schema_version: RENDER_RECEIPT_SCHEMA_VERSION,
@@ -1143,13 +1163,20 @@ mod tests {
             },
         );
         let kept = std::fs::read(&taken).unwrap();
+        let mut left: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        left.sort();
         std::fs::remove_dir_all(&dir).unwrap();
         let error = format!("{:#}", written.unwrap_err());
         assert!(
-            error.contains("--receipt 파일을 새로 만들 수 없어"),
+            error.contains("--receipt 경로에 아무것도 남기지 않았습니다"),
             "{error}"
         );
         assert_eq!(kept, b"receipt.json");
+        // The private directory of the unpublished receipt is gone.
+        assert_eq!(left, ["l.json", "o.pdf", "r.json", "receipt.json"]);
     }
 
     /// The aggregate coverage can call a render free of substitutions while one request drew single

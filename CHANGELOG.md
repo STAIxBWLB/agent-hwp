@@ -28,9 +28,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   selection, DPI, renderer version, font coverage and font outcomes. A layout from another render is
   detected when its bytes differ, even if the page count is equal. The receipt path must be
   free: anything there, an earlier receipt included, is refused before the document is read, and the
-  run deletes and replaces nothing at that path. The receipt is written last, so a run that fails
-  before that leaves none. Its format is `render-receipt-v1.schema.json`; the layout and report
-  formats are unchanged.
+  run deletes and replaces nothing at that path. The receipt is written last and appears only when
+  it is complete, so a failed run leaves none. Its format is `render-receipt-v1.schema.json`; the
+  layout and report formats are unchanged.
 
 **Changed**
 

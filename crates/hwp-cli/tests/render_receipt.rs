@@ -85,6 +85,14 @@ impl Fixture {
             .unwrap()
     }
 
+    /// Every name in the directory of this fixture.
+    fn names(&self) -> std::collections::BTreeSet<String> {
+        std::fs::read_dir(&*self.0)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect()
+    }
+
     fn json(&self, name: &str) -> Value {
         serde_json::from_slice(&std::fs::read(self.path(name)).unwrap()).unwrap()
     }
@@ -534,6 +542,85 @@ fn a_link_at_the_receipt_path_is_refused() {
         assert_eq!(std::fs::read_link(&link).unwrap(), PathBuf::from(target));
         std::fs::remove_file(&link).unwrap();
     }
+}
+
+/// One name in two Unicode spellings. APFS treats them as one file; ext4 and NTFS as two.
+const NFC_NAME: &str = "\u{d55c}\u{ae00}.json";
+const NFD_NAME: &str = "\u{1112}\u{1161}\u{11ab}\u{1100}\u{1173}\u{11af}.json";
+
+/// Where the volume makes the receipt and a file that this run replaces one name, the run stops
+/// before it writes: another process could put a file there while the page is drawn.
+#[test]
+fn a_receipt_name_the_volume_folds_with_another_file_is_refused_before_writing() {
+    let fixture = Fixture::new("folded");
+    std::fs::write(fixture.path(NFC_NAME), "x").unwrap();
+    let folds = fixture.path(NFD_NAME).exists();
+    std::fs::remove_file(fixture.path(NFC_NAME)).unwrap();
+    let before = fixture.names();
+    for (flag, [pdf, layout, report]) in [
+        ("-o", [NFC_NAME, "l.json", "r.json"]),
+        ("--layout-json", ["o.pdf", NFC_NAME, "r.json"]),
+        ("--report", ["o.pdf", "l.json", NFC_NAME]),
+    ] {
+        let run = fixture.run(&[
+            "render",
+            "a.hwpx",
+            "-o",
+            pdf,
+            "--format",
+            "pdf",
+            "--layout-json",
+            layout,
+            "--report",
+            report,
+            "--receipt",
+            NFD_NAME,
+            "--pages",
+            "1",
+        ]);
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        if folds {
+            assert!(!run.status.success(), "{flag}: {stderr}");
+            assert!(
+                stderr.contains("--receipt") && stderr.contains(flag),
+                "{flag}: {stderr}"
+            );
+            assert_eq!(fixture.names(), before, "{flag}: {stderr}");
+        } else {
+            assert!(run.status.success(), "{flag}: {stderr}");
+            for name in [pdf, layout, report, NFD_NAME] {
+                std::fs::remove_file(fixture.path(name)).unwrap();
+            }
+        }
+    }
+}
+
+/// The occupied path is refused by what it is, not after reading what it holds.
+#[test]
+fn a_file_too_large_to_read_at_the_receipt_path_is_refused_by_name() {
+    let fixture = Fixture::new("large");
+    let large = std::fs::File::create(fixture.path("a-receipt.json")).unwrap();
+    // Sparse: 1 TiB of length and no content.
+    if large.set_len(1 << 40).is_err() {
+        return;
+    }
+    let started = std::time::Instant::now();
+    let run = fixture.render("a");
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(!run.status.success(), "{stderr}");
+    assert!(stderr.contains("a-receipt.json"), "{stderr}");
+    assert!(started.elapsed().as_secs() < 30, "{stderr}");
+    assert!(!fixture.path("a.pdf").exists());
+}
+
+#[test]
+fn a_run_leaves_only_the_files_it_names() {
+    let fixture = Fixture::new("names");
+    let mut expected = fixture.names();
+    assert!(fixture.render("a").status.success());
+    expected
+        .extend(["a.pdf", "a-layout.json", "a-report.json", "a-receipt.json"].map(String::from));
+    assert_eq!(fixture.names(), expected);
 }
 
 #[test]

@@ -230,11 +230,11 @@ have the same layout bytes, so that layout still matches.
 The receipt path must be free. An earlier receipt, any other file, an empty file, a directory or a
 link there is refused before the document is read, and the run changes no file. To render again,
 give the receipt a new name or delete the old one yourself. The PDF, layout and report are replaced
-as in any other render, so a receipt kept from an earlier run no longer matches them.
+as in any other render. An earlier receipt stops matching them only when their bytes change: a run
+that writes the same bytes again still matches it, and the two runs cannot be told apart.
 
-The receipt is written last. A run that fails before that leaves none. If the receipt itself cannot
-be written in full, the error names the file that is left; delete it. Give each run its own output
-paths, and check the files when you use them: the receipt cannot stop another process from replacing
+The receipt is written last, and appears at its path only when it is complete. A run that fails
+leaves none there. Give each run its own output paths, and check the files when you use them: the receipt cannot stop another process from replacing
 a file later. It says which files belong together, not how closely the PDF matches Hangul. The
 format is
 [`render-receipt-v1.schema.json`](../../schemas/render-receipt-v1.schema.json).
