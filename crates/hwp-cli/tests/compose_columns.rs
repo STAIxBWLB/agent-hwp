@@ -493,6 +493,8 @@ fn body_issues_of_a_v2_spec_point_under_document() {
         |width: u32| json!({"type":"image","path":"band.png","width_mm":width,"height_mm":10});
     let mut captioned = picture(30);
     captioned["caption"] = json!({"text":"그림 1"});
+    let mut tabbed = picture(30);
+    tabbed["caption"] = json!({"text":"a\tb"});
     let mut kept = para("Kept");
     kept["keep_with_next"] = json!(true);
     kept["keep_lines"] = json!(true);
@@ -517,6 +519,16 @@ fn body_issues_of_a_v2_spec_point_under_document() {
                 "$.document.sections[0].blocks[1]",
             ],
             ["style \\\"$.sections[0]\\\" does not exist"; 2],
+        ),
+        (
+            "caption",
+            spec(json!([tabbed])),
+            "invalid_value",
+            [
+                "$.sections[0].blocks[0].caption.text",
+                "$.document.sections[0].blocks[0].caption.text",
+            ],
+            [""; 2],
         ),
         (
             "validation in columns",
@@ -2535,6 +2547,45 @@ fn a_cell_visual_beside_text_is_refused_in_a_multi_column_section() {
         }
         compose(&dir, &page("Mixed", false), file);
         compose(&dir, &page("", true), file);
+        // Every picture of one table is checked, not only the first (#1039).
+        let pair = |second: &str| {
+            let mut input = page("", true);
+            let photos = &mut input["document"]["sections"][0]["blocks"][1];
+            photos["columns"] = json!([{"width_mm":38},{"width_mm":38}]);
+            photos["rows"][0]["cells"] = json!([{"blocks":[para("")]},{"blocks":[para(second)]}]);
+            for (index, column) in [(0, 0), (1, 1)] {
+                let visual = &mut input["visuals"][index];
+                visual["width_mm"] = json!(20);
+                visual["location"] = json!({"section":0,
+                    "cell":{"table":"photos","row":0,"column":column,"paragraph":0}});
+            }
+            input
+        };
+        for expected in [
+            "visual \\\"photo\\\": an image that shares a table cell paragraph",
+            "\"$.visuals[1].location.cell\"",
+        ] {
+            refused(&dir, &pair("Mixed"), file, expected);
+        }
+        let doc = compose(&dir, &pair(""), file);
+        let cells: Vec<usize> = doc.sections[0]
+            .paragraphs
+            .iter()
+            .flat_map(|p| &p.controls)
+            .filter_map(|c| match c {
+                Control::Table(table) => Some(&table.cells),
+                _ => None,
+            })
+            .flatten()
+            .map(|cell| {
+                cell.paragraphs[0]
+                    .controls
+                    .iter()
+                    .filter(|c| matches!(c, Control::Picture(_)))
+                    .count()
+            })
+            .collect();
+        assert_eq!(cells, [1, 1], "{file}");
     }
 }
 
@@ -3089,6 +3140,29 @@ fn margins_that_take_the_whole_column_are_refused() {
             file,
             "paragraph 0 of the table cell at row 1, column 0 (counted from 0) in paragraph 3",
         );
+        // A cell can be too narrow for text without any margin: 3.61 mm is stored as 1023, and the
+        // default padding leaves 3 of it, which is rounded down to a line of 0. 3.611 mm leaves 4.
+        // A cell without text needs no line width.
+        let spacer = |width: f64, text: &str| {
+            let mut outer = table(1, 10, 20);
+            outer["columns"][0]["width_mm"] = json!(width);
+            outer["rows"][0]["cells"][0]["blocks"] = json!([para(text)]);
+            outer
+        };
+        for expected in [
+            "has no room for text in the 0.00 mm width of its table cell",
+            "use a wider table cell",
+            "$.sections[0].blocks[3]",
+        ] {
+            refused(&dir, &page(&spacer(3.61, "1"), true), file, expected);
+        }
+        for (block, columned) in [
+            (spacer(3.611, "1"), true),
+            (spacer(3.61, ""), true),
+            (spacer(3.61, "1"), false),
+        ] {
+            compose(&dir, &page(&block, columned), file);
+        }
     }
 }
 
@@ -3159,6 +3233,37 @@ fn a_table_is_checked_with_the_width_the_file_stores() {
         ] {
             refused(&dir, &long, file, expected);
         }
+        // Here the converted total is the one over the limit: 92.504 mm is 26222, and the four columns
+        // are stored as 26220. The outer margins can do the same.
+        let converted = |block: Value| {
+            let mut input = page(json!([para("Head"), two(), para("Left"), block]));
+            input["page"]["margin_left_mm"] = json!(12.5);
+            input["page"]["margin_right_mm"] = json!(12.5);
+            input
+        };
+        let mut margined = sized(3, 23.126);
+        margined["outer_margin_mm"] = json!([23.126, 0, 0, 0]);
+        for (block, path) in [
+            (sized(4, 23.126), "$.sections[0].blocks[3].columns"),
+            (margined, "$.sections[0].blocks[3].outer_margin_mm"),
+        ] {
+            for expected in [
+                path,
+                "the total is 26222 HWPUNIT, and at most 26221 HWPUNIT fits in 92.50 mm",
+            ] {
+                refused(&dir, &converted(block.clone()), file, expected);
+            }
+        }
+        // A declared width that is too wide is named beside the available one.
+        let mut declared = sized(1, 81.0);
+        declared["width_mm"] = json!(81.008);
+        let declared = page(json!([para("Head"), two(), para("Left"), declared]));
+        for expected in [
+            "$.sections[0].blocks[3].width_mm",
+            "table width 81.008 mm (22963 HWPUNIT) exceeds available column width 81.00 mm (22961 HWPUNIT)",
+        ] {
+            refused(&dir, &declared, file, expected);
+        }
         // The page stores each of these two columns as 24095. The message names the nominal width,
         // which is the one the table is held to.
         let mut nominal = page(json!([para("Head"), two(), para("Left"), sized(4, 21.25)]));
@@ -3172,15 +3277,25 @@ fn a_table_is_checked_with_the_width_the_file_stores() {
         );
         // The page stores a body of 10 HWPUNIT here, and half of it is rounded up to 6. The table
         // is beside another text column all the same.
-        let mut narrow = page(json!([para("Head"), two(), para("Left"), sized(4, 0.0055)]));
-        narrow["page"] =
-            json!({"width_mm":100,"height_mm":210,"margin_left_mm":49.98,"margin_right_mm":49.98});
+        // Two columns of 0.013 mm are stored as 4 each, and two of 0.012 mm as 3 each.
+        let narrow = |width: f64| {
+            let mut block = sized(2, width);
+            block["cell_defaults"] = json!({"padding_mm":[0,0,0,0]});
+            for cell in block["rows"][0]["cells"].as_array_mut().unwrap() {
+                cell["blocks"] = json!([para("")]);
+            }
+            let mut input = page(json!([para("Head"), two(), para("Left"), block]));
+            input["page"] = json!({"width_mm":100,"height_mm":210,
+                "margin_left_mm":49.98,"margin_right_mm":49.98});
+            input
+        };
         refused(
             &dir,
-            &narrow,
+            &narrow(0.013),
             file,
             "stores the total as 8 HWPUNIT, and 0.02 mm is 6 HWPUNIT",
         );
+        compose(&dir, &narrow(0.012), file);
         // Across the full body no text column is beside the table: 24 x 1913 = 45912 in 45921, and
         // 36 x 1276 = 45936, 15 more than the body.
         for blocks in [
@@ -3336,6 +3451,74 @@ fn a_section_break_does_not_end_the_multi_column_rules() {
                     "content":{"type":"image","path":"dot.png"}}]});
             refused(&dir, &input, file, expected);
         }
+        // Another paragraph of the entry cannot hold a visual placed from the paper, so the message
+        // for a paragraph with a table names a separate entry. A one-column entry has the choice.
+        let on_paper = |blocks: Value, at: [usize; 2]| {
+            json!({"version":"2.1","document":spec(blocks),
+                "visuals":[{"id":"visual","location":{"section":at[0],"paragraph":at[1]},
+                    "alt":"Visual","width_mm":20,"height_mm":20,
+                    "placement":{"mode":"floating","anchor":"paper","wrap":"behind_text",
+                        "horizontal":{"offset_mm":0},"vertical":{"offset_mm":0}},
+                    "content":{"type":"image","path":"dot.png"}}]})
+        };
+        let shared = on_paper(
+            json!([
+                para("Head"),
+                change(),
+                para("A"),
+                section(),
+                para("One"),
+                table()
+            ]),
+            [1, 2],
+        );
+        for expected in [
+            "a paper or page anchor needs a paragraph without a table",
+            "move the visual to a separate sections[] entry with one column",
+            "$.visuals[0].placement.anchor",
+        ] {
+            refused(&dir, &shared, file, expected);
+        }
+        refused(
+            &dir,
+            &on_paper(json!([para("Head"), table()]), [0, 2]),
+            file,
+            "Name another paragraph for one of them",
+        );
+        // An inline picture beside text is refused on both sides of the break, and passes in an entry
+        // of its own.
+        let beside_text = || {
+            json!({"type":"paragraph","runs":[
+                {"type":"text","text":"Beside "},
+                {"type":"image","path":"dot.png","width_mm":10,"height_mm":10}]})
+        };
+        for (blocks, at) in [
+            (
+                json!([para("Head"), beside_text(), section(), change(), para("A")]),
+                1,
+            ),
+            (
+                json!([
+                    para("Head"),
+                    change(),
+                    para("A"),
+                    section(),
+                    para("One"),
+                    beside_text()
+                ]),
+                5,
+            ),
+        ] {
+            let input = spec(blocks);
+            refused(&dir, &input, file, "column layout");
+            refused(&dir, &input, file, &format!("$.sections[0].blocks[{at}]"));
+        }
+        let mut separate = spec(json!([para("Head"), change(), para("A")]));
+        separate["sections"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"blocks":[para("One"), beside_text()]}));
+        compose(&dir, &separate, file);
         // An exact fit passes on both sides of the break, and is stored as wide as it was checked:
         // 170.404 mm is 48303.5 HWPUNIT, which the two conversions round differently.
         for (blocks, at) in [
@@ -3403,6 +3586,27 @@ fn control_characters_in_a_caption_are_refused_in_one_column() {
         }
         for c in [' ', '\u{7f}', '\u{85}', '\u{ad}', '\u{200b}', '\u{fffd}'] {
             compose(&dir, &caption(json!({"text":format!("표{c}하나")})), file);
+        }
+    }
+}
+
+/// #1039: a 2.x refusal quotes a list name as it is written, also when the name holds the words that
+/// lead the path in a column refusal. The path of the refusal starts at `$.document`.
+#[test]
+fn a_refusal_keeps_the_words_of_a_list_name() {
+    let dir = workspace("list-name");
+    let name = "cannot be combined with the multi-column layout of $.lists";
+    let mut document = spec(json!([para("Head")]));
+    document["lists"] = json!({name:{"kind":"ordered","levels":[{"marker":"<{n}>","start":3}]}});
+    for (input, path) in [
+        (document.clone(), "\"$.lists\""),
+        (
+            json!({"version":"2.0","document":document,"visuals":[]}),
+            "\"$.document.lists\"",
+        ),
+    ] {
+        for expected in [path, &format!("'{name}'")] {
+            refused(&dir, &input, "list.hwp", expected);
         }
     }
 }

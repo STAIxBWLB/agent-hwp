@@ -910,9 +910,6 @@ impl BodySources {
     }
 }
 
-/// The words of a column refusal in front of the section it names.
-pub(crate) const COLUMN_REFUSAL: &str = "cannot be combined with the multi-column layout of ";
-
 /// What a section with several columns refuses, and what to do about it.
 type ColumnRefusal = (&'static str, &'static str);
 
@@ -923,7 +920,7 @@ pub(crate) fn column_refusal_message(
     (what, remedy): ColumnRefusal,
 ) -> String {
     format!(
-        "{what} {COLUMN_REFUSAL}{root}.sections[{section}] yet. {remedy}, or make the section single-column"
+        "{what} cannot be combined with the multi-column layout of {root}.sections[{section}] yet. {remedy}, or make the section single-column"
     )
 }
 
@@ -1380,11 +1377,14 @@ fn parse_issue<E: fmt::Display>(
     let Some(serde_path_to_error::Segment::Map { key }) = error.path().iter().next_back() else {
         return parse_error();
     };
-    let segments: Vec<_> = error.path().iter().collect();
-    let within = match segments[..] {
-        [.., serde_path_to_error::Segment::Map { key }, _] => key.as_str(),
-        _ => "",
-    };
+    let place: Vec<&str> = error
+        .path()
+        .iter()
+        .map(|segment| match segment {
+            serde_path_to_error::Segment::Map { key } => key.as_str(),
+            _ => "",
+        })
+        .collect();
     let (code, message) = match key.as_str() {
         "char_width_percent" | "letter_spacing_percent" => (
             "invalid_value",
@@ -1393,10 +1393,16 @@ fn parse_issue<E: fmt::Display>(
         // The indices of a v2 visual's location.
         "section" | "paragraph" | "row" | "column"
             if matches!(
-                (within, key.as_str()),
-                ("location", "section" | "paragraph")
-                    | ("cell", "row" | "column" | "paragraph")
-                    | ("header" | "footer", "paragraph")
+                place[..],
+                ["visuals", "", "location", "section" | "paragraph"]
+                    | [
+                        "visuals",
+                        "",
+                        "location",
+                        "cell",
+                        "row" | "column" | "paragraph"
+                    ]
+                    | ["visuals", "", "location", "header" | "footer", "paragraph"]
             ) =>
         {
             (
@@ -2789,13 +2795,22 @@ impl Validator<'_> {
         let beside_a_column = self.beside_a_column;
         let too_wide = is_wider(column_sum, body_width_mm)
             || beside_a_column && stored_sum > width_limit(body_width_mm);
-        // Lengths that look equal need the numbers that differ. The available width is the nominal
-        // one: the page can store its columns a unit wider or narrower.
-        let compared = |stored: i32| {
-            format!(
-                "the file stores the total as {stored} HWPUNIT, and {body_width_mm:.2} mm is {} HWPUNIT",
-                mm_to_hwp(body_width_mm)
-            )
+        // Lengths that look equal need the numbers that differ: the stored total, or the converted
+        // one when only that is too wide. The available width is the nominal one: the page can store
+        // its columns a unit wider or narrower.
+        let compared = |length_mm: f32, stored: i32| {
+            let limit = width_limit(body_width_mm);
+            if is_wider(length_mm, body_width_mm) && stored <= limit {
+                format!(
+                    "the total is {} HWPUNIT, and at most {limit} HWPUNIT fits in {body_width_mm:.2} mm",
+                    mm_to_hwp(length_mm)
+                )
+            } else {
+                format!(
+                    "the file stores the total as {stored} HWPUNIT, and {body_width_mm:.2} mm is {} HWPUNIT",
+                    mm_to_hwp(body_width_mm)
+                )
+            }
         };
         if let Some(margins) = outer_margin_mm {
             let [left, right, ..] = margins.sides();
@@ -2813,7 +2828,7 @@ impl Validator<'_> {
                     outer,
                     format!(
                         "table and outer margins total {outer:.2} mm and exceed available column width {body_width_mm:.2} mm; reduce the left and right margins or the column widths, or place the table in a wider column ({})",
-                        compared(stored_outer)
+                        compared(outer, stored_outer)
                     ),
                 );
             }
@@ -2824,7 +2839,7 @@ impl Validator<'_> {
                 column_sum,
                 format!(
                     "column widths total {column_sum:.2} mm; available column width is {body_width_mm:.2} mm; reduce the column widths to fit or place the table in a wider column ({})",
-                    compared(stored_sum)
+                    compared(column_sum, stored_sum)
                 ),
             );
         }
@@ -2834,7 +2849,11 @@ impl Validator<'_> {
                 self.overflow(
                     format!("{path}.width_mm"),
                     width,
-                    format!("table width exceeds available column width {body_width_mm:.2} mm; reduce width_mm and the column widths to fit or place the table in a wider column"),
+                    format!(
+                        "table width {width:.3} mm ({} HWPUNIT) exceeds available column width {body_width_mm:.2} mm ({} HWPUNIT); reduce width_mm and the column widths to fit or place the table in a wider column",
+                        mm_to_hwp(width),
+                        mm_to_hwp(body_width_mm)
+                    ),
                 );
             }
             if (width - column_sum).abs() > 0.01 {
@@ -3196,6 +3215,7 @@ pub fn compile_spec(
         allow_visual_fallback,
         roots,
         CompileOptions::default(),
+        "$",
     )
 }
 
@@ -3209,6 +3229,9 @@ pub(crate) struct CompileOptions {
     pub continued_numbers: std::ops::Range<usize>,
 }
 
+/// `root` is where the spec holds the body: `$` in 1.0 and `$.document` in 2.x. Messages use it; the
+/// paths of the errors start at `$`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn compile_spec_with_options(
     spec: &DocumentSpec,
     base_dir: &Path,
@@ -3217,6 +3240,7 @@ pub(crate) fn compile_spec_with_options(
     allow_visual_fallback: bool,
     roots: &[PathBuf],
     options: CompileOptions,
+    root: &'static str,
 ) -> Result<CompiledSpec, ComposeError> {
     validate_spec(spec, base_dir)?;
     let hwp_target = output
@@ -3253,6 +3277,7 @@ pub(crate) fn compile_spec_with_options(
     )?;
     compiler.blocks.hwp_target = hwp_target;
     compiler.blocks.table_default = options.placement;
+    compiler.blocks.root = root;
     compiler.continued_numbers = options.continued_numbers;
     compiler.compile()
 }
@@ -3419,6 +3444,8 @@ pub(crate) struct BlockCompiler<'a> {
     defaults: BlockDefaults,
     hwp_target: bool,
     table_default: Option<TablePlacementSpec>,
+    /// Where the spec holds the body, for a message that names a section.
+    root: &'static str,
     styles: BTreeMap<String, CompiledStyle>,
     lists: BTreeMap<String, CompiledList>,
     list_para_shapes: BTreeMap<(u16, String, u8), hwp_model::ParaShapeId>,
@@ -3453,6 +3480,7 @@ impl<'a> BlockCompiler<'a> {
             defaults,
             hwp_target: false,
             table_default: None,
+            root: "$",
             styles: BTreeMap::new(),
             lists: BTreeMap::new(),
             list_para_shapes: BTreeMap::new(),
@@ -3717,7 +3745,7 @@ impl<'a> BlockCompiler<'a> {
         {
             return Err(ComposeError::Compile {
                 path: path.into(),
-                message: column_refusal_message("$", section, refusal),
+                message: column_refusal_message(self.root, section, refusal),
             });
         }
         Ok(paragraphs)
@@ -5543,10 +5571,10 @@ fn hwpunit_to_mm_f32(value: i32) -> f32 {
     (f64::from(value) * 25.4 / f64::from(hwp_model::HwpUnit::PER_INCH)) as f32
 }
 
-/// Why a paragraph has no room for text: its margins and indent take the whole width of the body
-/// column, or of the table cell that holds it. `at` says which paragraph it is, and `width` and
-/// `place` describe that column or cell.
-/// A paragraph without margins or indent passes whatever the width is.
+/// Why a paragraph has no room for text: the body column or the table cell that holds it has no
+/// width for a line, or the margins and indent take all of it. `at` says which paragraph it is, and
+/// `width` and `place` describe that column or cell.
+/// A paragraph without text, margins or indent passes whatever the width is.
 fn without_text_width(
     document: &hwp_model::Document,
     paragraph: &hwp_model::Paragraph,
@@ -5566,16 +5594,28 @@ fn without_text_width(
             ("indent_first_line_mm", shape.indent / 2),
         ];
         let taken: i32 = settings.iter().map(|(_, value)| value.abs()).sum();
+        let has_text = paragraph
+            .chars
+            .iter()
+            .any(|c| matches!(c, hwp_model::HwpChar::Text(_)));
         // A stored line is rounded down to 4 HWPUNIT, so less than that is no width.
-        if taken > 0 && width - taken < 4 {
+        if (taken > 0 || has_text) && width - taken < 4 {
             let named = settings
                 .iter()
                 .filter(|(_, value)| *value != 0)
                 .map(|(name, value)| format!("{name} {:.2}", hwpunit_to_mm_f32(*value)))
                 .collect::<Vec<_>>()
                 .join(", ");
+            let (named, reduce) = if named.is_empty() {
+                (named, "")
+            } else {
+                (
+                    format!(" ({named})"),
+                    "reduce the margins or the indent, or ",
+                )
+            };
             return Some(format!(
-                "{at} has no room for text in the {:.2} mm width of its {place} ({named}); reduce the margins or the indent, or use a wider {place}",
+                "{at} has no room for text in the {:.2} mm width of its {place}{named}; {reduce}use a wider {place}",
                 hwpunit_to_mm_f32(width)
             ));
         }
