@@ -351,15 +351,13 @@ pub fn compile_spec_v2_with_fonts(
     let mut chart_fonts = hwp_render::ChartFonts::new(font_files);
     let mut reports = Vec::with_capacity(spec.visuals.len());
     let mut assets = AssetStore::new(base_dir, roots);
-    // No visual adds a column definition, so this holds for every visual below.
-    let columned: Vec<bool> = document.sections.iter().map(has_columns).collect();
     for (index, (visual, location)) in spec.visuals.iter().zip(locations).enumerate() {
         let report = compile_visual(
             &mut document,
             &spec.document.styles,
             visual,
             location,
-            columned[location.section],
+            in_columned_entry(location.section),
             index,
             target,
             &mut assets,
@@ -2364,7 +2362,7 @@ mod tests {
         for (bytes, expected) in [
             (
                 include_bytes!("../../../schemas/document-spec-v1.schema.json").as_slice(),
-                "2e3ea0d1cad2cf6a9de99c59c2a3c3e2c11d9d4190699be3a62c068d56960a4a",
+                "70166038d870f4644b4901d72555de000109e030b13664ff1c8a365eac5b986d",
             ),
             (
                 include_bytes!("../../../schemas/document-spec-v2.schema.json").as_slice(),

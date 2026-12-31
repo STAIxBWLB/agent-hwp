@@ -63,7 +63,7 @@ a table cell against the width of its cell less the cell margins.
 Where the text runs in two or more columns, the widths of a table's columns are also added up as the file
 stores them, each rounded on its own. A table that fills the column exactly in millimeters can then be a few
 steps too wide and is refused: 15 columns of 5.4 mm do not fit in 81 mm. Make one column of the table
-slightly narrower.
+slightly narrower. The left and right `outer_margin_mm` of the table count in this sum.
 In the [newsletter](../../examples/document-spec-v1/newsletter.json), a 170 mm
 body with an 8 mm gap leaves 81 mm per column. The 78 mm collection table fits
 on the right. The 168 mm calendar fits after the switch back to one column.
@@ -85,8 +85,8 @@ at any point, including a rule that comes from a style or from a block in a tabl
 to `false` on the block, or keep the section in one column.
 Such a section also needs a `line_height_percent` of 100 or more and takes no `caption` on a table
 or an image (#1004). Put the caption text in a paragraph above or below the block, or keep the
-section in one column. A caption in one column is a single line of text: compose refuses line breaks, tabs
-and other characters below U+0020 in `text` and `caption_en`.
+section in one column. A caption in one column is a single line of text: compose refuses line breaks, tabs,
+other characters below U+0020, U+FFFE and U+FFFF in `text` and `caption_en`.
 It also takes no tab character in its text, because a leader that runs past the line would cross the
 next column (#1006). Use a table for aligned entries, or keep the section in one column.
 All of these rules cover blocks in table cells.
