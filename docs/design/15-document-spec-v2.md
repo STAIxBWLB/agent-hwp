@@ -63,10 +63,11 @@ prove:
 - native inline rectangle text boxes in HWPX
 - inline chart visuals starting in 2.1;
 - native inline shapes and shape groups in HWPX starting in 2.1;
-- inline images at table cell paragraphs starting in 2.1.
+- inline images at table cell paragraphs starting in 2.1;
+- floating pictures at a stated place in the body starting in 2.1.
 
-Automatic diagram layout, connectors, freeform curves, shape rotation and opacity, floating placement,
-SVG text, and any implicit visual fallback are outside this version. They require a later schema
+Automatic diagram layout, connectors, freeform curves, shape rotation and opacity, native
+floating shapes, SVG text, and any implicit visual fallback are outside this version. They require a later schema
 version after a deterministic font/rendering or native writer contract exists.
 
 ## Target policy
@@ -173,7 +174,7 @@ the rendered page matters.
 distinct non-empty title exists, otherwise as trimmed `alt`. The result must be XML-safe, contain no
 carriage return, and fit 65,535 UTF-16 code units. Text-box content has the same character gate.
 
-Version 2 supports `inline` placement only. Multiple objects at one paragraph location retain visual
+Placement is `inline` unless a 2.1 visual states a floating one (next section). Multiple inline objects at one paragraph location retain visual
 array order through paragraph control order; inline z-order is canonically zero in both HWP and HWPX.
 `location.paragraph` counts the paragraphs of the compiled section. Paragraph 0 holds the section
 settings, so the first block of a section is paragraph 1. A `columns` block has no paragraph of its
@@ -181,6 +182,73 @@ own: it belongs to the paragraph of the content after it. The same holds for a c
 section has several columns and a content block follows directly. Any other column break takes a
 paragraph: one before another break or a `columns` block, one at the end of the section, and one where
 the section has a single column. A page break always takes one.
+
+## Floating visuals in 2.1
+
+`placement` is the word `inline` (the default) or an object that puts the box at a stated place:
+
+```json
+"placement": {
+  "mode": "floating", "anchor": "paper", "wrap": "behind_text",
+  "horizontal": {"offset_mm": 0}, "vertical": {"align": "bottom"},
+  "z_order": 0, "outer_margin_mm": 0, "allow_overlap": false
+}
+```
+
+| `anchor` | `wrap` | Measured from | The box must stay in |
+|---|---|---|---|
+| `paper` | `behind_text`, `in_front_of_text` | the corner of the paper | the paper |
+| `page` | `behind_text`, `in_front_of_text` | the corner of the body, inside the margins, header and footer | the paper |
+| `paragraph` | `square`, `top_and_bottom` | the left edge of the column and the top of the paragraph | the column |
+
+These six pairs are the ones a genuine Hangul file was measured for. Any other pair, `column` included,
+fails with `unsupported_placement`, and the message lists the supported set. A word the format does
+not know, such as `tight`, fails as `parse_error`, and the message lists the known words.
+
+- `horizontal` and `vertical` each hold either `offset_mm` or `align` (`left`, `center`, `right`; `top`,
+  `center`, `bottom`). The compiler never picks a position. It turns an alignment into the matching
+  distance, so the file holds explicit offsets. A paragraph anchor aligns to `top` only.
+- A box that leaves its area is refused with `layout_overflow` at the axis that does not fit. For a
+  paragraph anchor the distance left on the page is known after layout only, so the vertical check uses
+  the body height.
+- Boxes at the same paragraph may overlap only when both set `allow_overlap`, otherwise the later one gets
+  `visual_overlap`. With the same `wrap` they also need different `z_order` values
+  (`ambiguous_z_order`); the higher number is painted later. Boxes at different paragraphs are not
+  compared, because their pages are known after layout only. `ahwp render` draws those in
+  paragraph order, whatever their `z_order` (#1024).
+- A visual at `paper` or `page` needs a paragraph without a table, an inline object or a visual anchored
+  to the paragraph, otherwise it fails with `unsupported_placement` at `placement.anchor`. The overlap of
+  the two is not known before layout, and `ahwp render` would move the visual into the text.
+- A visual cannot stand at or after a column break in its section, at a heading that
+  `report_blocks.section_strips` replaces, or with `report_blocks.toc` at paragraph 0 of section 0, the
+  empty paragraph that the table of contents removes. These fail with `unsupported_placement` at
+  `placement`. A page break is allowed.
+- When the paragraph of a `paper` or `page` visual crosses a page or moves whole to the next page,
+  `ahwp render` draws the visual in the text and moves what follows (#1027). The file holds the stated
+  place. A short paragraph right after a page break, such as a cover title, avoids this.
+- A paragraph anchor was measured at paragraphs without a left margin. At an indented paragraph the box
+  may be drawn to the right by that margin, which the column check does not count.
+- An empty paragraph keeps its height when a visual is anchored to it. An empty list item is the
+  exception: in `.hwpx`, `ahwp render` gives it a number and a slightly taller line, so the items after
+  it count one higher than without the visual.
+- The place, the area and the overlap are those of the stated box. The outline of a shape is drawn around
+  its box, so half of the line width may reach past the paper edge or into a neighbor.
+- `outer_margin_mm` applies to a paragraph anchor with `square` only.
+- `location` names a body paragraph. Table cells, headers and footers take no floating visual yet, and
+  neither does a section with several columns, even where it returns to the full width. The
+  object is anchored before the paragraph text, as in files Hangul saves: Hangul measures a paragraph
+  anchor from the line that holds the object. It also comes before a field or hyperlink that starts the
+  paragraph, so an edit of the field value keeps it. Objects at one paragraph are written in ascending
+  `z_order`; the report keeps the order of the spec.
+- Only pictures were measured. A shape, group or chart needs `prefer_native` or `force_visual_fallback`
+  and is then stored as a picture. With `prefer_native` the reason is
+  `native_floating_object_unmeasured`. A text box has no picture fallback, so a floating one is refused;
+  use a rectangle shape with text instead. The picture of a shape, group or chart has a white
+  background, so a shape without a fill hides what lies behind its box.
+
+Hangul lays text out around a `square` or `top_and_bottom` picture when it opens the file. `ahwp render`
+does not yet: it ignores the offsets of a paragraph anchor and can draw text over such a picture.
+Pictures behind or in front of the text are drawn at their stated place and move no text.
 
 ## Images in table cells in 2.1
 

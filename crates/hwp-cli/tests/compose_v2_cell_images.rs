@@ -500,6 +500,50 @@ fn first_page(mut document: Document, target: &str) -> Vec<Item> {
     list.pages.remove(0).items
 }
 
+/// The left and right edge of the only picture on the first page, and those of every cell outline
+/// drawn around the middle of its left edge.
+#[track_caller]
+fn picture_and_outlines(document: Document, target: &str) -> ((f32, f32), Vec<(f32, f32)>) {
+    let items = first_page(document, target);
+    let found: Vec<_> = items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Image { x, y, w, h, .. } => Some((*x, x + w, y + h / 2.0)),
+            _ => None,
+        })
+        .collect();
+    let [(left, right, middle)] = found[..] else {
+        panic!("{target}: one picture expected, found {}", found.len());
+    };
+    let outlines: Vec<_> = items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Path { commands, .. } => {
+                let (xs, ys): (Vec<f32>, Vec<f32>) = commands
+                    .iter()
+                    .filter_map(|command| match command {
+                        PathCmd::MoveTo(x, y) | PathCmd::LineTo(x, y) => Some((*x, *y)),
+                        _ => None,
+                    })
+                    .unzip();
+                let least = |v: &[f32]| v.iter().copied().fold(f32::INFINITY, f32::min);
+                let most = |v: &[f32]| v.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                (least(&xs) <= left
+                    && left <= most(&xs)
+                    && least(&ys) <= middle
+                    && middle <= most(&ys))
+                .then(|| (least(&xs), most(&xs)))
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !outlines.is_empty(),
+        "{target}: no outline around the picture"
+    );
+    ((left, right), outlines)
+}
+
 /// A picture as wide as its merged cell allows ends before the right border drawn for the cell.
 #[test]
 fn a_picture_in_a_merged_cell_renders_inside_its_border() {
@@ -512,45 +556,43 @@ fn a_picture_in_a_merged_cell_renders_inside_its_border() {
         json!([text("")]);
     for target in FORMATS {
         let (document, _) = composed(&dir, &spec, target);
-        let items = first_page(document, target);
-        let found: Vec<_> = items
-            .iter()
-            .filter_map(|item| match item {
-                Item::Image { x, y, w, h, .. } => Some((*x, x + w, y + h / 2.0)),
-                _ => None,
-            })
-            .collect();
-        let [(left, right, middle)] = found[..] else {
-            panic!("{target}: one picture expected, found {}", found.len());
-        };
-        // Every cell outline drawn around the middle of the picture's left edge.
-        let outlines: Vec<_> = items
-            .iter()
-            .filter_map(|item| match item {
-                Item::Path { commands, .. } => {
-                    let (xs, ys): (Vec<f32>, Vec<f32>) = commands
-                        .iter()
-                        .filter_map(|command| match command {
-                            PathCmd::MoveTo(x, y) | PathCmd::LineTo(x, y) => Some((*x, *y)),
-                            _ => None,
-                        })
-                        .unzip();
-                    let least = |v: &[f32]| v.iter().copied().fold(f32::INFINITY, f32::min);
-                    let most = |v: &[f32]| v.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-                    (least(&xs) <= left
-                        && left <= most(&xs)
-                        && least(&ys) <= middle
-                        && middle <= most(&ys))
-                    .then(|| (least(&xs), most(&xs)))
-                }
-                _ => None,
-            })
-            .collect();
-        assert!(
-            !outlines.is_empty(),
-            "{target}: no outline around the picture"
-        );
+        let ((_, right), outlines) = picture_and_outlines(document, target);
         for (_, border) in outlines {
+            assert!(
+                right <= border,
+                "{target}: the picture ends at {right}, past the border at {border}"
+            );
+        }
+    }
+}
+
+/// No cell of this table stands alone in a column: the widths of the merged cells place the border
+/// of the second row at 90 mm, and a picture as wide as its first cell allows ends before it (#978).
+#[test]
+fn a_border_only_merged_cells_place_is_drawn_at_its_stored_width() {
+    let dir = workspace("merged-only");
+    let mut wide = image("wide", "Wide photo", 1, 0, 0);
+    wide["width_mm"] = json!(86);
+    let mut spec = spec(vec![wide]);
+    let merged = |span: usize, value: &str| json!({"col_span": span, "blocks": [text(value)]});
+    let table = &mut spec["document"]["sections"][0]["blocks"][1];
+    table["columns"] = [20, 20, 50, 10, 20, 20]
+        .map(|width| json!({"width_mm": width}))
+        .to_vec()
+        .into();
+    table["rows"] = json!([
+        {"cells": [merged(2, "A"), merged(2, "B"), merged(2, "C")]},
+        {"cells": [merged(3, ""), merged(3, "D")]}
+    ]);
+    for target in FORMATS {
+        let (document, _) = composed(&dir, &spec, target);
+        let ((_, right), outlines) = picture_and_outlines(document, target);
+        for (left, border) in outlines {
+            let width = border - left;
+            assert!(
+                (width - hu(90.0) as f32 / 100.0).abs() < 0.1,
+                "{target}: the cell is drawn {width} pt wide"
+            );
             assert!(
                 right <= border,
                 "{target}: the picture ends at {right}, past the border at {border}"
