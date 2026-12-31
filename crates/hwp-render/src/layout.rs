@@ -2757,8 +2757,12 @@ fn layout_document_pages(
                             layers.bg_inserted(bg_slice_insert, inserted);
                             bg_first_slice = false;
                         }
-                        if band != col_band && opens_page.is_none() && i > 0 {
+                        if band != col_band && opens_page.is_none() {
                             rec.next_column(&page);
+                            if i == 0 {
+                                // An object without a B20 anchor follows the first line.
+                                rec.anchor_here();
+                            }
                         }
                         if let Some(cut) = opens_page {
                             // Only the notes whose marker stayed on this page. The rest wait
@@ -6106,6 +6110,16 @@ fn layout_para_objects<'s>(
         if page_split || moved_whole {
             anchor = None;
         }
+        // A B20 anchor is the paragraph's entry, which its first line may have left.
+        let at_entry = match control {
+            Control::Table(_) => {
+                anchor.is_some()
+                    && (b23_origins.get(control_index).copied().flatten().is_some()
+                        || crossings.get(control_index).copied().flatten().is_some())
+            }
+            _ => crate::gso::b20_plan(para, control_index, anchor).is_some(),
+        };
+        rec.object_column(at_entry, page);
         if let Some(ctx) = split.as_deref_mut()
             && matches!(control, Control::Generic(g) if footnote::is_text_box(g))
         {
@@ -11642,6 +11656,110 @@ mod cached_equation_flow_tests {
         }
     }
 
+    /// The first line of a paragraph can move to the right column while its floating picture stays
+    /// at the anchor in the left one: 8 pt are left there for a line of 16 pt. Each column has its
+    /// own row, and the picture's row names no characters. A picture in the line goes with the line,
+    /// so there is one row (#1010).
+    #[test]
+    fn a_picture_left_behind_by_the_first_line_has_its_own_row() {
+        for in_line in [false, true] {
+            let mut doc = measured_switch();
+            let mut control = floating_picture(&mut doc);
+            if let Control::Picture(picture) = &mut control {
+                picture.height = HwpUnit(400);
+                picture.treat_as_char = in_line;
+                let placement = picture.placement.as_mut().unwrap();
+                placement.height = 400;
+                placement.treat_as_char = in_line;
+            }
+            let section = &mut doc.sections[0];
+            section.paragraphs[1].chars.truncate(2 * 10 - 1);
+            section.paragraphs.push(Paragraph {
+                chars: vec![
+                    HwpChar::ExtCtrl {
+                        code: hwp_model::ctrl_char::OBJECT,
+                        ctrl_id: control.ctrl_id(),
+                        payload: vec![0; 12],
+                        ctrl_index: Some(0),
+                    },
+                    HwpChar::Text('A'),
+                ],
+                controls: vec![control],
+                ..section.paragraphs[1].clone()
+            });
+            section.paragraphs[2].header.break_type = 0;
+            section.paragraphs[2]
+                .controls
+                .retain(|control| matches!(control, Control::Picture(_)));
+            let page = section.paragraphs[0]
+                .controls
+                .iter_mut()
+                .find_map(|control| match control {
+                    Control::SectionDef(def) => def.page.as_mut(),
+                    _ => None,
+                })
+                .unwrap();
+            page.height = HwpUnit(
+                page.margin_top.0
+                    + page.margin_bottom.0
+                    + page.margin_header.0
+                    + page.margin_footer.0
+                    + 10 * 1600
+                    + 800,
+            );
+            assert!(measured_two_column_switch(&doc.sections[0]).is_some());
+
+            let mut fonts = crate::fonts::tests::isolated_layout_font(&mut doc);
+            let mut warnings = RenderIssueAccumulator::new();
+            let (list, map) = layout_document_with_segments(&doc, &mut fonts, &mut warnings);
+            let pictures: Vec<_> = list
+                .pages
+                .iter()
+                .enumerate()
+                .flat_map(|(at, page)| page.items.iter().map(move |item| (at, item)))
+                .filter_map(|(at, item)| match item {
+                    Item::Image { x, w, .. } => Some((at, *x, x + w)),
+                    _ => None,
+                })
+                .collect();
+            let [(at, x0, x1)] = pictures[..] else {
+                panic!("one picture: {pictures:?}");
+            };
+            let rows: Vec<_> = map
+                .rows
+                .iter()
+                .filter(|row| {
+                    row.kind == crate::segment_map::kind::PARA && row.id.ends_with(".0.2")
+                })
+                .map(|row| (row.page, row.bbox.expect("a drawn part"), row.chars))
+                .collect();
+            if in_line {
+                let [row] = &rows[..] else {
+                    panic!("one row for the line and its picture: {rows:?}");
+                };
+                assert!(
+                    row.1.x0 <= x0 + 0.1 && x1 <= row.1.x1 + 0.1,
+                    "{x0}..{x1} {rows:?}"
+                );
+                assert!(row.2.is_some(), "the letter: {rows:?}");
+                continue;
+            }
+            let [left, right] = &rows[..] else {
+                panic!("one row per column: {rows:?}");
+            };
+            assert_eq!((left.0, right.0), (at, at), "one page: {rows:?}");
+            assert!(
+                (left.1.x0 - x0).abs() < 0.1 && (left.1.x1 - x1).abs() < 0.1,
+                "the left row holds the picture only: {x0}..{x1} {rows:?}"
+            );
+            assert_eq!(left.2, None, "no characters: {rows:?}");
+            assert!(left.1.x1 < right.1.x0, "side by side: {rows:?}");
+            assert!(right.1.x1 - right.1.x0 < 20.0, "the letter only: {rows:?}");
+            let chars = right.2.expect("the letter");
+            assert_eq!((chars.start, chars.end), (8, 9));
+        }
+    }
+
     /// The paragraphs of [`measured_switch`] in two columns from the start of the section.
     fn two_columns_from_the_start() -> Document {
         let mut doc = measured_switch();
@@ -11670,7 +11788,8 @@ mod cached_equation_flow_tests {
 
     /// The letters of an object are no characters of the paragraph it is anchored in, also where
     /// the text ends in the column of the anchor: a caption on a page the paragraph went on to,
-    /// and the title of a chart in the line (#1010).
+    /// and the title of a chart in the line. The lines run over the full width, or in the two
+    /// columns by the measured switch (which takes no chart) or by the saved lines (#1010).
     #[test]
     fn the_letters_of_an_object_are_no_text_of_a_paragraph_in_columns() {
         let chart = |title: &str| {
@@ -11703,10 +11822,24 @@ mod cached_equation_flow_tests {
         };
         // Lines per paragraph: the text ends in the left column, in the right one, and on the
         // next page in either of them.
-        for lines in [5usize, 60, 110, 160] {
+        for (lines, layout) in [
+            (5usize, "full width"),
+            (60, "full width"),
+            (110, "full width"),
+            (160, "full width"),
+            (60, "switch"),
+            (60, "saved"),
+        ] {
             for object in ["caption", "chart"] {
+                if (object, layout) == ("chart", "switch") {
+                    continue;
+                }
                 let ranges = |letters: usize| {
-                    let mut doc = two_columns_from_the_start();
+                    let mut doc = if layout == "switch" {
+                        measured_switch()
+                    } else {
+                        two_columns_from_the_start()
+                    };
                     doc.sections[0].paragraphs[1].chars = (0..lines)
                         .flat_map(|_| [HwpChar::Text('A'), HwpChar::CharCtrl(10)])
                         .chain([HwpChar::Text('A')])
@@ -11717,6 +11850,9 @@ mod cached_equation_flow_tests {
                     } else {
                         anchor_at_the_start(&mut doc, hwp_model::ctrl_char::OBJECT, chart(&text));
                     }
+                    if layout == "saved" {
+                        doc.sections[0].paragraphs[1].line_segs = lines_in_two_columns();
+                    }
                     let mut fonts = crate::fonts::tests::isolated_layout_font(&mut doc);
                     let mut warnings = RenderIssueAccumulator::new();
                     let (_, map) = layout_document_with_segments(&doc, &mut fonts, &mut warnings);
@@ -11725,12 +11861,26 @@ mod cached_equation_flow_tests {
                         .filter(|row| {
                             row.kind == crate::segment_map::kind::PARA && row.id.ends_with(".0.1")
                         })
-                        .filter_map(|row| row.chars.map(|c| (row.page, c.start, c.end)))
+                        .filter_map(|row| {
+                            let bbox = row.bbox.expect("a drawn part");
+                            row.chars.map(|c| (row.page, c.start, c.end, bbox))
+                        })
                         .collect::<Vec<_>>()
                 };
-                let rows = ranges(12);
-                let case = format!("{object}, {lines} lines: {rows:?}");
-                assert_eq!(rows, ranges(0), "{case}");
+                // The picture is 60 pt wide, so the long caption takes several lines.
+                let rows = ranges(80);
+                let case = format!("{object}, {lines} lines, {layout}: {rows:?}");
+                let offsets = |rows: &[(usize, u32, u32, _)]| {
+                    rows.iter().map(|r| (r.0, r.1, r.2)).collect::<Vec<_>>()
+                };
+                assert_eq!(offsets(&rows), offsets(&ranges(0)), "{case}");
+                if layout != "full width" {
+                    let [left, right] = &rows[..] else {
+                        panic!("one row per column: {case}");
+                    };
+                    assert_eq!(left.0, right.0, "one page: {case}");
+                    assert!(left.3.x1 < right.3.x0, "side by side: {case}");
+                }
                 assert_eq!(rows[0].1, 8, "{case}");
                 assert_eq!(rows.last().unwrap().2 as usize, 8 + 2 * lines + 1, "{case}");
                 for pair in rows.windows(2) {

@@ -87,7 +87,7 @@
 //! means adding it to that exemption, not writing a new special case.
 //!
 //! A paragraph the envelope ALWAYS has a segment for ([`always_has_para_segment`]) - one with
-//! any text, or one holding an object (a table, a picture, an equation, a drawing) - is exempt
+//! any text, or one holding an object (a table, a picture, an equation, a chart, a drawing) - is exempt
 //! for the same reason, once.
 //! Two ordinary things make such a paragraph draw nothing: its object drew nothing (the
 //! paragraph anchoring that borderless empty table), or every line of a cell paragraph was
@@ -762,8 +762,8 @@ impl SegmentRecorder {
         self.reopen_paragraph(self.column + 1, page);
     }
 
-    /// The objects of the open body paragraph are anchored in the column its text has reached:
-    /// the paragraph went on to a new page.
+    /// The objects of the open body paragraph that follow its text are anchored in the column the
+    /// text has reached: its first line moved there, or the paragraph went on to a new page.
     pub(crate) fn anchor_here(&mut self) {
         self.anchor = self.column;
     }
@@ -787,6 +787,20 @@ impl SegmentRecorder {
             open.part.resumed = true;
         }
         text
+    }
+
+    /// The next object of the paragraph [`Self::objects_in_columns`] opened is placed from the
+    /// paragraph's entry (`at_entry`) or from the anchor its text reached. Opens the part there
+    /// when it is another one; does nothing inside a cell or an object.
+    pub(crate) fn object_column(&mut self, at_entry: bool, page: &PageList) {
+        let column = if at_entry { 0 } else { self.anchor };
+        if self.column == column || !self.open.last().is_some_and(|open| open.part.resumed) {
+            return;
+        }
+        self.reopen_paragraph(column, page);
+        if let Some(open) = self.open.last_mut() {
+            open.part.resumed = true;
+        }
     }
 
     /// Closes the open body paragraph's span and opens one for its part in `column`.
@@ -1494,8 +1508,8 @@ fn child(path: &SegmentPath, index: usize) -> SegmentPath {
 
 /// Whether the envelope always has a `para` segment for `para`, wherever this module records
 /// it: any text (a range, or a point when it is only whitespace), or an object the envelope
-/// addresses without text - a table, a picture, an equation (each always emits markup) or a
-/// drawing object, HWP5 `gso ` or an HWPX shape or container (a point, #285).
+/// addresses without text - a table, a picture, an equation (each always emits markup), a chart
+/// or a drawing object, HWP5 `gso ` or an HWPX shape or container (a point, #285).
 ///
 /// `hwp-convert`'s `segment::always_has_para_segment` is a deliberate second copy of this rule
 /// (the two crates may not depend on each other); `crates/hwp-cli/tests/segment_id_parity.rs`
@@ -1505,7 +1519,8 @@ pub fn always_has_para_segment(para: &Paragraph) -> bool {
         || para.controls.iter().any(is_object)
 }
 
-/// A control that has a segment of its own: a table, a picture, a drawing object or an equation.
+/// A control that has a segment of its own: a table, a picture, a drawing object, an equation
+/// or a chart.
 fn is_object(control: &Control) -> bool {
     match control {
         Control::Table(_) | Control::Picture(_) => true,
@@ -1514,6 +1529,7 @@ fn is_object(control: &Control) -> bool {
                 || g.container_box.is_some()
                 || !g.gso_shapes.is_empty()
                 || g.equation.is_some()
+                || g.chart.is_some()
         }
         _ => false,
     }
@@ -3474,6 +3490,39 @@ mod tests {
         doc.sections[0].paragraphs.push(shape_alone());
         host(&mut doc, text_box(vec![vec![shape_alone()]]));
         assert_joins(&doc, "a text-less HWPX shape");
+    }
+
+    /// A chart is drawn but emits no markdown, so a paragraph holding only a chart has a row and
+    /// a point segment to join it to (#1010).
+    #[test]
+    fn a_chart_alone_joins() {
+        let mut doc = prose();
+        let mut para = text_like(&doc.sections[0].paragraphs[1], "");
+        let Control::Generic(mut control) = drawing(true) else {
+            unreachable!("drawing builds a generic control")
+        };
+        control.ctrl_id = *b"chrt";
+        control.gso_shapes.clear();
+        control.chart = Some(Box::new(hwp_model::Chart {
+            description: None,
+            placement: hwp_model::GsoPlacement {
+                treat_as_char: true,
+                width: 15000,
+                height: 9000,
+                ..Default::default()
+            },
+            part_id: None,
+            data: None,
+            reversed_categories: false,
+        }));
+        attach(
+            &mut para,
+            hwp_model::paragraph::ctrl_char::OBJECT,
+            Control::Generic(control),
+        );
+        assert!(always_has_para_segment(&para));
+        doc.sections[0].paragraphs.push(para);
+        assert_joins(&doc, "a chart alone");
     }
 
     /// Text the renderer never lays out - a text box whose geometry header is too short to

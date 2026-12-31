@@ -357,6 +357,14 @@ fn which_paragraphs_always_have_a_para_segment_agrees_across_both_implementation
         script: "x".into(),
         ..Default::default()
     }));
+    let mut chart = generic(*b"chrt");
+    chart.chart = Some(Box::new(hwp_model::Chart {
+        description: None,
+        placement: Default::default(),
+        part_id: None,
+        data: None,
+        reversed_categories: false,
+    }));
     let whitespace = Paragraph {
         chars: "   ".chars().map(HwpChar::Text).collect(),
         ..Default::default()
@@ -372,6 +380,7 @@ fn which_paragraphs_always_have_a_para_segment_agrees_across_both_implementation
         ("a table", with(vec![Control::Table(table())]), true),
         ("a picture", with(vec![Control::Picture(picture())]), true),
         ("an equation", with(vec![Control::Generic(equation)]), true),
+        ("a chart", with(vec![Control::Generic(chart)]), true),
         (
             "an HWP5 drawing object",
             with(vec![Control::Generic(generic(*b"gso "))]),

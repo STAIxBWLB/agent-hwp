@@ -87,7 +87,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   one box over both columns. A picture or table anchored in the paragraph belongs to the row of the
   column it is anchored in, and the letters of its caption, of a chart or of an equation are not
   counted as characters of a paragraph in columns. `source_chars` of a list item in the body no
-  longer counts the characters of its number or bullet. The drawn page does not change.
+  longer counts the characters of its number or bullet. A paragraph that holds only a chart now has
+  a `para` segment in the segments output, so its layout row has an id to join to. The drawn page
+  does not change.
 - Columns of unequal width keep their widths, the gaps between them and the divider when a document
   is converted between `.hwpx` and `.hwp` or a `.hwpx` file is saved again. Before, the output had
   equal columns. `ahwp render` draws saved lines, paragraph backgrounds and the divider at those
