@@ -14,7 +14,8 @@ use temp_path::TempPath;
 
 fn workspace(name: &str) -> TempPath {
     let dir = TempPath::new("columns", name);
-    fs::create_dir_all(&*dir).unwrap();
+    // Not `create_dir_all`: `TempPath` removes the directory, so it must be this test's own.
+    fs::create_dir(&*dir).unwrap();
     dir
 }
 
@@ -3148,6 +3149,19 @@ fn margins_that_take_the_whole_column_are_refused() {
         ] {
             refused(&dir, &page(&spacer(3.61, "1"), true), file, expected);
         }
+        // Padding wider than the cell leaves no width, not a negative one. A table with a row height
+        // or a format is refused for its padding before this check.
+        let mut plain = spacer(3.0, "1");
+        plain["rows"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("height_mm");
+        refused(
+            &dir,
+            &page(&plain, true),
+            file,
+            "in the 0.00 mm width of its table cell, 3.00 mm wide with padding of 1.80 mm left and 1.80 mm right;",
+        );
         for (block, columned) in [
             (spacer(3.611, "1"), true),
             (spacer(3.61, ""), true),
@@ -3252,9 +3266,34 @@ fn a_table_is_checked_with_the_width_the_file_stores() {
         let declared = page(json!([para("Head"), two(), para("Left"), declared]));
         for expected in [
             "$.sections[0].blocks[3].width_mm",
-            "table width 81.008 mm (22963 HWPUNIT) exceeds available column width 81.00 mm (22961 HWPUNIT)",
+            "table width 81.008 mm (22963 HWPUNIT) exceeds available column width 81.000 mm (22961 HWPUNIT)",
         ] {
             refused(&dir, &declared, file, expected);
+        }
+        // Both have three decimals: with two, this available width would look like the larger one.
+        let mut declared = sized(1, 80.925);
+        declared["width_mm"] = json!(80.929);
+        let gap = json!({"type":"columns","count":2,"gap_mm":8.15});
+        let mut declared = page(json!([para("Head"), gap, para("Left"), declared]));
+        declared["page"]["margin_left_mm"] = json!(20);
+        declared["page"]["margin_right_mm"] = json!(20);
+        refused(
+            &dir,
+            &declared,
+            file,
+            "table width 80.929 mm (22941 HWPUNIT) exceeds available column width 80.925 mm (22939 HWPUNIT)",
+        );
+        // Across the full body only the converted total is held to the limit, so the message names
+        // that one also where the file stores more than the limit.
+        let full = |block: Value| page(json!([para("Head"), two(), para("Left"), one(), block]));
+        let mut margined = sized(1, 162.0);
+        margined["outer_margin_mm"] = json!([1.01, 0, 0, 0]);
+        for (block, expected) in [
+            (sized(36, 4.51), "the total is 46023 HWPUNIT"),
+            (margined, "the total is 46208 HWPUNIT"),
+        ] {
+            let expected = format!("{expected}, and at most 45922 HWPUNIT fits in 162.00 mm");
+            refused(&dir, &full(block), file, &expected);
         }
         // The page stores each of these two columns as 24095. The message names the nominal width,
         // which is the one the table is held to.

@@ -2795,20 +2795,20 @@ impl Validator<'_> {
         let beside_a_column = self.beside_a_column;
         let too_wide = is_wider(column_sum, body_width_mm)
             || beside_a_column && stored_sum > width_limit(body_width_mm);
-        // Lengths that look equal need the numbers that differ: the stored total, or the converted
-        // one when only that is too wide. The available width is the nominal one: the page can store
+        // Lengths that look equal need the numbers that differ: the stored total where the check above
+        // reads it, or the converted one. The available width is the nominal one: the page can store
         // its columns a unit wider or narrower.
         let compared = |length_mm: f32, stored: i32| {
             let limit = width_limit(body_width_mm);
-            if is_wider(length_mm, body_width_mm) && stored <= limit {
-                format!(
-                    "the total is {} HWPUNIT, and at most {limit} HWPUNIT fits in {body_width_mm:.2} mm",
-                    mm_to_hwp(length_mm)
-                )
-            } else {
+            if beside_a_column && stored > limit {
                 format!(
                     "the file stores the total as {stored} HWPUNIT, and {body_width_mm:.2} mm is {} HWPUNIT",
                     mm_to_hwp(body_width_mm)
+                )
+            } else {
+                format!(
+                    "the total is {} HWPUNIT, and at most {limit} HWPUNIT fits in {body_width_mm:.2} mm",
+                    mm_to_hwp(length_mm)
                 )
             }
         };
@@ -2850,7 +2850,7 @@ impl Validator<'_> {
                     format!("{path}.width_mm"),
                     width,
                     format!(
-                        "table width {width:.3} mm ({} HWPUNIT) exceeds available column width {body_width_mm:.2} mm ({} HWPUNIT); reduce width_mm and the column widths to fit or place the table in a wider column",
+                        "table width {width:.3} mm ({} HWPUNIT) exceeds available column width {body_width_mm:.3} mm ({} HWPUNIT); reduce width_mm and the column widths to fit or place the table in a wider column",
                         mm_to_hwp(width),
                         mm_to_hwp(body_width_mm)
                     ),
@@ -4885,9 +4885,14 @@ impl<'a> Compiler<'a> {
             for (index, paragraph) in part.paragraphs.iter().enumerate() {
                 let width = self.body_sources.0[at][index].line_width;
                 let place = format!("paragraph {index}");
-                if let Some(message) =
-                    without_text_width(&self.blocks.document, paragraph, &place, width, "column")
-                {
+                if let Some(message) = without_text_width(
+                    &self.blocks.document,
+                    paragraph,
+                    &place,
+                    width,
+                    "column",
+                    "",
+                ) {
                     return Err(ComposeError::Compile {
                         path: self.body_sources.path(at, index),
                         message,
@@ -5558,7 +5563,7 @@ fn hwpunit_to_mm_f32(value: i32) -> f32 {
 
 /// Why a paragraph has no room for text: the body column or the table cell that holds it has no
 /// width for a line, or the margins and indent take all of it. `at` says which paragraph it is, and
-/// `width` and `place` describe that column or cell.
+/// `width` and `place` describe that column or cell; `parts` says what the width is left from.
 /// A paragraph without text, margins or indent passes whatever the width is.
 fn without_text_width(
     document: &hwp_model::Document,
@@ -5566,6 +5571,7 @@ fn without_text_width(
     at: &str,
     width: i32,
     place: &str,
+    parts: &str,
 ) -> Option<String> {
     if let Some(shape) = document
         .header
@@ -5600,8 +5606,8 @@ fn without_text_width(
                 )
             };
             return Some(format!(
-                "{at} has no room for text in the {:.2} mm width of its {place}{named}; {reduce}use a wider {place}",
-                hwpunit_to_mm_f32(width)
+                "{at} has no room for text in the {:.2} mm width of its {place}{parts}{named}; {reduce}use a wider {place}",
+                hwpunit_to_mm_f32(width.max(0))
             ));
         }
     }
@@ -5614,6 +5620,11 @@ fn without_text_width(
             // Line synthesis rounds the inner width down to 4 before it takes the margins off.
             let inner = cell.width.0 - i32::from(left) - i32::from(right);
             let width = inner.div_euclid(4) * 4;
+            let [cell_mm, left_mm, right_mm] =
+                [cell.width.0, left.into(), right.into()].map(hwpunit_to_mm_f32);
+            let parts = format!(
+                ", {cell_mm:.2} mm wide with padding of {left_mm:.2} mm left and {right_mm:.2} mm right"
+            );
             cell.paragraphs
                 .iter()
                 .enumerate()
@@ -5622,7 +5633,7 @@ fn without_text_width(
                         "paragraph {index} of the table cell at row {}, column {} (counted from 0) in {at}",
                         cell.row, cell.col
                     );
-                    without_text_width(document, paragraph, &at, width, "table cell")
+                    without_text_width(document, paragraph, &at, width, "table cell", &parts)
                 })
         })
     })
