@@ -450,7 +450,7 @@ by 20 mm on the paragraph anchor. Its spec is not committed; the first five rows
 | Paragraph anchor, `top_and_bottom` | Above the first line of its paragraph |
 | Paragraph anchor, `square` | Beside the first line of its paragraph, with the text to its right |
 | Q1, Q2: `cover.json` | Page-wide background and tab behind the title, with the title and date readable on top |
-| Q3, Q4: `chapter-tabs.json` | Cover with the background only. Every page of a chapter shows its running header, page number and its own tab at the right edge, 60 mm down for chapter 1 and 100 mm for chapter 2. The first chapter page is number 1 |
+| Q3, Q4: `chapter-tabs.json` | The cover shows the background and its title, which can be edited, and no chapter tab, running header or page number. Every page of a chapter shows its running header, page number and its own tab at the right edge, 60 mm down for chapter 1 and 100 mm for chapter 2. The first chapter page is number 1 |
 | Header, footer and body pictures behind the text that overlap | Body picture lowest, then header, then footer, whatever their `z_order` |
 
 **Hancom results (2026-12-28, Hancom Office HWP 12.30.0 on macOS):** both files opened in both

@@ -209,9 +209,11 @@ fn compose_fonts(
 }
 
 /// Check before staging and in dry runs. Use the same isolated files or
-/// synthesis directories as the writer, and disclose uncertain font metrics.
+/// synthesis directories as the writer, and disclose uncertain font metrics. `sources` finds the
+/// block of a 2.x spec; a 1.0 issue keeps the path of the composed paragraph.
 fn check_layout(
     document: &hwp_model::Document,
+    sources: Option<&document_spec::BodySources>,
     font_files: Option<&[std::path::PathBuf]>,
     warnings: &mut Vec<String>,
 ) -> anyhow::Result<()> {
@@ -255,12 +257,22 @@ fn check_layout(
         ""
     };
     if let Some((section, paragraph)) = overflow {
+        let composed = format!("sections[{section}].paragraphs[{paragraph}]");
+        let (path, place) = match sources {
+            Some(sources) => (
+                sources
+                    .path(section, paragraph)
+                    .replacen('$', "$.document", 1),
+                format!(" (조판한 위치: {composed})"),
+            ),
+            None => (format!("$.{composed}"), String::new()),
+        };
         return Err(compose_error(document_spec::ComposeError::Validation {
             issues: vec![document_spec::SpecIssue {
                 code: "keep_group_too_tall".into(),
-                path: format!("$.sections[{section}].paragraphs[{paragraph}]"),
+                path,
                 message: format!(
-                    "함께 배치할 내용이 한 쪽의 본문 영역보다 큽니다. keep_with_next 또는 keep_lines를 해제하거나 묶음을 나누세요. {fallback}"
+                    "함께 배치할 내용이 한 쪽의 본문 영역보다 큽니다. keep_with_next 또는 keep_lines를 해제하거나 묶음을 나누세요{place}. {fallback}"
                 ),
                 measured_tenths_mm: None,
             }],
@@ -287,7 +299,12 @@ fn execute_spec_v2_with_source(
     )
     .map_err(compose_error)?;
     let mut report = compiled.report;
-    check_layout(&compiled.document, font_files, &mut report.warnings)?;
+    check_layout(
+        &compiled.document,
+        Some(&compiled.body_sources),
+        font_files,
+        &mut report.warnings,
+    )?;
     if dry_run {
         return Ok(report);
     }
@@ -477,7 +494,7 @@ pub(crate) fn execute_spec_with_source_and_fonts(
     )
     .map_err(compose_error)?;
     let mut report = compiled.report;
-    check_layout(&compiled.document, font_files, &mut report.warnings)?;
+    check_layout(&compiled.document, None, font_files, &mut report.warnings)?;
     if dry_run {
         return Ok(report);
     }

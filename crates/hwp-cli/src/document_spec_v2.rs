@@ -67,7 +67,8 @@ pub struct DocumentSpecV2 {
 #[serde(deny_unknown_fields)]
 pub struct ReportBlocksSpec {
     /// Front table of contents over the `개요 2`/`개요 3` headings, with page numbers from a
-    /// layout pass; body pages restart at 1 after it.
+    /// layout pass; body pages restart at 1 after it. Reserves the empty body paragraph 0 of
+    /// section 0, heading or not: a floating visual goes to the first text paragraph instead.
     #[serde(default)]
     pub toc: bool,
     /// Each `개요 3` heading of the form `N. Title` becomes a 1x3 section strip.
@@ -409,7 +410,8 @@ pub fn compile_spec_v2_with_fonts(
         false,
         roots,
         spec.tables.placement,
-    )?;
+    )
+    .map_err(under_document)?;
     // Every target is found before any visual or generated report block is added.
     let sources = &spec.document.sections;
     let spec_columned: Vec<bool> = sources.iter().map(|s| s.multi_column()).collect();
@@ -421,10 +423,15 @@ pub fn compile_spec_v2_with_fonts(
     let locations = validate_v2(spec, base_dir, &document, &body_tables, &in_columned_entry)?;
     refuse_report_blocks_in_columns(&spec.report_blocks, &document)?;
 
-    let mut warnings = base_report.warnings;
+    let mut warnings: Vec<String> = base_report
+        .warnings
+        .iter()
+        .map(|warning| path_under_document(warning, document_spec::CHART_LABEL_POSITION))
+        .collect();
     let mut chart_fonts = hwp_render::ChartFonts::new(font_files);
     let mut reports = Vec::with_capacity(spec.visuals.len());
     let mut assets = AssetStore::new(base_dir, roots);
+    let mut checked = BTreeSet::new();
     for (index, (visual, location)) in spec.visuals.iter().zip(locations).enumerate() {
         let report = compile_visual(
             &mut document,
@@ -443,8 +450,8 @@ pub fn compile_spec_v2_with_fonts(
             &document,
             &spec_columned,
             &body_sources,
-            index,
-            location,
+            (index, location),
+            &mut checked,
         )?;
         reports.push(report);
     }
@@ -720,17 +727,44 @@ fn refuse_report_blocks_in_columns(
     Ok(())
 }
 
+/// The 1.0 compiler names a place from the root of its own document, which a 2.x spec holds under
+/// `document`.
+fn under_document(mut error: ComposeError) -> ComposeError {
+    let place = |path: &mut String| {
+        if path.starts_with('$') {
+            path.insert_str(1, ".document");
+        }
+    };
+    match &mut error {
+        ComposeError::Validation { issues } => issues.iter_mut().for_each(|i| place(&mut i.path)),
+        ComposeError::Compile { path, message } => {
+            place(path);
+            *message = path_under_document(message, document_spec::COLUMN_REFUSAL);
+        }
+        ComposeError::Parse { .. } | ComposeError::Asset { .. } => {}
+    }
+    error
+}
+
+/// The same for the path right after `lead` in a message. Any other `$` can be part of a name the
+/// author chose, so it stays.
+fn path_under_document(message: &str, lead: &str) -> String {
+    message.replacen(&format!("{lead}$."), &format!("{lead}$.document."), 1)
+}
+
 /// The column checks of the 1.0 body for a visual just attached, which the body did not hold yet.
 /// The document passed them before, so only the paragraph of this visual is checked.
 /// `columned` tells which `sections[]` entries of the spec have several columns; the checks apply to
 /// the whole entry, on both sides of a section break.
+/// `checked` holds the table paragraphs measured in this pass: a visual in a cell does not change
+/// the width of its table, so one look at the table answers for all of them.
 fn refuse_visual_in_columns(
     spec: &DocumentSpecV2,
     document: &hwp_model::Document,
     columned: &[bool],
     sources: &document_spec::BodySources,
-    index: usize,
-    location: ResolvedLocation,
+    (index, location): (usize, ResolvedLocation),
+    checked: &mut BTreeSet<(usize, usize)>,
 ) -> Result<(), ComposeError> {
     // A header or footer is as wide as the body, whatever the columns.
     if matches!(location.place, Place::HeaderFooter { .. }) {
@@ -757,7 +791,7 @@ fn refuse_visual_in_columns(
                 document_spec::cell_object_refusal(&table.cells[cell].paragraphs[paragraph])
             });
         if let Some(refusal) = refusal {
-            let message = document_spec::column_refusal_message(from, refusal);
+            let message = document_spec::column_refusal_message("$.document", from, refusal);
             return Err(compile_error(
                 format!("{path}.location.cell"),
                 format!("visual {id:?}: {message}"),
@@ -765,6 +799,9 @@ fn refuse_visual_in_columns(
         }
     }
     let paragraph = location.paragraph;
+    if matches!(location.place, Place::Cell(..)) && !checked.insert((location.section, paragraph)) {
+        return Ok(());
+    }
     let Some(width) = sources.column_paragraph_refusal(
         location.section,
         paragraph,
@@ -780,7 +817,7 @@ fn refuse_visual_in_columns(
     };
     Err(compile_error(
         path,
-        format!("visual {id:?} in $.sections[{from}]: {reason}"),
+        format!("visual {id:?} in $.document.sections[{from}]: {reason}"),
     ))
 }
 
@@ -1232,7 +1269,11 @@ fn validate_cell_width(
     };
     let [left, right, ..] = table.cell_margins(cell);
     let usable = (cell.width.0 - i32::from(left) - i32::from(right)).max(0);
-    if visual.width_mm.is_finite() && document_spec::mm_to_hwp(visual.width_mm) > usable {
+    // One unit more fits, as in a 1.0 cell: every column is rounded by itself, so the cell can be a
+    // unit narrower than the picture of the same length.
+    if visual.width_mm.is_finite()
+        && document_spec::mm_to_hwp(visual.width_mm) > usable.saturating_add(1)
+    {
         issues.push(issue(
             "layout_overflow",
             format!("{path}.width_mm"),
@@ -2559,7 +2600,7 @@ mod tests {
             ),
             (
                 include_bytes!("../../../schemas/document-spec-v2.schema.json").as_slice(),
-                "b43be9a626f19dd3e3a7f409c32ab826a6f2b083613f16d68b6eb30861a1ce8b",
+                "b16ba721956e878c7be748b6e15a6a69042c28d2a4173695c894eca8a2b20597",
             ),
             (
                 include_bytes!("../../../schemas/document-report-v2.schema.json").as_slice(),

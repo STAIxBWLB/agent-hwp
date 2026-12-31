@@ -60,6 +60,14 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- **Empty paragraphs, 2.x error paths and cell pictures (#1016)**: The marker of a paragraph without
+  text has the size of that paragraph, with and without saved lines, instead of 10 pt. Issues that
+  `ahwp compose` reports for the body of a DocumentSpec 2.x file have paths that start with
+  `$.document`, where the body is; 1.0 paths stay. A refusal of the layout check of a 2.x file, such
+  as `keep_group_too_tall`, names the block of the spec and gives the composed paragraph in its
+  message. A picture as wide as its cell is accepted alike as an image block and as a 2.x visual, with
+  one HWP unit (1/7200 inch) for rounding. An image block of a table without any formatting, in a body
+  of one column, keeps its older limit, the body width.
 - `ahwp compose` writes a `.hwp` file that has a header or footer together with a picture, chart or
   shape (#880). It failed its own check of the finished file ("합성 문서 의미 검증 실패"): the
   writer gives the header or footer a box size when the document has a picture, and the check

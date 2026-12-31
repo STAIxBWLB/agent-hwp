@@ -31,7 +31,7 @@
       "additionalProperties": false,
       "description": "Opt-in report blocks (#620). Headings are paragraphs whose style is named '개요 N'.",
       "properties": {
-        "toc": { "type": "boolean", "default": false, "description": "Front table of contents over the 개요 2/개요 3 headings; page numbers come from a layout pass and body pages restart at 1 after it." },
+        "toc": { "type": "boolean", "default": false, "description": "Front table of contents over the 개요 2/개요 3 headings; page numbers come from a layout pass and body pages restart at 1 after it. The option reserves body paragraph 0 of section 0, the empty paragraph before the first text, even in a document without a heading to list, so a floating visual cannot be placed there: use the first text paragraph." },
         "section_strips": { "type": "boolean", "default": false, "description": "Each 개요 3 heading of the form 'N. Title' becomes a 1x3 section strip table." }
       }
     }
