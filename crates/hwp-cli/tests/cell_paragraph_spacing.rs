@@ -138,3 +138,45 @@ fn complete_native_cell_caches_and_body_lines_stay_intact() {
         assert_eq!(p.line_segs, expected);
     }
 }
+
+/// #1022: the text width of a cell comes from its column, so deleting the row that made the column
+/// wide measures the cells left in it again.
+#[test]
+fn deleting_the_widest_row_measures_the_other_cells_of_its_column_again() {
+    let mut doc = hwp_convert::from_markdown("| H |\n| --- |\n| B |\n");
+    let table = doc.sections[0]
+        .paragraphs
+        .iter_mut()
+        .flat_map(|p| &mut p.controls)
+        .find_map(|c| match c {
+            Control::Table(t) => Some(t),
+            _ => None,
+        })
+        .unwrap();
+    table.inner_margins = [0; 4];
+    for (cell, width) in table.cells.iter_mut().zip([4000, 8000]) {
+        (cell.width, cell.margins) = (HwpUnit(width), [0; 4]);
+    }
+    let line_width = |doc: &mut Document| cell(doc)[0].line_segs[0].seg_width;
+    let mut native = convert("row-deletion", &doc);
+    assert_eq!(line_width(&mut native), 8000, "setup: the column's width");
+
+    let input = TempPath::new("cell-spacing", "row-deletion-native.hwp");
+    let output = TempPath::new("cell-spacing", "row-deletion-edited.hwp");
+    let options = hwp5::WriteOptions {
+        preserve_linesegs: true,
+        ..Default::default()
+    };
+    hwp5::write_document(&native, &input, &options).unwrap();
+    let result = std::process::Command::new(env!("CARGO_BIN_EXE_ahwp"))
+        .arg("edit")
+        .arg(&*input)
+        .arg("-o")
+        .arg(&*output)
+        .args(["--delete-row", "0:1"])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    let mut edited = hwp5::read_document(&output).unwrap().document;
+    assert_eq!(line_width(&mut edited), 4000, "the width of the cell left");
+}

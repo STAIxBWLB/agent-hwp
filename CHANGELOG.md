@@ -71,7 +71,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   whose own-margin flag is clear is measured with the inner margins of its table, whatever it stores,
   and a cell that stores less width than its columns at their width. Its text could wrap differently
   and its row come out too tall or too short in an `.hwp` converted from an `.hwpx` without saved
-  lines. The preview now also gives an inline table with such a cell the height of its rows.
+  lines. The preview now also gives an inline table with such a cell the height of its rows. An edit
+  that changes the width of a column, such as deleting its widest row, measures the other cells of
+  that column again.
 - `ahwp compose` refuses a column gap that leaves no width in the stored columns, and, in an entry with
   several columns, paragraph margins and indents that leave no text width in the column or the table
   cell (#1002). Both composed before, with lines one unit wide or past the edge of the column. The
@@ -95,7 +97,7 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   paragraph used to start too high, so the preview could break pages in other places than the
   `.hwp` ahwp writes. This covers tables whose cells hold only text, in documents without notes or
   keep rules. #997 lists the tables that still have the old line, such as captioned ones and those
-  with a cell that stores other margins or another width than the preview paints.
+  whose columns the preview paints at another width than their text is measured with.
 - A table column without a single-column cell is drawn where the merged cells around it place its
   border (#978). The renderer used to split such cells evenly, so a border that only two rows of
   merged cells determine together was drawn in the wrong place, and an image as wide as its merged

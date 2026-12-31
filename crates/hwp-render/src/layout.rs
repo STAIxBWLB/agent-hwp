@@ -16679,6 +16679,13 @@ mod inline_table_anchor_cursor_tests {
             ("clear, smaller in the cell", 0, large, small, large),
             ("set, larger in the cell", OWN, small, large, large),
             ("set, smaller in the cell", OWN, large, small, small),
+            (
+                "set, one side from the table",
+                OWN,
+                large,
+                [u16::MAX, 100, 50, 50],
+                [1200, 100, 50, 50],
+            ),
         ] {
             let document = |stored| {
                 let texts = ["AAAA", "AAAA"];
@@ -16724,6 +16731,29 @@ mod inline_table_anchor_cursor_tests {
             let (same, _) = document(painted);
             assert_follows_rule(name, &doc, &same, strip);
         }
+    }
+
+    /// #1022: where the preview paints other widths than synthesis measures, the paragraph keeps the
+    /// line of the stored object height. Here it paints both columns at 5000 and measures 6000.
+    #[test]
+    fn a_grown_inline_table_with_scaled_columns_keeps_its_stored_line() {
+        let texts = ["A", "A", "A"];
+        let (mut doc, strip) = one_cell_document(1, (4000, 0), [283, 283], &texts);
+        let table = strip_table(&mut doc, strip);
+        (table.rows, table.cols) = (2, 2);
+        let cell = table.cells[0].clone();
+        table.cells = [(0, 0, 4000), (0, 1, 6000), (1, 0, 6000), (1, 1, 4000)]
+            .map(|(row, col, width)| {
+                let mut cell = cell.clone();
+                (cell.row, cell.col, cell.width.0) = (row, col, width);
+                cell
+            })
+            .into();
+        let grown = synthesized_lines(&doc).1[strip].line_height;
+        let stored = 1700 + 283 + 283;
+        assert!(grown > stored, "setup: the rows outgrow the object");
+        let advance = table_advance(&doc, strip);
+        assert!((stored..grown).contains(&advance), "{advance} of {grown}");
     }
 
     /// #969: an edit clears the saved line of one paragraph. A table paragraph without a saved line

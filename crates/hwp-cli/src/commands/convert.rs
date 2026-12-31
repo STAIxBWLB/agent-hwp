@@ -2012,18 +2012,25 @@ fn restore_unchanged_controls(
                 hwp_model::Control::Table(edited_table),
                 hwp_model::Control::Table(synthesized_table),
             ) => {
-                for ((original_cell, edited_cell), synthesized_cell) in original_table
+                // Another row or the table's margins can change the width of an unchanged cell.
+                let same_width: Vec<bool> = hwp_render::lineseg::cell_text_widths(original_table)
+                    .into_iter()
+                    .zip(hwp_render::lineseg::cell_text_widths(edited_table))
+                    .map(|(original, edited)| original == edited)
+                    .collect();
+                for (((original_cell, edited_cell), synthesized_cell), same_width) in original_table
                     .cells
                     .iter()
                     .zip(&edited_table.cells)
                     .zip(&mut synthesized_table.cells)
+                    .zip(same_width)
                 {
                     restore_unchanged_paragraph_list(
                         &original_cell.paragraphs,
                         &edited_cell.paragraphs,
                         &mut synthesized_cell.paragraphs,
                         suffix,
-                        cell_layout_matches(original_cell, edited_cell),
+                        same_width && cell_layout_matches(original_cell, edited_cell),
                     );
                 }
             }

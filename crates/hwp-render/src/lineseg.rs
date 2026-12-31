@@ -229,7 +229,7 @@ fn paints_what_it_measures(table: &Table) -> bool {
 /// The width of each column: the widest of its cells that span one column, 0 where there is none.
 fn column_widths(table: &Table) -> Vec<i32> {
     let mut columns = Vec::new();
-    for cell in table.cells.iter().filter(|cell| cell.col_span <= 1) {
+    for cell in table.cells.iter().filter(|cell| cell.col_span == 1) {
         let col = usize::from(cell.col);
         if columns.len() <= col {
             columns.resize(col + 1, 0);
@@ -249,6 +249,22 @@ fn cell_width(columns: &[i32], cell: &hwp_model::Cell) -> i32 {
         columns.iter().fold(0i32, |sum, &w| sum.saturating_add(w))
     });
     cell.width.0.max(columns)
+}
+
+/// The width between the left and right margins of each cell of `table`, the one its text is laid
+/// out in (#1022). It depends on the table's margins and on the other cells of its columns too, so
+/// an edit of another row can change it.
+pub fn cell_text_widths(table: &Table) -> Vec<i32> {
+    let (columns, defaults) = (column_widths(table), table.default_cell_margins());
+    let text_width = |cell: &hwp_model::Cell| {
+        // The margins are resolved on a copy: identity writes need the stored ones.
+        let margins = cell.resolved_margins(defaults);
+        // Saturating: a file can state any i32 as the width.
+        cell_width(&columns, cell)
+            .saturating_sub(i32::from(margins[0]) + i32::from(margins[1]))
+            .max(1)
+    };
+    table.cells.iter().map(text_width).collect()
 }
 
 /// The height an inline table without a saved line takes in its line (#954): the sum of its rows,
@@ -1633,14 +1649,8 @@ fn fill_nested(
                         warnings,
                     );
                 }
-                let (columns, defaults) = (column_widths(t), t.default_cell_margins());
-                for cell in &mut t.cells {
-                    // The margins are resolved on a copy: identity writes need the stored ones.
-                    let margins = cell.resolved_margins(defaults);
-                    // Saturating: a file can state any i32 as the width.
-                    let w = cell_width(&columns, cell)
-                        .saturating_sub(i32::from(margins[0]) + i32::from(margins[1]))
-                        .max(1);
+                let widths = cell_text_widths(t);
+                for (cell, w) in t.cells.iter_mut().zip(widths) {
                     fill_list(
                         &mut cell.paragraphs,
                         w,
@@ -3547,6 +3557,11 @@ mod tests {
             widths(&[columns[0], (1, 0, 2, 5000)]),
             [4000, 5000],
             "a column without a width"
+        );
+        assert_eq!(
+            widths(&[columns[0], columns[1], (1, 0, 0, 9000)]),
+            [4000, 6000, 9000],
+            "a cell that spans no column sets no width"
         );
         assert_eq!(
             widths(&[(0, 0, 1, i32::MAX), (0, 1, 1, i32::MAX), (1, 0, 2, 1)])[2],
