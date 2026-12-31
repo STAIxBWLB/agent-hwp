@@ -23,6 +23,11 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   removes. Table
   cells, headers, footers and sections with several columns take inline visuals only, and
   `ahwp render` does not lay text out around a `square` or `top_and_bottom` picture yet.
+- `ahwp render --receipt <path>` binds one PDF to its `--layout-json` and `--report` files (#971).
+  The receipt records the length and SHA-256 of the input and the three files, with the page
+  selection, DPI, renderer version and font coverage, so a layout from another render is detected
+  even when the page count is equal. It is published last. Its format is
+  `render-receipt-v1.schema.json`; the layout and report formats are unchanged.
 
 **Changed**
 

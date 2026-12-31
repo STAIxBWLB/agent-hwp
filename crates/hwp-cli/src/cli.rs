@@ -322,6 +322,14 @@ pub enum Cmd {
         /// a second time to record spans, roughly doubling render time
         #[arg(long = "layout-json")]
         layout_json: Option<PathBuf>,
+        /// Bind one PDF render to its layout and report
+        ///
+        /// Write a receipt (hwp-render-receipt-v1) with the SHA-256 digests of the input, the
+        /// PDF, the --layout-json file and the --report file, together with the selected pages,
+        /// the renderer version and the font coverage. It needs PDF output, --layout-json and
+        /// --report, and is written last, only when every other file was written
+        #[arg(long)]
+        receipt: Option<PathBuf>,
         /// Additional font directory (repeatable)
         #[arg(long)]
         font_dir: Vec<PathBuf>,

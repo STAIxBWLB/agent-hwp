@@ -186,7 +186,17 @@ ahwp cat typography.hwp --format json
 ahwp compose examples/document-spec-v1/official-reply.json -o reply.hwp
 ahwp compose examples/document-spec-v1/minutes.json -o minutes.hwpx
 ahwp render minutes.hwpx -o minutes.pdf --layout-json minutes-layout.json
+ahwp render minutes.hwpx -o minutes.pdf --layout-json minutes-layout.json \
+  --report minutes-report.json --receipt minutes-receipt.json
 ```
+
+PDF와 레이아웃, 보고서를 함께 전달할 때는 `--receipt`를 더한다. 영수증에는 입력과 세 파일의 길이와
+SHA-256, 선택한 쪽, DPI, 렌더러 버전, 글꼴 적용 현황이 들어간다. 출력이 PDF여야 하고
+`--layout-json`과 `--report`를 함께 지정해야 한다. 검증할 때는 각 파일의 해시를 계산해 영수증과
+비교한다. 다른 렌더의 레이아웃이 섞이면 쪽수가 같아도 값이 어긋난다. 영수증은 맨 마지막에 쓴다.
+실행이 실패하면 새 영수증은 생기지 않고, 예전 영수증은 바뀐 파일과 맞지 않는다. 영수증은 어떤
+파일이 한 묶음인지 알려 줄 뿐, PDF가 한글 화면과 얼마나 같은지는 보증하지 않는다. 형식은
+[`render-receipt-v1.schema.json`](../../schemas/render-receipt-v1.schema.json)에 있다.
 
 ### 표 서식 지정하기
 

@@ -205,6 +205,7 @@ ahwp split report.hwp --out-dir sections
 | `--format` | `png` \| `svg` \| `pdf` \| `jpeg` \| `webp` |  | 출력 포맷 (생략 시 확장자에서 추론) [가능한 값: png, svg, pdf, jpeg, webp] |
 | `--report` | `<report>` |  | 기계 판독 렌더 보고서(JSON)를 원자적으로 기록 |
 | `--layout-json` | `<layout-json>` |  | 쪽별 세그먼트 기하(hwp-render-layout-v1)를 원자적으로 기록. 상자는 쪽 좌상단을 원점으로 한 포인트 단위라 PNG·SVG·PDF와 모든 --dpi에서 동일한 파일이 나옴. 기록은 옵트인이며 비용은 비대칭: 이 플래그가 없으면 비용이 전혀 없고, 있으면 스팬 기록을 위해 문서를 한 번 더 배치하므로 렌더 시간이 대략 두 배가 됨 |
+| `--receipt` | `<receipt>` |  | 입력, PDF, --layout-json 파일, --report 파일의 SHA-256과 선택한 쪽, 렌더러 버전, 폰트 적용 범위를 담은 영수증(hwp-render-receipt-v1)을 기록. PDF 출력과 --layout-json, --report가 모두 필요하며, 다른 파일을 모두 쓴 뒤 마지막에만 기록함 |
 | `--font-dir` | `<font-dir>` |  | 추가 폰트 디렉터리 (반복 가능) |
 | `--password` | `<password>` |  | 명령줄에서 직접 입력할 암호 |
 | `--password-stdin` |  |  | 표준 입력에서 UTF-8 암호 한 줄 읽기 |

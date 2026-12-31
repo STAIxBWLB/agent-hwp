@@ -28,6 +28,9 @@ const JPEG_QUALITY: u8 = 90;
 const RENDER_REPORT_SCHEMA_VERSION: &str = "1.0";
 const RENDER_REPORT_CONTRACT: &str = "hwp-render-report-v1";
 
+const RENDER_RECEIPT_SCHEMA_VERSION: &str = "1.0";
+const RENDER_RECEIPT_CONTRACT: &str = "hwp-render-receipt-v1";
+
 #[derive(Debug, Serialize)]
 struct RenderReportFile {
     schema_version: &'static str,
@@ -68,6 +71,54 @@ struct RenderInputReport {
     sha256: String,
 }
 
+/// Identity of one file this run published. It carries no path, so a receipt can travel with the
+/// files it names.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct RenderArtifact {
+    bytes: u64,
+    sha256: String,
+}
+
+impl RenderArtifact {
+    fn of(bytes: &[u8]) -> Self {
+        Self {
+            bytes: bytes.len() as u64,
+            sha256: hex_digest(Sha256::digest(bytes).as_slice()),
+        }
+    }
+}
+
+/// Binds the files of one PDF render to each other. A reader hashes the files it holds and
+/// compares the digests; page counts alone cannot tell two renders apart.
+#[derive(Debug, Serialize)]
+struct RenderReceiptFile {
+    schema_version: &'static str,
+    contract: &'static str,
+    renderer: RenderReceiptRenderer,
+    input: RenderInputReport,
+    output: RenderArtifact,
+    layout: RenderArtifact,
+    report: RenderArtifact,
+    dpi: f32,
+    total_pages: usize,
+    selected_pages: Vec<usize>,
+    font_coverage: RenderFontCoverage,
+    font_resolution_complete: bool,
+}
+
+#[derive(Debug, Serialize)]
+struct RenderReceiptRenderer {
+    name: &'static str,
+    version: &'static str,
+}
+
+/// The destinations a receipt needs besides the render output.
+struct ReceiptPaths<'a> {
+    receipt: &'a Path,
+    layout: &'a Path,
+    report: &'a Path,
+}
+
 #[derive(Debug, Serialize)]
 struct RenderFontCoverage {
     matched: u64,
@@ -75,6 +126,18 @@ struct RenderFontCoverage {
     missing: u64,
     subset_fallback: u64,
     substitution_free: bool,
+}
+
+impl From<hwp_render::FontCoverage> for RenderFontCoverage {
+    fn from(coverage: hwp_render::FontCoverage) -> Self {
+        Self {
+            matched: coverage.matched,
+            substituted: coverage.substituted,
+            missing: coverage.missing,
+            subset_fallback: coverage.subset_fallback,
+            substitution_free: coverage.substitution_free(),
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -87,6 +150,7 @@ pub fn run_with_password(
     font_dirs: Vec<PathBuf>,
     report_path: Option<&Path>,
     layout_path: Option<&Path>,
+    receipt_path: Option<&Path>,
     password_args: PasswordArgs,
     policy: &OutputPolicy,
 ) -> anyhow::Result<()> {
@@ -100,6 +164,7 @@ pub fn run_with_password(
         font_dirs,
         report_path,
         layout_path,
+        receipt_path,
         &LoadOptions {
             password: password.as_ref(),
         },
@@ -117,11 +182,13 @@ fn run_with_report_with_options(
     font_dirs: Vec<PathBuf>,
     report_path: Option<&Path>,
     layout_path: Option<&Path>,
+    receipt_path: Option<&Path>,
     options: &LoadOptions<'_>,
     policy: &OutputPolicy,
 ) -> anyhow::Result<()> {
     let dpi = validated_dpi(dpi)?;
     let format = format.unwrap_or_else(|| infer_format(output));
+    let receipt = receipt_paths(receipt_path, layout_path, report_path, format)?;
     let input_report = report_path.map(|_| build_input_report(input)).transpose()?;
     let doc = load_document_with_options(input, options).map_err(anyhow::Error::new)?;
     if let Some(before) = &input_report {
@@ -300,6 +367,18 @@ fn run_with_report_with_options(
                     report_path,
                 )?;
             }
+            if let Some(paths) = &receipt {
+                crate::commands::output::reject_report_aliases(
+                    "--receipt",
+                    paths.receipt,
+                    &[
+                        ("INPUT", input),
+                        ("-o", output),
+                        ("--report", paths.report),
+                        ("--layout-json", paths.layout),
+                    ],
+                )?;
+            }
             write_render_bytes(output, input, &result.data)?;
             let label = Label::RenderedOutput.text(policy.language());
             let pages = selected.len();
@@ -310,24 +389,50 @@ fn run_with_report_with_options(
             };
             policy.confirmation(&format!("{label}: {} ({detail})", output.display()))?;
             ensure_reports_not_published(report_path, layout_path, std::iter::once(output))?;
+            let font_coverage = result.report.font_coverage();
+            let mut layout_artifact = None;
             if let Some(layout_path) = layout_path {
-                write_layout(layout_path, &doc, &opts, &selected)?;
+                layout_artifact = Some(write_layout(layout_path, &doc, &opts, &selected)?);
                 policy.diagnostic(Label::LayoutReport, &layout_path.display().to_string());
             }
+            let mut report_artifact = None;
             if let Some(report_path) = report_path {
                 ensure_report_not_on_layout(report_path, layout_path)?;
-                write_report(
+                report_artifact = Some(write_report(
                     report_path,
-                    input_report.expect("report path guarantees an input report"),
+                    input_report
+                        .clone()
+                        .expect("report path guarantees an input report"),
                     "pdf",
                     dpi,
                     total,
-                    selected,
+                    selected.clone(),
                     &result.fonts,
                     result.font_resolution_complete,
                     result.report,
-                )?;
+                )?);
                 policy.diagnostic(Label::RenderReport, &report_path.display().to_string());
+            }
+            if let Some(paths) = &receipt {
+                let receipt = RenderReceiptFile {
+                    schema_version: RENDER_RECEIPT_SCHEMA_VERSION,
+                    contract: RENDER_RECEIPT_CONTRACT,
+                    renderer: RenderReceiptRenderer {
+                        name: "ahwp",
+                        version: env!("CARGO_PKG_VERSION"),
+                    },
+                    input: input_report.expect("a receipt requires --report"),
+                    output: RenderArtifact::of(&result.data),
+                    layout: layout_artifact.expect("a receipt requires --layout-json"),
+                    report: report_artifact.expect("a receipt requires --report"),
+                    dpi,
+                    total_pages: total,
+                    selected_pages: selected,
+                    font_coverage: font_coverage.into(),
+                    font_resolution_complete: result.font_resolution_complete,
+                };
+                write_receipt(paths, output, &receipt)?;
+                policy.diagnostic(Label::RenderReceipt, &paths.receipt.display().to_string());
             }
         }
     }
@@ -449,7 +554,7 @@ fn write_report(
     fonts: &[hwp_render::FontResolution],
     font_resolution_complete: bool,
     source: hwp_render::RenderIssueReport,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<RenderArtifact> {
     let coverage = source.font_coverage();
     let channels = format_issue_report(source);
     let mut font_records: Vec<RenderFontRecord> = fonts.iter().map(font_record).collect();
@@ -463,13 +568,7 @@ fn write_report(
         dpi,
         total_pages,
         selected_pages,
-        font_coverage: RenderFontCoverage {
-            matched: coverage.matched,
-            substituted: coverage.substituted,
-            missing: coverage.missing,
-            subset_fallback: coverage.subset_fallback,
-            substitution_free: coverage.substitution_free(),
-        },
+        font_coverage: coverage.into(),
         font_resolution_complete,
         fonts: font_records,
         issues: channels.issues,
@@ -481,30 +580,7 @@ fn write_report(
         complete: channels.complete,
     };
     let bytes = serde_json::to_vec_pretty(&report)?;
-    crate::commands::output::write_validated(
-        crate::commands::output::Emitted::Other,
-        report_path,
-        None,
-        |staged| {
-            let mut file = File::create(staged)?;
-            file.write_all(&bytes)?;
-            file.flush()?;
-            Ok(())
-        },
-        |staged, _| {
-            let written = std::fs::read(staged)?;
-            if written != bytes {
-                anyhow::bail!("렌더 보고서 검증 중 바이트 불일치: {}", staged.display());
-            }
-            let parsed: serde_json::Value = serde_json::from_slice(&written)
-                .map_err(|error| anyhow::anyhow!("렌더 보고서 JSON 검증 실패: {error}"))?;
-            if !parsed.is_object() {
-                anyhow::bail!("렌더 보고서가 JSON 객체가 아닙니다");
-            }
-            Ok(())
-        },
-    )?;
-    Ok(())
+    write_side_json(report_path, "렌더 보고서", &bytes)
 }
 
 /// Writes the layout artifact for the selected pages.
@@ -522,7 +598,7 @@ fn write_layout(
     doc: &hwp_model::Document,
     opts: &hwp_render::RenderOptions,
     selected: &[usize],
-) -> anyhow::Result<()> {
+) -> anyhow::Result<RenderArtifact> {
     // This store MUST match what `hwp_render::build_display_list` hands the png/svg/pdf paths
     // - `FontStore::new()` plus `opts.font_dirs`, nothing else. Fonts decide line breaking, so
     // a different font set is a different layout and different boxes, and the JSON would then
@@ -538,30 +614,102 @@ fn write_layout(
         hwp_render::layout::layout_document_with_segments(doc, &mut store, &mut warnings);
     let bytes =
         serde_json::to_vec_pretty(&hwp_cli::render_layout::layout_json(&list, &map, selected))?;
+    write_side_json(layout_path, "레이아웃 JSON", &bytes)
+}
+
+/// Checks that `--receipt` was given everything it binds, before anything is read or written.
+fn receipt_paths<'a>(
+    receipt: Option<&'a Path>,
+    layout: Option<&'a Path>,
+    report: Option<&'a Path>,
+    format: RenderFormat,
+) -> anyhow::Result<Option<ReceiptPaths<'a>>> {
+    let Some(receipt) = receipt else {
+        return Ok(None);
+    };
+    if !matches!(format, RenderFormat::Pdf) {
+        anyhow::bail!(
+            "--receipt는 PDF 렌더에만 쓸 수 있습니다. 출력 확장자를 .pdf로 하거나 --format pdf를 지정하세요"
+        );
+    }
+    let (Some(layout), Some(report)) = (layout, report) else {
+        anyhow::bail!(
+            "--receipt는 PDF와 함께 레이아웃과 보고서를 묶습니다. --layout-json과 --report를 함께 지정하세요"
+        );
+    };
+    Ok(Some(ReceiptPaths {
+        receipt,
+        layout,
+        report,
+    }))
+}
+
+/// Publishes the receipt last, after reading the three files back: a file another process
+/// replaced in between is refused instead of being bound to this render. A receipt an earlier
+/// render left at the path is not removed on failure; it names the digests of that render.
+fn write_receipt(
+    paths: &ReceiptPaths<'_>,
+    output: &Path,
+    receipt: &RenderReceiptFile,
+) -> anyhow::Result<()> {
+    let published = [
+        ("-o", output, &receipt.output),
+        ("--layout-json", paths.layout, &receipt.layout),
+        ("--report", paths.report, &receipt.report),
+    ];
+    crate::commands::output::reject_report_over_published(
+        "--receipt",
+        paths.receipt,
+        &published.map(|(flag, path, _)| (flag, path)),
+    )?;
+    for (flag, path, artifact) in published {
+        let found = std::fs::read(path).map_err(|error| {
+            anyhow::anyhow!(
+                "{flag} 결과를 다시 읽을 수 없어 영수증을 쓰지 않았습니다 ({}): {error}",
+                path.display()
+            )
+        })?;
+        if RenderArtifact::of(&found) != *artifact {
+            anyhow::bail!(
+                "{flag} 결과가 기록한 뒤 바뀌어 영수증을 쓰지 않았습니다 ({}). 다른 작업이 같은 경로를 쓰는지 확인하고 다시 렌더하세요",
+                path.display()
+            );
+        }
+    }
+    write_side_json(
+        paths.receipt,
+        "렌더 영수증",
+        &serde_json::to_vec_pretty(receipt)?,
+    )?;
+    Ok(())
+}
+
+/// Writes one JSON side file atomically and returns the identity of what it published.
+fn write_side_json(path: &Path, what: &str, bytes: &[u8]) -> anyhow::Result<RenderArtifact> {
     crate::commands::output::write_validated(
         crate::commands::output::Emitted::Other,
-        layout_path,
+        path,
         None,
         |staged| {
             let mut file = File::create(staged)?;
-            file.write_all(&bytes)?;
+            file.write_all(bytes)?;
             file.flush()?;
             Ok(())
         },
         |staged, _| {
             let written = std::fs::read(staged)?;
             if written != bytes {
-                anyhow::bail!("레이아웃 JSON 검증 중 바이트 불일치: {}", staged.display());
+                anyhow::bail!("{what} 검증 중 바이트 불일치: {}", staged.display());
             }
             let parsed: serde_json::Value = serde_json::from_slice(&written)
-                .map_err(|error| anyhow::anyhow!("레이아웃 JSON 검증 실패: {error}"))?;
+                .map_err(|error| anyhow::anyhow!("{what} 검증 실패: {error}"))?;
             if !parsed.is_object() {
-                anyhow::bail!("레이아웃 JSON이 JSON 객체가 아닙니다");
+                anyhow::bail!("{what}: JSON 객체가 아닙니다");
             }
             Ok(())
         },
     )?;
-    Ok(())
+    Ok(RenderArtifact::of(bytes))
 }
 
 /// After the render outputs are published: neither side file may reach one of them.

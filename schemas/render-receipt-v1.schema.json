@@ -1,0 +1,83 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hwp-cli.staix.net/schemas/render-receipt-v1.schema.json",
+  "title": "hwp-render-receipt-v1",
+  "description": "Binds the PDF, layout JSON and render report of one `ahwp render`. To verify, hash each file and compare its length and SHA-256 with the entry here. It records which files belong together; it says nothing about how closely the PDF matches Hangul.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "contract",
+    "renderer",
+    "input",
+    "output",
+    "layout",
+    "report",
+    "dpi",
+    "total_pages",
+    "selected_pages",
+    "font_coverage",
+    "font_resolution_complete"
+  ],
+  "properties": {
+    "schema_version": { "const": "1.0" },
+    "contract": { "const": "hwp-render-receipt-v1" },
+    "renderer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "version"],
+      "properties": {
+        "name": { "const": "ahwp" },
+        "version": { "type": "string", "minLength": 1 }
+      }
+    },
+    "input": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["format", "bytes", "sha256"],
+      "properties": {
+        "format": { "enum": ["hwp5", "hwpx", "unknown"] },
+        "bytes": { "type": "integer", "minimum": 0 },
+        "sha256": { "$ref": "#/$defs/sha256" }
+      }
+    },
+    "output": { "$ref": "#/$defs/artifact", "description": "The PDF." },
+    "layout": { "$ref": "#/$defs/artifact", "description": "The --layout-json file." },
+    "report": { "$ref": "#/$defs/artifact", "description": "The --report file." },
+    "dpi": { "type": "number", "minimum": 36, "maximum": 600 },
+    "total_pages": { "type": "integer", "minimum": 1 },
+    "selected_pages": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": { "type": "integer", "minimum": 1 },
+      "description": "The 1-based document pages in the PDF. Unbounded, as in the render report."
+    },
+    "font_coverage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["matched", "substituted", "missing", "subset_fallback", "substitution_free"],
+      "properties": {
+        "matched": { "type": "integer", "minimum": 0 },
+        "substituted": { "type": "integer", "minimum": 0 },
+        "missing": { "type": "integer", "minimum": 0 },
+        "subset_fallback": { "type": "integer", "minimum": 0 },
+        "substitution_free": { "type": "boolean" }
+      },
+      "description": "Copied from the render report, so a font warning stays visible without opening it."
+    },
+    "font_resolution_complete": { "type": "boolean" }
+  },
+  "$defs": {
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "artifact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["bytes", "sha256"],
+      "properties": {
+        "bytes": { "type": "integer", "minimum": 1 },
+        "sha256": { "$ref": "#/$defs/sha256" }
+      }
+    }
+  }
+}

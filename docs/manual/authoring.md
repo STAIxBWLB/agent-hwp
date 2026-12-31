@@ -209,7 +209,18 @@ remaining space is too small.
 ahwp compose examples/document-spec-v1/official-reply.json -o reply.hwp
 ahwp compose examples/document-spec-v1/minutes.json -o minutes.hwpx
 ahwp render minutes.hwpx -o minutes.pdf --layout-json minutes-layout.json
+ahwp render minutes.hwpx -o minutes.pdf --layout-json minutes-layout.json \
+  --report minutes-report.json --receipt minutes-receipt.json
 ```
+
+Add `--receipt` when the PDF, its layout and its report travel together. The receipt records the
+length and SHA-256 of the input and of all three files, the selected pages, the DPI, the renderer
+version and the font coverage. It needs a PDF output, `--layout-json` and `--report`. To check a
+set, hash each file and compare it with the receipt; a layout from another render fails even when
+the page count is the same. The receipt is written last. If the run fails, no new receipt appears,
+and an older one no longer matches any file that changed. It says which files belong together, not
+how closely the PDF matches Hangul. The format is
+[`render-receipt-v1.schema.json`](../../schemas/render-receipt-v1.schema.json).
 
 ### Native table formatting
 
