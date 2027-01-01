@@ -2228,12 +2228,15 @@ fn layout_document_pages(
             let explicit_page =
                 para.header.break_type & 0x04 != 0 || (column_break && col_count == 1);
             let switch_here = column_switch.filter(|&(index, _)| index == para_index);
-            // Only plain text without saved lines is laid around a picture. Saved lines keep their
-            // place, and what follows them counts the picture. A paragraph with an object of its
-            // own, or one that changes the columns, starts below it.
+            // Only plain text without saved lines is laid around a picture. Saved lines that keep
+            // clear of it stay where they are. Saved lines that ignore it, a paragraph with an
+            // object of its own and one that changes the columns start below it.
             if let Some(placed) = text_float
                 && (placed.page != pages.len()
-                    || !para.line_segs.is_empty()
+                    || placed.covers(
+                        &para.line_segs,
+                        (body_left, band_origin_on(switch_top, pages.len())),
+                    )
                     || body_column_definition(para).is_some()
                     || para.controls.iter().any(crate::gso::is_laid_object))
             {
@@ -3380,7 +3383,12 @@ fn layout_document_pages(
                     let overlap = i.checked_sub(1).map_or(0, |previous| {
                         let previous = &para.line_segs[previous];
                         let advance = seg.v_pos.saturating_sub(previous.v_pos);
-                        if advance > 0 {
+                        // Hangul saves a line that runs on both sides of a picture as two at one
+                        // position, the second starting right of the first (#989).
+                        let beside = advance == 0
+                            && seg.col_start
+                                >= previous.col_start.saturating_add(previous.seg_width.max(1));
+                        if advance > 0 || beside {
                             advance.saturating_sub(previous.line_height).min(0)
                         } else {
                             0
@@ -13620,6 +13628,21 @@ impl WrapBox {
                 pushes: float.pushes,
             },
         ))
+    }
+
+    /// Whether the picture covers part of one of the saved `lines`, whose positions count from
+    /// `origin`.
+    fn covers(&self, lines: &[hwp_model::LineSeg], origin: (f32, f32)) -> bool {
+        // Saved positions are whole HWPUNITs, so less than two of them is rounding.
+        let apart = 0.02;
+        lines.iter().any(|seg| {
+            let left = origin.0 + seg.col_start as f32 / 100.0;
+            let top = origin.1 + seg.v_pos as f32 / 100.0;
+            left + apart < self.right
+                && self.left + apart < left + seg.seg_width as f32 / 100.0
+                && top + apart < self.bottom
+                && self.top + apart < top + seg.line_height as f32 / 100.0
+        })
     }
 
     /// What a line in `column` (left edge, width) loses at its start and at its end. `None` for a

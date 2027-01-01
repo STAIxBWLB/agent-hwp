@@ -437,6 +437,36 @@ fn saved_lines_put_a_picture_at_its_offsets_from_the_paragraph() {
     }
 }
 
+/// Hangul saved the lines of the next paragraphs beside the picture, on one or both sides of it, or
+/// below it (`issue-633-round4/wrap2`).
+#[test]
+fn saved_lines_beside_a_picture_stay_beside_it() {
+    let mut doc = document(&[3, 36, 3], (0, 0));
+    anchor(
+        &mut doc,
+        0,
+        picture(TextWrap::Square, (5670, 5670), (2000, 2000)),
+    );
+    save_lines(
+        &mut doc,
+        &[
+            &[(0, 0, WIDTH, 0)],
+            &[
+                (1600, 0, 2000, 0),
+                (1600, 7670, 34850, 1),
+                (3200, 7670, 34850, 14),
+            ],
+            &[(8000, 0, WIDTH, 0)],
+        ],
+    );
+    let drawn = draw(&doc);
+    // Both parts of the second line are drawn at one height.
+    assert_near(&tops(&drawn), &[0, 1600, 3200, 8000], "line tops");
+    assert_near(&starts(&drawn), &[0, 0, 7670, 0], "line starts");
+    assert!(drawn.lines[1].end > 7670 + 30000, "{}", drawn.lines[1].end);
+    assert_picture(&drawn, (0, 2000, 2000, 7670, 7670), "picture");
+}
+
 /// A picture is above its saved line only when the gap to the line before shows that it moved the
 /// line. Hangul also leaves a line of width 0 at the top of a picture, and a gap too wide for the
 /// picture has another cause.
