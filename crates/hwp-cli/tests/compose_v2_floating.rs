@@ -655,6 +655,16 @@ fn a_box_that_leaves_its_area_is_refused() {
         let path = format!("$.visuals[0].placement.{name}");
         refused(&dir, &spec, "layout_overflow", &path);
     }
+    // The column is stored a little wider than 170 mm. With two decimals the message gave 170.01
+    // and 170.00 mm, which hides how close the two are.
+    let mut wide = image("photo", placement("paragraph", "square", 0.0, 0.0));
+    wide["width_mm"] = json!(170.014);
+    refused(
+        &dir,
+        &spec(vec![wide]),
+        "runs from 0.000 to 170.014 mm",
+        "the column of its paragraph, which is 170.004 mm",
+    );
     // The last position that fits.
     for (anchor, x, y) in [("paper", 170.0, 277.0), ("page", -20.0, 242.0)] {
         let spec = spec(vec![image("photo", placement(anchor, "behind_text", x, y))]);

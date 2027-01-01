@@ -2684,7 +2684,7 @@ impl Validator<'_> {
                 format!("{source} padding (left {left_mm:.3} mm, right {right_mm:.3} mm) leaves no writable width. Please widen the column or set a smaller padding_mm"),
             );
         }
-        hwpunit_to_mm_f32(usable)
+        hwpunit_to_mm_f32(usable.max(0))
     }
 
     fn validate_table_rows(&mut self, rows: &[TableRowSpec], headers: usize, path: &str) {
@@ -2796,21 +2796,17 @@ impl Validator<'_> {
         let too_wide = is_wider(column_sum, body_width_mm)
             || beside_a_column && stored_sum > width_limit(body_width_mm);
         // Lengths that look equal need the numbers that differ: the stored total where the check above
-        // reads it, or the converted one. The available width is the nominal one: the page can store
-        // its columns a unit wider or narrower.
+        // reads it, or the converted one, and the limit it is held to. The limit is the nominal one:
+        // the page can store its columns a unit wider or narrower. It is not given as the value of the
+        // width in mm, which the message rounds.
         let compared = |length_mm: f32, stored: i32| {
             let limit = width_limit(body_width_mm);
-            if beside_a_column && stored > limit {
-                format!(
-                    "the file stores the total as {stored} HWPUNIT, and {body_width_mm:.3} mm is {} HWPUNIT",
-                    mm_to_hwp(body_width_mm)
-                )
+            let total = if beside_a_column && stored > limit {
+                format!("the file stores the total as {stored}")
             } else {
-                format!(
-                    "the total is {} HWPUNIT, and at most {limit} HWPUNIT fits in {body_width_mm:.3} mm",
-                    mm_to_hwp(length_mm)
-                )
-            }
+                format!("the total is {}", mm_to_hwp(length_mm))
+            };
+            format!("{total} HWPUNIT, and at most {limit} HWPUNIT fits")
         };
         if let Some(margins) = outer_margin_mm {
             let [left, right, ..] = margins.sides();
@@ -2850,9 +2846,9 @@ impl Validator<'_> {
                     format!("{path}.width_mm"),
                     width,
                     format!(
-                        "table width {width:.3} mm ({} HWPUNIT) exceeds available column width {body_width_mm:.3} mm ({} HWPUNIT); reduce width_mm and the column widths to fit or place the table in a wider column",
+                        "table width {width:.3} mm ({} HWPUNIT) exceeds available column width {body_width_mm:.3} mm (at most {} HWPUNIT); reduce width_mm and the column widths to fit or place the table in a wider column",
                         mm_to_hwp(width),
-                        mm_to_hwp(body_width_mm)
+                        width_limit(body_width_mm)
                     ),
                 );
             }

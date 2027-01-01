@@ -26,7 +26,7 @@ fn hu(mm: f64) -> i32 {
 
 fn workspace(name: &str) -> TempPath {
     let dir = TempPath::new("compose-cell-images", name);
-    fs::create_dir_all(&*dir).unwrap();
+    fs::create_dir(&*dir).unwrap();
     fs::write(dir.join("photo.png"), PHOTO).unwrap();
     dir
 }
@@ -376,6 +376,19 @@ fn an_image_wider_than_the_padded_cell_is_refused() {
     refused(&dir, &fit(20.1), "layout_overflow", "$.visuals[0].width_mm");
     // The file stores that room as 5669 HWPUNIT, a little less than 20 mm.
     refused(&dir, &fit(20.1), "layout_overflow", "exceeds the 19.999 mm");
+    // Padding wider than the cell leaves an image block no width, not a negative one.
+    let mut narrow = spec(vec![]);
+    let table = &mut narrow["document"]["sections"][0]["blocks"][1];
+    table["columns"] = json!([{"width_mm": 3}, {"width_mm": 30}, {"width_mm": 30}]);
+    table["rows"][0]["cells"][0] = json!({"padding_mm": [2, 2, 0, 0], "blocks": [
+        {"type": "image", "path": "photo.png", "width_mm": 2, "height_mm": 2}
+    ]});
+    refused(
+        &dir,
+        &narrow,
+        "leaves no writable width",
+        "image width exceeds available column width 0.000 mm",
+    );
 }
 
 /// A spanned cell is as wide as its rounded columns (2 x 5669), one unit less than a 40 mm picture
