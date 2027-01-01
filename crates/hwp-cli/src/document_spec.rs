@@ -2835,11 +2835,12 @@ impl Validator<'_> {
             }
         }
         if too_wide {
+            // The sum is not rounded: the message about `width_mm` below gives the same number (#1039).
             self.overflow(
                 format!("{path}.columns"),
                 column_sum,
                 format!(
-                    "column widths total {column_sum:.3} mm; available column width is {body_width_mm:.3} mm; reduce the column widths to fit or place the table in a wider column ({})",
+                    "column widths total {column_sum} mm; available column width is {body_width_mm:.3} mm; reduce the column widths to fit or place the table in a wider column ({})",
                     compared(column_sum, stored_sum)
                 ),
             );
@@ -2869,7 +2870,7 @@ impl Validator<'_> {
                     )
                 } else if usable < column_sum {
                     format!(
-                        "table width {width} mm must equal column sum {column_sum} mm; the width to enter is {usable} mm, the largest a width may be"
+                        "table width {width} mm must equal column sum {column_sum} mm to within 0.01 mm; a width may be at most {usable} mm"
                     )
                 } else {
                     format!("table width {width} mm must equal column sum {column_sum} mm")

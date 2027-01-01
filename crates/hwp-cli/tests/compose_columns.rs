@@ -3248,7 +3248,7 @@ fn a_table_is_checked_with_the_width_the_file_stores() {
         let input = page(json!([para("Head"), two(), para("Left"), sized(18, 4.5)]));
         for expected in [
             "layout_overflow",
-            "column widths total 81.000 mm; available column width is 81.000 mm",
+            "column widths total 81 mm; available column width is 81.000 mm",
             "stores the total as 22968 HWPUNIT, and at most 22962 HWPUNIT fits",
         ] {
             refused(&dir, &input, file, expected);
@@ -3292,7 +3292,7 @@ fn a_table_is_checked_with_the_width_the_file_stores() {
         }
         let long = page(json!([para("Head"), two(), para("Left"), sized(2, 40.52)]));
         for expected in [
-            "column widths total 81.040 mm; available column width is 81.000 mm",
+            "column widths total 81.04 mm; available column width is 81.000 mm",
             "stores the total as 22972 HWPUNIT, and at most 22962 HWPUNIT fits",
         ] {
             refused(&dir, &long, file, expected);
@@ -3413,7 +3413,7 @@ fn a_table_is_checked_with_the_width_the_file_stores() {
             table["columns"][column]["width_mm"] = json!(width);
         }
         table["width_mm"] = json!(1999);
-        let expected = "table width 1999 mm must equal column sum 2000.0001 mm; the width to enter is 2000 mm, the largest a width may be";
+        let expected = "table width 1999 mm must equal column sum 2000.0001 mm to within 0.01 mm; a width may be at most 2000 mm";
         refused(&dir, &widest, file, expected);
         widest["sections"][0]["blocks"][1]["width_mm"] = json!(2000);
         compose(&dir, &widest, file);
@@ -3421,13 +3421,17 @@ fn a_table_is_checked_with_the_width_the_file_stores() {
         let mut near = page(json!([para("Head"), sized(2, 1000.0)]));
         near["page"] = widest["page"].clone();
         let table = &mut near["sections"][0]["blocks"][1];
-        table["columns"][1]["width_mm"] = json!(1000.006);
         table["width_mm"] = json!(1999);
-        for expected in [
-            "column widths total 2000.006 mm; available column width is 2000.000 mm",
-            "table width 1999 mm must equal column sum 2000.006 mm; the width to enter is 2000 mm",
-        ] {
-            refused(&dir, &near, file, expected);
+        for (column, sum) in [(1000.006, "2000.006"), (1000.0084, "2000.0084")] {
+            near["sections"][0]["blocks"][1]["columns"][1]["width_mm"] = json!(column);
+            for expected in [
+                format!("column widths total {sum} mm; available column width is 2000.000 mm"),
+                format!(
+                    "must equal column sum {sum} mm to within 0.01 mm; a width may be at most 2000 mm"
+                ),
+            ] {
+                refused(&dir, &near, file, &expected);
+            }
         }
         // 1000 + 1000.01 mm is too far from 2000 mm, so no width matches and the message says so.
         let mut over = page(json!([para("Head"), sized(2, 1000.0)]));
@@ -3466,7 +3470,7 @@ fn a_table_is_checked_with_the_width_the_file_stores() {
         none["page"]["margin_right_mm"] = json!(20);
         for expected in [
             "leaves no room for 4 columns",
-            "column widths total 30.000 mm; available column width is 0.000 mm",
+            "column widths total 30 mm; available column width is 0.000 mm",
             "the file stores the total as 8504 HWPUNIT, and at most 1 HWPUNIT fits",
             "table width 30 mm (8504 HWPUNIT) exceeds available column width 0.000 mm (at most 1 HWPUNIT)",
         ] {
