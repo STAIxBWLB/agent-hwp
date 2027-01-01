@@ -459,6 +459,28 @@ fn an_offset_top_and_bottom_picture_moves_the_first_line_it_overlaps() {
     assert_near(&below, &[0, 8370, 9970, 12020], "line tops");
 }
 
+/// A picture that ends exactly on the bottom of the body fits there, whatever the rounding of the
+/// sum of its offset and its height.
+#[test]
+fn an_offset_picture_that_ends_on_the_body_bottom_keeps_its_offset() {
+    for height in (5003..9000).step_by(101) {
+        let mut doc = document(&[3], CORNER);
+        let page = doc.sections[0]
+            .section_def()
+            .and_then(|def| def.page.as_ref());
+        let page = page.expect("page definition");
+        let margins =
+            page.margin_top.0 + page.margin_header.0 + page.margin_bottom.0 + page.margin_footer.0;
+        let down = page.height.0 - margins - height;
+        let pic = picture(TextWrap::TopAndBottom, (18000, height), (0, down));
+        anchor(&mut doc, 0, pic);
+        let drawn = draw(&doc);
+        assert_near(&tops(&drawn), &[0], "line top");
+        let want = (0, 0, down, 18000, down + height);
+        assert_picture(&drawn, want, &format!("height {height}"));
+    }
+}
+
 #[test]
 fn an_empty_paragraph_over_a_top_and_bottom_picture_moves_below_it() {
     let mut doc = document(&[3, 3, 0, 3], PROBE);
@@ -752,6 +774,22 @@ fn a_gap_narrower_than_a_marker_and_a_letter_holds_no_line() {
     shape.attr1 |= 3 << 23;
     shape.numbering_id = doc.header.bullet_chars.len() as u16 - 1;
     assert_gap_holds_no_line(doc);
+}
+
+/// Only the first line has the first-line indent, or the marker: with that line above the picture,
+/// a gap narrower than the indent still holds the lines that follow.
+#[test]
+fn an_indent_above_the_picture_takes_no_room_beside_it() {
+    let mut doc = document(&[40], CORNER);
+    let shape = doc.sections[0].paragraphs[0].para_shape.0 as usize;
+    // Stored doubled: the first line starts at 2000.
+    doc.header.para_shapes[shape].indent = 4000;
+    let x = WIDTH - 1700;
+    let pic = picture(TextWrap::Square, (x, 9000), (0, 3400));
+    anchor(&mut doc, 0, pic);
+    let drawn = draw(&doc);
+    assert_near(&tops(&drawn)[..4], &[0, 1600, 3200, 4800], "line tops");
+    assert_near(&starts(&drawn)[..4], &[2000, 0, x, x], "line starts");
 }
 
 /// A gap that one letter fits is too narrow for two letters that a no-break space holds together.
@@ -1069,6 +1107,36 @@ fn a_paragraph_with_a_picture_behind_it_stays_beside_the_picture() {
         assert_near(&tops(&drawn), &[0, 1900], data);
         assert_near(&starts(&drawn), &[18000; 2], data);
     }
+}
+
+/// A picture without data is not drawn, so it takes no room from the text either.
+#[test]
+fn a_paragraph_with_a_picture_without_data_stays_beside_the_picture() {
+    for wrap in [TextWrap::Square, TextWrap::TopAndBottom] {
+        let mut doc = document(&[3, 3], CORNER);
+        let pic = picture(TextWrap::Square, (18000, 9000), (0, 0));
+        anchor(&mut doc, 0, pic);
+        let mut missing = picture(wrap, (5670, 5670), (30000, 0));
+        missing.bin_ref = BinRef::ItemRef("missing".to_string());
+        anchor(&mut doc, 1, missing);
+        let drawn = draw(&doc);
+        assert_near(&tops(&drawn), &[0, 1900], "line tops");
+        assert_near(&starts(&drawn), &[18000; 2], "line starts");
+    }
+}
+
+/// Text that grew after the lines below it were saved pushes those lines down to the picture, which
+/// they were saved above.
+#[test]
+fn saved_lines_pushed_onto_a_picture_go_below_it() {
+    let mut doc = document(&[3, 48, 3], (0, 0));
+    let pic = picture(TextWrap::Square, (18000, 9000), (0, 5000));
+    anchor(&mut doc, 0, pic);
+    save_lines(&mut doc, &[&[], &[], &[(3200, 0, WIDTH, 0)]]);
+    let drawn = draw(&doc);
+    let last = drawn.lines.last().expect("line");
+    assert_eq!((last.page, last.start), (0, 0));
+    assert_near(&[last.top], &[5000 + 9000], "line top");
 }
 
 /// An equation that grows its line moves the saved lines below it and the picture among them by the

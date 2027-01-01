@@ -2242,10 +2242,15 @@ fn layout_document_pages(
                 }
             };
             // Whether an object in the paragraph leaves the text its room: a picture or a drawing in
-            // a layer, or a table in one that fits the page there (#989).
+            // a layer, a picture without data, which is not drawn, or a table in a layer that fits
+            // the page there (#989).
             let mut leaves_room = |index: usize, control: &Control| {
-                let Control::Table(table) = control else {
-                    return crate::gso::beside_flow(control);
+                let table = match control {
+                    Control::Table(table) => table,
+                    Control::Picture(pic) if doc.resolve_bin(&pic.bin_ref).is_none() => {
+                        return true;
+                    }
+                    _ => return crate::gso::beside_flow(control),
                 };
                 let geom = para_geometry(doc, para);
                 let line_top =
@@ -2276,6 +2281,7 @@ fn layout_document_pages(
                             body_left,
                             band_origin_on(switch_top, pages.len()) + equation_flow.shift,
                         ),
+                        content_bottom,
                     )
                     || body_column_definition(para).is_some()
                     || para
@@ -2721,7 +2727,7 @@ fn layout_document_pages(
                     if hosts_float
                         && let Some(anchor) = b20_anchor
                         && let Some((anchor, placed)) = WrapBox::of(doc, para, anchor, pages.len())
-                        && placed.bottom <= body_bottom
+                        && placed.bottom <= body_bottom + 0.01
                         && (placed.pushes || placed.room(column).is_some())
                     {
                         // Where Hangul puts a picture whose text crosses the page is not
@@ -7708,14 +7714,23 @@ fn wrap_body_at(
                 .and_then(|m| list_marker(store, doc, m, marker_size(doc, para, &items)))
                 .map_or(0.0, |(_, advance)| advance);
             let (first, rest) = line_indents(&geom, marker);
-            // Any room will do here: `place_wrapped` compares each line's letters with it.
-            placed.beside(
-                (column_left, width),
-                avail - first.max(rest).clamp(0.0, avail * 0.8),
-                0.01,
-                max_size,
-                body_bottom,
-            )
+            // Any room will do here: `place_wrapped` compares each line's letters with it. Only
+            // the first line has the marker, which is not one of those letters.
+            let beside = |indent: f32| {
+                placed.beside(
+                    (column_left, width),
+                    avail - indent.clamp(0.0, avail * 0.8),
+                    0.01,
+                    max_size,
+                    body_bottom,
+                )
+            };
+            let lines = beside(first.min(rest))?;
+            if (lines.from..=lines.to).contains(&baseline_y) {
+                beside(first)
+            } else {
+                Some(lines)
+            }
         })
         .map(|beside| {
             let (from, to) = beside_lines.unwrap_or((beside.from, beside.to));
@@ -13925,17 +13940,29 @@ impl WrapBox {
     }
 
     /// Whether the picture covers part of one of the saved `lines`, whose positions count from
-    /// `origin`. The lines after a page break are on another page than the picture.
-    fn covers(&self, lines: &[hwp_model::LineSeg], origin: (f32, f32)) -> bool {
+    /// `origin`. Text above them that ends at `flow_bottom`, below their saved place, moves them
+    /// down. The lines after a page break are on another page than the picture.
+    fn covers(
+        &self,
+        lines: &[hwp_model::LineSeg],
+        origin: (f32, f32),
+        mut flow_bottom: f32,
+    ) -> bool {
         // Saved positions are whole HWPUNITs, so less than two of them is rounding.
         let apart = 0.02;
         let page_end = lines
             .windows(2)
             .position(|pair| pair[1].flags & 1 != 0 || pair[1].v_pos < pair[0].v_pos)
             .map_or(lines.len(), |index| index + 1);
+        let mut previous: Option<&hwp_model::LineSeg> = None;
         lines[..page_end].iter().any(|seg| {
+            // Lines saved closer than their height keep that overlap.
+            let overlap = previous.map_or(0, |p| (seg.v_pos - p.v_pos - p.line_height).min(0));
             let left = origin.0 + seg.col_start as f32 / 100.0;
-            let top = origin.1 + seg.v_pos as f32 / 100.0;
+            let top =
+                (origin.1 + seg.v_pos as f32 / 100.0).max(flow_bottom + overlap as f32 / 100.0);
+            flow_bottom = top + seg.line_height as f32 / 100.0;
+            previous = Some(seg);
             left + apart < self.right
                 && self.left + apart < left + seg.seg_width as f32 / 100.0
                 && top + apart < self.bottom
