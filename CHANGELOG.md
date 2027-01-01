@@ -28,9 +28,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   Supported are the paper and the page with `behind_text`. `ahwp render` now draws such pictures at
   their stated place, above the body's behind-text pictures and below the text, instead of stacking
   them at the left margin. `examples/document-spec-v2/chapter-tabs.json` has a cover and two chapters.
-  On a page with a body picture behind the text, `ahwp render` still paints behind-text pictures over
-  paragraph shading, which Hangul does not (#992). The page-hiding control does not hide them yet, and
-  the order of pictures with different wraps in one header is not verified against Hangul (#1032).
+  The page-hiding control does not hide them yet, and the order of pictures with different wraps in
+  one header is not verified against Hangul (#1032).
 
 **Changed**
 
@@ -57,9 +56,21 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   15 columns of 5.4 mm in 81 mm, composed before and are refused now. The left and right outer margins
   of the table count too. Tables across the full body are
   checked as before.
+- A DocumentSpec 2.x inline picture that just fits can be stored one HWP unit (1/7200 inch) narrower in a
+  one-column part that follows a section break in an entry with several columns (#1003). A 128.24 mm
+  picture there is stored as 36351 instead of 36352.
+- In an entry with several columns, `ahwp compose` also refuses text in a column or table cell whose
+  usable width is under 4 HWP units (0.014 mm), without any margin or indent (#1039). It composed
+  before, with lines one unit wide.
 
 **Fixed**
 
+- `ahwp render` paints the shading of a paragraph above every picture behind the text, as Hangul does
+  (#992). A page with such a picture in its body used to move the shading of all its paragraphs below
+  the behind-text pictures, those of the header and footer included, so the picture hid the shading.
+  A page on which a behind-text table continued from the page before draws something keeps that
+  order. So do a picture that draws a caption and the behind-text pictures after it, while the ones
+  before it are below the shading. Hangul's order for these is not measured.
 - **Empty paragraphs, 2.x error paths and cell pictures (#1016)**: The marker of a paragraph without
   text has the size of that paragraph, with and without saved lines, instead of 10 pt. Issues that
   `ahwp compose` reports for the body of a DocumentSpec 2.x file have paths that start with
@@ -79,6 +90,12 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   several columns, paragraph margins and indents that leave no text width in the column or the table
   cell (#1002). Both composed before, with lines one unit wide or past the edge of the column. The
   messages name the setting and the space available.
+- **Clearer width and location refusals in `ahwp compose` (#1039)**: A table refused for its `width_mm`,
+  or for a total that is too wide only before it is rounded for the file, gets a message with the two
+  numbers that differ. A 2.x picture placed on the paper or page beside several columns is pointed to a
+  separate one-column `sections[]` entry. A list name keeps the words the author wrote. The hint about
+  cell indices appears only for `visuals[].location.cell`, not for a `header`, a `footer` or a list
+  named `cell`.
 - `ahwp compose` names the caption when it holds a line break, a tab, another control character,
   U+FFFE or U+FFFF (#1003). The dry run accepted such a caption and the real run failed without saying where.
 - **Hard line breaks at spacing below 100% keep the saved pitch in one-column sections** (#994):
