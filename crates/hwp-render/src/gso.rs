@@ -637,6 +637,12 @@ pub(crate) fn is_laid_object(control: &hwp_model::Control) -> bool {
     }
 }
 
+/// Whether an object takes room in the text flow: every laid object except one that floats over or
+/// behind the text in a layer of its own.
+pub(crate) fn takes_flow_space(control: &hwp_model::Control) -> bool {
+    is_laid_object(control) && object_candidate(control, false, false).is_none()
+}
+
 /// The one B20 eligibility decision for every kind (rules B20 and B23, #633; design
 /// `design-152.md` section 1 and `design-150.md` section 3). Each object arm of
 /// `layout_para_objects` asks it for its control; `None` keeps main's placement, flow and paint

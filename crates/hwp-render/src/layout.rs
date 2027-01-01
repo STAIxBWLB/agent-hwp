@@ -1738,7 +1738,11 @@ impl KeepLookahead {
         // restarts and hiding. A change in digit count or float clearance
         // after a move would need another measurement at the destination.
         let mut numbers = page_numbers.clone();
-        let mut needed = 0.0;
+        let mut needed = 0.0_f32;
+        // Where the next paragraph starts, and where the text band of the one before ends, both
+        // from the top of the group.
+        let mut offset = 0.0;
+        let mut text_end: Option<f32> = None;
         for (index, para) in paras.iter().enumerate().skip(start) {
             self.next = index + 1;
             let marker = body_marker(&mut self.list, doc, para);
@@ -1755,7 +1759,12 @@ impl KeepLookahead {
             }
             anchors_allowed &= admits_body_anchor(para, band.switched, col_count);
             numbers.apply_controls(para, &mut scratch);
-            let extent = kept_extent(
+            if let Some(end) = text_end.take().filter(|_| needs_text_band(doc, para)) {
+                let raise = (end - offset).max(0.0);
+                offset += raise;
+                top += raise;
+            }
+            let (extent, advance) = kept_extent(
                 doc,
                 store,
                 para,
@@ -1771,8 +1780,12 @@ impl KeepLookahead {
                 anchors_allowed,
                 &mut scratch,
             );
-            needed += extent;
-            top += extent;
+            needed = needed.max(offset + extent);
+            if advance != extent {
+                text_end = Some(offset + extent);
+            }
+            offset += advance;
+            top += advance;
             if !continues {
                 break;
             }
@@ -1782,8 +1795,9 @@ impl KeepLookahead {
     }
 }
 
-/// Use the same text lines and object cursor as the body pass. The scratch
-/// page owns no output segments, live page breaks or tab write-back.
+/// The height a kept paragraph needs and the distance to the paragraph after it, which the line
+/// spacing decides ([`next_paragraph_top`]). Use the same text lines and object cursor as the
+/// body pass. The scratch page owns no output segments, live page breaks or tab write-back.
 #[allow(clippy::too_many_arguments)]
 fn kept_extent(
     doc: &Document,
@@ -1800,7 +1814,7 @@ fn kept_extent(
     measure_equations: bool,
     anchors_allowed: bool,
     warnings: &mut RenderIssueAccumulator,
-) -> f32 {
+) -> (f32, f32) {
     let mut page = PageList {
         width_pt: band.paper.0,
         height_pt: band.paper.1,
@@ -1831,6 +1845,7 @@ fn kept_extent(
         anchors_allowed,
         band.anchor(geom, top).scope(),
     );
+    let mut past_band = 0.0;
     let text_end = if empty {
         top + crate::lineseg::paragraph_metrics(doc, para).advance as f32 / 100.0
     } else {
@@ -1850,6 +1865,7 @@ fn kept_extent(
             warnings,
         );
         if whole {
+            past_band = line_spacing_past_band(&wrap.lines, wrap.line_advance, wrap.max_size);
             wrap.last_y + wrap.max_size * 0.4 + wrap.extra + after
         } else {
             wrap.lines
@@ -1894,7 +1910,8 @@ fn kept_extent(
         };
         bottom = bottom.max(top + line);
     }
-    bottom - start
+    let next = next_paragraph_top(doc, para, text_end, bottom, past_band);
+    (bottom - start, next - start)
 }
 
 /// Use the live section flow for preflight, so earlier page transitions,
@@ -2137,8 +2154,16 @@ fn layout_document_pages(
 
         let kept = section_has_keeps(doc, section);
         let mut lookahead = KeepLookahead::default();
+        // Where the text band of the paragraph before ends, when the next one starts elsewhere.
+        // ponytail: remembers one paragraph only. Under a tight small paragraph, the descenders of
+        // a much larger tight one before it can still reach into a box; keep the lowest band of
+        // the column if that matters.
+        let mut text_end: Option<f32> = None;
 
         for (para_index, para) in section.paragraphs.iter().enumerate() {
+            if let Some(end) = text_end.take().filter(|_| needs_text_band(doc, para)) {
+                content_bottom = content_bottom.max(end);
+            }
             skipped_controls += para
                 .controls
                 .iter()
@@ -2907,10 +2932,8 @@ fn layout_document_pages(
                     // Saved lines advance by the line spacing (design doc 07, G1 body spacing
                     // evidence; #1005), but the text band is 1.6 times the text size. A last line
                     // with an object, and a reflowed saved paragraph, keep their band.
-                    if para.line_segs.is_empty()
-                        && lines.last().is_some_and(|line| !line.has_object())
-                    {
-                        past_band = line_advance - max_size * 1.6;
+                    if para.line_segs.is_empty() {
+                        past_band = line_spacing_past_band(&lines, line_advance, max_size);
                     }
                     content_bottom = text_bottom + geom.spacing_bottom;
                     equation_extra = extra;
@@ -3109,12 +3132,9 @@ fn layout_document_pages(
                 // The objects and the shading above keep the text band; only the next paragraph
                 // moves (#1005).
                 if past_band != 0.0 && !objects_split {
-                    let next = band_end + past_band;
-                    content_bottom = if para.controls.iter().any(crate::gso::is_laid_object) {
-                        content_bottom.max(next)
-                    } else {
-                        next
-                    };
+                    text_end = Some(content_bottom);
+                    content_bottom =
+                        next_paragraph_top(doc, para, band_end, content_bottom, past_band);
                 }
                 if let Some(shift) = reflow_shift {
                     equation_flow.shift = shift + row_growth;
@@ -3638,6 +3658,10 @@ fn layout_document_pages(
             warnings,
         );
         page_notes.clear();
+        // No paragraph follows the last one: what comes next stays below its text band.
+        if let Some(end) = text_end {
+            content_bottom = end;
+        }
         // Endnotes form a section-closing flow. Partition them by measured
         // note height, preserving last-page footnote space and opening as many
         // continuation pages as required.
@@ -10382,6 +10406,51 @@ struct ParaGeom {
     spacing_bottom: f32,
 }
 
+/// How far the line spacing carries a paragraph without saved lines past its text band, which is
+/// 1.6 times the text size (negative: into it). A last line with an object keeps its band.
+fn line_spacing_past_band(lines: &[WrappedLine], line_advance: f32, max_size: f32) -> f32 {
+    match lines.last() {
+        Some(line) if !line.has_object() => line_advance - max_size * 1.6,
+        _ => 0.0,
+    }
+}
+
+/// Where the paragraph after `para` starts (#1005): the line spacing after its last line, whose
+/// text band ends at `band_end`. An object that takes room in the text, and the box of a shaded
+/// or bordered paragraph, end at `bottom`, and the next paragraph never starts above that.
+fn next_paragraph_top(
+    doc: &Document,
+    para: &Paragraph,
+    band_end: f32,
+    bottom: f32,
+    past_band: f32,
+) -> f32 {
+    if past_band == 0.0 {
+        return bottom;
+    }
+    let next = band_end + past_band;
+    if bottom > band_end || needs_text_band(doc, para) {
+        bottom.max(next)
+    } else {
+        next
+    }
+}
+
+/// Whether a paragraph draws something other than text from its top down, which would cover the
+/// letters of a tight line above it: shading, a border, or an object that takes room in the text.
+fn needs_text_band(doc: &Document, para: &Paragraph) -> bool {
+    let fill = doc
+        .header
+        .para_shapes
+        .get(para.para_shape.0 as usize)
+        .and_then(|shape| (shape.border_fill_id as usize).checked_sub(1))
+        .and_then(|index| doc.header.border_fills.get(index));
+    fill.is_some_and(|fill| {
+        fill.sides.iter().any(|side| side.is_visible())
+            || bg_fill_item(fill, 0.0, 0.0, 1.0, 1.0).is_some()
+    }) || para.controls.iter().any(crate::gso::takes_flow_space)
+}
+
 /// Draw one page fragment of a paragraph background/border (ParaShape.border_fill_id -> BorderFill).
 /// This is the paragraph equivalent of the cell background pass. Insert its background Rect at
 /// insert_idx (the paragraph text start on this page), behind text, then overlay border lines.
@@ -11791,6 +11860,223 @@ mod cached_equation_flow_tests {
                     assert_eq!(pair[1] - pair[0], advance + 300, "{case}");
                 }
             }
+        }
+    }
+
+    /// `count` one-line paragraphs of 10 pt text without saved lines, without space around them,
+    /// at `percent` line spacing, on a page with no margins and a body of `height` points.
+    fn spaced_lines(count: usize, percent: i32, height: i32) -> Document {
+        let mut doc = hwp_convert::from_markdown(&vec!["A"; count].join("\n\n"));
+        for shape in &mut doc.header.para_shapes {
+            shape.line_spacing_type = 0;
+            shape.line_spacing = percent;
+            shape.spacing_top = 0;
+            shape.spacing_bottom = 0;
+        }
+        let paras = &mut doc.sections[0].paragraphs;
+        assert_eq!(paras.len(), count);
+        for para in paras.iter_mut() {
+            para.line_segs.clear();
+        }
+        let Control::SectionDef(def) = &mut paras[0].controls[0] else {
+            panic!("the first control defines the section");
+        };
+        let page = def.page.as_mut().expect("page");
+        for margin in [
+            &mut page.margin_top,
+            &mut page.margin_bottom,
+            &mut page.margin_header,
+            &mut page.margin_footer,
+        ] {
+            margin.0 = 0;
+        }
+        page.height.0 = height * 100;
+        doc
+    }
+
+    /// Gives the paragraphs in `range` a copy of their paragraph shape changed by `change`.
+    fn reshape(
+        doc: &mut Document,
+        range: std::ops::Range<usize>,
+        change: impl Fn(&mut hwp_model::ParaShape),
+    ) {
+        for at in range {
+            let para = &mut doc.sections[0].paragraphs[at];
+            let mut shape = doc.header.para_shapes[para.para_shape.0 as usize].clone();
+            change(&mut shape);
+            para.para_shape = hwp_model::ParaShapeId(doc.header.para_shapes.len() as u16);
+            doc.header.para_shapes.push(shape);
+        }
+    }
+
+    /// The first-line positions of the preview of a document without saved lines.
+    fn preview_positions(doc: &mut Document) -> Vec<(i32, bool)> {
+        let mut store = crate::fonts::tests::isolated_layout_font(doc);
+        let mut warnings = crate::RenderIssueAccumulator::new();
+        let anchors = synthesized_body_anchors(doc, &mut store, &mut warnings);
+        (0..doc.sections[0].paragraphs.len())
+            .map(|at| anchors.slot(0, at).expect("anchor"))
+            .map(|anchor| (anchor.v_pos, anchor.starts_page))
+            .collect()
+    }
+
+    /// A group kept together is measured with the advance its paragraphs are drawn with.
+    #[test]
+    fn a_kept_group_is_measured_by_its_line_spacing() {
+        // Percent, group size, body height, and whether the group needs the next page after one
+        // line: 20 + 9 * 20 + 16 = 216 of 210 points, and 10 + 10 * 10 + 16 = 126 of 180.
+        for (percent, group, height, moves) in [(200, 10, 210, true), (100, 11, 180, false)] {
+            let mut doc = spaced_lines(group + 1, percent, height);
+            reshape(&mut doc, 1..group, |shape| shape.attr1 |= 1 << 17);
+            let (_, starts_page) = preview_positions(&mut doc)[1];
+            assert_eq!(starts_page, moves, "{percent} percent");
+        }
+    }
+
+    /// Text set closer than its line box keeps the whole box next to a paragraph that paints a
+    /// background or a border or holds an object in the flow, so that neither covers a letter.
+    /// A picture in front of or behind the text takes no room and changes nothing.
+    #[test]
+    fn tight_text_stays_clear_of_what_the_next_paragraph_paints() {
+        let line = hwp_model::BorderLine {
+            line_type: 1,
+            width: 1,
+            color: 0,
+        };
+        let fill = hwp_model::BorderFill {
+            bg_color: Some(0x00CC_CCCC),
+            ..Default::default()
+        };
+        let border = hwp_model::BorderFill {
+            sides: [line; 4],
+            ..Default::default()
+        };
+        let steps = |change: &dyn Fn(&mut Document)| {
+            let mut doc = spaced_lines(3, 100, 500);
+            change(&mut doc);
+            let at = preview_positions(&mut doc);
+            (at[1].0 - at[0].0, at[2].0 - at[1].0)
+        };
+        let painted = |fill: &hwp_model::BorderFill| {
+            steps(&|doc| {
+                doc.header.border_fills.push(fill.clone());
+                let id = doc.header.border_fills.len() as u16;
+                reshape(doc, 1..2, |shape| shape.border_fill_id = id);
+            })
+        };
+        let floating = |wrap| {
+            steps(&|doc| {
+                let mut picture = floating_picture(doc);
+                let Control::Picture(pic) = &mut picture else {
+                    panic!("a picture");
+                };
+                pic.placement.as_mut().expect("placement").text_wrap = wrap;
+                keep_anchor(doc, hwp_model::ctrl_char::OBJECT, picture);
+            })
+        };
+        let equation = steps(&|doc| {
+            keep_anchor(
+                doc,
+                hwp_model::ctrl_char::OBJECT,
+                cell_equation(true, 2000, 4000),
+            );
+        });
+        assert_eq!(
+            [
+                steps(&|_| {}),
+                painted(&fill),
+                painted(&border),
+                floating(hwp_model::TextWrap::InFrontOfText),
+                floating(hwp_model::TextWrap::BehindText),
+                (equation.0, 0),
+            ],
+            [
+                (1000, 1000),
+                (1600, 1600),
+                (1600, 1600),
+                (1000, 1000),
+                (1000, 1000),
+                (1600, 0),
+            ],
+            "plain, shaded, bordered, in front, behind, inline equation"
+        );
+    }
+
+    /// The first stroke on the first page: a note separator or a column divider.
+    fn first_stroke(doc: &Document, store: &mut FontStore) -> (f32, f32) {
+        let mut warnings = crate::RenderIssueAccumulator::new();
+        let list = layout_document(doc, store, &mut warnings);
+        let (_, top, _, bottom) = list.pages[0]
+            .items
+            .iter()
+            .find(|item| matches!(item, Item::Path { .. } | Item::Rect { .. }))
+            .and_then(crate::item_bounds)
+            .expect("a stroke");
+        (top, bottom)
+    }
+
+    /// The endnote separator keeps its distance from the last text line, however tight that
+    /// line is set: only the line before it is 6 points shorter at 100 than at 160 percent.
+    #[test]
+    fn the_endnote_separator_stays_below_the_last_tight_line() {
+        let top = |percent| {
+            let mut doc = spaced_lines(2, percent, 500);
+            keep_anchor(
+                &mut doc,
+                hwp_model::ctrl_char::FOOTNOTE_ENDNOTE,
+                keep_number(*b"en  "),
+            );
+            let mut store = crate::fonts::tests::isolated_layout_font(&mut doc);
+            first_stroke(&doc, &mut store).0
+        };
+        let step = top(160) - top(100);
+        assert!((step - 6.0).abs() < 0.1, "the separator moved by {step}");
+    }
+
+    /// The columns after a switch start as far below a tight line as the saved lines say.
+    #[test]
+    fn columns_after_a_switch_start_where_the_saved_lines_start_them() {
+        for percent in [100, 130, 160, 200] {
+            let mut doc = spaced_lines(5, percent, 500);
+            let mut two = keep_columns(2);
+            two.divider = Some(hwp_model::BorderLine {
+                line_type: 1,
+                width: 1,
+                color: 0,
+            });
+            let paras = &mut doc.sections[0].paragraphs;
+            paras[0].controls.push(column_control(keep_columns(1)));
+            paras[3].controls.push(column_control(two));
+            let mut store = crate::fonts::tests::isolated_layout_font(&mut doc);
+            let preview = first_stroke(&doc, &mut store).0;
+            let mut warnings = crate::RenderIssueAccumulator::new();
+            crate::lineseg::synthesize_linesegs(&mut doc, &mut store, &mut warnings);
+            let saved = first_stroke(&doc, &mut store).0;
+            assert!(
+                (preview - saved).abs() < 0.1,
+                "{percent} percent: columns from {preview}, saved {saved}"
+            );
+        }
+    }
+
+    /// A section with a keep rule takes its saved positions from the preview, which spaces its
+    /// lines as the synthesized lines of a section without one.
+    #[test]
+    fn a_keep_rule_does_not_change_the_saved_line_spacing() {
+        for kept in [false, true] {
+            let mut doc = spaced_lines(3, 130, 500);
+            if kept {
+                reshape(&mut doc, 0..1, |shape| shape.attr1 |= 1 << 17);
+            }
+            let mut store = crate::fonts::tests::isolated_layout_font(&mut doc);
+            let mut warnings = crate::RenderIssueAccumulator::new();
+            crate::lineseg::synthesize_linesegs(&mut doc, &mut store, &mut warnings);
+            let saved = doc.sections[0]
+                .paragraphs
+                .iter()
+                .map(|para| para.line_segs[0].v_pos)
+                .collect::<Vec<_>>();
+            assert_eq!(saved, [0, 1300, 2600], "keep rule: {kept}");
         }
     }
 
