@@ -232,8 +232,6 @@ pub(crate) enum Layer {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct B20Plan {
     pub pos: FloatPos,
-    /// The stored width and height, in HWPUNIT.
-    size: (i32, i32),
     pub frames: FloatFrames,
     pub layer: Layer,
 }
@@ -242,7 +240,6 @@ pub(crate) struct B20Plan {
 /// and the anchor are considered (rules B20 and B23, #633).
 struct Candidate {
     pos: FloatPos,
-    size: (i32, i32),
     layer: Layer,
 }
 
@@ -291,7 +288,6 @@ fn candidate(
     }
     Some(Candidate {
         pos,
-        size,
         layer: wrap_layer(placement.text_wrap)?,
     })
 }
@@ -666,7 +662,6 @@ pub(crate) fn b20_plan(
     let c = scoped_candidate(para.controls.get(control_index)?, anchor.scope())?;
     Some(B20Plan {
         pos: c.pos,
-        size: c.size,
         frames: anchor.frames,
         layer: c.layer,
     })
@@ -686,11 +681,7 @@ pub(crate) fn furniture_plan(
     if !matches!(control, hwp_model::Control::Picture(_)) {
         return None;
     }
-    let Candidate {
-        mut pos,
-        size,
-        layer,
-    } = object_candidate(control, false, false)?;
+    let Candidate { mut pos, layer } = object_candidate(control, false, false)?;
     if pos.vert_rel_to > 1 || pos.horz_rel_to > 1 {
         return None;
     }
@@ -704,17 +695,8 @@ pub(crate) fn furniture_plan(
             column: (left, width),
             para: (left, top, width),
         },
-        size,
         layer,
     })
-}
-
-impl B20Plan {
-    /// The left edge of the object on the page, in points.
-    pub(crate) fn left(&self) -> f32 {
-        let size = (self.size.0 as f32 / 100.0, self.size.1 as f32 / 100.0);
-        resolve_float_origin(&self.pos, size, &self.frames).0
-    }
 }
 
 /// Design row F2: a laid object that is not B20-capable follows a B20-capable one. A

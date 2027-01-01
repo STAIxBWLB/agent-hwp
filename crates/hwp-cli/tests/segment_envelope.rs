@@ -39,8 +39,8 @@ fn sample() -> PathBuf {
 /// hwp-editor parses this contract from a separate repository and silent drift is an API break.
 /// Re-pinned deliberately for #1039: the `kind` description names a paragraph that holds only a
 /// chart, whose layout row can have no box. Before that, re-pinned deliberately for #510 T8:
-/// description text only, `hwp <subcommand>` became `ahwp <subcommand>` and the `controls` hyphen wording dropped "soft" (no ground truth for
-/// it, 555-N3). Before that, re-pinned deliberately for #543: schema_version 1.2 adds the optional `controls` array on
+/// description text only, `hwp <subcommand>` became `ahwp <subcommand>` and the `controls` hyphen
+/// wording dropped "soft" (no ground truth for it, 555-N3). Before that, re-pinned deliberately for #543: schema_version 1.2 adds the optional `controls` array on
 /// `run` segments, its `$defs/run_control`, and the matching `dependentSchemas` entry. Before
 /// that, re-pinned deliberately for the #518 nit: only the `$defs/segment` `$comment` and the
 /// `source_chars` description changed, so that neither claims the converse rule (`kind = run`
