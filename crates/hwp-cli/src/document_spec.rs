@@ -2860,10 +2860,11 @@ impl Validator<'_> {
                 );
             }
             if (width - column_sum).abs() > 0.01 {
+                // Not rounded: the rounded sum can be a HWPUNIT wider and be refused itself (#1039).
                 self.issue(
                     "inconsistent_width",
                     format!("{path}.width_mm"),
-                    format!("table width {width} mm must equal column sum {column_sum:.3} mm"),
+                    format!("table width {width} mm must equal column sum {column_sum} mm"),
                 );
             }
         }

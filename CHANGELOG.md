@@ -95,7 +95,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   numbers that differ. Beside a text column, where the total before and after that rounding
   are both too wide, both are given. A refused table `width_mm` is shown with enough digits to give the
   same refusal when it is entered again, and when the gap leaves no column, no message
-  gives a negative width for it. A 2.x picture placed on the paper or page beside several columns is pointed to a
+  gives a negative width for it. A `width_mm` that is not the sum of the columns is refused with the
+  sum unrounded, so the number shown can be used as it is. A 2.x picture placed on the paper or page beside several columns is pointed to a
   separate one-column `sections[]` entry. A list name keeps the words the author wrote. The hint about
   cell indices appears only for `visuals[].location.cell`, not for a `header`, a `footer` or a list
   named `cell`.
