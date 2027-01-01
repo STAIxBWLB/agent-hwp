@@ -65,11 +65,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
-- **An inline table that ends exactly at the page end stays on its page in the preview** (#987): for a
-  table without a saved line that grows past its stored height, a rounding difference could move the
-  table to the next page although the line cache keeps it, or leave out a floating object in one of its
-  cells. The fit is now decided in whole HWPUNIT, as in the cache. Tables with a saved line are placed
-  as before.
+- **An inline table that ends exactly at the page or column end stays there in the preview** (#987): a
+  rounding difference could move the table to the next page or column although the line cache keeps it,
+  or leave out a floating object in one of its cells. The fit is now decided in whole HWPUNIT, as in the
+  cache, with or without a saved line.
 - `ahwp render` paints the shading of a paragraph above every picture behind the text, as Hangul does
   (#992). A page with such a picture in its body used to move the shading of all its paragraphs below
   the behind-text pictures, those of the header and footer included, so the picture hid the shading.
