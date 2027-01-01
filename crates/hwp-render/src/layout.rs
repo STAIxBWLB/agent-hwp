@@ -1875,16 +1875,9 @@ fn kept_extent(
         );
         if whole {
             past_band = if keep_clear {
-                line_spacing_past_band(&wrap.lines, wrap.line_advance, wrap.max_size, true)
+                line_spacing_past_band(&wrap.lines, wrap.line_advance, wrap.max_size)
             } else {
-                saved_spacing_past_band(
-                    doc,
-                    para,
-                    &wrap.lines,
-                    wrap.lines.len(),
-                    wrap.line_advance,
-                    wrap.max_size,
-                )
+                saved_spacing_past_band(doc, para, &wrap.lines, wrap.max_size)
             };
             if past_band < 0.0 {
                 tight_size = wrap.max_size;
@@ -1928,9 +1921,7 @@ fn kept_extent(
     if let Some(advance) = crate::lineseg::inline_table_line_advance(doc, para) {
         let line = if whole {
             let line = advance as f32 / 100.0 + growth + after;
-            if !keep_clear {
-                past_band = top + line - text_end;
-            }
+            past_band = top + line - text_end;
             line
         } else {
             crate::lineseg::inline_table_line_height(para).unwrap_or(advance) as f32 / 100.0
@@ -2965,11 +2956,12 @@ fn layout_document_pages(
                         last_line_bottom = Some((box_bottom + last_dy).max(grid_bottom));
                     }
                     // Saved lines advance by the line spacing (design doc 07, G1 body spacing
-                    // evidence; #1005), but the text band is 1.6 times the text size. A last line
-                    // with an object that leaves the band, and a reflowed saved paragraph, keep it.
+                    // evidence; #1005), but the text band is 1.6 times the text size. A reflowed
+                    // saved paragraph keeps it, and so does a drawn last line with an object that
+                    // leaves the band.
                     if para.line_segs.is_empty() {
                         past_band = if keep_clear {
-                            line_spacing_past_band(&lines, line_advance, max_size, true)
+                            line_spacing_past_band(&lines, line_advance, max_size)
                         } else {
                             // The lines since the last page or column break inside the paragraph.
                             let open = plan.last().map_or(0, |&(_, last_dy, last_band, _)| {
@@ -2980,7 +2972,12 @@ fn layout_document_pages(
                                     })
                                     .count()
                             });
-                            saved_spacing_past_band(doc, para, &lines, open, line_advance, max_size)
+                            saved_spacing_past_band(
+                                doc,
+                                para,
+                                &lines[lines.len() - open..],
+                                max_size,
+                            )
                         };
                         band_size = max_size;
                     }
@@ -3130,10 +3127,9 @@ fn layout_document_pages(
                     }
                     let line_end = top + advance as f32 / 100.0 + grid_growth;
                     content_bottom = content_bottom.max(line_end + geom.spacing_bottom);
-                    // That line decides the saved position even when the text band is lower.
-                    if !keep_clear {
-                        past_band = line_end + geom.spacing_bottom - band_end;
-                    }
+                    // That line decides where the next paragraph starts even when the text band is
+                    // lower.
+                    past_band = line_end + geom.spacing_bottom - band_end;
                     // The anchor's one line is the table (B11): when the table moved whole, the
                     // line moved with it, so the prepass slot records the new page top too.
                     if objects_split
@@ -10477,45 +10473,38 @@ struct ParaGeom {
     spacing_bottom: f32,
 }
 
-/// How far the line spacing carries a paragraph without saved lines past its text band, which is
-/// 1.6 times the text size (negative: into it). A last line with an object keeps the band when the
-/// object leaves it, and when `keep_clear` asks that tight text stays clear of what it holds.
-fn line_spacing_past_band(
-    lines: &[WrappedLine],
-    line_advance: f32,
-    max_size: f32,
-    keep_clear: bool,
-) -> f32 {
+/// How far the line spacing carries a drawn paragraph without saved lines past its text band, which
+/// is 1.6 times the text size (negative: into it). A last line with an object keeps the band, so that
+/// tight text stays clear of the object; one whose object leaves the band ends where the object does.
+fn line_spacing_past_band(lines: &[WrappedLine], line_advance: f32, max_size: f32) -> f32 {
     let past_band = line_advance - max_size * 1.6;
     match lines.last() {
         Some(line) if !line.has_object() => past_band,
         Some(line)
             if line.object_ascent <= max_size * 1.2 && line.object_descent <= max_size * 0.4 =>
         {
-            if keep_clear {
-                past_band.max(0.0)
-            } else {
-                past_band
-            }
+            past_band.max(0.0)
         }
         _ => 0.0,
     }
 }
 
-/// [`line_spacing_past_band`] for the pass that decides saved positions. Saved lines take their
-/// step from the first character of the paragraph, without its relative size, so the last `open`
-/// lines, which share a page and a column, are that far apart and not `line_advance`.
+/// [`line_spacing_past_band`] for the pass that decides saved positions. `open` holds the lines
+/// that share a page and a column. Each saved line takes its step from the first character of the
+/// paragraph, without its relative size, and an object among the text does not raise one, so the
+/// drawn height of the lines has no part in where the next paragraph is saved.
 fn saved_spacing_past_band(
     doc: &Document,
     para: &Paragraph,
-    lines: &[WrappedLine],
-    open: usize,
-    line_advance: f32,
+    open: &[WrappedLine],
     max_size: f32,
 ) -> f32 {
+    let (Some(first), Some(last)) = (open.first(), open.last()) else {
+        return 0.0;
+    };
     let step = crate::lineseg::paragraph_metrics(doc, para).advance as f32 / 100.0;
-    let moved = open.saturating_sub(1) as f32 * (step - line_advance);
-    line_spacing_past_band(lines, step + moved, max_size, false)
+    let drawn = last.baseline + last.descent(max_size) - (first.baseline - first.ascent(max_size));
+    open.len() as f32 * step - drawn
 }
 
 /// Where the paragraph after `para` starts (#1005): the line spacing after its last line, whose
@@ -10636,28 +10625,61 @@ fn needs_text_band(doc: &Document, para: &Paragraph, keep_clear: bool) -> bool {
 
 /// The shape of every character that a paragraph draws as text, with the script that decides its
 /// size. An object, a bookmark or a section definition in the text draws none, and a tab only when
-/// the paragraph has a stop with a leader.
-// ponytail: a tab that goes to another stop of such a paragraph counts too. It lowers a paragraph
-// without text under a tight heading; to be exact, resolve the stops in the line layout.
+/// it goes to a stop with a leader.
+// ponytail: where a tab after text or an object goes is known only to the line layout, so it counts
+// when any stop of the paragraph has a leader. That lowers an object or blanks with such a tab under
+// a tight heading; to be exact, take the stops from the line layout.
 fn drawn_text<'a>(
     doc: &'a Document,
     para: &'a Paragraph,
 ) -> impl Iterator<Item = (&'a HwpChar, &'a hwp_model::CharShape, usize)> {
     use crate::shape::{lang_slot_of, shape_id_at};
     use hwp_model::ctrl_char::{FW_SPACE, HYPHEN, NB_SPACE};
-    let leaders = para
-        .chars
-        .iter()
-        .any(|ch| matches!(ch, HwpChar::InlineCtrl { code: 9, .. }))
-        && crate::tab::tab_stops(doc, para)
-            .iter()
-            .any(|stop| stop.fill != 0);
+    let is_tab = |ch: &HwpChar| matches!(ch, HwpChar::InlineCtrl { code: 9, .. });
+    let tabs = if para.chars.iter().any(is_tab) {
+        crate::tab::tab_stops(doc, para)
+    } else {
+        Vec::new()
+    };
+    // The first line of some paragraphs measures its stops from the column edge.
+    let mut inset = doc
+        .header
+        .para_shapes
+        .get(para.para_shape.0 as usize)
+        .filter(|ps| crate::tab::column_edge_paragraph(ps, ps.alignment()))
+        .map(|ps| (ps.margin_left / 2 + ps.indent.max(0) / 2) as f32 / 100.0);
+    // How far the line has come while it holds nothing but tabs.
+    let mut pen = Some(0.0);
     let mut at = 0;
     para.chars.iter().filter_map(move |ch| {
         let start = at;
         at += ch.wchar_width();
+        let mut leads = false;
+        match ch {
+            HwpChar::InlineCtrl { code: 9, .. } => {
+                leads = match pen {
+                    Some(rel) => {
+                        let (next, stop) =
+                            crate::tab::next_tab_at_inset(&tabs, rel, inset, TAB_INTERVAL_PT);
+                        pen = Some(next);
+                        stop.is_some_and(|stop| stop.fill != 0)
+                    }
+                    None => tabs.iter().any(|stop| stop.fill != 0),
+                };
+            }
+            HwpChar::CharCtrl(hwp_model::ctrl_char::LINE_BREAK) => {
+                pen = Some(0.0);
+                inset = None;
+            }
+            HwpChar::Text(_)
+            | HwpChar::CharCtrl(HYPHEN | NB_SPACE | FW_SPACE)
+            | HwpChar::ExtCtrl {
+                code: 11 | 17 | 18, ..
+            } => pen = None,
+            _ => {}
+        }
         let script = match ch {
-            HwpChar::InlineCtrl { code: 9, .. } if leaders => lang_slot_of(' '),
+            HwpChar::InlineCtrl { code: 9, .. } if leads => lang_slot_of(' '),
             HwpChar::Text(c) => lang_slot_of(*c),
             HwpChar::CharCtrl(HYPHEN | NB_SPACE | FW_SPACE) => lang_slot_of(' '),
             // The mark of a note and an automatic number.
@@ -12099,6 +12121,17 @@ mod cached_equation_flow_tests {
                     paras[0].controls.push(column_control(keep_columns(1)));
                     paras[3].controls.push(column_control(keep_columns(2)));
                 }
+                let case = format!("kind {kind}, value {value}, columns {columns}");
+                // The first three share a column. The space between two paragraphs is 1 + 2.
+                let drawn = drawn_baselines(&mut doc);
+                for pair in drawn[..3].windows(2) {
+                    let step = pair[1].1 - pair[0].1;
+                    let want = advance as f32 / 100.0 + 3.0;
+                    assert!(
+                        (step - want).abs() < 0.05,
+                        "{case}: {step} drawn, {want} saved"
+                    );
+                }
                 let mut store = crate::fonts::tests::isolated_layout_font(&mut doc);
                 let mut warnings = crate::RenderIssueAccumulator::new();
                 let anchors = synthesized_body_anchors(&doc, &mut store, &mut warnings);
@@ -12111,7 +12144,6 @@ mod cached_equation_flow_tests {
                     .iter()
                     .map(|para| para.line_segs[0].v_pos)
                     .collect::<Vec<_>>();
-                let case = format!("kind {kind}, value {value}, columns {columns}");
                 assert_eq!(preview, saved, "{case}");
                 for pair in preview[..3].windows(2) {
                     assert_eq!(pair[1] - pair[0], advance + 300, "{case}");
@@ -12660,22 +12692,12 @@ mod cached_equation_flow_tests {
     #[test]
     fn a_rule_without_letters_stays_below_a_tight_heading() {
         type Change = fn(&mut Document);
-        let changes: [Change; 2] = [
+        let changes: [Change; 3] = [
+            |doc| lone_tab(doc, &[1]),
+            // The margin passes the first stop, which counts from the edge of the column.
             |doc| {
-                let stop = hwp_model::TabItem {
-                    pos: 11339,
-                    kind: 0,
-                    fill: 1,
-                };
-                doc.header.tab_stops = vec![hwp_model::TabDef {
-                    attr: 0,
-                    items: vec![stop],
-                }];
-                reshape(doc, 1..2, |shape| shape.tab_def_id = 0);
-                doc.sections[0].paragraphs[1].chars = vec![HwpChar::InlineCtrl {
-                    code: hwp_model::ctrl_char::TAB,
-                    payload: vec![0; 12],
-                }];
+                lone_tab(doc, &[0, 1]);
+                reshape(doc, 1..2, |shape| shape.margin_left = 24000);
             },
             |doc| {
                 restyle(doc, 1, |shape| shape.attr |= 1 << 2);
@@ -12693,12 +12715,68 @@ mod cached_equation_flow_tests {
         }
     }
 
+    /// Makes paragraph 1 a lone tab, with a stop every 40 mm and one leader kind for each.
+    fn lone_tab(doc: &mut Document, leaders: &[u8]) {
+        let items = (1..).zip(leaders).map(|(at, &fill)| hwp_model::TabItem {
+            pos: 11339 * at,
+            kind: 0,
+            fill,
+        });
+        doc.header.tab_stops = vec![hwp_model::TabDef {
+            attr: 0,
+            items: items.collect(),
+        }];
+        reshape(doc, 1..2, |shape| shape.tab_def_id = 0);
+        doc.sections[0].paragraphs[1].chars = vec![HwpChar::InlineCtrl {
+            code: hwp_model::ctrl_char::TAB,
+            payload: vec![0; 12],
+        }];
+    }
+
+    /// A tab draws only the leader of the stop it goes to. One of a stop behind that moves nothing.
+    #[test]
+    fn a_leader_that_no_tab_reaches_lowers_nothing_under_a_tight_heading() {
+        for unused in [0, 1] {
+            let mut doc = spaced_lines(3, 160, 500);
+            reshape(&mut doc, 0..1, |shape| shape.line_spacing = 100);
+            restyle(&mut doc, 0, |shape| shape.base_size = 2400);
+            lone_tab(&mut doc, &[0, unused]);
+            let drawn = drawn_baselines(&mut doc);
+            assert_eq!(drawn.len(), 2);
+            // The heading advances by 24 and the tab by 16.
+            assert!(
+                (drawn[1].1 - (24.0 + 16.0 + 12.0)).abs() < 0.05,
+                "{drawn:?}"
+            );
+        }
+    }
+
+    /// A table line under loose spacing ends below the text band of its paragraph, in the preview
+    /// too (design doc 07, B11), and a kept group counts it that far.
+    #[test]
+    fn a_loose_table_line_is_drawn_as_it_is_saved() {
+        // The table line takes 28 + 40, its text band 64. 20 + 68 + 16 passes a page of 102.
+        for (page, kept, want) in [(500, false, (0, 100.0)), (102, true, (1, 80.0))] {
+            let mut doc = spaced_lines(3, 200, page);
+            restyle(&mut doc, 1, |shape| shape.base_size = 4000);
+            doc.sections[0].paragraphs[1].chars.clear();
+            keep_anchor(&mut doc, hwp_model::ctrl_char::OBJECT, low_inline_table());
+            if kept {
+                reshape(&mut doc, 1..2, |shape| shape.attr1 |= 1 << 17);
+            }
+            let drawn = drawn_baselines(&mut doc);
+            let last = drawn[drawn.len() - 1];
+            assert_eq!(last.0, want.0, "{drawn:?}");
+            assert!((last.1 - want.1).abs() < 0.05, "{drawn:?}");
+        }
+    }
+
     /// A section with a keep rule takes its saved positions from the preview, which spaces its
     /// lines as the synthesized lines of a section without one.
     #[test]
     fn a_keep_rule_does_not_change_the_saved_line_spacing() {
         type Change = fn(&mut Document);
-        let changes: [(&str, Change); 8] = [
+        let changes: [(&str, Change); 11] = [
             ("plain", |_| {}),
             ("relative size", |doc| {
                 restyle(doc, 1, |shape| shape.rel_sizes = [125; 7]);
@@ -12724,6 +12802,19 @@ mod cached_equation_flow_tests {
             ("inline equation", |doc| {
                 keep_anchor(doc, hwp_model::ctrl_char::OBJECT, small_equation());
             }),
+            ("inline equation on the first of two lines", |doc| {
+                keep_anchor(doc, hwp_model::ctrl_char::OBJECT, small_equation());
+                let chars = &mut doc.sections[0].paragraphs[1].chars;
+                chars.extend([HwpChar::CharCtrl(10), HwpChar::Text('A')]);
+            }),
+            ("tall equation", |doc| {
+                keep_anchor(doc, hwp_model::ctrl_char::OBJECT, cell_equation(true, 0, 0));
+            }),
+            ("tall equation on the first of two lines", |doc| {
+                keep_anchor(doc, hwp_model::ctrl_char::OBJECT, cell_equation(true, 0, 0));
+                let chars = &mut doc.sections[0].paragraphs[1].chars;
+                chars.extend([HwpChar::CharCtrl(10), HwpChar::Text('A')]);
+            }),
         ];
         for (name, change) in changes {
             for percent in [100, 130, 200] {
@@ -12745,7 +12836,7 @@ mod cached_equation_flow_tests {
                 let [_, second, third] = saved[0];
                 let step = match name {
                     "smaller text" => continue,
-                    "relative size on two lines" => percent * 20,
+                    name if name.ends_with("two lines") => percent * 20,
                     "table lower than its text size" => 2800 + (percent - 100) * 20,
                     _ => percent * 10,
                 };
