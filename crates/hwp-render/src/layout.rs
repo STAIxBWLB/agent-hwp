@@ -8298,6 +8298,16 @@ fn measure_table_rows(
     let cols = col_w.len();
     let rows = row_h.len();
     let merged_only = crate::lineseg::merged_only_rows(table);
+    let stored_merged = table.placement.as_ref().is_some_and(|p| p.treat_as_char)
+        && !table.cells.iter().any(|cell| {
+            // A cell outside the grid is not drawn, so its lines say nothing about the rows.
+            usize::from(cell.col) < cols
+                && usize::from(cell.row) < rows
+                && cell
+                    .paragraphs
+                    .iter()
+                    .any(|para| !para.line_segs.is_empty())
+        });
     // Merged cells pass every difference in the other rows on to a merged-only row, so there the
     // rows are summed exactly, as `lineseg::table_rows_height` does.
     let growth_tolerance = if merged_only.contains(&true) {
@@ -8383,11 +8393,15 @@ fn measure_table_rows(
         let needed = content_h + mt + mb;
         let span = (cell.row_span as usize).max(1);
         let end = (r + span).min(rows);
-        // The stored height of a merged cell counts where it covers a row nothing else sizes
-        // (#1011). Such a row carries no stored height, so the cell is measured below even when it
-        // has saved lines: they leave out edited paragraphs.
-        // ponytail: over rows that all have their own height it is left out (#987).
-        let own = if merged_only.get(r..end).is_some_and(|m| m.contains(&true)) {
+        // The stored height of a merged cell counts in an inline table without saved lines (#987),
+        // and where it covers a row nothing else sizes (#1011). Such a row carries no stored
+        // height, so the cell is measured below even when it has saved lines: they leave out
+        // edited paragraphs.
+        // The line of the paragraph that holds the table does not matter: cells without lines in a
+        // saved document were edited after the save.
+        // ponytail: in a floating or partly cached table it is left out over rows that all have
+        // their own height; a file Hangul saved with such a cell would settle it.
+        let own = if stored_merged || merged_only.get(r..end).is_some_and(|m| m.contains(&true)) {
             cell.height.to_pt() as f32
         } else {
             0.0
@@ -18140,32 +18154,67 @@ mod inline_table_anchor_cursor_tests {
         assert!(below.contains(&next), "{next} is not in {below:?}");
     }
 
+    /// Adds a second row and merges the first column over both, stored `extra` HWPUNIT taller
+    /// than the two rows.
+    fn merge_two_rows(doc: &mut Document, strip: usize, extra: i32) {
+        let table = strip_table(doc, strip);
+        assert!(
+            table.rows == 1 && table.cells.len() > 1,
+            "setup: one row of cells"
+        );
+        let row = table.cells.iter().skip(1).map(|cell| cell.height.0).max();
+        let second: Vec<_> = table.cells[1..]
+            .iter()
+            .map(|cell| hwp_model::Cell {
+                row: 1,
+                ..cell.clone()
+            })
+            .collect();
+        table.cells.extend(second);
+        table.rows = 2;
+        table.cells[0].row_span = 2;
+        table.cells[0].height.0 = row.expect("a cell") * 2 + extra;
+    }
+
+    /// #987: with a keep rule in the document the line is not synthesized from the rows, so the
+    /// paragraph after the table follows the rows the preview draws. They count the stored height
+    /// of a merged cell, as the cache does.
+    #[test]
+    fn a_merged_cell_stored_taller_than_its_rows_pushes_the_next_paragraph() {
+        let cached = |extra: i32| {
+            let (mut doc, strip) = grown_strip_document(1, 4, [0, 0]);
+            merge_two_rows(&mut doc, strip, extra);
+            synthesized_lines(&doc).1[strip].line_height
+        };
+        assert!(
+            cached(20000) > cached(0),
+            "setup: the merged cell is the taller one"
+        );
+        let wrong = cache_differences("a merged cell stored taller than its rows", |filler| {
+            let (mut doc, strip) = grown_strip_document(filler, 4, [0, 0]);
+            merge_two_rows(&mut doc, strip, 20000);
+            keep_rule(&mut doc, strip);
+            (doc, strip)
+        });
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// #987: the sum of the rows and of what the merged cell adds to them has a rounding
+    /// difference of its own, which must not move a table that ends exactly at the body bottom.
+    #[test]
+    fn a_merged_cell_stored_taller_than_its_rows_stays_at_the_exact_fit() {
+        for extra in [664, 20000] {
+            let change = |doc: &mut Document, strip| merge_two_rows(doc, strip, extra);
+            let wrong = exact_fit_errors(&[(1, 7), (1, 12), (3, 4)], [0, 0], change, false);
+            assert!(wrong.is_empty(), "{extra}: {wrong:?}");
+        }
+    }
+
     /// #969: the line comes from the rows cache synthesis measures, so the preview agrees with the
     /// cache also where the painted rows are not those rows.
     #[test]
     fn a_grown_inline_table_line_follows_the_measured_rows() {
         type Change = fn(&mut Document, usize);
-        /// Adds a second row and merges the first column over both, stored `extra` HWPUNIT taller
-        /// than the two rows.
-        fn merge_two_rows(doc: &mut Document, strip: usize, extra: i32) {
-            let table = strip_table(doc, strip);
-            assert!(
-                table.rows == 1 && table.cells.len() > 1,
-                "setup: one row of cells"
-            );
-            let row = table.cells.iter().skip(1).map(|cell| cell.height.0).max();
-            let second: Vec<_> = table.cells[1..]
-                .iter()
-                .map(|cell| hwp_model::Cell {
-                    row: 1,
-                    ..cell.clone()
-                })
-                .collect();
-            table.cells.extend(second);
-            table.rows = 2;
-            table.cells[0].row_span = 2;
-            table.cells[0].height.0 = row.expect("a cell") * 2 + extra;
-        }
         let cases: [(&str, Change); 8] = [
             ("100% line spacing in a cell", |doc, strip| {
                 cell_spacing(doc, strip, 0, 100);
@@ -18996,6 +19045,13 @@ mod merged_cell_growth_tests {
             let synthesized = crate::lineseg::uncached_inline_table_height(&table);
             assert_eq!(synthesized, Some(11905), "{row} {row_span}");
         }
+        // Its saved lines do not keep a merged cell from counting its stored height either (#987).
+        let shape: Shape = &[(0, 1, 2000), (1, 1, 2000), (0, 2, 9000), (0, 1, 2000)];
+        let mut table = inline_table(2, shape, &[(3, 0)]);
+        let saved = drawn(&table);
+        table.cells[3].col = table.cols;
+        assert_ne!(saved.last(), Some(&9000), "setup: the saved line counts");
+        assert_eq!(drawn(&table).last(), Some(&9000));
     }
 
     /// A row is sized by merged cells only when no other cell starts there and one of them stores

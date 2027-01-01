@@ -579,7 +579,8 @@ saved agree with the same arithmetic: one of 27 rows, 15 of them without a singl
 the object height 64082, and one of 12 rows stores 44849. The renderer (`measure_table_rows`) and the
 synthesis of an inline table without a saved line follow the rule. Two choices of ahwp are not
 measured: a row that no merged cell with a stored height covers keeps its fallback height, and the
-renderer does not use the stored height of a merged cell whose rows all have their own (#987).
+renderer does not use the stored height of a merged cell whose rows all have their own in a table
+that floats or has saved lines in its cells (#987).
 
 ahwp applies the rule only to tables whose cells hold text or a picture alone in its paragraph. The
 renderer and the synthesized line measure other content differently: a nested table, an equation, a
