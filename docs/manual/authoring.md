@@ -110,9 +110,6 @@ left cannot hold a text line, and it runs past the page bottom. The render repor
 `paragraph_line_content_overflow`.
 After a return to one column near the page bottom, a paragraph with space before it can fall on
 different pages in the `.hwp` and the `.hwpx` preview (#998).
-The `.hwpx` preview moves every one-line paragraph down by the same distance, whatever its line
-spacing. With a spacing other than 160 percent, the next region and its divider therefore start higher
-or lower than in the `.hwp` preview (#1005). The files keep the spacing you set.
 Text, tables and pictures near the end of a column or page in a section that uses more than one column
 can be placed wrong, or differently in the `.hwp` and the `.hwpx` preview: text can run past the page
 bottom. The paragraph after a tall inline picture with space before it, or after a paragraph that ends

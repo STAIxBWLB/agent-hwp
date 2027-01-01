@@ -34,8 +34,7 @@ leaves them out, so the next region would start inside the table (#1000). A line
 only merged cells cover a row of the table: the synthesized line of such a table can be lower than its grid
 (#1013). In any cell there, text larger than the first character of its paragraph is refused as well, because the
 synthesized line counts the first size only (#987). Known limits: an inline picture that is taller than the page body with its space before (#994), a page move right
-after the return to one column (#998), the start of a region after paragraphs with line spacing other
-than 160 percent in the `.hwpx` preview (#1005), and the position of text, tables and pictures at the end of a
+after the return to one column (#998), and the position of text, tables and pictures at the end of a
 column or page in a multi-column section, with the paragraph after a tall picture with space before
 it or trailing line breaks (#1000), and in `.hwp` the paragraph after a table with wrapped text in a cell
 narrower than 1440 HWPUNIT, in one column too (#1013). In `.hwp`, the first saved line of a

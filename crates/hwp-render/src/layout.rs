@@ -2581,6 +2581,7 @@ fn layout_document_pages(
                 // baseline and paragraph-spacing placement remain distinct from cached layout.
                 // Set when the greedy wrap itself crossed a page boundary (#282).
                 let mut equation_extra = 0.0;
+                let mut past_band = 0.0;
                 let mut reflow_shift = None;
                 let metrics = crate::lineseg::paragraph_metrics(doc, para);
                 let line_top = content_bottom + geom.spacing_top;
@@ -2903,6 +2904,14 @@ fn layout_document_pages(
                     if flowing {
                         last_line_bottom = Some((box_bottom + last_dy).max(grid_bottom));
                     }
+                    // Saved lines advance by the line spacing (design doc 07, G1 body spacing
+                    // evidence; #1005), but the text band is 1.6 times the text size. A last line
+                    // with an object, and a reflowed saved paragraph, keep their band.
+                    if para.line_segs.is_empty()
+                        && lines.last().is_some_and(|line| !line.has_object())
+                    {
+                        past_band = line_advance - max_size * 1.6;
+                    }
                     content_bottom = text_bottom + geom.spacing_bottom;
                     equation_extra = extra;
                     if equation_wraps {
@@ -2969,6 +2978,7 @@ fn layout_document_pages(
                     .then(|| rec.objects_in_columns(para, &page))
                     .flatten();
                 let mut grid_growth = 0.0;
+                let band_end = content_bottom;
                 let (objects_bottom, objects_split, objects_moved_whole, row_growth) =
                     layout_para_objects(
                         doc,
@@ -3095,6 +3105,16 @@ fn layout_document_pages(
                         page.items.len() - before - inserted,
                     );
                     layers.bg_inserted(slice_insert, inserted);
+                }
+                // The objects and the shading above keep the text band; only the next paragraph
+                // moves (#1005).
+                if past_band != 0.0 && !objects_split {
+                    let next = band_end + past_band;
+                    content_bottom = if para.controls.iter().any(crate::gso::is_laid_object) {
+                        content_bottom.max(next)
+                    } else {
+                        next
+                    };
                 }
                 if let Some(shift) = reflow_shift {
                     equation_flow.shift = shift + row_growth;
@@ -11718,6 +11738,62 @@ mod cached_equation_flow_tests {
         })
     }
 
+    /// #1005: without saved lines a paragraph takes its own line spacing, in one column and above a
+    /// column change, so the next one starts where the synthesized lines put it. At 160 percent the
+    /// distance is Hangul's (design doc 07, G1 body spacing evidence); the other values follow the
+    /// same sum of text size, line spacing and paragraph spacing.
+    #[test]
+    fn a_paragraph_without_saved_lines_advances_by_its_line_spacing() {
+        // Line spacing kind, stored value, line advance of 10 pt text in HWPUNIT.
+        for (kind, value, advance) in [
+            (0, 100, 1000),
+            (0, 130, 1300),
+            (0, 160, 1600),
+            (0, 200, 2000),
+            (1, 1600, 800),
+            (1, 4000, 2000),
+            (2, 600, 1300),
+            (3, 1000, 1000),
+            (3, 3000, 1500),
+        ] {
+            for columns in [1, 2] {
+                let mut doc = hwp_convert::from_markdown("A\n\nA\n\nA\n\nA\n\nA");
+                for shape in &mut doc.header.para_shapes {
+                    shape.line_spacing_type = kind;
+                    shape.line_spacing = value;
+                    shape.spacing_top = 200;
+                    shape.spacing_bottom = 400;
+                }
+                let paras = &mut doc.sections[0].paragraphs;
+                assert_eq!(paras.len(), 5);
+                for para in paras.iter_mut() {
+                    para.line_segs.clear();
+                }
+                if columns == 2 {
+                    paras[0].controls.push(column_control(keep_columns(1)));
+                    paras[3].controls.push(column_control(keep_columns(2)));
+                }
+                let mut store = crate::fonts::tests::isolated_layout_font(&mut doc);
+                let mut warnings = crate::RenderIssueAccumulator::new();
+                let anchors = synthesized_body_anchors(&doc, &mut store, &mut warnings);
+                let preview = (0..5)
+                    .map(|at| anchors.slot(0, at).expect("anchor").v_pos)
+                    .collect::<Vec<_>>();
+                crate::lineseg::synthesize_linesegs(&mut doc, &mut store, &mut warnings);
+                let saved = doc.sections[0]
+                    .paragraphs
+                    .iter()
+                    .map(|para| para.line_segs[0].v_pos)
+                    .collect::<Vec<_>>();
+                let case = format!("kind {kind}, value {value}, columns {columns}");
+                assert_eq!(preview, saved, "{case}");
+                for pair in preview[..3].windows(2) {
+                    assert_eq!(pair[1] - pair[0], advance + 300, "{case}");
+                }
+            }
+        }
+    }
+
     /// The measured one-to-two-column switch (design row B22): one word, then a paragraph of 61
     /// one-letter lines that starts the two-column body on a new page.
     fn measured_switch() -> Document {
@@ -13364,6 +13440,10 @@ impl WrappedLine {
         (text_size * 0.4).max(self.object_descent)
     }
 
+    fn has_object(&self) -> bool {
+        self.object_ascent > 0.0 || self.object_descent > 0.0
+    }
+
     /// Bottom of the line box a synthesized cache would store for this line. The text band
     /// (`ascent` + `descent`) is 1.6 times the text size, so it also holds line spacing,
     /// which a region change does not count (B22, `region_origin`).
@@ -13385,7 +13465,7 @@ fn reserve_inline_lines(page: &mut PageList, lines: &mut [WrappedLine], text_siz
             .map_or(page.items.len(), |line| line.start);
         let line = &mut lines[index];
         let ascent = line.ascent(text_size);
-        let has_object = line.object_ascent > 0.0 || line.object_descent > 0.0;
+        let has_object = line.has_object();
         if index == 0 {
             added = ascent - text_size * 1.2;
         } else if previous_has_object || has_object {

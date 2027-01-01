@@ -65,6 +65,11 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- The preview of a file without saved lines, such as the `.hwpx` that `ahwp compose` and `ahwp new`
+  write, starts the next paragraph where the line spacing of the one before puts it, as the saved
+  lines of the `.hwp` do (#1005). It used to add 160 percent of the text size after the last line of
+  every paragraph, whatever the line spacing. Pages of such files can break elsewhere than before.
+  The files themselves do not change.
 - `ahwp render` paints the shading of a paragraph above every picture behind the text, as Hangul does
   (#992). A page with such a picture in its body used to move the shading of all its paragraphs below
   the behind-text pictures, those of the header and footer included, so the picture hid the shading.
