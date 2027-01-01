@@ -1721,28 +1721,28 @@ impl KeepLookahead {
         paras: &[Paragraph],
         start: usize,
         mut band: BodyBand,
-        mut top: f32,
+        top: f32,
         mut col_count: usize,
         column_switch: Option<(usize, f32)>,
         mut anchors_allowed: bool,
         section_measures_equations: bool,
-        mut tight_text: TightText,
+        tight_text: TightText,
         keep_clear: bool,
         notes: &[Note],
         page_numbers: &PageNumberState,
         warnings: &mut RenderIssueAccumulator,
-    ) -> f32 {
+    ) -> (f32, f32) {
         if start < self.next {
-            return 0.0;
+            return (0.0, 0.0);
         }
         let mut scratch = warnings.scratch();
         // ponytail: use the current page number and anchor frame, including
         // restarts and hiding. A change in digit count or float clearance
         // after a move would need another measurement at the destination.
         let mut numbers = page_numbers.clone();
-        let mut needed = 0.0_f32;
-        // Where the next paragraph starts, from the top of the group.
-        let mut offset = 0.0;
+        let place = tight_text.place;
+        // The text above, the cursor and the height needed: here, and on a page of its own.
+        let mut tracks = [tight_text, TightText::default().at(place)].map(|text| (text, top, 0.0));
         for (index, para) in paras.iter().enumerate().skip(start) {
             self.next = index + 1;
             let marker = body_marker(&mut self.list, doc, para);
@@ -1759,16 +1759,18 @@ impl KeepLookahead {
             }
             anchors_allowed &= admits_body_anchor(para, band.switched, col_count);
             numbers.apply_controls(para, &mut scratch);
-            // `tight_text` is in the coordinates of the page the group is measured on, as `top`.
-            let clear = tight_text.next_top(doc, para, tight_text.place, top, keep_clear);
-            offset += clear - top;
-            top = clear;
+            // The body pass has already put `top` clear of the text above the group.
+            if index != start {
+                for (text, top, _) in &mut tracks {
+                    *top = text.next_top(doc, para, place, *top, keep_clear);
+                }
+            }
             let (extent, advance, tight_size) = kept_extent(
                 doc,
                 store,
                 para,
                 band,
-                top,
+                tracks[0].1,
                 whole,
                 continues,
                 marker.as_deref(),
@@ -1780,18 +1782,20 @@ impl KeepLookahead {
                 keep_clear,
                 &mut scratch,
             );
-            needed = needed.max(offset + extent);
-            if advance != extent {
-                tight_text.add(tight_text.place, top + extent, tight_size);
+            let size = largest_text_size(doc, para).map(|_| tight_size);
+            for (text, cursor, needed) in &mut tracks {
+                let bottom = *cursor + extent;
+                *needed = f32::max(*needed, bottom - top);
+                let band_end = if advance != extent { bottom } else { 0.0 };
+                text.add(place, band_end, size);
+                *cursor += advance;
             }
-            offset += advance;
-            top += advance;
             if !continues {
                 break;
             }
         }
         warnings.absorb_budget(&scratch);
-        needed
+        (tracks[0].2, tracks[1].2)
     }
 }
 
@@ -2297,7 +2301,7 @@ fn layout_document_pages(
                     ),
                 );
             }
-            let needed = if kept {
+            let (needed, needed_alone) = if kept {
                 lookahead.measure(
                     doc,
                     store,
@@ -2316,10 +2320,10 @@ fn layout_document_pages(
                     warnings,
                 )
             } else {
-                0.0
+                (0.0, 0.0)
             };
             // Only a kept group can be too tall for its keep rule, not a lone table or picture.
-            if needed > body_box.height_hu as f32 / 100.0 + 0.001
+            if needed_alone > body_box.height_hu as f32 / 100.0 + 0.001
                 && let Some(result) = check.as_deref_mut()
             {
                 *result = Some((section_index, para_index));
@@ -2362,19 +2366,20 @@ fn layout_document_pages(
                 })
                 .flatten()
                 .map(|height| height as f32 / 100.);
-            let needed = if para.line_segs.is_empty()
+            let (needed, needed_alone) = if para.line_segs.is_empty()
                 && let Some(height) = region_object
             {
-                needed.max(height + para_geometry(doc, para).spacing_top)
+                let height = height + para_geometry(doc, para).spacing_top;
+                (needed.max(height), needed_alone.max(height))
             } else {
-                needed
+                (needed, needed_alone)
             };
             let moving_group = (needed > 0.0
                 && (has_flow_in_current_band || (flowing && content_bottom > body_top))
                 && !explicit_page
-                && needed <= body_bottom - body_top + 0.001
+                && needed_alone <= body_bottom - body_top + 0.001
                 && group_top + needed > body_bottom)
-                .then_some(needed);
+                .then_some(needed_alone);
             let advance_column = (switched_columns || placed_break)
                 && col_band + 1 < col_count
                 && moving_group.is_none_or(|needed| {
@@ -3143,10 +3148,15 @@ fn layout_document_pages(
                 }
                 // The objects and the shading above keep the text band; only the next paragraph
                 // moves (#1005).
-                if past_band != 0.0 && !objects_split {
+                let spaced = past_band != 0.0 && !objects_split;
+                tight_text.add(
+                    (pages.len(), col_band),
+                    if spaced { content_bottom } else { 0.0 },
+                    largest_text_size(doc, para)
+                        .map(|_| if past_band < 0.0 { band_size } else { 0.0 }),
+                );
+                if spaced {
                     text_end = Some(content_bottom);
-                    let size = if past_band < 0.0 { band_size } else { 0.0 };
-                    tight_text.add((pages.len(), col_band), content_bottom, size);
                     content_bottom = next_paragraph_top(
                         doc,
                         para,
@@ -3467,7 +3477,7 @@ fn layout_document_pages(
                 if i == 0
                     && let Some(m) = &marker
                 {
-                    let size = marker_size(doc, para, &items);
+                    let size = own_size(doc, para, &items);
                     marker_advance = render_list_marker(
                         &mut page,
                         store,
@@ -7484,7 +7494,12 @@ fn wrap_body(
         warnings,
     );
     crate::shape::apply_link_style(&mut items, &links);
-    let max_size = items_max_size(&items).unwrap_or(10.0);
+    // Saved lines that only reflow keep the default for a paragraph without text.
+    let max_size = if para.line_segs.is_empty() {
+        own_size(doc, para, &items)
+    } else {
+        items_max_size(&items).unwrap_or(10.0)
+    };
 
     let geom = para_geometry(doc, para);
     let left = column_left + geom.left;
@@ -7511,7 +7526,7 @@ fn wrap_body(
             store,
             doc,
             m,
-            (left, baseline_y, marker_size(doc, para, &items)),
+            (left, baseline_y, own_size(doc, para, &items)),
             warnings,
         );
     }
@@ -9768,7 +9783,7 @@ fn layout_box_para_iter<'a>(
                         store,
                         doc,
                         m,
-                        (left, baseline_y, marker_size(doc, para, &items)),
+                        (left, baseline_y, own_size(doc, para, &items)),
                         warnings,
                     );
                     if let Some(rec) = rec.as_deref_mut() {
@@ -9968,7 +9983,7 @@ fn layout_box_para_iter<'a>(
                 if first_selected {
                     para_top = Some(baseline_y - gap_pt);
                     if let Some(m) = &marker {
-                        let size = marker_size(doc, para, &items);
+                        let size = own_size(doc, para, &items);
                         marker_advance = render_list_marker(
                             page,
                             store,
@@ -10479,7 +10494,7 @@ struct TightText {
     place: (usize, usize),
     /// The lowest end of a text band there, with the space after its paragraph.
     band_end: f32,
-    /// The text size of the last paragraph that drew text, 0 when it is not set tight.
+    /// The text size of the last paragraph that draws text, 0 when it is not set tight.
     size: f32,
 }
 
@@ -10496,10 +10511,11 @@ impl TightText {
         }
     }
 
-    fn add(&mut self, place: (usize, usize), band_end: f32, size: f32) {
+    /// Adds a paragraph. `size` is `None` when it draws no text.
+    fn add(&mut self, place: (usize, usize), band_end: f32, size: Option<f32>) {
         *self = self.at(place);
         self.band_end = self.band_end.max(band_end);
-        self.size = size;
+        self.size = size.unwrap_or(self.size);
     }
 
     fn clear_of(self, place: (usize, usize), top: f32) -> f32 {
@@ -10522,13 +10538,13 @@ impl TightText {
         if top >= text.band_end {
             return top;
         }
-        if needs_text_band(doc, para, keep_clear) || (keep_clear && shades_letters(doc, para)) {
+        if needs_text_band(doc, para, keep_clear) {
             return text.band_end;
         }
         if !keep_clear {
             return top;
         }
-        match least_text_size(doc, para) {
+        match largest_text_size(doc, para) {
             Some(size) if size < text.size => {
                 (top + (text.size - size) * (1.2 - 0.85)).min(text.band_end)
             }
@@ -10548,8 +10564,9 @@ fn paints_box(doc: &Document, border_fill_id: u16) -> bool {
         })
 }
 
-/// Whether a paragraph draws something other than text from its top down, which would cover the
-/// letters of a tight line above it: shading, a border, or an object that takes room in the text.
+/// Whether a paragraph draws something other than text over its whole text band: shading or a
+/// border, of its own or of its letters, or an object that takes room in the text. It would cover
+/// the letters of a tight line above, and the text below would run into it.
 /// Saved lines (no `keep_clear`) leave room only for the floating objects that they are placed
 /// around.
 fn needs_text_band(doc: &Document, para: &Paragraph, keep_clear: bool) -> bool {
@@ -10559,50 +10576,68 @@ fn needs_text_band(doc: &Document, para: &Paragraph, keep_clear: bool) -> bool {
             .get(para.para_shape.0 as usize)
             .is_some_and(|shape| paints_box(doc, shape.border_fill_id))
     };
-    (keep_clear && boxed())
+    (keep_clear && (boxed() || shades_letters(doc, para)))
         || ((keep_clear || crate::lineseg::hosts_floating_body_object(para))
             && para.controls.iter().any(crate::gso::takes_flow_space))
 }
 
-/// The character shapes the text of a paragraph uses; none when it holds no text.
-fn text_shapes<'a>(
+/// The shape of every character that a paragraph draws as text, with the script that decides its
+/// size. An object, a bookmark or a section definition in the text draws none.
+fn drawn_text<'a>(
     doc: &'a Document,
     para: &'a Paragraph,
-) -> impl Iterator<Item = &'a hwp_model::CharShape> {
-    let has_text = para
-        .chars
-        .iter()
-        .any(|ch| !matches!(ch, HwpChar::CharCtrl(hwp_model::ctrl_char::PARA_BREAK)));
-    let end = para.wchar_len();
-    para.char_shape_runs
-        .iter()
-        .filter(move |&&(at, _)| has_text && at < end)
-        .filter_map(|&(_, id)| doc.header.char_shapes.get(id.0 as usize))
+) -> impl Iterator<Item = (&'a HwpChar, &'a hwp_model::CharShape, usize)> {
+    use crate::shape::{lang_slot_of, shape_id_at};
+    use hwp_model::ctrl_char::{FW_SPACE, HYPHEN, NB_SPACE};
+    let mut at = 0;
+    para.chars.iter().filter_map(move |ch| {
+        let start = at;
+        at += ch.wchar_width();
+        let script = match ch {
+            HwpChar::Text(c) => lang_slot_of(*c),
+            HwpChar::CharCtrl(HYPHEN | NB_SPACE | FW_SPACE) => lang_slot_of(' '),
+            // The mark of a note and an automatic number.
+            HwpChar::ExtCtrl { code: 17 | 18, .. } => lang_slot_of('1'),
+            _ => return None,
+        };
+        let shape = doc
+            .header
+            .char_shapes
+            .get(shape_id_at(para, start) as usize)?;
+        Some((ch, shape, script))
+    })
 }
 
 /// Whether letters of a paragraph have a background or a border of their own.
 fn shades_letters(doc: &Document, para: &Paragraph) -> bool {
-    text_shapes(doc, para).any(|shape| shape.has_shade() || paints_box(doc, shape.border_fill_id))
+    drawn_text(doc, para)
+        .any(|(_, shape, _)| shape.has_shade() || paints_box(doc, shape.border_fill_id))
 }
 
 /// The size in points that the first baseline of a paragraph follows, its largest text, or `None`
-/// for a paragraph that draws none. A shape with a size per script counts with the smallest: that
-/// can only leave more room under the text above.
-fn least_text_size(doc: &Document, para: &Paragraph) -> Option<f32> {
-    text_shapes(doc, para)
-        .map(|shape| {
+/// for a paragraph that shows none.
+fn largest_text_size(doc: &Document, para: &Paragraph) -> Option<f32> {
+    let blank = |ch: &HwpChar| match ch {
+        HwpChar::Text(c) => c.is_whitespace(),
+        HwpChar::CharCtrl(code) => *code != hwp_model::ctrl_char::HYPHEN,
+        _ => false,
+    };
+    if drawn_text(doc, para).all(|(ch, ..)| blank(ch)) {
+        return None;
+    }
+    drawn_text(doc, para)
+        .map(|(_, shape, script)| {
             let base = if shape.base_size > 0 {
                 shape.base_size
             } else {
                 1000
             };
-            let script = shape.rel_sizes.iter().copied().min().unwrap_or(100).max(1);
             let raised = if shape.is_superscript() || shape.is_subscript() {
                 0.65
             } else {
                 1.0
             };
-            base as f32 / 100.0 * (script as f32 / 100.0) * raised
+            base as f32 / 100.0 * (f32::from(shape.rel_sizes[script].max(1)) / 100.0) * raised
         })
         .reduce(f32::max)
 }
@@ -10792,9 +10827,9 @@ fn items_width(items: &[InlineItem], tabs: &[TabStop], mut inset: Option<f32>) -
     x
 }
 
-/// The size of a list marker. Without text the line can be as tall as a picture, so the marker
-/// takes the paragraph's own size.
-fn marker_size(doc: &Document, para: &Paragraph, items: &[InlineItem]) -> f32 {
+/// The text size of a paragraph, which its list marker takes too. Without text the line can be as
+/// tall as a picture, so this is the paragraph's own size.
+fn own_size(doc: &Document, para: &Paragraph, items: &[InlineItem]) -> f32 {
     items_max_size(items)
         .unwrap_or_else(|| crate::lineseg::paragraph_metrics(doc, para).height as f32 / 100.0)
 }
@@ -12131,6 +12166,16 @@ mod cached_equation_flow_tests {
         reshape(doc, range, |shape| shape.border_fill_id = id);
     }
 
+    /// A floating picture with the given text wrap.
+    fn layered_picture(doc: &mut Document, wrap: hwp_model::TextWrap) -> Control {
+        let mut picture = floating_picture(doc);
+        let Control::Picture(pic) = &mut picture else {
+            panic!("a picture");
+        };
+        pic.placement.as_mut().expect("placement").text_wrap = wrap;
+        picture
+    }
+
     /// Text set closer than its line box keeps the whole box next to a paragraph that paints a
     /// background or a border, of its own or of its letters, or holds an object in the flow, so
     /// that neither covers a letter. A picture in front of or behind the text takes no room and
@@ -12161,11 +12206,7 @@ mod cached_equation_flow_tests {
         };
         let floating = |wrap: hwp_model::TextWrap| {
             closer(&|doc| {
-                let mut picture = floating_picture(doc);
-                let Control::Picture(pic) = &mut picture else {
-                    panic!("a picture");
-                };
-                pic.placement.as_mut().expect("placement").text_wrap = wrap;
+                let picture = layered_picture(doc, wrap);
                 keep_anchor(doc, hwp_model::ctrl_char::OBJECT, picture);
             })
         };
@@ -12193,8 +12234,8 @@ mod cached_equation_flow_tests {
                 [600, 600],
                 [0, 0],
                 [0, 0],
-                [0, 600],
-                [0, 600],
+                [0, 0],
+                [0, 0],
                 [600, 600],
                 [600, 600],
                 [0, 0],
@@ -12230,6 +12271,63 @@ mod cached_equation_flow_tests {
             assert!(saved > 15.0, "{saved}");
             assert!((drawn - saved).abs() < 0.1, "{empty}: {drawn} {saved}");
         }
+    }
+
+    /// What is not drawn as text, and text of normal spacing in between, do not lower the text
+    /// under a tight heading: a picture behind a blank line, a script size that no letter uses,
+    /// and a line at 160 percent.
+    #[test]
+    fn only_drawn_text_right_under_a_tight_heading_is_lowered() {
+        // 24 and 16 points down in a `.hwp`; the preview's baseline is 1.2 times the size below
+        // the top, so 1.2 * 14 points less.
+        let heading = |doc: &mut Document| restyle(doc, 0, |shape| shape.base_size = 2400);
+        let mut blank = spaced_lines(3, 100, 500);
+        heading(&mut blank);
+        reshape(&mut blank, 1..3, |shape| shape.line_spacing = 160);
+        blank.sections[0].paragraphs[1].chars.clear();
+        let picture = layered_picture(&mut blank, hwp_model::TextWrap::BehindText);
+        keep_anchor(&mut blank, hwp_model::ctrl_char::OBJECT, picture);
+
+        let mut scripts = spaced_lines(2, 100, 500);
+        restyle(&mut scripts, 1, |shape| {
+            shape.rel_sizes = [10, 100, 10, 10, 10, 10, 10]
+        });
+
+        let mut normal = spaced_lines(3, 100, 500);
+        restyle(&mut normal, 0, |shape| shape.base_size = 6000);
+        reshape(&mut normal, 1..2, |shape| shape.line_spacing = 160);
+        let last_gap = |doc: &mut Document| {
+            let at = drawn_baselines(doc);
+            let [.., (_, above), (_, last)] = at[..] else {
+                panic!("two lines of text");
+            };
+            ((last - above) * 10.0).round() as i32
+        };
+        assert_eq!(
+            [blank, scripts, normal].map(|mut doc| last_gap(&mut doc)),
+            [232, 100, 160]
+        );
+    }
+
+    /// The text above a kept group lowers its first paragraph once, and does not count against a
+    /// page of its own.
+    #[test]
+    fn a_kept_group_under_a_tight_heading_is_measured_once() {
+        // 60 points for the heading, then 17.5 lower 41 lines of 16 points: 733.5 points.
+        let mut doc = spaced_lines(42, 160, 740);
+        restyle(&mut doc, 0, |shape| shape.base_size = 6000);
+        reshape(&mut doc, 0..1, |shape| shape.line_spacing = 100);
+        reshape(&mut doc, 1..41, |shape| shape.attr1 |= 1 << 17);
+        let first = drawn_baselines(&mut doc)[1].0;
+
+        // A blank first line leaves the 17.5 points to the line after it: 673.5 here, and 656 of
+        // 660 on the next page.
+        doc.sections[0].paragraphs[1].chars.clear();
+        let Control::SectionDef(def) = &mut doc.sections[0].paragraphs[0].controls[0] else {
+            panic!("the first control defines the section");
+        };
+        def.page.as_mut().expect("page").height.0 = 66000;
+        assert_eq!([first, drawn_baselines(&mut doc)[1].0], [0, 1]);
     }
 
     /// An empty paragraph that is not high enough to pass the band of a tight heading leaves the
@@ -12374,6 +12472,34 @@ mod cached_equation_flow_tests {
         keep_anchor(&mut doc, hwp_model::ctrl_char::OBJECT, small_equation());
         let at = drawn_baselines(&mut doc);
         assert!((at[2].1 - at[1].1 - 20.0).abs() < 0.1, "{at:?}");
+    }
+
+    /// A paragraph that holds only a small object, in the line or behind the text, advances by the
+    /// line spacing of its own text size, as its saved line does.
+    #[test]
+    fn a_paragraph_without_text_advances_by_its_own_size() {
+        for (size, percent, behind) in [
+            (800, 200, false),
+            (800, 160, false),
+            (1200, 200, false),
+            (1200, 160, true),
+        ] {
+            let mut doc = spaced_lines(3, percent, 500);
+            doc.sections[0].paragraphs[1].chars.clear();
+            let object = if behind {
+                layered_picture(&mut doc, hwp_model::TextWrap::BehindText)
+            } else {
+                cell_equation(true, 300, 300)
+            };
+            keep_anchor(&mut doc, hwp_model::ctrl_char::OBJECT, object);
+            restyle(&mut doc, 1, |shape| shape.base_size = size);
+            let at = drawn_baselines(&mut doc);
+            let advance = (1000 + size) as f32 / 100.0 * percent as f32 / 100.0;
+            assert!(
+                (at[1].1 - at[0].1 - advance).abs() < 0.1,
+                "{size} {percent} {behind}: {at:?}"
+            );
+        }
     }
 
     /// The measured one-to-two-column switch (design row B22): one word, then a paragraph of 61

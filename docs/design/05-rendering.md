@@ -91,8 +91,11 @@ Per paragraph, prepare `footnote::para_marks`/`para_notes` (collecting footnote 
   advances the same way, so such a picture moves no text (#880).
   Its space-after and the raw-vs-half spacing unit stay out of that advance (#415).
   Otherwise the whole paragraph is shaped with `shape_range_notes` and broken greedily against
-  `body_width` by `place_wrapped`. `baseline_y = content_bottom + spacing_top + max_size*1.2`, and
-  `content_bottom = last_y + max_size*0.4 + spacing_bottom`. Center and right alignment are corrected
+  `body_width` by `place_wrapped`. `baseline_y = content_bottom + spacing_top + max_size*1.2`. The text
+  band, which shading and a border cover, ends at `last_y + max_size*0.4 + spacing_bottom`. The next
+  paragraph starts where the line spacing puts it instead, as the synthesized lines do
+  (`line_spacing_past_band`), except that tight text keeps the whole band next to shading, a border or
+  an object in the flow (`next_paragraph_top`, #1005). Center and right alignment are corrected
   for each visible line, soft wrap or forced break alike, after wrapping against the indented
   width: a line aligns within its own indented line (its left edge carries the first-line indent
   on line 1 and the hanging indent on later lines; the right edge stays at the right paragraph
