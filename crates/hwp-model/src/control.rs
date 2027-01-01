@@ -895,7 +895,8 @@ impl Table {
     pub fn cell_widths(&self) -> Vec<i32> {
         let mut columns: Vec<i32> = Vec::new();
         // A cell outside the declared grid belongs to no column of the table.
-        let single = |cell: &&Cell| cell.col_span == 1 && cell.col < self.cols;
+        let single =
+            |cell: &&Cell| cell.col_span == 1 && cell.col < self.cols && cell.row < self.rows;
         for cell in self.cells.iter().filter(single) {
             let col = usize::from(cell.col);
             if columns.len() <= col {
@@ -1904,6 +1905,10 @@ mod tests {
         let mut table = margin_table([0; 4]);
         table.cells = vec![cell(0, 1, 4000), cell(1, 1, 6000), cell(0, 2, 4000)];
         assert_eq!(table.cell_widths(), [4000, 6000, 4000]);
+        // It declares one row: a cell below it does not widen the column.
+        table.cells = vec![cell(0, 1, 4000), cell(0, 1, 8000)];
+        table.cells[1].row = table.rows;
+        assert_eq!(table.cell_widths(), [4000, 8000]);
     }
 
     fn margin_table(inner: [u16; 4]) -> Table {
