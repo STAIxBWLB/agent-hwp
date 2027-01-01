@@ -347,6 +347,26 @@ fn store_uncached_object_height(para: &mut Paragraph, body_height: i32) {
 /// The table of a paragraph that holds nothing but one inline table, with its object extent
 /// ([`inline_table_object_extent`]).
 fn inline_table_anchor(para: &Paragraph) -> Option<(&Table, (i32, i32, i32))> {
+    sole_inline_table(para, &[b"cold", b"pgnp", b"nwno"])
+}
+
+/// Whether the paragraph's one line is its inline table, so that the line moves with a table that
+/// opens the next page (#1001). Every control that prints nothing in the line may stand beside the
+/// table. That is wider than [`inline_table_anchor`], whose line height was measured with fewer.
+/// Only a stored placement counts, because only such a table never splits between rows.
+pub(crate) fn is_inline_table_line(para: &Paragraph) -> bool {
+    const SILENT: [&[u8; 4]; 10] = [
+        b"cold", b"pgnp", b"nwno", b"pghd", b"pgct", b"head", b"foot", b"bokm", b"idxm", b"tcmt",
+    ];
+    sole_inline_table(para, &SILENT).is_some_and(|(table, _)| table.placement.is_some())
+}
+
+/// The one inline table of a paragraph without text, beside nothing but its section definition
+/// and the controls of `beside`.
+fn sole_inline_table<'a>(
+    para: &'a Paragraph,
+    beside: &[&[u8; 4]],
+) -> Option<(&'a Table, (i32, i32, i32))> {
     let mut tables = para.controls.iter().filter_map(|c| match c {
         Control::Table(t) => Some(t),
         _ => None,
@@ -363,7 +383,7 @@ fn inline_table_anchor(para: &Paragraph) -> Option<(&Table, (i32, i32, i32))> {
         })
         || para.controls.iter().any(|c| {
             !matches!(c, Control::Table(_) | Control::SectionDef(_))
-                && !matches!(&c.ctrl_id(), b"cold" | b"pgnp" | b"nwno")
+                && !beside.contains(&&c.ctrl_id())
         })
     {
         return None;

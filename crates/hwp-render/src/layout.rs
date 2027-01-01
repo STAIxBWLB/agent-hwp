@@ -2968,12 +2968,12 @@ fn layout_document_pages(
                         top,
                         bottom: bg_slice_bottom,
                         first: bg_first_slice,
-                        moves_with_table: crate::lineseg::inline_table_line_advance(doc, para)
-                            .is_some(),
+                        moves_with_table: crate::lineseg::is_inline_table_line(para),
                         line_end: page.items.len(),
                         numbers_before: numbers_before.take(),
                         owner: rec.current_owner(),
                     }),
+                    moved_line: None,
                     detached: false,
                     cut_bottoms: Vec::new(),
                 };
@@ -3018,10 +3018,17 @@ fn layout_document_pages(
                 // `break_page` took the open fragment and drew it on the page it finished. If
                 // that break then failed (an exhausted page budget), no new page opened and the
                 // final-page slice below would draw on the same page a second time.
-                let bg_closed_by_split = bg_slice_top.is_some() && split_ctx.bg_slice.is_none();
-                // A fragment that moved with its table and is still open is the paragraph's only
-                // one, so it takes the top border (#1001).
-                let slice_open = split_ctx.bg_slice.is_some();
+                let moved_line = split_ctx.moved_line.take();
+                let bg_closed_by_split =
+                    bg_slice_top.is_some() && split_ctx.bg_slice.is_none() && moved_line.is_none();
+                // #1001: the paragraph's one line moved with its table. Its items go above the
+                // table, whose cells may be filled, and its fragment is still the first one.
+                let line_moved = moved_line.is_some();
+                if let Some(items) = moved_line {
+                    let at = page.items.len();
+                    page.items.extend(items);
+                    rec.items_attached(rec.current_owner(), at, page.items.len() - at);
+                }
                 if bg_closed_by_split && !objects_split {
                     bg_slice_top = None;
                 }
@@ -3082,8 +3089,13 @@ fn layout_document_pages(
                 // when the table split was closed on its own page by `break_page` (#723).
                 if let Some(top) = bg_slice_top {
                     let (slice_insert, slice_top, slice_first, slice_col_x) = if objects_split {
-                        let first = bg_first_slice && slice_open;
-                        (0, body_top, first, col_band as f32 * body_column_stride)
+                        // A line that moved keeps the column its table is drawn in.
+                        let col_x = if line_moved {
+                            bg_slice_col_x
+                        } else {
+                            col_band as f32 * body_column_stride
+                        };
+                        (0, body_top, bg_first_slice && line_moved, col_x)
                     } else {
                         (bg_slice_insert, top, bg_first_slice, bg_slice_col_x)
                     };
@@ -3547,6 +3559,7 @@ fn layout_document_pages(
                     layers: &mut layers,
                     // A cached paragraph's fragments are outside #723's scope.
                     bg_slice: None,
+                    moved_line: None,
                     detached: false,
                     cut_bottoms: Vec::new(),
                 }),
@@ -4104,6 +4117,9 @@ struct TableSplitCtx<'a, 's: 'a> {
     /// caller's approximation. It carries its own column x and width, and `break_page` always
     /// ends a page, never a column. `None` elsewhere.
     bg_slice: Option<PendingBgSlice<'a>>,
+    /// The items of a paragraph's one line that moved to the page opened by `break_page` with its
+    /// table (#1001), in that page's coordinates. The caller draws them above the table.
+    moved_line: Option<Vec<Item>>,
     /// A scratch context (#738): `break_page` only moves the finished scratch page to `pages`
     /// and opens an empty one, with no layers, notes, numbering or flow state, so a switched-body
     /// crossing table can be cut into pieces that the caller places itself.
@@ -4129,9 +4145,8 @@ struct PendingBgSlice<'a> {
     bottom: f32,
     /// Whether this is the paragraph's first fragment, which takes the top border.
     first: bool,
-    /// Rule B11 (#644): a table-only inline anchor, whose one line is the table. When the table
-    /// leaves a page before any of it is drawn, the line moves with it: that page keeps no
-    /// fragment, and the fragment stays open on the next one.
+    /// A paragraph whose one line is its inline table, which never splits. When the table leaves
+    /// the page, the line moves with it and the page keeps no fragment (#1001).
     moves_with_table: bool,
     /// The end of the fragment's own items on its page, before any object of the paragraph.
     line_end: usize,
@@ -4170,8 +4185,8 @@ impl TableSplitCtx<'_, '_> {
         }
         // #723: close the paragraph's open background fragment on the page being finished,
         // before its layers flush, with the same registration as the text loop's split (#715).
-        // #1001: the one line of a table-only anchor whose table has not started yet moves with
-        // it, and takes its items (the list marker) and its page number controls along.
+        // #1001: the one line of a paragraph that is its inline table moves with the table, and
+        // takes its items (the list marker) and its page number controls along.
         let (slice, mut moved) = match self.bg_slice.take() {
             Some(slice) if slice.moves_with_table && drawn_bottom == f32::NEG_INFINITY => {
                 (None, Some(slice))
@@ -4235,30 +4250,19 @@ impl TableSplitCtx<'_, '_> {
         self.page_numbers
             .finish(doc, store, page, self.layers, self.furniture, warnings, rec);
         let opened = push_page_checked(self.pages, page, Some(self.page_dims), warnings, rec);
-        if let Some(mut line) = moved {
+        if let Some(line) = moved {
             if controls_move {
                 self.page_numbers.apply_controls(line.para, warnings);
             }
-            // Without a new page (the page budget is spent) the line stays where it was.
-            let dy = if opened {
-                self.body_top - line.top
-            } else {
-                0.0
-            };
-            let at = page.items.len();
-            page.items.extend(
-                line_items
-                    .into_iter()
-                    .map(|item| translate_item(item, 0.0, dy)),
-            );
-            rec.items_attached(line.owner, at, page.items.len() - at);
             if opened {
-                // The fragment starts again here: a later split closes it on this page.
-                line.insert = at;
-                line.line_end = page.items.len();
-                line.top = self.body_top;
-                line.bottom = self.body_top;
-                self.bg_slice = Some(line);
+                let dy = self.body_top - line.top;
+                let items = line_items.into_iter();
+                self.moved_line = Some(items.map(|item| translate_item(item, 0.0, dy)).collect());
+            } else {
+                // Without a new page (the page budget is spent) the line stays where it was.
+                let at = page.items.len();
+                page.items.extend(line_items);
+                rec.items_attached(line.owner, at, page.items.len() - at);
             }
         }
         if !opened {
@@ -5986,6 +5990,7 @@ fn place_b23_crossing<'s>(
                 has_flow: &mut has_flow,
                 layers: &mut layers,
                 bg_slice: None,
+                moved_line: None,
                 detached: true,
                 cut_bottoms: Vec::new(),
             };
@@ -18203,17 +18208,17 @@ mod inline_table_anchor_cursor_tests {
         assert!(checked, "no filler count put the paragraph on a new page");
     }
 
-    /// Makes the strip table an HWP5 table of 60 rows, whose own policy lets it split between
-    /// rows.
+    /// Makes the strip table a table of 60 rows in the text flow, which may split between rows:
+    /// its paragraph has an empty text line of its own. An inline table never splits.
     fn let_strip_split(doc: &mut Document, strip: usize) {
         let table = strip_table(doc, strip);
-        // The inline mark of an HWP5 table is in the common data.
         let rows = 60i32;
-        let mut common = vec![0u8; 32];
-        common[0] = 1;
-        common[16..20].copy_from_slice(&(rows * 2268).to_le_bytes());
-        table.common_data = common;
-        table.placement = None;
+        let placement = table.placement.as_mut().expect("placement");
+        placement.treat_as_char = false;
+        placement.text_wrap = hwp_model::TextWrap::TopAndBottom;
+        placement.vert_rel_to = 2;
+        placement.horz_rel_to = 3;
+        placement.height = rows * 2268;
         table.attr = 1;
         let first: Vec<_> = table.cells.iter().filter(|c| c.row == 0).cloned().collect();
         table.cells = (0..rows as u16)
@@ -18226,59 +18231,162 @@ mod inline_table_anchor_cursor_tests {
             .collect();
         table.row_cell_counts = vec![first.len() as u16; rows as usize];
         table.rows = rows as u16;
+    }
+
+    /// #1001 changes the move of an inline table only. A table in the text flow is an object of
+    /// its paragraph's own text line, so that line's page keeps the restart, the marker and the
+    /// top border, whether the first row fits there or not.
+    #[test]
+    fn a_table_that_splits_leaves_its_paragraph_where_it_starts() {
+        for first_row in [2268, 30_000] {
+            let (mut doc, strip) = dressed_strip_that_moves();
+            let_strip_split(&mut doc, strip);
+            for cell in &mut strip_table(&mut doc, strip).cells {
+                if cell.row == 0 {
+                    cell.height = hwp_model::HwpUnit(first_row);
+                }
+            }
+            let (list, _) = laid_out(&doc);
+            assert!(list.pages.len() >= 3, "{}", list.pages.len());
+            assert_eq!(page_with(&list, "- 7 -"), [0], "{first_row}");
+            assert_eq!(page_with(&list, "- 8 -"), [1], "{first_row}");
+            assert_eq!(page_with(&list, "77"), [0], "{first_row}");
+            let slices: Vec<_> = list.pages.iter().map(red_paths).collect();
+            assert!(!slices[0].is_empty(), "{first_row}");
+            assert!(slices[1..].iter().any(|page| !page.is_empty()));
+            // The later fragments take no top border: no box, and no level line at their top.
+            for page in slices[1..].iter().filter(|page| !page.is_empty()) {
+                let top = page.iter().map(|path| path[1]).fold(f32::MAX, f32::min);
+                assert!(
+                    page.iter()
+                        .all(|path| path[0] == path[2] || (path[1] == path[3] && path[1] > top)),
+                    "{page:?}"
+                );
+            }
+        }
+    }
+
+    /// An inline table never splits. One taller than a page cannot move to a page that holds it,
+    /// so it stays where its line starts, and its paragraph with it.
+    #[test]
+    fn an_inline_table_taller_than_a_page_stays_with_its_paragraph() {
+        let (mut doc, strip) = dressed_strip_that_moves();
+        let_strip_split(&mut doc, strip);
+        let placement = strip_table(&mut doc, strip).placement.as_mut();
+        placement.expect("placement").treat_as_char = true;
+        let (list, _) = laid_out(&doc);
+        assert_eq!(page_with(&list, "- 7 -"), [0]);
+        assert_eq!(page_with(&list, "77"), [0]);
+        assert!(!red_paths(&list.pages[0]).is_empty());
+    }
+
+    /// #1001: the cells may be filled, so the marker that moved is drawn above them.
+    #[test]
+    fn a_marker_that_moved_is_drawn_above_the_filled_cells() {
+        let (doc, _) = dressed_strip_that_moves();
+        let (list, _) = laid_out(&doc);
+        let items = &list.pages[1].items;
+        let marker = items
+            .iter()
+            .position(|item| matches!(item, Item::Glyphs { run, .. } if run.text.starts_with("77")))
+            .expect("the marker");
+        let fills = |items: &[Item]| {
+            items
+                .iter()
+                .filter(|item| matches!(item, Item::Rect { .. } | Item::Path { fill: Some(_), .. }))
+                .count()
+        };
+        assert!(fills(&items[..marker]) > 0);
+        assert_eq!(fills(&items[marker..]), 0);
+    }
+
+    /// #1001: a table of the second column that moves to the next page is drawn in that column,
+    /// and the border of its paragraph with it.
+    #[test]
+    fn a_moved_border_stays_in_the_column_of_its_table() {
+        let mut checked = false;
+        for filler in 40..90 {
+            let (mut doc, strip) = strip_document(filler);
+            let placement = strip_table(&mut doc, strip).placement.as_mut();
+            placement.expect("placement").height = 9000;
+            dress_strip(&mut doc, strip);
+            doc.sections[0].paragraphs[0]
+                .controls
+                .push(Control::Generic(hwp_model::GenericControl {
+                    ctrl_id: *b"cold",
+                    data: Vec::new(),
+                    paragraph_lists: Vec::new(),
+                    extras: Vec::new(),
+                    raw_children: Vec::new(),
+                    gso_shapes: Vec::new(),
+                    equation: None,
+                    column_def: Some(hwp_model::ColumnDef {
+                        count: 2,
+                        kind: 0,
+                        direction: 0,
+                        same_width: true,
+                        gap: 1000,
+                        widths: Vec::new(),
+                        gaps: Vec::new(),
+                        divider: None,
+                    }),
+                    caption: None,
+                    hwpx_raw_xml: None,
+                    chart: None,
+                    container_box: None,
+                }));
+            let (list, _) = laid_out(&doc);
+            // The marker's x and the border's left edge, both on the last page.
+            let Some(page) = list.pages.get(1) else {
+                continue;
+            };
+            let marker = page.items.iter().find_map(|item| match item {
+                Item::Glyphs { x, run, .. } if run.text.starts_with("77") => Some(*x),
+                _ => None,
+            });
+            let Some(marker) = marker.filter(|x| *x > page.width_pt / 2.0) else {
+                continue;
+            };
+            let red = red_paths(page);
+            let left = red.iter().map(|path| path[0]).fold(f32::MAX, f32::min);
+            let right = red.iter().map(|path| path[2]).fold(f32::MIN, f32::max);
+            assert!(
+                left > page.width_pt / 2.0 && left <= marker && marker < right,
+                "filler={filler}: {marker} {red:?}"
+            );
+            checked = true;
+        }
         assert!(
-            crate::lineseg::inline_table_line_advance(doc, &doc.sections[0].paragraphs[strip])
-                .is_some()
+            checked,
+            "no filler count moved the table out of the second column"
         );
     }
 
-    /// #1001 changes a whole move only. A table that splits between rows starts on the page of
-    /// its paragraph, which keeps the restart, the marker and the top border.
+    /// #1001: a control that hides the page number moves with the table as its restart does. The
+    /// page before keeps its number, the table's page prints none and counts as 7.
     #[test]
-    fn a_table_that_splits_leaves_its_paragraph_where_it_starts() {
+    fn a_hidden_page_number_moves_with_the_table() {
         let (mut doc, strip) = dressed_strip_that_moves();
-        let_strip_split(&mut doc, strip);
-        let (list, _) = laid_out(&doc);
-        assert!(list.pages.len() >= 2);
-        assert_eq!(page_with(&list, "- 7 -"), [0]);
-        assert_eq!(page_with(&list, "77"), [0]);
-        let slices: Vec<_> = list.pages.iter().map(red_paths).collect();
-        assert!(!slices[0].is_empty());
-        assert!(slices[1..].iter().any(|page| !page.is_empty()));
-        // The later fragments take no top border: no box, and no level line at their top.
-        for page in slices[1..].iter().filter(|page| !page.is_empty()) {
-            let top = page.iter().map(|path| path[1]).fold(f32::MAX, f32::min);
-            assert!(
-                page.iter()
-                    .all(|path| path[0] == path[2] || (path[1] == path[3] && path[1] > top)),
-                "{page:?}"
-            );
-        }
-    }
-
-    /// #1001: the first row may not fit either, so the table moves and splits further on. The
-    /// paragraph starts where the first row is: one restart, one marker and one top edge there.
-    #[test]
-    fn a_table_that_moves_and_then_splits_takes_its_paragraph_along() {
-        let (mut doc, strip) = dressed_strip_that_moves();
-        let_strip_split(&mut doc, strip);
+        let paras = &mut doc.sections[0].paragraphs;
+        let position = paras[strip].controls.pop().expect("the pgnp control");
+        let Control::Generic(mut hide) = position.clone() else {
+            unreachable!()
+        };
+        hide.ctrl_id = *b"pghd";
+        hide.data = (1u32 << 5).to_le_bytes().to_vec();
+        paras[strip].controls.push(Control::Generic(hide));
+        paras[0].controls.push(position);
+        paras[strip + 1].header.break_type = 4;
+        // Beside this control the table is as tall as its rows, not as its object.
         for cell in &mut strip_table(&mut doc, strip).cells {
-            if cell.row == 0 {
-                cell.height = hwp_model::HwpUnit(30_000);
-            }
+            cell.height = hwp_model::HwpUnit(9000);
         }
         let (list, _) = laid_out(&doc);
-        assert!(list.pages.len() >= 3, "{}", list.pages.len());
-        assert_eq!(page_with(&list, "- 7 -"), [1]);
-        assert_eq!(page_with(&list, "- 8 -"), [2]);
+        assert_eq!(list.pages.len(), 3);
         assert_eq!(page_with(&list, "77"), [1]);
-
-        let mut opened = doc.clone();
-        opened.sections[0].paragraphs[strip].header.break_type = 4;
-        let (opened, _) = laid_out(&opened);
-        let slices = |list: &DisplayList| list.pages.iter().map(red_paths).collect::<Vec<_>>();
-        assert!(slices(&list)[0].is_empty() && !slices(&list)[1].is_empty());
-        assert_eq!(slices(&list), slices(&opened));
+        assert_eq!(page_with(&list, "- 1 -"), [0], "{:?}", page_glyphs(&list));
+        assert_eq!(page_with(&list, "- 7 -"), [] as [usize; 0]);
+        assert_eq!(page_with(&list, "- 8 -"), [2], "{:?}", page_glyphs(&list));
     }
 
     /// #1001: each part of the paragraph moves by itself, without help from the other two.
