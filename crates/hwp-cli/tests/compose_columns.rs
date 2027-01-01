@@ -3398,6 +3398,25 @@ fn a_table_is_checked_with_the_width_the_file_stores() {
         }
         shown["sections"][0]["blocks"][3]["width_mm"] = json!(82.0049);
         compose(&dir, &shown, file);
+        // Four columns of 2000 mm in all add up to 2000.0001 mm, more than a dimension may be.
+        let mut widest = page(json!([para("Head"), sized(4, 500.0)]));
+        for (key, value) in [
+            ("width_mm", 2000),
+            ("height_mm", 2000),
+            ("margin_left_mm", 0),
+            ("margin_right_mm", 0),
+        ] {
+            widest["page"][key] = json!(value);
+        }
+        let table = &mut widest["sections"][0]["blocks"][1];
+        for (column, width) in [511.2, 511.2, 511.2, 466.4].iter().enumerate() {
+            table["columns"][column]["width_mm"] = json!(width);
+        }
+        table["width_mm"] = json!(1999);
+        let expected = "table width 1999 mm must equal column sum 2000 mm";
+        refused(&dir, &widest, file, expected);
+        widest["sections"][0]["blocks"][1]["width_mm"] = json!(2000);
+        compose(&dir, &widest, file);
         // Columns that are too wide in both totals are refused with both: 15 x 5.47 mm is 23258
         // converted and 15 x 1551 = 23265 stored, in a column of 23244.
         let mut both = page(json!([para("Head"), two(), para("Left"), sized(15, 5.47)]));

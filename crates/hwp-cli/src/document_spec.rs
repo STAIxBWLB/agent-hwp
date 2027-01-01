@@ -2861,10 +2861,16 @@ impl Validator<'_> {
             }
             if (width - column_sum).abs() > 0.01 {
                 // Not rounded: the rounded sum can be a HWPUNIT wider and be refused itself (#1039).
+                // Columns of 2000 mm in all can add up to a hair more than a dimension may be.
+                let shown = if column_sum <= 2000.0 + 0.01 {
+                    column_sum.min(2000.0)
+                } else {
+                    column_sum
+                };
                 self.issue(
                     "inconsistent_width",
                     format!("{path}.width_mm"),
-                    format!("table width {width} mm must equal column sum {column_sum} mm"),
+                    format!("table width {width} mm must equal column sum {shown} mm"),
                 );
             }
         }
