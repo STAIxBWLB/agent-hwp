@@ -505,7 +505,7 @@ ahwp new --from report.md -o report.hwpx --preset report --toc --section-strips 
   on through `last_section`. `body_toc` cannot be combined with `toc`, with a multi-column section, with
   `page_number` in a section before the body, or with a `page_number.start` other than 1 in the body.
   An unknown id, a wrong order, a body without headings, contents longer than one page and a listed
-  heading that runs over its cell because nonbreaking spaces leave no place to break it are errors.
+  heading that runs over its cell because its line cannot break at a nonbreaking space are errors.
   `--dry-run` checks everything but the last two: whether the contents fit is known only when the
   file is written.
 - Limits: the TOC table must fit in one page's body area, above the bottom and footer margins

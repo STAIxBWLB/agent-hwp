@@ -744,7 +744,7 @@ fn a_label_that_cannot_break_is_refused_when_it_leaves_its_cell() {
         let error = String::from_utf8_lossy(&output.stderr);
         assert!(!output.status.success(), "{target}: the label was composed");
         assert!(
-            error.contains("줄을 나눌 곳이 없습니다"),
+            error.contains("묶음 빈칸에서 줄을 나누지 못해"),
             "{target}: {error}"
         );
         assert!(!dir.join(&refused).exists(), "{target}");

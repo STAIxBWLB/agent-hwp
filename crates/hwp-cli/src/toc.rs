@@ -200,7 +200,8 @@ fn toc_fits_one_page(
             }
         }
     });
-    // A line breaks only where its text allows it, so a label without a break can run over its cell.
+    // The layout breaks no line at a nonbreaking space, and it does not go back to an earlier place,
+    // so a label that reaches its cell's edge there runs over the cell.
     // The recorded box of a cell holds its borders and grows with its text. Up to one cell margin the
     // text stays in the empty margin of the next cell, and the borders are thinner than that.
     let overrun = closes_front
@@ -219,7 +220,7 @@ fn toc_fits_one_page(
         });
     if overrun && !clipped && page.is_some() {
         anyhow::bail!(
-            "{switch}: 목차에 넣을 제목이 목차 칸보다 길고 줄을 나눌 곳이 없습니다\n해결: 제목의 묶음 빈칸을 보통 빈칸으로 바꾸거나 제목을 줄이세요. 본문 앞 구역의 본문 폭을 넓혀도 됩니다"
+            "{switch}: 목차에 넣을 제목이 묶음 빈칸에서 줄을 나누지 못해 목차 칸을 넘습니다\n해결: 제목의 묶음 빈칸을 보통 빈칸으로 바꾸거나 제목을 줄이세요. 본문 앞 구역의 본문 폭을 넓혀도 됩니다"
         );
     }
     if title_apart && !clipped && page.is_some() {
