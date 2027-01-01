@@ -302,14 +302,14 @@ fn generic(ctrl_id: [u8; 4]) -> GenericControl {
 
 /// Puts a tall equation on the line of the first paragraph, which grows past its saved height and
 /// moves everything below it.
-fn grow_first_line(doc: &mut Document) {
+fn grow_line(doc: &mut Document, index: usize) {
     let mut equation = generic(*b"eqed");
     equation.equation = Some(Box::new(hwp_model::Equation {
         script: "matrix{Q & Q # Q & Q # Q & Q}".into(),
         inline: true,
         ..hwp_model::Equation::authored()
     }));
-    let para = &mut doc.sections[0].paragraphs[0];
+    let para = &mut doc.sections[0].paragraphs[index];
     let mut object = object_char(para);
     if let HwpChar::ExtCtrl { ctrl_id, .. } = &mut object {
         *ctrl_id = *b"eqed";
@@ -318,7 +318,7 @@ fn grow_first_line(doc: &mut Document) {
     para.controls.push(Control::Generic(equation));
 }
 
-/// How far the lines after [`grow_first_line`] moved: the picture's host is saved at 1600.
+/// How far the lines after [`grow_line`] moved: the picture's host is saved at 1600.
 fn moved_by(drawn: &Drawn) -> i32 {
     let moved = drawn.lines[1].top - 1600;
     assert!(moved > 600, "the first line did not grow: {moved}");
@@ -792,6 +792,155 @@ fn a_letter_wider_than_its_advance_stays_clear_of_the_picture() {
     );
 }
 
+/// A slanted letter leans past its advance, toward a picture at the right edge.
+#[test]
+fn a_slanted_letter_stays_clear_of_the_picture() {
+    for (italic, letters) in [(false, 3), (true, 2)] {
+        let mut doc = document(&[3], CORNER);
+        for shape in &mut doc.header.char_shapes {
+            shape.attr |= u32::from(italic);
+        }
+        // Three advances end at 1620; the slanted top of the third letter is at 1760.
+        let pic = picture(TextWrap::Square, (WIDTH - 1650, 9000), (1650, 0));
+        anchor(&mut doc, 0, pic);
+        let drawn = draw(&doc);
+        let what = format!("letters on the first line, italic: {italic}");
+        assert_near(&[drawn.lines[0].end], &[letters * 540], &what);
+    }
+}
+
+/// A shadow cast to the left starts right of a picture at the left edge.
+#[test]
+fn a_shadow_cast_toward_the_picture_stays_clear_of_it() {
+    let mut doc = document(&[3], CORNER);
+    for shape in &mut doc.header.char_shapes {
+        shape.attr |= 1 << 11;
+        shape.shadow_gap = (-50, 0);
+    }
+    let pic = picture(TextWrap::Square, (18000, 9000), (0, 0));
+    anchor(&mut doc, 0, pic);
+    let drawn = draw(&doc);
+    // The letter's outline starts 6 right of its pen position.
+    assert_near(&starts(&drawn), &[18000 + 500 - 6], "line start");
+}
+
+/// The text of the first paragraph: letters, no-break spaces (`~`) and line breaks.
+fn set_text(doc: &mut Document, text: &str) {
+    let chars = &mut doc.sections[0].paragraphs[0].chars;
+    let at = chars.iter().position(|c| matches!(c, HwpChar::Text(_)));
+    chars.truncate(at.expect("text"));
+    chars.extend(text.chars().map(|c| match c {
+        '~' => HwpChar::CharCtrl(hwp_model::ctrl_char::NB_SPACE),
+        '\n' => HwpChar::CharCtrl(hwp_model::ctrl_char::LINE_BREAK),
+        c => HwpChar::Text(c),
+    }));
+}
+
+/// Letters held together move to the next line whole when the rest of the line is too short.
+#[test]
+fn letters_held_together_do_not_start_on_a_line_that_cannot_hold_them() {
+    let mut doc = document(&[3], CORNER);
+    set_text(&mut doc, "A A A~A");
+    // `A A A` needs 2620 and `A~A` 1580.
+    let pic = picture(TextWrap::Square, (WIDTH - 3000, 9000), (3000, 0));
+    anchor(&mut doc, 0, pic);
+    let drawn = draw(&doc);
+    assert_near(&tops(&drawn), &[0, LINE], "tops");
+    assert_near(&[drawn.lines[0].end], &[2 * 540 + 500], "first line");
+    assert_near(&[drawn.lines[1].end], &[2 * 540 + 500], "second line");
+}
+
+/// Only the lines beside the picture have to fit in its gap, not the text below it.
+#[test]
+fn a_wide_piece_below_the_picture_leaves_the_line_beside_it() {
+    for text in ["A A~A", "A\nA~A"] {
+        let mut doc = document(&[3], CORNER);
+        set_text(&mut doc, text);
+        // One line high, with a gap of one letter and a bit.
+        let pic = picture(TextWrap::Square, (WIDTH - 1020, 1500), (0, 0));
+        anchor(&mut doc, 0, pic);
+        let drawn = draw(&doc);
+        assert_near(&tops(&drawn), &[0, LINE], &format!("{text:?} tops"));
+        assert_near(
+            &starts(&drawn),
+            &[WIDTH - 1020, 0],
+            &format!("{text:?} starts"),
+        );
+    }
+}
+
+/// A floating table behind the text takes no room, so its paragraph stays beside the picture.
+#[test]
+fn a_paragraph_with_a_table_behind_it_stays_beside_the_picture() {
+    for saved in [false, true] {
+        let what = if saved { "saved" } else { "unsaved" };
+        let mut doc = document(&[3, 3], CORNER);
+        let pic = picture(TextWrap::Square, (18000, 9000), (0, 0));
+        anchor(&mut doc, 0, pic);
+        // The object character and the placement of a picture, then the table in its place.
+        let pic = picture(TextWrap::BehindText, (5670, 5670), (30000, 0));
+        let mut placement = pic.placement.clone().expect("placement");
+        placement.vert_rel_to = 1;
+        placement.vert_offset = 30000;
+        anchor(&mut doc, 1, pic);
+        let source = hwp_convert::from_markdown("| A |\n|---|\n| A |\n");
+        let mut table = source.sections[0]
+            .paragraphs
+            .iter()
+            .flat_map(|para| &para.controls)
+            .find_map(|control| match control {
+                Control::Table(table) => Some(table.clone()),
+                _ => None,
+            })
+            .expect("table");
+        table.placement = Some(placement);
+        table.attr &= !0b11;
+        for cell in &mut table.cells {
+            cell.border_fill = BorderFillId(0);
+            for para in &mut cell.paragraphs {
+                para.chars.clear();
+            }
+        }
+        let para = &mut doc.sections[0].paragraphs[1];
+        *para.controls.last_mut().unwrap() = Control::Table(table);
+        for c in &mut para.chars {
+            if let HwpChar::ExtCtrl { code, ctrl_id, .. } = c
+                && *code == hwp_model::ctrl_char::OBJECT
+            {
+                *ctrl_id = *b"tbl ";
+            }
+        }
+        if saved {
+            save_lines(
+                &mut doc,
+                &[&[(0, 18000, 24520, 0)], &[(1900, 18000, 24520, 0)]],
+            );
+        }
+        let drawn = draw(&doc);
+        assert_near(&tops(&drawn), &[0, 1900], what);
+        assert_near(&starts(&drawn), &[18000; 2], what);
+    }
+}
+
+/// A saved line that an equation grows at the top of a new page starts at that page's top.
+#[test]
+fn a_saved_line_grown_at_the_top_of_a_new_page_stays_at_the_top() {
+    let grown = |lines_before: i32| {
+        let mut doc = document(&[1, 1], (0, 0));
+        grow_line(&mut doc, 1);
+        save_lines(
+            &mut doc,
+            &[&[(lines_before, 0, WIDTH, 0)], &[(0, 0, WIDTH, 0)]],
+        );
+        doc.sections[0].paragraphs[1].line_segs[0].flags |= 1;
+        let drawn = draw(&doc);
+        let last = drawn.lines.last().copied().expect("line");
+        assert_eq!(last.page, 1);
+        last.top
+    };
+    assert_near(&[grown(40000)], &[grown(0)], "top of the grown line");
+}
+
 /// Letters set below their baseline reach a picture that their line box ends above.
 #[test]
 fn lowered_letters_stay_clear_of_a_picture_below_their_line() {
@@ -813,7 +962,7 @@ fn lowered_letters_stay_clear_of_a_picture_below_their_line() {
 #[test]
 fn saved_lines_beside_a_picture_stay_beside_it_after_a_line_that_grew() {
     let mut doc = document(&[1, 3, 48], (0, 0));
-    grow_first_line(&mut doc);
+    grow_line(&mut doc, 0);
     let pic = picture(TextWrap::Square, (18000, 9000), (0, 0));
     anchor(&mut doc, 1, pic);
     save_lines(
@@ -849,7 +998,7 @@ fn saved_lines_beside_a_picture_stay_beside_it_after_a_line_that_grew() {
 #[test]
 fn two_parts_of_a_saved_line_stay_at_one_height_after_a_line_that_grew() {
     let mut doc = document(&[1, 3, 36], (0, 0));
-    grow_first_line(&mut doc);
+    grow_line(&mut doc, 0);
     let pic = picture(TextWrap::Square, (5670, 5670), (2000, 2000));
     anchor(&mut doc, 1, pic);
     save_lines(

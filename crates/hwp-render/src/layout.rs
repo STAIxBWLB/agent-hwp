@@ -2228,6 +2228,43 @@ fn layout_document_pages(
             let explicit_page =
                 para.header.break_type & 0x04 != 0 || (column_break && col_count == 1);
             let switch_here = column_switch.filter(|&(index, _)| index == para_index);
+            let band_at = |index: usize, switched: bool, column_width: f32, gap: f32| {
+                let stride = if switched { column_width + gap } else { 0.0 };
+                BodyBand {
+                    paper: (w, h),
+                    body: (body_left, body_top, body_width, body_bottom - body_top),
+                    column: (
+                        body_left + index as f32 * stride,
+                        if switched { column_width } else { body_width },
+                    ),
+                    switched,
+                    band: index,
+                }
+            };
+            // Whether an object in the paragraph leaves the text its room: a picture or a drawing in
+            // a layer, or a table in one that fits the page there (#989).
+            let mut leaves_room = |index: usize, control: &Control| {
+                let Control::Table(table) = control else {
+                    return crate::gso::beside_flow(doc, control);
+                };
+                let geom = para_geometry(doc, para);
+                let line_top =
+                    para.line_segs
+                        .first()
+                        .map_or(content_bottom + geom.spacing_top, |seg| {
+                            band_origin_on(switch_top, pages.len())
+                                + seg.v_pos as f32 / 100.0
+                                + equation_flow.shift
+                        });
+                let anchor = band_at(0, false, col_width, col_gap).anchor(geom, line_top);
+                b20_single_column
+                    && admits_body_anchor(para, switched_columns, col_count)
+                    && crate::gso::b23_table_candidate(para, index, anchor.scope())
+                    && b23_table_origin(
+                        doc, store, &page, para, index, table, body_width, &anchor, &notes,
+                    )
+                    .is_some()
+            };
             // Only plain text without saved lines is laid around a picture. Saved lines that keep
             // clear of it stay where they are. Saved lines that ignore it, a paragraph with an
             // object of its own that takes room and one that changes the columns start below it.
@@ -2244,7 +2281,8 @@ fn layout_document_pages(
                     || para
                         .controls
                         .iter()
-                        .any(|c| crate::gso::is_laid_object(c) && !crate::gso::beside_flow(doc, c)))
+                        .enumerate()
+                        .any(|(index, c)| crate::gso::is_laid_object(c) && !leaves_room(index, c)))
             {
                 if placed.page == pages.len() {
                     content_bottom = content_bottom.max(placed.bottom);
@@ -2262,19 +2300,6 @@ fn layout_document_pages(
             };
             // A fitting group moves once. If both columns on the switch page
             // are too short, skip the right column and use a full body.
-            let band_at = |index: usize, switched: bool, column_width: f32, gap: f32| {
-                let stride = if switched { column_width + gap } else { 0.0 };
-                BodyBand {
-                    paper: (w, h),
-                    body: (body_left, body_top, body_width, body_bottom - body_top),
-                    column: (
-                        body_left + index as f32 * stride,
-                        if switched { column_width } else { body_width },
-                    ),
-                    switched,
-                    band: index,
-                }
-            };
             let visual = crate::lineseg::column_visual(para);
             // No page holds this picture or chart, whether its line is saved or placed here.
             // The space before counts, except above a line saved at the top of a page or column.
@@ -3395,7 +3420,14 @@ fn layout_document_pages(
                 let baseline_y = if overflow {
                     band_origin + ascent
                 } else if equation_flow.active || measured.grows {
-                    shifted_top + ascent
+                    // A saved boundary starts over at the top of its own band: what was placed
+                    // above it does not move its first line.
+                    let top = if saved_boundary {
+                        (band_origin + seg.v_pos as f32 / 100.0).max(content_bottom)
+                    } else {
+                        shifted_top
+                    };
+                    top + ascent
                 } else {
                     // Keep the old arithmetic for unaffected documents, including saturation.
                     let stored_baseline =
@@ -7556,9 +7588,60 @@ struct WrappedBody {
 
 /// Wrap once with the same dynamic content for both measurement and placement.
 /// The caller chooses which lines to keep and where to start a new page. `float` is the picture
-/// the lines keep clear of, with the bottom of the body.
+/// the lines keep clear of, with the bottom of the body. When a line beside it cannot hold its
+/// first piece, the whole paragraph goes below the picture.
 #[allow(clippy::too_many_arguments)]
 fn wrap_body(
+    store: &mut FontStore,
+    doc: &Document,
+    page: &PageList,
+    para: &Paragraph,
+    origin: (f32, f32),
+    width: f32,
+    marker: Option<&str>,
+    notes: &[Note],
+    page_numbers: &PageNumberState,
+    measure_equations: bool,
+    inline_shape: Option<(usize, f32, f32)>,
+    tabs: &[TabStop],
+    float: Option<(WrapBox, f32)>,
+    warnings: &mut RenderIssueAccumulator,
+) -> WrappedBody {
+    let mut wrap = |float, warnings: &mut RenderIssueAccumulator| {
+        wrap_body_at(
+            store,
+            doc,
+            page,
+            para,
+            origin,
+            width,
+            marker,
+            notes,
+            page_numbers,
+            measure_equations,
+            inline_shape,
+            tabs,
+            float,
+            warnings,
+        )
+    };
+    let float = float.map(|(placed, body_bottom)| {
+        // Only the wrapped lines show which pieces stand beside the picture. This first wrap is
+        // thrown away, so its warnings and recorded tabs are too.
+        let mut trial = warnings.scratch();
+        let pushes = placed.pushes
+            || wrap(Some((placed, body_bottom)), &mut trial)
+                .lines
+                .iter()
+                .any(|line| line.overfull);
+        warnings.absorb_budget(&trial);
+        (WrapBox { pushes, ..placed }, body_bottom)
+    });
+    wrap(float, warnings)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn wrap_body_at(
     store: &mut FontStore,
     doc: &Document,
     page: &PageList,
@@ -10754,16 +10837,16 @@ fn marker_size(doc: &Document, para: &Paragraph, items: &[InlineItem]) -> f32 {
         .unwrap_or_else(|| crate::lineseg::paragraph_metrics(doc, para).height as f32 / 100.0)
 }
 
-/// What the text of a paragraph needs beside a picture (#989).
+/// What the letters of a paragraph need beside a picture (#989).
 #[derive(Debug, Clone, Copy)]
 struct TextReach {
     /// The letters' height above and below the baseline, with the character offset.
     above: f32,
     below: f32,
-    /// The widest piece no line can break: one glyph, or glyphs held by no-break spaces.
-    widest: f32,
-    /// How far an outline reaches past its advance, under negative letter spacing.
-    overhang: f32,
+    /// How far a painted letter reaches before its pen position and past its advance: negative
+    /// letter spacing, a slant, a stroke, a relief or a shadow.
+    before: f32,
+    after: f32,
 }
 
 impl TextReach {
@@ -10771,38 +10854,53 @@ impl TextReach {
         let mut reach = Self {
             above: max_size * 1.2,
             below: max_size * GLYPH_DESCENT,
-            widest: 0.0,
-            overhang: 0.0,
+            before: 0.0,
+            after: 0.0,
         };
-        let (mut span, mut held) = (0.0, false);
         for item in items {
             let InlineItem::Run(run) = item else {
-                (span, held) = (0.0, false);
                 continue;
             };
             let face = rustybuzz::ttf_parser::Face::parse(&run.font.data, run.font.index).ok();
             let sources = crate::shape::glyph_source_sequences(run);
+            // The painters' values, in parts of the text size (`svg.rs`, `pdf.rs`).
+            let slant = if run.italic { 0.2126 } else { 0.0 };
+            let stroke = match (run.outline, run.bold) {
+                (true, _) => 0.0125,
+                (false, true) => 0.0225,
+                (false, false) => 0.0,
+            };
+            let relief = if run.emboss || run.engrave {
+                run.size_pt * 0.05
+            } else {
+                0.0
+            };
+            let shadow = run.shadow.map_or(0.0, |_| run.shadow_offset().0);
             for (glyph, source) in run.glyphs.iter().zip(&sources) {
-                let holds = crate::shape::source_has_no_break_space(source);
-                if !(held || holds) {
-                    span = 0.0;
-                }
-                held = holds;
-                span += glyph.x_advance;
-                reach.widest = reach.widest.max(span);
                 reach.above = reach.above.max(run.size_pt + glyph.y_offset);
                 reach.below = reach
                     .below
                     .max(run.size_pt * GLYPH_DESCENT - glyph.y_offset);
-                if !crate::shape::source_is_space(run, source)
-                    && let Some(face) = &face
-                    && let Some(advance) =
-                        face.glyph_hor_advance(rustybuzz::ttf_parser::GlyphId(glyph.id))
-                {
-                    let em = run.size_pt * run.x_scale / f32::from(face.units_per_em());
-                    reach.overhang = reach
-                        .overhang
-                        .max(f32::from(advance) * em - glyph.x_advance);
+                if crate::shape::source_is_space(run, source) {
+                    continue;
+                }
+                let Some(face) = &face else { continue };
+                let id = rustybuzz::ttf_parser::GlyphId(glyph.id);
+                let upem = f32::from(face.units_per_em());
+                let scale = run.size_pt * run.x_scale;
+                if let Some(advance) = face.glyph_hor_advance(id) {
+                    reach.after = reach
+                        .after
+                        .max(f32::from(advance) / upem * scale - glyph.x_advance);
+                }
+                if let Some(ink) = face.glyph_bounding_box(id) {
+                    let edge = |x: i16, y: i16| (f32::from(x) + slant * f32::from(y)) / upem;
+                    let left = glyph.x_offset + (edge(ink.x_min, ink.y_min) - stroke) * scale;
+                    let right = glyph.x_offset + (edge(ink.x_max, ink.y_max) + stroke) * scale;
+                    reach.before = reach.before.max(relief.max(-shadow) - left);
+                    reach.after = reach
+                        .after
+                        .max(right + relief.max(shadow) - glyph.x_advance);
                 }
             }
         }
@@ -13598,6 +13696,8 @@ struct WrappedLine {
     object_ascent: f32,
     object_descent: f32,
     table_x: Option<f32>,
+    /// A line beside a picture whose first piece, which no line can break, is wider than its room.
+    overfull: bool,
 }
 
 impl WrappedLine {
@@ -13609,6 +13709,7 @@ impl WrappedLine {
             object_ascent: 0.0,
             object_descent: 0.0,
             table_x: None,
+            overfull: false,
         }
     }
 
@@ -13758,8 +13859,8 @@ impl WrapBox {
     }
 
     /// The narrowed lines beside the picture, or `None` when lines go below it: for a
-    /// TOP_AND_BOTTOM picture, or when `avail` has no room left for one character: the larger of
-    /// the text size and the widest piece no line can break.
+    /// TOP_AND_BOTTOM picture, or when `avail` has no room left for one character of the text size.
+    /// `wrap_body` finds the lines whose own first piece is wider than the room.
     fn beside(
         &self,
         column: (f32, f32),
@@ -13768,12 +13869,15 @@ impl WrapBox {
         reach: TextReach,
         body_bottom: f32,
     ) -> Option<Beside> {
-        let (shift, mut trim) = self.room(column).filter(|_| !self.pushes)?;
-        // The last outline of a line may reach past the line's end, here toward the picture.
-        if trim > 0.0 {
-            trim += reach.overhang;
+        let (mut shift, mut trim) = self.room(column).filter(|_| !self.pushes)?;
+        // The outlines may reach past the line's start and end, on one side toward the picture.
+        if shift > 0.0 {
+            shift += reach.before;
         }
-        (avail - shift - trim >= size.max(reach.widest)).then_some(Beside {
+        if trim > 0.0 {
+            trim += reach.after;
+        }
+        (avail - shift - trim >= size).then_some(Beside {
             top: self.top,
             bottom: self.bottom,
             shift,
@@ -13986,6 +14090,66 @@ fn place_cacheless_paragraph(
     )
 }
 
+/// For each glyph of `items`, the room a line beside a picture needs to hold it (#989): the width
+/// of the piece it starts, which no line can break (one glyph, or glyphs held by no-break spaces,
+/// across runs; 0 inside such a piece), and that width or the one of the Hangul word it starts in
+/// `words`, with a piece that begins inside the word.
+fn held_widths(
+    items: &[InlineItem],
+    words: Option<&[(Vec<String>, Vec<f32>)]>,
+) -> Vec<Vec<(f32, f32)>> {
+    let mut widths: Vec<Vec<(f32, f32)>> = items
+        .iter()
+        .map(|item| match item {
+            InlineItem::Run(run) => vec![(0.0, 0.0); run.glyphs.len()],
+            _ => Vec::new(),
+        })
+        .collect();
+    let mut piece = None;
+    let mut holds = false;
+    for (index, item) in items.iter().enumerate() {
+        let InlineItem::Run(run) = item else {
+            (piece, holds) = (None, false);
+            continue;
+        };
+        let sources = crate::shape::glyph_source_sequences(run);
+        for (at, (glyph, source)) in run.glyphs.iter().zip(&sources).enumerate() {
+            let held = holds;
+            holds = crate::shape::source_has_no_break_space(source);
+            let (run_index, start) = *piece.filter(|_| held || holds).get_or_insert((index, at));
+            piece = Some((run_index, start));
+            widths[run_index][start].0 += glyph.x_advance;
+        }
+    }
+    let flat: Vec<(usize, usize, f32)> = items
+        .iter()
+        .enumerate()
+        .filter_map(|(index, item)| match item {
+            InlineItem::Run(run) => Some((index, run)),
+            _ => None,
+        })
+        .flat_map(|(index, run)| {
+            let glyphs = run.glyphs.iter().enumerate();
+            glyphs.map(move |(at, glyph)| (index, at, glyph.x_advance))
+        })
+        .collect();
+    for (first, &(index, at, _)) in flat.iter().enumerate() {
+        let word = words.map_or(0.0, |words| words[index].1[at]);
+        let mut room = word.max(widths[index][at].0);
+        let mut before = 0.0;
+        for &(index, at, advance) in &flat[first..] {
+            // Less than a hundredth of a point left of the word is rounding.
+            if before + 0.01 >= word {
+                break;
+            }
+            room = room.max(before + widths[index][at].0);
+            before += advance;
+        }
+        widths[index][at].1 = room;
+    }
+    widths
+}
+
 /// Places inline items with greedy glyph wrapping at `max_width`. With
 /// `wrap_hangul_words`, a body paragraph can move a plain Hangul word first
 /// (#643); an overlong word on an empty line still falls back to glyph breaks.
@@ -14033,6 +14197,12 @@ fn place_wrapped(
     let mut first_item = page.items.len();
     let word_widths = (wrap_hangul_words && max_width.is_finite())
         .then(|| crate::shape::hangul_word_widths(&items));
+    let held = origin
+        .beside
+        .map(|_| held_widths(&items, word_widths.as_deref()));
+    let narrowed = |x0: f32, limit: f32| {
+        origin.beside.is_some() && (x0 != origin.x || limit != origin.x + max_width)
+    };
     if let Some(lines) = lines.as_deref_mut() {
         lines.push(WrappedLine::new(page.items.len(), first_baseline_y));
     }
@@ -14088,6 +14258,7 @@ fn place_wrapped(
                     &fallback
                 };
                 if word_widths.is_none()
+                    && held.is_none()
                     && !space_overflowed
                     && (max_width.is_infinite() || x + run.width_pt <= limit)
                 {
@@ -14119,10 +14290,15 @@ fn place_wrapped(
                     // overlong initial word can fall back to glyph wrapping without a blank line.
                     let line_start = line_left;
                     let occupied = i > start || piece_x > line_start;
+                    let (_, room) = held
+                        .as_ref()
+                        .filter(|_| narrowed(x0, limit))
+                        .map_or((0.0, 0.0), |held| held[idx][i]);
                     let width = if occupied {
                         word_widths
                             .as_ref()
                             .map_or(g.x_advance, |widths| widths[idx].1[i].max(g.x_advance))
+                            .max(room)
                     } else {
                         g.x_advance
                     };
@@ -14185,6 +14361,16 @@ fn place_wrapped(
                         start = i;
                         space_overflowed = false;
                         first_line_edge = None;
+                    }
+                    if i == start
+                        && piece_x <= line_left
+                        && !is_space
+                        && narrowed(x0, limit)
+                        && let Some(held) = &held
+                        && piece_x + held[idx][i].0.max(g.x_advance) > limit
+                        && let Some(line) = lines.as_deref_mut().and_then(|lines| lines.last_mut())
+                    {
+                        line.overfull = true;
                     }
                     acc += g.x_advance;
                     if !is_space {
@@ -14252,8 +14438,11 @@ fn place_wrapped(
                     x = x0;
                 }
                 flush_line_runs(page, &mut pending, false, border_fills, warnings);
-                let line = lines.as_deref_mut().and_then(|lines| lines.last_mut());
+                let mut line = lines.as_deref_mut().and_then(|lines| lines.last_mut());
                 let owns_line = width > limit - line_left;
+                if let Some(line) = line.as_deref_mut() {
+                    line.overfull |= owns_line && narrowed(x0, limit);
+                }
                 match atomic {
                     InlineItem::Equation(equation) => {
                         if let Some(line) = line {
