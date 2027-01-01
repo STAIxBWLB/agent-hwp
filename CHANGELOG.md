@@ -185,9 +185,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   an inline table that does not fit the page (#1001). The list marker and the page number controls
   (a restart, a hidden number) of the paragraph stayed on the page before, and the paragraph's
   border had no top edge on the page with the table. A bookmark, an index mark, a hidden comment,
-  a memo or another field beside the table does not keep the line back, the next paragraph starts
-  below the whole moved line, and the layout report lists the table on its new page also when it
-  paints nothing. A text paragraph whose first line opens the next page restarts the number on
+  a memo, an odd or even page control or another field beside the table does not keep the line
+  back, the next paragraph starts below the whole moved line, and the layout report lists the
+  table on its new page also when it paints nothing. A table that moves to the next column starts
+  at its top, without the space before its paragraph. A text paragraph whose first line opens the next page restarts the number on
   that page too.
 
 ## [2.9.0]
