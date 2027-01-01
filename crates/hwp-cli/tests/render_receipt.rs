@@ -156,6 +156,46 @@ fn a_receipt_records_the_files_of_one_render() {
     );
 }
 
+/// The rename can succeed in a directory that cannot be opened for the subsequent sync.
+#[cfg(unix)]
+#[test]
+fn a_broken_warning_sink_cannot_fail_a_published_receipt() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Fixture::new("warning");
+    let dir = fixture.path("receipts");
+    std::fs::create_dir(&dir).unwrap();
+    let permissions = dir.metadata().unwrap().permissions();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o300)).unwrap();
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let run = Command::new(env!("CARGO_BIN_EXE_ahwp"))
+        .current_dir(&*fixture.0)
+        .args([
+            "render",
+            "a.hwpx",
+            "-o",
+            "a.pdf",
+            "--layout-json",
+            "a-layout.json",
+            "--report",
+            "a-report.json",
+            "--receipt",
+            "receipts/a-receipt.json",
+            "--pages",
+            "1",
+        ])
+        .stderr(writer)
+        .output();
+    std::fs::set_permissions(&dir, permissions).unwrap();
+    let run = run.unwrap();
+    let receipt = fixture.json("receipts/a-receipt.json");
+    assert_eq!(receipt["output"], fixture.artifact("a.pdf"));
+    assert_eq!(receipt["layout"], fixture.artifact("a-layout.json"));
+    assert_eq!(receipt["report"], fixture.artifact("a-report.json"));
+    assert!(run.status.success(), "failed after publication: {run:?}");
+}
+
 #[test]
 fn a_layout_from_another_render_does_not_match_the_receipt() {
     let fixture = Fixture::new("swap");
