@@ -125,10 +125,8 @@ paragraph starts a little lower, so that the lines are as far apart as in the `.
 line spacing below 100 percent the next paragraph can start higher than in the `.hwp` preview, which
 starts no line above the bottom of the one before. The two differ when the line spacing and the space
 between the paragraphs add up to less than the height of the line.
-In the `.hwpx` preview, an empty paragraph right after a `columns` block counts as 10 pt whatever its
-style (#1000). Keep such a paragraph at 10 pt. To add space, give the text paragraph that comes next a
-`style` that sets `spacing_before_pt`. If a table comes next, put a second empty paragraph with that
-`style` before the table; the space on a paragraph after the table goes below the table.
+An empty paragraph right after a `columns` block takes the height that its own style gives, in both
+previews. To add space there, set the text size of that paragraph's `style`.
 In a `.hwp`, text that wraps in a table cell less than about 5 mm wide inside its padding can make the
 next paragraph start inside the table, in one column too (#1013). Make such a cell wider.
 The preview draws an inline picture that opens a list paragraph over the number or bullet, in one

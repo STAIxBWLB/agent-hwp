@@ -95,7 +95,8 @@ Per paragraph, prepare `footnote::para_marks`/`para_notes` (collecting footnote 
   band, which shading and a border cover, ends at `last_y + max_size*0.4 + spacing_bottom`. The next
   paragraph starts where the line spacing puts it instead, as the synthesized lines do
   (`line_spacing_past_band`), except that tight text keeps the whole band next to shading, a border or
-  an object in the flow (`next_paragraph_top`, #1005). Center and right alignment are corrected
+  an object in the flow (`next_paragraph_top`, #1005). A new column region starts below all text above
+  it, so it forgets that tight text. Center and right alignment are corrected
   for each visible line, soft wrap or forced break alike, after wrapping against the indented
   width: a line aligns within its own indented line (its left edge carries the first-line indent
   on line 1 and the hanging indent on later lines; the right edge stays at the right paragraph

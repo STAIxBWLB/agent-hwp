@@ -1756,6 +1756,9 @@ impl KeepLookahead {
                 band.column = (band.body.0, (band.body.2 - gap) / 2.0);
                 band.band = 0;
                 col_count = 2;
+                for (text, ..) in &mut tracks {
+                    *text = TightText::default().at(place);
+                }
             }
             anchors_allowed &= admits_body_anchor(para, band.switched, col_count);
             numbers.apply_controls(para, &mut scratch);
@@ -1871,8 +1874,18 @@ fn kept_extent(
             warnings,
         );
         if whole {
-            past_band =
-                line_spacing_past_band(&wrap.lines, wrap.line_advance, wrap.max_size, keep_clear);
+            past_band = if keep_clear {
+                line_spacing_past_band(&wrap.lines, wrap.line_advance, wrap.max_size, true)
+            } else {
+                saved_spacing_past_band(
+                    doc,
+                    para,
+                    &wrap.lines,
+                    wrap.lines.len(),
+                    wrap.line_advance,
+                    wrap.max_size,
+                )
+            };
             if past_band < 0.0 {
                 tight_size = wrap.max_size;
             }
@@ -1914,7 +1927,11 @@ fn kept_extent(
     );
     if let Some(advance) = crate::lineseg::inline_table_line_advance(doc, para) {
         let line = if whole {
-            advance as f32 / 100.0 + growth + after
+            let line = advance as f32 / 100.0 + growth + after;
+            if !keep_clear {
+                past_band = top + line - text_end;
+            }
+            line
         } else {
             crate::lineseg::inline_table_line_height(para).unwrap_or(advance) as f32 / 100.0
         };
@@ -2238,6 +2255,8 @@ fn layout_document_pages(
                 col_width = (body_width - col_gap * (col_count - 1) as f32) / col_count as f32;
                 switched_columns = col_count > 1;
                 switch_top = Some((pages.len(), content_bottom));
+                // The new columns start below all text above them.
+                tight_text = TightText::default();
                 prev_v_pos = -1;
                 equation_flow = CachedEquationFlow::default();
                 has_flow_in_current_band = false;
@@ -2491,6 +2510,7 @@ fn layout_document_pages(
                 } else {
                     switch_top = Some((pages.len(), body_top));
                 }
+                tight_text = TightText::default();
                 switched_columns = true;
                 col_count = 2;
                 col_gap = gap;
@@ -2948,8 +2968,20 @@ fn layout_document_pages(
                     // evidence; #1005), but the text band is 1.6 times the text size. A last line
                     // with an object that leaves the band, and a reflowed saved paragraph, keep it.
                     if para.line_segs.is_empty() {
-                        past_band =
-                            line_spacing_past_band(&lines, line_advance, max_size, keep_clear);
+                        past_band = if keep_clear {
+                            line_spacing_past_band(&lines, line_advance, max_size, true)
+                        } else {
+                            // The lines since the last page or column break inside the paragraph.
+                            let open = plan.last().map_or(0, |&(_, last_dy, last_band, _)| {
+                                plan.iter()
+                                    .rev()
+                                    .take_while(|&&(_, dy, band, _)| {
+                                        (dy, band) == (last_dy, last_band)
+                                    })
+                                    .count()
+                            });
+                            saved_spacing_past_band(doc, para, &lines, open, line_advance, max_size)
+                        };
                         band_size = max_size;
                     }
                     content_bottom = text_bottom + geom.spacing_bottom;
@@ -3072,6 +3104,7 @@ fn layout_document_pages(
                 } else {
                     para_top
                 };
+                let mut line_floor = f32::MIN;
                 if flowing && let (Some(top), Some((_, height))) = (line_top, visual) {
                     let metrics = crate::lineseg::paragraph_metrics(doc, para);
                     let bottom = top + height.max(metrics.height) as f32 / 100.;
@@ -3079,11 +3112,10 @@ fn layout_document_pages(
                     if switched_columns {
                         extend_switch_extent(&mut switch_extent, pages.len(), col_band, bottom);
                     }
-                    content_bottom = content_bottom.max(
-                        bottom
-                            + (metrics.advance - metrics.height).max(0) as f32 / 100.
-                            + geom.spacing_bottom,
-                    );
+                    line_floor = bottom
+                        + (metrics.advance - metrics.height).max(0) as f32 / 100.
+                        + geom.spacing_bottom;
+                    content_bottom = content_bottom.max(line_floor);
                 }
                 if let Some(top) = line_top
                     && let Some(advance) = crate::lineseg::inline_table_line_advance(doc, para)
@@ -3098,6 +3130,10 @@ fn layout_document_pages(
                     }
                     let line_end = top + advance as f32 / 100.0 + grid_growth;
                     content_bottom = content_bottom.max(line_end + geom.spacing_bottom);
+                    // That line decides the saved position even when the text band is lower.
+                    if !keep_clear {
+                        past_band = line_end + geom.spacing_bottom - band_end;
+                    }
                     // The anchor's one line is the table (B11): when the table moved whole, the
                     // line moved with it, so the prepass slot records the new page top too.
                     if objects_split
@@ -3164,7 +3200,8 @@ fn layout_document_pages(
                         content_bottom,
                         past_band,
                         keep_clear,
-                    );
+                    )
+                    .max(line_floor);
                 }
                 if let Some(shift) = reflow_shift {
                     equation_flow.shift = shift + row_growth;
@@ -10465,6 +10502,22 @@ fn line_spacing_past_band(
     }
 }
 
+/// [`line_spacing_past_band`] for the pass that decides saved positions. Saved lines take their
+/// step from the first character of the paragraph, without its relative size, so the last `open`
+/// lines, which share a page and a column, are that far apart and not `line_advance`.
+fn saved_spacing_past_band(
+    doc: &Document,
+    para: &Paragraph,
+    lines: &[WrappedLine],
+    open: usize,
+    line_advance: f32,
+    max_size: f32,
+) -> f32 {
+    let step = crate::lineseg::paragraph_metrics(doc, para).advance as f32 / 100.0;
+    let moved = open.saturating_sub(1) as f32 * (step - line_advance);
+    line_spacing_past_band(lines, step + moved, max_size, false)
+}
+
 /// Where the paragraph after `para` starts (#1005): the line spacing after its last line, whose
 /// text band ends at `band_end`. An object that takes room in the text, and what
 /// [`needs_text_band`], end at `bottom`, and the next paragraph never starts above that.
@@ -10582,18 +10635,29 @@ fn needs_text_band(doc: &Document, para: &Paragraph, keep_clear: bool) -> bool {
 }
 
 /// The shape of every character that a paragraph draws as text, with the script that decides its
-/// size. An object, a bookmark or a section definition in the text draws none.
+/// size. An object, a bookmark or a section definition in the text draws none, and a tab only when
+/// the paragraph has a stop with a leader.
+// ponytail: a tab that goes to another stop of such a paragraph counts too. It lowers a paragraph
+// without text under a tight heading; to be exact, resolve the stops in the line layout.
 fn drawn_text<'a>(
     doc: &'a Document,
     para: &'a Paragraph,
 ) -> impl Iterator<Item = (&'a HwpChar, &'a hwp_model::CharShape, usize)> {
     use crate::shape::{lang_slot_of, shape_id_at};
     use hwp_model::ctrl_char::{FW_SPACE, HYPHEN, NB_SPACE};
+    let leaders = para
+        .chars
+        .iter()
+        .any(|ch| matches!(ch, HwpChar::InlineCtrl { code: 9, .. }))
+        && crate::tab::tab_stops(doc, para)
+            .iter()
+            .any(|stop| stop.fill != 0);
     let mut at = 0;
     para.chars.iter().filter_map(move |ch| {
         let start = at;
         at += ch.wchar_width();
         let script = match ch {
+            HwpChar::InlineCtrl { code: 9, .. } if leaders => lang_slot_of(' '),
             HwpChar::Text(c) => lang_slot_of(*c),
             HwpChar::CharCtrl(HYPHEN | NB_SPACE | FW_SPACE) => lang_slot_of(' '),
             // The mark of a note and an automatic number.
@@ -10611,18 +10675,20 @@ fn drawn_text<'a>(
 /// Whether letters of a paragraph have a background or a border of their own.
 fn shades_letters(doc: &Document, para: &Paragraph) -> bool {
     drawn_text(doc, para)
+        .filter(|(ch, ..)| !matches!(ch, HwpChar::InlineCtrl { .. }))
         .any(|(_, shape, _)| shape.has_shade() || paints_box(doc, shape.border_fill_id))
 }
 
 /// The size in points that the first baseline of a paragraph follows, its largest text, or `None`
-/// for a paragraph that shows none.
+/// for a paragraph that shows none. A tab leader and the line under or through spaces show.
 fn largest_text_size(doc: &Document, para: &Paragraph) -> Option<f32> {
     let blank = |ch: &HwpChar| match ch {
         HwpChar::Text(c) => c.is_whitespace(),
         HwpChar::CharCtrl(code) => *code != hwp_model::ctrl_char::HYPHEN,
         _ => false,
     };
-    if drawn_text(doc, para).all(|(ch, ..)| blank(ch)) {
+    let ruled = |shape: &hwp_model::CharShape| shape.has_underline() || shape.has_strike();
+    if drawn_text(doc, para).all(|(ch, shape, _)| blank(ch) && !ruled(shape)) {
         return None;
     }
     drawn_text(doc, para)
@@ -12415,13 +12481,239 @@ mod cached_equation_flow_tests {
         }
     }
 
+    /// A table of one cell, 28 points high, that stands in the line without margins.
+    fn low_inline_table() -> Control {
+        let doc = hwp_convert::from_markdown("| A |\n|---|\n| A |");
+        let mut control = doc.sections[0]
+            .paragraphs
+            .iter()
+            .flat_map(|para| &para.controls)
+            .find(|control| matches!(control, Control::Table(_)))
+            .expect("a table")
+            .clone();
+        let Control::Table(table) = &mut control else {
+            panic!("a table");
+        };
+        table.rows = 1;
+        table.row_cell_counts.truncate(1);
+        table.cells.truncate(1);
+        table.inner_margins = [0; 4];
+        table.cells[0].margins = [0; 4];
+        table.cells[0].height = HwpUnit(2800);
+        table.placement = Some(hwp_model::GsoPlacement {
+            treat_as_char: true,
+            width: table.cells[0].width.0,
+            height: 2800,
+            ..Default::default()
+        });
+        control
+    }
+
+    /// The text above a change of columns does not push down what comes after it.
+    #[test]
+    fn a_column_region_forgets_the_tight_text_above_it() {
+        let mut doc = spaced_lines(3, 160, 500);
+        reshape(&mut doc, 0..1, |shape| {
+            shape.line_spacing = 100;
+            shape.spacing_bottom = 7200;
+        });
+        restyle(&mut doc, 2, |shape| shape.shade_color = 0x00CC_CCCC);
+        let paras = &mut doc.sections[0].paragraphs;
+        paras[0].controls.push(column_control(keep_columns(1)));
+        paras[1].controls.push(column_control(keep_columns(2)));
+        let at = drawn_baselines(&mut doc);
+        assert!((at[2].1 - at[1].1 - 16.0).abs() < 0.1, "{at:?}");
+    }
+
+    /// A kept group that opens a column region is measured as it is drawn: the tight
+    /// text above the region does not count.
+    #[test]
+    fn a_kept_group_forgets_the_tight_text_above_a_column_region() {
+        let group = |height| {
+            let mut doc = spaced_lines(4, 160, height);
+            // The title's text band ends at 96 points, below the top of the region.
+            reshape(&mut doc, 0..1, |shape| shape.line_spacing = 50);
+            restyle(&mut doc, 0, |shape| shape.base_size = 6000);
+            reshape(&mut doc, 2..3, |shape| shape.attr1 |= 1 << 17);
+            restyle(&mut doc, 3, |shape| shape.shade_color = 0x00CC_CCCC);
+            let paras = &mut doc.sections[0].paragraphs;
+            paras[0].controls.push(column_control(keep_columns(1)));
+            // A switch in the middle of a page is measured below a saved line only (#787).
+            paras[1].line_segs = vec![hwp_model::LineSeg {
+                text_start: 0,
+                v_pos: 2000,
+                line_height: 1000,
+                text_height: 1000,
+                baseline_gap: 850,
+                line_spacing: 600,
+                col_start: 0,
+                seg_width: 30000,
+                flags: 0,
+            }];
+            paras[2].controls.push(column_control(keep_columns(2)));
+            assert!(measured_two_column_switch(&doc.sections[0]).is_some());
+            drawn_baselines(&mut doc)
+        };
+        let drawn = group(500);
+        assert!(drawn.iter().all(|at| at.0 == 0), "{drawn:?}");
+        // The text band ends 4 points below the last baseline.
+        let fits = group((drawn[3].1 + 5.0) as i32);
+        assert_eq!(fits, drawn);
+    }
+
+    /// In a column region the line of a lone picture is as tall as the picture or the text size,
+    /// whichever is more, and the line spacing and the space after follow it (#881).
+    #[test]
+    fn a_picture_line_in_columns_keeps_its_line_spacing() {
+        for percent in [100, 130, 160, 200] {
+            for (height, size) in [(500, 1000), (500, 4000), (5000, 1000), (5000, 4000)] {
+                for after in [0, 2000] {
+                    let mut doc = spaced_lines(3, percent, 700);
+                    let paras = &mut doc.sections[0].paragraphs;
+                    paras[0].controls.push(column_control(keep_columns(2)));
+                    paras[1].chars.clear();
+                    let mut control = floating_picture(&mut doc);
+                    let Control::Picture(picture) = &mut control else {
+                        panic!()
+                    };
+                    picture.treat_as_char = true;
+                    picture.height = HwpUnit(height);
+                    let place = picture.placement.as_mut().unwrap();
+                    place.treat_as_char = true;
+                    place.height = height;
+                    keep_anchor(&mut doc, hwp_model::ctrl_char::OBJECT, control);
+                    restyle(&mut doc, 1, |shape| shape.base_size = size);
+                    reshape(&mut doc, 1..2, |shape| shape.spacing_bottom = after);
+                    let at = preview_positions(&mut doc);
+                    assert_eq!(
+                        at[2].0 - at[1].0,
+                        height.max(size) + size * (percent - 100) / 100 + after / 2,
+                        "{percent} percent, picture {height}, text {size}, space after {after}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A kept group around a table that is lower than its text size is measured as it is saved: it
+    /// stays on a page that holds it, and no page change splits it.
+    #[test]
+    fn a_kept_table_line_is_measured_as_it_is_saved() {
+        let group = |percent, height, kept| {
+            let mut doc = spaced_lines(3, percent, height);
+            doc.sections[0].paragraphs[1].chars.clear();
+            keep_anchor(&mut doc, hwp_model::ctrl_char::OBJECT, low_inline_table());
+            for at in [1, 2] {
+                restyle(&mut doc, at, |shape| shape.base_size = 4000);
+            }
+            if kept {
+                reshape(&mut doc, 1..2, |shape| shape.attr1 |= 1 << 17);
+            }
+            preview_positions(&mut doc)
+        };
+        // From the first page height that holds the group.
+        for (percent, lowest) in [(100, 93), (200, 133)] {
+            let mut whole = 0;
+            for height in lowest..220 {
+                let free = group(percent, height, false);
+                let kept = group(percent, height, true);
+                if free.iter().skip(1).all(|at| !at.1) {
+                    whole += 1;
+                    assert_eq!(kept, free, "{percent} percent, page of {height} points");
+                }
+                assert!(!kept[2].1, "{percent} percent, {height} points: {kept:?}");
+            }
+            assert!(
+                (1..220 - lowest).contains(&whole),
+                "{percent} percent: {whole}"
+            );
+        }
+    }
+
+    /// An empty paragraph between two column regions counts with its own text size, so the second
+    /// region starts where the saved lines put it (#1000).
+    #[test]
+    fn an_empty_paragraph_between_column_regions_counts_its_own_size() {
+        for size in [600, 1000, 2400] {
+            let mut doc = spaced_lines(3, 160, 500);
+            restyle(&mut doc, 1, |shape| shape.base_size = size);
+            let paras = &mut doc.sections[0].paragraphs;
+            paras[1].chars.clear();
+            for (para, count) in paras.iter_mut().zip([2, 1, 2]) {
+                para.controls.push(column_control(keep_columns(count)));
+            }
+            let preview = drawn_baselines(&mut doc)[1].1;
+            let mut store = crate::fonts::tests::isolated_layout_font(&mut doc);
+            let mut warnings = crate::RenderIssueAccumulator::new();
+            crate::lineseg::synthesize_linesegs(&mut doc, &mut store, &mut warnings);
+            let saved = drawn_baselines(&mut doc)[1].1;
+            // The first baseline of 10 point text is 12 points down here and 8.5 when saved.
+            assert!(
+                (preview - saved - 3.5).abs() < 0.1,
+                "{size}: preview {preview}, saved {saved}"
+            );
+        }
+    }
+
+    /// A tab leader and underlined spaces are drawn at the baseline, so they go below the letters
+    /// of a tight heading as text does.
+    #[test]
+    fn a_rule_without_letters_stays_below_a_tight_heading() {
+        type Change = fn(&mut Document);
+        let changes: [Change; 2] = [
+            |doc| {
+                let stop = hwp_model::TabItem {
+                    pos: 11339,
+                    kind: 0,
+                    fill: 1,
+                };
+                doc.header.tab_stops = vec![hwp_model::TabDef {
+                    attr: 0,
+                    items: vec![stop],
+                }];
+                reshape(doc, 1..2, |shape| shape.tab_def_id = 0);
+                doc.sections[0].paragraphs[1].chars = vec![HwpChar::InlineCtrl {
+                    code: hwp_model::ctrl_char::TAB,
+                    payload: vec![0; 12],
+                }];
+            },
+            |doc| {
+                restyle(doc, 1, |shape| shape.attr |= 1 << 2);
+                doc.sections[0].paragraphs[1].chars = vec![HwpChar::Text(' '); 8];
+            },
+        ];
+        for change in changes {
+            let mut doc = spaced_lines(2, 100, 500);
+            restyle(&mut doc, 0, |shape| shape.base_size = 7000);
+            change(&mut doc);
+            let mut store = crate::fonts::tests::isolated_layout_font(&mut doc);
+            let (top, _) = first_stroke(&doc, &mut store);
+            // The heading's baseline is at 84, and 70 + 0.35 * 60 + 12 is 103.
+            assert!((102.0..105.0).contains(&top), "{top}");
+        }
+    }
+
     /// A section with a keep rule takes its saved positions from the preview, which spaces its
     /// lines as the synthesized lines of a section without one.
     #[test]
     fn a_keep_rule_does_not_change_the_saved_line_spacing() {
         type Change = fn(&mut Document);
-        let changes: [(&str, Change); 5] = [
+        let changes: [(&str, Change); 8] = [
             ("plain", |_| {}),
+            ("relative size", |doc| {
+                restyle(doc, 1, |shape| shape.rel_sizes = [125; 7]);
+            }),
+            ("relative size on two lines", |doc| {
+                restyle(doc, 1, |shape| shape.rel_sizes = [125; 7]);
+                let chars = &mut doc.sections[0].paragraphs[1].chars;
+                chars.extend([HwpChar::CharCtrl(10), HwpChar::Text('A')]);
+            }),
+            ("table lower than its text size", |doc| {
+                restyle(doc, 1, |shape| shape.base_size = 2000);
+                let table = low_inline_table();
+                doc.sections[0].paragraphs[1].chars.clear();
+                keep_anchor(doc, hwp_model::ctrl_char::OBJECT, table);
+            }),
             ("shaded", |doc| paint(doc, 1..2, shading())),
             ("shaded letters", |doc| {
                 restyle(doc, 1, |shape| shape.shade_color = 0x00CC_CCCC);
@@ -12435,11 +12727,12 @@ mod cached_equation_flow_tests {
         ];
         for (name, change) in changes {
             for percent in [100, 130, 200] {
-                let saved = [false, true].map(|kept| {
+                // No keep rule, a paragraph kept with the next one, and one kept on one page.
+                let saved = [None, Some((0, 17)), Some((2, 18))].map(|kept| {
                     let mut doc = spaced_lines(3, percent, 500);
                     change(&mut doc);
-                    if kept {
-                        reshape(&mut doc, 0..1, |shape| shape.attr1 |= 1 << 17);
+                    if let Some((at, bit)) = kept {
+                        reshape(&mut doc, at..at + 1, |shape| shape.attr1 |= 1 << bit);
                     }
                     let mut store = crate::fonts::tests::isolated_layout_font(&mut doc);
                     let mut warnings = crate::RenderIssueAccumulator::new();
@@ -12448,9 +12741,15 @@ mod cached_equation_flow_tests {
                     [0, 1, 2].map(|at| paras[at].line_segs[0].v_pos)
                 });
                 assert_eq!(saved[0], saved[1], "{name} at {percent} percent");
-                if name != "smaller text" {
-                    assert_eq!(saved[0], [0, percent * 10, percent * 20], "{name}");
-                }
+                assert_eq!(saved[0], saved[2], "{name} at {percent} percent");
+                let [_, second, third] = saved[0];
+                let step = match name {
+                    "smaller text" => continue,
+                    "relative size on two lines" => percent * 20,
+                    "table lower than its text size" => 2800 + (percent - 100) * 20,
+                    _ => percent * 10,
+                };
+                assert_eq!([second, third - second], [percent * 10, step], "{name}");
             }
         }
     }
