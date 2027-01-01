@@ -3413,7 +3413,7 @@ fn a_table_is_checked_with_the_width_the_file_stores() {
             table["columns"][column]["width_mm"] = json!(width);
         }
         table["width_mm"] = json!(1999);
-        let expected = "table width 1999 mm must equal column sum 2000.0001 mm to within 0.01 mm; a width may be at most 2000 mm";
+        let expected = "table width 1999 mm must equal column sum 2000.0001 mm (less than 0.01 mm apart); a width may be at most 2000 mm";
         refused(&dir, &widest, file, expected);
         widest["sections"][0]["blocks"][1]["width_mm"] = json!(2000);
         compose(&dir, &widest, file);
@@ -3427,7 +3427,7 @@ fn a_table_is_checked_with_the_width_the_file_stores() {
             for expected in [
                 format!("column widths total {sum} mm; available column width is 2000.000 mm"),
                 format!(
-                    "must equal column sum {sum} mm to within 0.01 mm; a width may be at most 2000 mm"
+                    "must equal column sum {sum} mm (less than 0.01 mm apart); a width may be at most 2000 mm"
                 ),
             ] {
                 refused(&dir, &near, file, &expected);

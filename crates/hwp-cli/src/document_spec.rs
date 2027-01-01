@@ -2870,7 +2870,7 @@ impl Validator<'_> {
                     )
                 } else if usable < column_sum {
                     format!(
-                        "table width {width} mm must equal column sum {column_sum} mm to within 0.01 mm; a width may be at most {usable} mm"
+                        "table width {width} mm must equal column sum {column_sum} mm (less than 0.01 mm apart); a width may be at most {usable} mm"
                     )
                 } else {
                     format!("table width {width} mm must equal column sum {column_sum} mm")
