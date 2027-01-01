@@ -759,12 +759,13 @@ or whose paragraph crosses the page or moves whole, keeps the older placement of
 Hangul compares a line's box with the picture's box. The renderer also counts the part of the
 letters below their baseline, a quarter of the letter size, so that it never draws a picture over
 them. A picture that starts just below a line's box, by less than that part, therefore narrows or
-pushes a line that Hangul may leave alone. Letters lowered by a character offset count with that
-offset. At the sides of a SQUARE picture the renderer counts the ink of the letters (slant, stroke,
-shadow, relief), not only their advance. A paragraph also goes below a SQUARE picture as a whole when
-one of its lines beside the picture would start with a piece wider than the room there: the list
-marker, or letters that no break may separate. Such letters that fit a line but not the rest of it
-move to the next line together.
+pushes a line that Hangul may leave alone. The renderer counts everything the
+letters paint (slant, stroke, shadow, relief, character offset), above and below the picture as well
+as at its sides, not only their advance. When a line beside a SQUARE picture would start with a piece
+wider than the room there (the list marker, or letters that no break may separate), the first line
+that meets the picture and every line after it start below the picture; lines above the picture stay
+where they are. Letters that no break may separate and that fit a line but not the rest of it move to
+the next line together.
 
 Saved lines beside or below a picture are drawn where they are saved; when a line above them grew,
 they and the picture move down by the same distance. A later paragraph starts below the picture all

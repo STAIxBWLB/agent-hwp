@@ -957,6 +957,120 @@ fn lowered_letters_stay_clear_of_a_picture_below_their_line() {
     }
 }
 
+/// A narrowed letter is slanted after it is narrowed, so its top reaches further than its width.
+#[test]
+fn a_narrowed_and_slanted_letter_stays_clear_of_the_picture() {
+    let mut doc = document(&[3], CORNER);
+    set_text(&mut doc, "A");
+    for shape in &mut doc.header.char_shapes {
+        shape.ratios = [60; 7];
+        shape.attr |= 1;
+    }
+    let shape = doc.sections[0].paragraphs[0].para_shape.0 as usize;
+    let attr = &mut doc.header.para_shapes[shape].attr1;
+    *attr = (*attr & !(0b111 << 2)) | (2 << 2);
+    let pic = picture(TextWrap::Square, (WIDTH - 9000, 9000), (9000, 0));
+    anchor(&mut doc, 0, pic);
+    let drawn = draw(&doc);
+    // The outline is 541 wide and 656 high: 0.6 * 541 + 0.2126 * 656.
+    assert_near(&starts(&drawn), &[9000 - 464], "right-aligned letter");
+}
+
+/// A shadow cast down reaches a picture that its line box ends above.
+#[test]
+fn a_shadow_cast_down_stays_clear_of_a_picture_below_its_line() {
+    for (wrap, gap, top, start) in [
+        (TextWrap::Square, 10, 0, 0),
+        (TextWrap::Square, 50, 0, 18000),
+        (TextWrap::TopAndBottom, 10, 0, 0),
+        (TextWrap::TopAndBottom, 50, 10500, 0),
+    ] {
+        let mut doc = document(&[1], CORNER);
+        for shape in &mut doc.header.char_shapes {
+            shape.attr |= 1 << 11;
+            shape.shadow_gap = (0, gap);
+        }
+        anchor(&mut doc, 0, picture(wrap, (18000, 9000), (0, 1500)));
+        let drawn = draw(&doc);
+        let what = format!("{wrap:?}, shadow {gap}%");
+        assert_near(&tops(&drawn), &[top], &what);
+        assert_near(&starts(&drawn), &[start], &what);
+    }
+}
+
+/// A space before a no-break space is held with the letters after it, so they leave a full line
+/// together.
+#[test]
+fn letters_held_together_after_a_space_move_to_the_next_line() {
+    let mut doc = document(&[3], CORNER);
+    set_text(&mut doc, "A A ~A");
+    // `A A` needs 1580, and `~A` 1040 more even without the space before it.
+    let pic = picture(TextWrap::Square, (WIDTH - 2400, 9000), (2400, 0));
+    anchor(&mut doc, 0, pic);
+    let drawn = draw(&doc);
+    assert_near(&tops(&drawn), &[0, LINE], "tops");
+    assert_near(
+        &drawn.lines.iter().map(|line| line.end).collect::<Vec<_>>(),
+        &[2 * 540 + 500, 2 * 500 + 540],
+        "ends",
+    );
+}
+
+/// What a line below the picture paints does not count against the gap beside the picture.
+#[test]
+fn a_shadow_below_the_picture_leaves_the_line_beside_it() {
+    let mut doc = document(&[3], CORNER);
+    set_text(&mut doc, "A\nA");
+    let pic = picture(TextWrap::Square, (WIDTH - 1020, 1500), (0, 0));
+    anchor(&mut doc, 0, pic);
+    let para = &mut doc.sections[0].paragraphs[0];
+    let last: u32 = para.chars[..para.chars.len() - 1]
+        .iter()
+        .map(HwpChar::wchar_width)
+        .sum();
+    let shape = para.char_shape_runs.last().expect("letter shape").1.0 as usize;
+    para.char_shape_runs.push((
+        last,
+        hwp_model::CharShapeId(doc.header.char_shapes.len() as u16),
+    ));
+    let mut shadowed = doc.header.char_shapes[shape].clone();
+    shadowed.attr |= 1 << 11;
+    shadowed.shadow_gap = (-50, 0);
+    doc.header.char_shapes.push(shadowed);
+    let drawn = draw(&doc);
+    assert_near(&tops(&drawn), &[0, LINE], "tops");
+    assert_near(&starts(&drawn), &[WIDTH - 1020, 0], "starts");
+}
+
+/// When the gap cannot hold a line, that line and the ones after it go below the picture. A line
+/// above the picture stays where it is.
+#[test]
+fn a_line_above_the_picture_stays_when_the_rest_goes_below() {
+    let mut doc = document(&[3], CORNER);
+    set_text(&mut doc, "A\nA~A\nA");
+    let pic = picture(TextWrap::Square, (WIDTH - 1020, 9000), (0, 1600));
+    anchor(&mut doc, 0, pic);
+    let drawn = draw(&doc);
+    assert_near(&tops(&drawn), &[0, 10600, 10600 + LINE], "tops");
+    assert_near(&starts(&drawn), &[0; 3], "starts");
+}
+
+/// A picture behind the text takes no room, whether or not its data is there.
+#[test]
+fn a_paragraph_with_a_picture_behind_it_stays_beside_the_picture() {
+    for data in ["picture", "missing"] {
+        let mut doc = document(&[3, 3], CORNER);
+        let pic = picture(TextWrap::Square, (18000, 9000), (0, 0));
+        anchor(&mut doc, 0, pic);
+        let mut behind = picture(TextWrap::BehindText, (5670, 5670), (30000, 0));
+        behind.bin_ref = BinRef::ItemRef(data.to_string());
+        anchor(&mut doc, 1, behind);
+        let drawn = draw(&doc);
+        assert_near(&tops(&drawn), &[0, 1900], data);
+        assert_near(&starts(&drawn), &[18000; 2], data);
+    }
+}
+
 /// An equation that grows its line moves the saved lines below it and the picture among them by the
 /// same distance, so the lines beside the picture stay beside it.
 #[test]

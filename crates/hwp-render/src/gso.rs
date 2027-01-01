@@ -1,10 +1,10 @@
-//! 렌더 전용 gso(그리기 개체) 공통 속성 파서.
+//! Render-only parser for the common properties of a gso (drawing object).
 //!
-//! `crates/hwp5/src/body_text.rs`의 `parse_picture_gso`와 **동일 바이트 레이아웃**
-//! (단일 출처): 속성(4) 세로offset(4) 가로offset(4) 폭(4) 높이(4). 글상자·도형의
-//! 위치/크기를 렌더 시 읽어 배치한다(IR을 바꾸지 않는 소비단 전용).
+//! The byte layout is the one `parse_picture_gso` in `crates/hwp5/src/body_text.rs` reads (single
+//! source): attributes(4), vertical offset(4), horizontal offset(4), width(4), height(4). It gives
+//! the place and size of text boxes and shapes at render time, without changing the IR.
 
-/// gso 개체 공통 속성에서 읽은 위치/크기 (HWPUNIT).
+/// Position and size from the common properties of a gso object (HWPUNIT).
 #[derive(Debug, Clone, Copy)]
 pub struct GsoBox {
     pub attr: u32,
@@ -15,21 +15,21 @@ pub struct GsoBox {
 }
 
 impl GsoBox {
-    /// 글자처럼 취급(인라인) 여부. false면 떠 있는(floating) 개체.
+    /// Whether the object is treated as a character (inline). If false, it floats.
     pub fn treat_as_char(&self) -> bool {
         self.attr & 1 != 0
     }
-    /// 세로 위치 기준: 0=PAPER, 1=PAGE, 2=PARA (attr bits3-4).
+    /// Vertical reference: 0=PAPER, 1=PAGE, 2=PARA (attr bits 3-4).
     pub fn vert_rel_to(&self) -> u8 {
         ((self.attr >> 3) & 0x3) as u8
     }
-    /// 가로 위치 기준: 0=PAPER, 1=PAGE, 2=COLUMN, 3=PARA (attr bits8-9).
+    /// Horizontal reference: 0=PAPER, 1=PAGE, 2=COLUMN, 3=PARA (attr bits 8-9).
     pub fn horz_rel_to(&self) -> u8 {
         ((self.attr >> 8) & 0x3) as u8
     }
 }
 
-/// gso CTRL_HEADER 페이로드(ctrl_id 이후)에서 공통 속성을 읽는다.
+/// Reads the common properties from a gso CTRL_HEADER payload (after ctrl_id).
 pub fn parse_gso_box(data: &[u8]) -> Option<GsoBox> {
     if data.len() < 20 {
         return None;
@@ -725,14 +725,13 @@ pub(crate) fn is_laid_object(control: &hwp_model::Control) -> bool {
 }
 
 /// A laid object that leaves the lines of its paragraph where they are: a picture or a drawn object
-/// in front of or behind the text (#989). A picture whose data is missing is a placeholder in the
-/// flow.
-pub(crate) fn beside_flow(doc: &hwp_model::Document, control: &hwp_model::Control) -> bool {
-    (match control {
-        hwp_model::Control::Picture(pic) => doc.resolve_bin(&pic.bin_ref).is_some(),
-        hwp_model::Control::Generic(_) => true,
-        _ => false,
-    }) && object_candidate(control, false, false).is_some()
+/// in front of or behind the text (#989). That holds for a picture whose data is missing too:
+/// nothing is drawn for it.
+pub(crate) fn beside_flow(control: &hwp_model::Control) -> bool {
+    matches!(
+        control,
+        hwp_model::Control::Picture(_) | hwp_model::Control::Generic(_)
+    ) && object_candidate(control, false, false).is_some()
 }
 
 /// The one B20 eligibility decision for every kind (rules B20 and B23, #633; design
@@ -829,8 +828,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn annual_report_표본_디코드() {
-        // 실측: 00406a04 d4120000 c1260000 b4b60000 9d1e0000
+    fn decodes_a_box_from_an_annual_report() {
+        // Measured: 00406a04 d4120000 c1260000 b4b60000 9d1e0000
         let data = [
             0x00, 0x40, 0x6a, 0x04, 0xd4, 0x12, 0x00, 0x00, 0xc1, 0x26, 0x00, 0x00, 0xb4, 0xb6,
             0x00, 0x00, 0x9d, 0x1e, 0x00, 0x00, 0x18, 0x00, 0x00, 0x00,
@@ -847,7 +846,7 @@ mod tests {
     }
 
     #[test]
-    fn 너무_짧으면_none() {
+    fn a_short_payload_gives_no_box() {
         assert!(parse_gso_box(&[0u8; 10]).is_none());
     }
 }
