@@ -178,6 +178,11 @@ fi
 # BASHOPTS or BASH_ENV can turn these on. The generation names below need exact matches and a
 # scan that may find none; the comparison above only refuses more with them, so it comes first.
 shopt -u nocasematch nocaseglob failglob
+
+# Progress for whoever reads the output. A reader that has gone away must not end the run.
+progress() {
+  echo "$1" || true
+}
 DEST="$DEST_REAL"
 if ! mkdir -p "$DEST" || [[ ! -d "$DEST" ]]; then
   refuse "the destination is not a directory this run can create or use: $DEST" \
@@ -203,7 +208,7 @@ else
       echo "  $BUILD_CMD" >&2
       exit 2
     fi
-    echo "Building the release binary: $BUILD_CMD"
+    progress "Building the release binary: $BUILD_CMD"
     # shellcheck disable=SC2086  # BUILD_CMD is script-authored, word splitting is intended
     $BUILD_CMD -q || { echo "release build failed: $BUILD_CMD" >&2; exit 2; }
   fi
@@ -626,8 +631,8 @@ emit() {
   record "$series" "$out" "$cmd"
 }
 
-echo "Destination: $DEST"
-echo "Binary: $HWP_PATH ($HWP_VERSION, sha256 ${HWP_SHA256:0:12}..., explicit=$HWP_EXPLICIT)"
+progress "Destination: $DEST"
+progress "Binary: $HWP_PATH ($HWP_VERSION, sha256 ${HWP_SHA256:0:12}..., explicit=$HWP_EXPLICIT)"
 
 # --- delegated generation ----------------------------------------------------
 # Series A, B, C, D, H, I, J, K and L come from the rounds 13-23 generator, which
@@ -639,7 +644,7 @@ LEGACY_DIR="$WORK/legacy"
 LEGACY_LOG="$WORK/legacy.log"
 LEGACY_CMD="tools/gen_verification_set.sh --legacy <destination>"
 mkdir -p "$LEGACY_DIR"
-echo "Delegating series A-L to tools/gen_verification_set.sh --legacy"
+progress "Delegating series A-L to tools/gen_verification_set.sh --legacy"
 LEGACY_STATUS=0
 HWP_BIN="$HWP" bash "$GENERATOR" --legacy "$LEGACY_DIR" \
   >"$LEGACY_LOG" 2>&1 || LEGACY_STATUS=$?
@@ -749,7 +754,7 @@ fi
 O_DIR="$WORK/phase-02.2"
 O_CMD="tools/gen_verification_set.sh <destination>"
 mkdir -p "$O_DIR"
-echo "Delegating series O to tools/gen_verification_set.sh (phase-02.2 mode)"
+progress "Delegating series O to tools/gen_verification_set.sh (phase-02.2 mode)"
 if HWP_BIN="$HWP" bash "$GENERATOR" "$O_DIR" >"$WORK/phase-02.2.log" 2>&1; then
   while IFS=$'\t' read -r profile format digest _rest; do
     [[ "$profile" == 'profile' || -z "$profile" ]] && continue
@@ -1182,12 +1187,13 @@ fi
 
 # Only what this script itself published: a real directory with a name it makes. A symlink
 # beside it can serve the same directory, and would follow `current` after the swap. `find -P`
-# does not follow the link, `command` passes over a shell function that could, and a lookup that
-# fails is no generation.
+# does not follow the link, `command` passes over a shell function that could. Status 2: the
+# lookup failed, so nobody knows.
 is_generation() {
   local found
-  [[ "${1##*/}" =~ ^gen-[0-9]{8}T[0-9]{6}Z$ ]] \
-    && found="$(command find -P "$1" -prune -type d 2>/dev/null)" && [[ -n "$found" ]]
+  [[ "${1##*/}" =~ ^gen-[0-9]{8}T[0-9]{6}Z$ ]] || return 1
+  found="$(command find -P "$1" -prune -type d 2>/dev/null)" || return 2
+  [[ -n "$found" ]]
 }
 
 # Pruning keeps the generation `current` serves now, so find it before the swap.
@@ -1248,9 +1254,13 @@ GEN_FINAL=""   # published: no longer an orphan, whatever a later look at `curre
 # destination never accumulates orphan artifacts.
 # Without a generation before it, any of the others may be the one with the receipts.
 unpruned=0
+unknown=0
 prunable=()
 for stale in "$DEST"/gen-*; do
-  is_generation "$stale" || continue
+  kind=0
+  is_generation "$stale" || kind=$?
+  [[ "$kind" -ne 2 ]] || unknown=$((unknown + 1))
+  [[ "$kind" -eq 0 ]] || continue
   [[ "$stale" != "$DEST/$GEN_NAME" ]] || continue
   if [[ -z "$PREVIOUS" ]]; then
     unpruned=$((unpruned + 1))
@@ -1272,6 +1282,9 @@ for stale in ${prunable[@]+"${prunable[@]}"}; do
   rm -rf "$stale" \
     || echo "warning: the old generation $stale could not be removed; remove it by hand." >&2
 done
+if [[ "$unknown" -gt 0 ]]; then
+  echo "warning: the type of $unknown gen-* entries in $DEST could not be checked; they were kept." >&2
+fi
 if [[ "$unpruned" -gt 0 ]]; then
   echo "warning: $CURRENT served no generation this run could find, so no old generation was removed." >&2
   echo "Remove the ones you do not need by hand; look for receipts in them first." >&2

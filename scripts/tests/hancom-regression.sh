@@ -424,6 +424,18 @@ else
   fail 'early reader' "expected exit 3, got $status"
 fi
 
+# Every progress line is refused, from the first one on.
+late="$ROOT/closed-output"
+mkdir -p "$late"
+status=0
+env HWP_BIN="$STUB_HWP" HWP_REGRESSION_GENERATOR="$STUB_GEN" \
+  bash "$GATE" "$late" >&- 2>"$late.log" || status=$?
+if [[ "$status" == '3' && -f "$late/current/$INDEX_NAME" ]]; then
+  pass 'progress that nobody can read does not end the run'
+else
+  fail 'closed output' "expected exit 3, got $status"
+fi
+
 late="$ROOT/no-reader"
 mkdir -p "$late"
 mkfifo "$ROOT/diagnostics"
@@ -515,8 +527,9 @@ mkdir "$late/gen-00000000T000000Z"
 stub_command find 'case "$*" in */gen-*) exit 1 ;; esac'
 status="$(run_gate "$late" PATH="$STUB_DIR:$PATH")"
 if [[ "$status" == '3' && "$(generations_in "$late")" == '3' \
-  && -f "$late/$first/receipts/kept.txt" ]]; then
-  pass 'a failed type lookup removes no generation'
+  && -f "$late/$first/receipts/kept.txt" ]] \
+  && grep -F 'could not be checked; they were kept' "$late.log" >/dev/null; then
+  pass 'a failed type lookup removes no generation and says so'
 else
   fail 'failed type lookup' "status=$status generations $(generations_in "$late")"
 fi
@@ -662,8 +675,13 @@ else
   fail 'repository in another case' "expected exit 2, got $status"
 fi
 printf '%s\n' 'shopt -s failglob' >"$ROOT/shell-env"
+# Series O comes from the real generator: its own globs match nothing on a first run either.
+printf '%s\n' '#!/usr/bin/env bash' \
+  "case \"\$1\" in --legacy) exec bash '$STUB_GEN' \"\$@\" ;; esac" \
+  "exec bash '$REPO/tools/gen_verification_set.sh' \"\$@\"" >"$ROOT/real-series-o.sh"
+chmod +x "$ROOT/real-series-o.sh"
 dest="$ROOT/failglob"
-status="$(run_gate "$dest" BASH_ENV="$ROOT/shell-env")"
+status="$(run_gate "$dest" BASH_ENV="$ROOT/shell-env" HWP_REGRESSION_GENERATOR="$ROOT/real-series-o.sh")"
 if [[ "$status" == '3' && -L "$dest/current" ]]; then
   pass 'failglob does not stop a first run'
 else

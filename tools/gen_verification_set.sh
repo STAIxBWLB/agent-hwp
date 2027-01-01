@@ -13,6 +13,8 @@
 #   tools/gen_verification_set.sh [destination]
 #   tools/gen_verification_set.sh --legacy [destination]
 set -uo pipefail
+# The cleanup globs below may match nothing, and a caller's BASH_ENV can turn this on.
+shopt -u failglob
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 MODE="phase-02.2"
