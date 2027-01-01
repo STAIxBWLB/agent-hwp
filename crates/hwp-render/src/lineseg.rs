@@ -179,16 +179,16 @@ pub(crate) fn region_table_height(
     uncached_inline_table_line_height(anchor, height)
 }
 
-/// The line of a body paragraph without a saved line whose inline table outgrew its stored height
-/// (#969): the height [`region_table_height`] gives it, outer margins included, as cache synthesis
-/// writes it. `None` where the table did not grow, so that a stored height above the rows stays a
-/// floor in the preview, and for a table taller than the body.
+/// The line of a body paragraph without a saved line that holds an inline table (#969): the height
+/// [`region_table_height`] gives it, outer margins included, as cache synthesis writes it. The
+/// stored height where the table did not grow, because a stored height above the rows stays a floor
+/// in the preview. `None` for a table taller than the body.
 ///
 /// ponytail: these keep the line they had, listed in #997: a table with a caption, with spacing
 /// taken from its line, with any object in a cell, or with a cell painted with other margins or
 /// another width than it stores ([`paints_what_it_stores`]). So does every table of a document with
 /// a keep rule and of a section with notes, which the caller leaves out.
-pub(crate) fn grown_inline_table_line(
+pub(crate) fn known_inline_table_line(
     doc: &Document,
     para: &Paragraph,
     width: i32,
@@ -206,7 +206,7 @@ pub(crate) fn grown_inline_table_line(
     {
         return None;
     }
-    region_table_height(doc, para, width, height, store, warnings).filter(|&line| line > stored)
+    region_table_height(doc, para, width, height, store, warnings).map(|line| line.max(stored))
 }
 
 /// Whether every cell is painted with the margins and the width it stores. Cache synthesis measures

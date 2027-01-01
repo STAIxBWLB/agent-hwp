@@ -2313,11 +2313,12 @@ fn layout_document_pages(
                     })
                 })
                 .map(|height| height as f32 / 100.);
-            // The line of a cacheless inline table that outgrew its stored height (#969). Notes
-            // in the section and a keep rule anywhere in the body leave it out (#997).
-            let grown_line = (para.line_segs.is_empty() && notes.is_empty() && !body_keeps)
+            // The line of a cacheless inline table, where its height is known (#987). `grown_line`
+            // is the line of a table that outgrew its stored height (#969). Notes in the section
+            // and a keep rule anywhere in the body leave both out (#997).
+            let known_line = (para.line_segs.is_empty() && notes.is_empty() && !body_keeps)
                 .then(|| {
-                    crate::lineseg::grown_inline_table_line(
+                    crate::lineseg::known_inline_table_line(
                         doc,
                         para,
                         (body_width * 100.).round() as i32,
@@ -2326,7 +2327,11 @@ fn layout_document_pages(
                         &mut warnings.scratch(),
                     )
                 })
-                .flatten()
+                .flatten();
+            let grown_line = known_line
+                .filter(|&line| {
+                    crate::lineseg::inline_table_line_height(para).is_some_and(|h| line > h)
+                })
                 .map(|height| height as f32 / 100.);
             let lone_inline_table = crate::lineseg::inline_table_anchor(para).is_some();
             // A lone inline table is counted in HWPUNIT, a kept group as it is drawn.
@@ -2711,9 +2716,12 @@ fn layout_document_pages(
                         let start_item = line.start;
                         let mut opens_page = None;
                         let line_end = line.baseline + dy + line.descent(max_size);
-                        // The empty line of an inline table can end where the table does.
+                        // The empty line of an inline table can end where the table does. A table
+                        // shorter than that line is the line (rule B11).
                         let overflows = if lone_inline_table {
-                            exceeds_in_units(line_end, body_bottom)
+                            let table_end = known_line
+                                .map_or(line_end, |height| top + dy + height as f32 / 100.0);
+                            exceeds_in_units(line_end.min(table_end), body_bottom)
                         } else {
                             line_end > body_bottom
                         };
@@ -2983,6 +2991,17 @@ fn layout_document_pages(
                 let text_owner = (col_count > 1)
                     .then(|| rec.objects_in_columns(para, &page))
                     .flatten();
+                // A table that is the one line of its paragraph has no empty text line under it
+                // (rule B11), so a short table does not keep the height of one.
+                let text_bottom = match para_top {
+                    Some(top)
+                        if para.line_segs.is_empty()
+                            && crate::lineseg::inline_table_line_advance(doc, para).is_some() =>
+                    {
+                        top
+                    }
+                    _ => content_bottom,
+                };
                 let mut grid_growth = 0.0;
                 let (objects_bottom, objects_split, objects_moved_whole, row_growth) =
                     layout_para_objects(
@@ -2992,7 +3011,7 @@ fn layout_document_pages(
                         para,
                         body_left + anchor_band as f32 * body_column_stride,
                         para_top.unwrap_or(content_bottom),
-                        content_bottom,
+                        text_bottom,
                         if flowing { col_width } else { body_width },
                         (0.0, 0.0), // Top-level: a non-anchored shape's stored x/y is already page-absolute.
                         Some((&mut grid_growth, grown_line)),
@@ -6248,7 +6267,8 @@ fn layout_para_objects<'s>(
     nested_origin: (f32, f32),
     // Only a cacheless body paragraph requests the B11 grid measurement.
     // Cached bands use saved geometry and nested lists have no B11 evidence (#410).
-    // The second value is the line of [`crate::lineseg::grown_inline_table_line`], in pt.
+    // The second value is the line of [`crate::lineseg::known_inline_table_line`] where the table
+    // outgrew its stored height, in pt.
     mut b11_growth: Option<(&mut f32, Option<f32>)>,
     // Rules B20 and B23 (#633): the paragraph's resolved anchor. The two top-level body calls pass
     // it, and the cells and text-box text of such a paragraph receive it with `nested` set
@@ -17518,17 +17538,18 @@ mod inline_table_anchor_cursor_tests {
     }
 
     /// #969: the first two tables Hangul saved in `s912-a.hwp` (local), stored 1700 tall with
-    /// margins of 283 and grown to 16282 and 19482, have 16848 and 20048 lines.
+    /// margins of 283 and grown to 16282 and 19482, have 16848 and 20048 lines. One that did not
+    /// grow keeps the line of its stored height.
     #[test]
     fn a_grown_inline_table_line_has_the_height_hangul_saved() {
-        for (rows, saved) in [(16282, Some(16848)), (19482, Some(20048)), (1700, None)] {
+        for (rows, saved) in [(16282, 16848), (19482, 20048), (1700, 2266)] {
             let (mut doc, strip) = grown_strip_document(1, 1, [283, 283]);
             let table = strip_table(&mut doc, strip);
             table.placement.as_mut().expect("placement").height = 1700;
             for cell in &mut table.cells {
                 cell.height = hwp_model::HwpUnit(rows);
             }
-            let line = crate::lineseg::grown_inline_table_line(
+            let line = crate::lineseg::known_inline_table_line(
                 &doc,
                 &doc.sections[0].paragraphs[strip],
                 42520,
@@ -17536,7 +17557,7 @@ mod inline_table_anchor_cursor_tests {
                 &mut crate::FontStore::new_isolated(),
                 &mut crate::RenderIssueAccumulator::new(),
             );
-            assert_eq!(line, saved, "rows of {rows}");
+            assert_eq!(line, Some(saved), "rows of {rows}");
         }
     }
 
@@ -18317,6 +18338,48 @@ mod inline_table_anchor_cursor_tests {
             }),
         ]
         .concat();
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// #987: the line of a grown table can be shorter than an empty text line: an object stored 500
+    /// tall with one line of 7 pt letters, no cell padding and no outer margins. The next paragraph starts
+    /// below the line of the table, as in the synthesized cache, not below the empty text line.
+    #[test]
+    fn a_grown_inline_table_line_may_be_shorter_than_a_text_line() {
+        let short = |stored: i32, filler: usize| {
+            let (mut doc, strip) = one_cell_document(filler, (20000, 0), [0, 0], &["A"]);
+            let mut shape = doc.header.para_shapes[0].clone();
+            (shape.line_spacing_type, shape.line_spacing) = (0, 100);
+            doc.header.para_shapes.push(shape);
+            let id = hwp_model::ParaShapeId(doc.header.para_shapes.len() as u16 - 1);
+            let mut letters = doc.header.char_shapes[0].clone();
+            letters.base_size = 700;
+            doc.header.char_shapes.push(letters);
+            let small = hwp_model::CharShapeId(doc.header.char_shapes.len() as u16 - 1);
+            let table = strip_table(&mut doc, strip);
+            table.placement.as_mut().expect("placement").height = stored;
+            table.inner_margins = [0; 4];
+            let cell = &mut table.cells[0];
+            (cell.height.0, cell.margins) = (stored, [0; 4]);
+            cell.paragraphs[0].para_shape = id;
+            cell.paragraphs[0].char_shape_runs = vec![(0, small)];
+            // So that the last filler count moves the table.
+            with_space_before((doc, strip), 1500)
+        };
+        let (doc, strip) = short(500, 1);
+        let line = synthesized_lines(&doc).1[strip].line_height;
+        let text = crate::lineseg::paragraph_metrics(&doc, &doc.sections[0].paragraphs[strip]);
+        assert!(
+            500 < line && line < text.height,
+            "setup: {line} {}",
+            text.height
+        );
+        let wrong: Vec<_> = [500, 600, 700, 900]
+            .into_iter()
+            .flat_map(|stored| {
+                cache_differences(&format!("stored={stored}"), |filler| short(stored, filler))
+            })
+            .collect();
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
