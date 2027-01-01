@@ -374,6 +374,8 @@ fn an_image_wider_than_the_padded_cell_is_refused() {
         composed(&dir, &fit(20.0), target);
     }
     refused(&dir, &fit(20.1), "layout_overflow", "$.visuals[0].width_mm");
+    // The file stores that room as 5669 HWPUNIT, a little less than 20 mm.
+    refused(&dir, &fit(20.1), "layout_overflow", "exceeds the 19.999 mm");
 }
 
 /// A spanned cell is as wide as its rounded columns (2 x 5669), one unit less than a 40 mm picture

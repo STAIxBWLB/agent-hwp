@@ -2827,7 +2827,7 @@ impl Validator<'_> {
                     format!("{path}.outer_margin_mm"),
                     outer,
                     format!(
-                        "table and outer margins total {outer:.3} mm and exceed available column width {body_width_mm:.3} mm; reduce the left and right margins or the column widths, or place the table in a wider column ({})",
+                        "table and outer margins total {outer:.3} mm; available column width is {body_width_mm:.3} mm; reduce the left and right margins or the column widths, or place the table in a wider column ({})",
                         compared(outer, stored_outer)
                     ),
                 );
@@ -5565,6 +5565,7 @@ fn hwpunit_to_mm_f32(value: i32) -> f32 {
 /// width for a line, or the margins and indent take all of it. `at` says which paragraph it is, and
 /// `width` and `place` describe that column or cell; `parts` says what the width is left from.
 /// A paragraph without text, margins or indent passes whatever the width is.
+/// Every length is the stored one, so it is shown in HWPUNIT too: 20 mm is stored as 19.999 mm.
 fn without_text_width(
     document: &hwp_model::Document,
     paragraph: &hwp_model::Paragraph,
@@ -5594,9 +5595,11 @@ fn without_text_width(
             let named = settings
                 .iter()
                 .filter(|(_, value)| *value != 0)
-                .map(|(name, value)| format!("{name} {:.2}", hwpunit_to_mm_f32(*value)))
+                .map(|(name, value)| {
+                    format!("{name} {:.3}, {value} HWPUNIT", hwpunit_to_mm_f32(*value))
+                })
                 .collect::<Vec<_>>()
-                .join(", ");
+                .join("; ");
             let (named, reduce) = if named.is_empty() {
                 (named, "")
             } else {
@@ -5606,7 +5609,7 @@ fn without_text_width(
                 )
             };
             return Some(format!(
-                "{at} has no room for text in the {:.2} mm width of its {place}{parts}{named}; {reduce}use a wider {place}",
+                "{at} has no room for text in the {:.3} mm width of its {place}{parts}{named}; {reduce}use a wider {place}",
                 hwpunit_to_mm_f32(width.max(0))
             ));
         }
@@ -5622,7 +5625,7 @@ fn without_text_width(
             let width = inner.div_euclid(4) * 4;
             // The rounding can take a width that the lengths in mm do not show.
             let [cell_width, left, right] = [cell.width.0, left.into(), right.into()]
-                .map(|value| format!("{:.2} mm ({value} HWPUNIT)", hwpunit_to_mm_f32(value)));
+                .map(|value| format!("{:.3} mm ({value} HWPUNIT)", hwpunit_to_mm_f32(value)));
             let parts = format!(", {cell_width} wide with padding of {left} left and {right} right");
             cell.paragraphs
                 .iter()

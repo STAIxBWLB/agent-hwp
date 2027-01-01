@@ -654,7 +654,10 @@ fn width_refusals_name_the_next_step() {
         (
             chart,
             ".width_mm",
-            &["reduce width_mm to fit or place the chart in a wider column"],
+            &[
+                "reduce width_mm to fit or place the chart in a wider column",
+                "81.000 mm",
+            ],
         ),
         (
             margins,
@@ -3088,14 +3091,46 @@ fn margins_that_take_the_whole_column_are_refused() {
     };
     for file in ["margin.hwpx", "margin.hwp"] {
         for (block, setting, width) in [
-            (with("Parent"), "margin_left_mm 45.00", "37.99 mm"),
-            (with("Deep"), "margin_left_mm 45.00", "37.99 mm"),
-            (with("Right"), "margin_right_mm 38.00", "37.99 mm"),
-            (with("Both"), "margin_right_mm 20.00", "37.99 mm"),
-            (with("Indent"), "indent_first_line_mm 18.00", "37.99 mm"),
-            (with("Hanging"), "indent_first_line_mm -18.00", "37.99 mm"),
-            (in_cell(with("Cell")), "margin_left_mm 29.00", "table cell"),
-            (in_cell(with("Deep")), "margin_left_mm 45.00", "table cell"),
+            (
+                with("Parent"),
+                "margin_left_mm 45.000, 12756 HWPUNIT",
+                "37.987 mm",
+            ),
+            (
+                with("Deep"),
+                "margin_left_mm 45.000, 12756 HWPUNIT",
+                "37.987 mm",
+            ),
+            (
+                with("Right"),
+                "margin_right_mm 38.001, 10772 HWPUNIT",
+                "37.987 mm",
+            ),
+            (
+                with("Both"),
+                "margin_right_mm 19.999, 5669 HWPUNIT",
+                "37.987 mm",
+            ),
+            (
+                with("Indent"),
+                "indent_first_line_mm 17.999, 5102 HWPUNIT",
+                "37.987 mm",
+            ),
+            (
+                with("Hanging"),
+                "indent_first_line_mm -17.999, -5102 HWPUNIT",
+                "37.987 mm",
+            ),
+            (
+                in_cell(with("Cell")),
+                "margin_left_mm 28.998, 8220 HWPUNIT",
+                "table cell",
+            ),
+            (
+                in_cell(with("Deep")),
+                "margin_left_mm 45.000, 12756 HWPUNIT",
+                "table cell",
+            ),
         ] {
             let input = page(&block, true);
             for expected in [
@@ -3121,7 +3156,12 @@ fn margins_that_take_the_whole_column_are_refused() {
             input["styles"]["Fine"] = json!({"indent_first_line_mm":indent});
             input
         };
-        refused(&dir, &narrow(6.39), file, "indent_first_line_mm 6.39");
+        refused(
+            &dir,
+            &narrow(6.39),
+            file,
+            "indent_first_line_mm 6.389, 1811 HWPUNIT",
+        );
         compose(&dir, &narrow(6.378), file);
         // A table has many first paragraphs, so the message names the cell, at every level.
         let mut outer = table(2, 15, 20);
@@ -3143,7 +3183,7 @@ fn margins_that_take_the_whole_column_are_refused() {
             outer
         };
         for expected in [
-            "has no room for text in the 0.00 mm width of its table cell",
+            "has no room for text in the 0.000 mm width of its table cell",
             "use a wider table cell",
             "$.sections[0].blocks[3]",
         ] {
@@ -3160,7 +3200,18 @@ fn margins_that_take_the_whole_column_are_refused() {
             &dir,
             &page(&plain, true),
             file,
-            "in the 0.00 mm width of its table cell, 3.00 mm (850 HWPUNIT) wide with padding of 1.80 mm (510 HWPUNIT) left and 1.80 mm (510 HWPUNIT) right;",
+            "in the 0.000 mm width of its table cell, 2.999 mm (850 HWPUNIT) wide with padding of 1.799 mm (510 HWPUNIT) left and 1.799 mm (510 HWPUNIT) right;",
+        );
+        // A margin of 0.004 mm takes 1 of the 4 units that the 3.611 mm cell leaves for a line.
+        let mut margined = spacer(3.611, "1");
+        margined["rows"][0]["cells"][0]["blocks"] = json!([with("Hair")]);
+        let mut input = page(&margined, true);
+        input["styles"]["Hair"] = json!({"margin_left_mm":0.004});
+        refused(
+            &dir,
+            &input,
+            file,
+            "right (margin_left_mm 0.004, 1 HWPUNIT); reduce the margins",
         );
         for (block, columned) in [
             (spacer(3.611, "1"), true),
@@ -3224,10 +3275,17 @@ fn a_table_is_checked_with_the_width_the_file_stores() {
         ] {
             refused(&dir, &margined(1.0), file, expected);
         }
+        // Just below 1 mm the lengths stay under the column width, and only the stored sum does not.
+        for expected in [
+            "table and outer margins total 81.998 mm; available column width is 82.000 mm",
+            "stores the total as 23248 HWPUNIT, and 82.000 mm is 23244 HWPUNIT",
+        ] {
+            refused(&dir, &margined(0.998), file, expected);
+        }
         compose(&dir, &margined(0.98), file);
         // The totals are named too when the lengths alone are too wide: 1.01 mm is stored as 286.
         for expected in [
-            "table and outer margins total 82.010 mm and exceed available column width 82.000 mm",
+            "table and outer margins total 82.010 mm; available column width is 82.000 mm",
             "stores the total as 23251 HWPUNIT, and 82.000 mm is 23244 HWPUNIT",
         ] {
             refused(&dir, &margined(1.01), file, expected);
