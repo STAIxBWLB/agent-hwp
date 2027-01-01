@@ -71,7 +71,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   every paragraph, whatever the line spacing. Pages of such files can break elsewhere than before.
   The saved line positions of a `.hwp` change only in sections with a keep rule or a floating table,
   where `ahwp` takes them from the same layout. Text set closer than 160 percent keeps the old distance
-  next to a paragraph with shading, a border or an object in the text flow, which would cover it.
+  next to a paragraph with shading or a border, of its box or its letters, or with an object in the
+  text flow, which would cover it. Smaller text below it is set as far from it as in the `.hwp`.
 - `ahwp render` paints the shading of a paragraph above every picture behind the text, as Hangul does
   (#992). A page with such a picture in its body used to move the shading of all its paragraphs below
   the behind-text pictures, those of the header and footer included, so the picture hid the shading.

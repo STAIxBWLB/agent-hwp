@@ -118,10 +118,13 @@ In the `.hwp`, `ahwp` saves every text line of a body paragraph at the size of t
 character, also a line that holds only larger text. In the saved lines and the `.hwp` preview, what
 follows larger text, such as the next region and its divider, therefore starts too high, in one column
 too (#1014). Start the paragraph with its largest text or keep one size.
-The `.hwpx` preview follows the line spacing with two exceptions. Between text below 160 percent and a
-paragraph with shading, a border or an object in the text flow it keeps the distance of 160 percent, so
-that neither covers the text. With a line spacing below 100 percent the next paragraph starts higher
-than in the `.hwp` preview, which starts no line above the bottom of the one before.
+The `.hwpx` preview follows the line spacing with three exceptions. Between text below 160 percent and
+a paragraph with shading, a border or an object in the text flow it keeps the distance of 160 percent,
+so that neither covers the text. Shading or a border of letters counts too. Smaller text below such a
+paragraph starts a little lower, so that the lines are as far apart as in the `.hwp` preview. With a
+line spacing below 100 percent the next paragraph can start higher than in the `.hwp` preview, which
+starts no line above the bottom of the one before. The two differ when the line spacing and the space
+between the paragraphs add up to less than the height of the line.
 In the `.hwpx` preview, an empty paragraph right after a `columns` block counts as 10 pt whatever its
 style (#1000). Keep such a paragraph at 10 pt. To add space, give the text paragraph that comes next a
 `style` that sets `spacing_before_pt`. If a table comes next, put a second empty paragraph with that
