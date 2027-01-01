@@ -2861,17 +2861,16 @@ impl Validator<'_> {
             }
             if (width - column_sum).abs() > 0.01 {
                 // Not rounded: the rounded sum can be a HWPUNIT wider and be refused itself (#1039).
-                // Columns of 2000 mm in all can add up to a hair more than a dimension may be.
-                let shown = if column_sum <= 2000.0 + 0.01 {
-                    column_sum.min(2000.0)
+                // A dimension is at most 2000 mm, and columns can add up to more than that.
+                let usable = column_sum.min(2000.0);
+                let message = if (usable - column_sum).abs() > 0.01 {
+                    format!(
+                        "table width {width} mm must equal column sum {column_sum} mm, which is more than a width may be (2000 mm); reduce the column widths or omit width_mm"
+                    )
                 } else {
-                    column_sum
+                    format!("table width {width} mm must equal column sum {usable} mm")
                 };
-                self.issue(
-                    "inconsistent_width",
-                    format!("{path}.width_mm"),
-                    format!("table width {width} mm must equal column sum {shown} mm"),
-                );
+                self.issue("inconsistent_width", format!("{path}.width_mm"), message);
             }
         }
         let mut occupied = vec![vec![false; columns.len()]; rows.len()];
