@@ -3153,8 +3153,10 @@ fn layout_document_pages(
                 // page. A second zero then starts a page without a flag. The cache
                 // decided that with the line and paragraph spacing, so do not measure
                 // the fit again. The same holds for a picture or chart that does not fit below
-                // the only line of a page (#994).
-                let return_wrap = (flowing || visual.is_some()) && col_count == 1 && seg.v_pos == 0;
+                // the only line of a page (#994), and for a lone inline table (#987).
+                let return_wrap = (flowing || visual.is_some() || lone_inline_table)
+                    && col_count == 1
+                    && seg.v_pos == 0;
                 let (saved_boundary, saved_page_break) = if seg.flags & 0x3 != 0 {
                     (true, seg.flags & 0x1 != 0)
                 } else if (seg.v_pos < prev_v_pos
@@ -5750,7 +5752,7 @@ fn measured_table_height(
         notes,
         cell_anchor,
     );
-    row_h.iter().sum()
+    rows_height(&row_h)
 }
 
 /// The resolved origin of a B23 floating table (design-150 A4), or `None` (main) when its
@@ -6056,6 +6058,13 @@ fn flow_table_cell_anchor<'s>(
 /// a line that ends exactly at the limit just past it (#987).
 fn exceeds_in_units(value: f32, limit: f32) -> bool {
     (value * 100.0).round() > (limit * 100.0).round()
+}
+
+/// The sum of the heights of a table's rows, in pt. The sum is made in `f64`: on a tall page the
+/// rounding of many equal rows in `f32` adds up to more than half a HWPUNIT, which
+/// [`exceeds_in_units`] would count (#987).
+fn rows_height(rows: &[f32]) -> f32 {
+    rows.iter().copied().map(f64::from).sum::<f64>() as f32
 }
 
 /// The page origin (left, top) in pt of a floating text box, shape or equation that takes the
@@ -7826,7 +7835,7 @@ fn layout_table<'s>(
         notes,
         cell_anchor,
     );
-    let original_total: f32 = row_h.iter().sum();
+    let original_total = rows_height(&row_h);
 
     // Prefixes are table-relative so every page fragment can add its own y.
     let col_x: Vec<f32> = prefix_sums(&col_w, x);
@@ -7942,7 +7951,7 @@ fn layout_table<'s>(
         row_prefix = prefix_sums(&row_h, 0.0);
     }
     report_cell_overflow(warnings, overflow);
-    let total_h: f32 = row_h.iter().sum();
+    let total_h = rows_height(&row_h);
     let equation_row_growth = (total_h - original_total).max(0.0);
     // The keep probe needs the same grown rows and legal boundaries but
     // must not paginate or paint the grid. A floating continuation starts
@@ -17547,22 +17556,41 @@ mod inline_table_anchor_cursor_tests {
         let mut store = crate::fonts::tests::isolated_layout_font(&mut doc);
         let mut warnings = crate::RenderIssueAccumulator::new();
         let (_, map) = layout_document_with_segments(&doc, &mut store, &mut warnings);
+        let paras = &doc.sections[0].paragraphs;
         let page = doc.sections[0]
             .section_def()
             .and_then(|def| def.page.as_ref())
             .expect("page");
         let body_top = (page.margin_top.0 + page.margin_header.0) as f32 / 100.0;
-        let strip = strip.to_string();
-        let row = map
-            .rows
+        let columns = paras[0]
+            .controls
             .iter()
-            .find(|row| {
-                row.kind == crate::segment_map::kind::TABLE
-                    && row.id.split('.').nth(2) == Some(strip.as_str())
+            .find_map(|control| match control {
+                Control::Generic(g) => g.column_def.as_ref(),
+                _ => None,
             })
-            .expect("the table row");
-        // Less than the one text line that is above the table where it did not move.
-        row.bbox.as_ref().expect("a box").y0 < body_top + 10.0
+            .map_or(1, |def| usize::from(def.count));
+        // The columns of all pages counted in reading order.
+        let place = |para: usize| {
+            let path = format!("0.{para}");
+            let row = map
+                .rows
+                .iter()
+                .find(|row| row.id.split_once('.').is_some_and(|(_, at)| at == path))?;
+            let bbox = row.bbox.as_ref()?;
+            let right = columns == 2 && bbox.x0 > page.width.0 as f32 / 200.0;
+            Some((row.page * columns + usize::from(right), bbox.y0))
+        };
+        let (at, top) = place(strip).expect("the row of the table");
+        // A paragraph that prints nothing has no box: it opens the document here.
+        let before = place(strip - 1).map_or(0, |(at, _)| at);
+        assert!(at - before <= 1, "{before} to {at}");
+        let moved = at > before;
+        assert!(
+            !moved || (top - body_top).abs() < 10.0,
+            "{top} in column {at}"
+        );
+        moved
     }
 
     /// The combinations of `tables` (lines in the cell, paragraphs above the table) and of the
@@ -17608,6 +17636,69 @@ mod inline_table_anchor_cursor_tests {
         wrong
     }
 
+    /// Gives the strip's table `rows` rows, each `extra` HWPUNIT higher than it was, on a page
+    /// that is high enough for them.
+    fn repeat_rows(doc: &mut Document, strip: usize, rows: u16, extra: i32) {
+        let table = strip_table(doc, strip);
+        let cells = table.cells.clone();
+        table.row_cell_counts = vec![table.row_cell_counts[0]; usize::from(rows)];
+        table.rows = rows;
+        table.cells = (0..rows)
+            .flat_map(|row| {
+                cells.iter().cloned().map(move |mut cell| {
+                    cell.row = row;
+                    cell.height.0 += extra;
+                    cell
+                })
+            })
+            .collect();
+        for control in &mut doc.sections[0].paragraphs[0].controls {
+            if let Control::SectionDef(def) = control {
+                def.page.as_mut().expect("page").height.0 = 800_000;
+            }
+        }
+    }
+
+    /// #987: the same for a table of many equal rows, whose heights summed in `f32` are off by more
+    /// than half a unit.
+    #[test]
+    fn a_long_inline_table_that_ends_at_the_body_bottom_stays_on_its_page() {
+        let wrong = exact_fit_errors(
+            &[(1, 1)],
+            [0, 0],
+            |doc, strip| repeat_rows(doc, strip, 200, 13),
+            false,
+        );
+        assert!(wrong.is_empty(), "{wrong:?}");
+    }
+
+    /// #987: an inline table right after the empty paragraph that opens the section. Where it moves
+    /// to the next page, both lines are saved at position 0, and the table fits below the height of
+    /// the empty line but not below its advance.
+    #[test]
+    fn a_saved_table_after_the_opening_paragraph_is_on_the_page_it_was_saved_on() {
+        for less in (0..2000).step_by(100) {
+            let (mut doc, strip) = grown_strip_document(1, 3, [0, 0]);
+            let first = &mut doc.sections[0].paragraphs[0];
+            first
+                .chars
+                .retain(|c| !matches!(c, hwp_model::HwpChar::Text(_)));
+            let (doc, strip) = body_ending_at_the_strip((doc, strip), less);
+            let mut saved = doc.clone();
+            crate::lineseg::synthesize_linesegs(
+                &mut saved,
+                &mut crate::fonts::tests::isolated_layout_font(&mut doc.clone()),
+                &mut crate::RenderIssueAccumulator::new(),
+            );
+            let moved = [
+                synthesized_lines(&doc).1[strip].v_pos == 0,
+                strip_moved(&doc, strip),
+                strip_moved(&saved, strip),
+            ];
+            assert_eq!(moved, [less > 0; 3], "{less} units too many");
+        }
+    }
+
     /// #987: a line that ends exactly at the body bottom stays and one unit more moves the table,
     /// in the preview and in the synthesized cache alike, whatever the space before the table
     /// does to the `f32` sum: with and without outer margins, and next to a floating table.
@@ -17648,7 +17739,9 @@ mod inline_table_anchor_cursor_tests {
                     paras[1].header.break_type |= 0x08;
                 }
             };
-            let wrong = exact_fit_errors(&[(1, 7), (2, 23), (3, 12)], [0, 0], change, false);
+            // In the last column the break would be on the table itself if nothing were above it.
+            let first = if last { (1, 2) } else { (1, 1) };
+            let wrong = exact_fit_errors(&[first, (1, 7), (2, 23), (3, 12)], [0, 0], change, false);
             assert!(wrong.is_empty(), "last={last}: {wrong:?}");
         }
     }
