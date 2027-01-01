@@ -736,7 +736,10 @@ The saved lines of these files and of two re-saved probes in `corpus/hancom-repr
 - TOP_AND_BOTTOM at the top of its paragraph, 9000 high: the paragraph's lines start at 9000. A
   following paragraph that would overlap the picture starts at exactly its lower edge, and the
   space before the paragraph is absorbed.
-- SQUARE away from both edges of the column: Hangul puts text on both sides. The renderer does not.
+- SQUARE away from both edges of the column: Hangul puts text on both sides. The renderer does not
+  when it lays the lines out itself. Hangul saves such a line as two parts with one vertical position:
+  in `wrap2` one part starts at 0 and is 2000 wide, the other starts at 7670 and is 34850 wide. The
+  renderer draws saved parts side by side when the second starts at or after the end of the first.
 - TOP_AND_BOTTOM with a negative vertical offset and its control inside the text
   (`issue-633-wrapcode5`, `issue-696`): Hangul pushed no line, and the renderer pushes none.
 

@@ -23,15 +23,17 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   paragraph it reserves. Table
   cells and the body of a section with several columns take inline visuals only.
 - `ahwp render` lays body text out around a `square` or `top_and_bottom` picture anchored to a
-  paragraph (#989). It used to draw the text over the picture, or the picture below its place when the
-  file held saved lines, and it ignored the stated offsets. Saved lines stay where they are; the picture
-  goes above them only when they show that it pushed them down. The picture must come before the text of
-  its paragraph, in a body of one column, and a `square` picture must touch the left or right edge of
-  the column. Text on both sides of a picture, a caption, a negative vertical offset and a paragraph
-  that crosses the page or moves to the next one whole (#1027) keep the old drawing. The lines that
-  `ahwp` saves in a file do not change, so text can still be drawn over the picture in a `.hwp` that
-  `ahwp compose` or `ahwp convert` wrote: it holds lines that ignore the picture. Render the `.hwpx`
-  from `ahwp compose` instead, which holds none.
+  paragraph (#989). It used to draw the text over the picture, or the picture below its place when
+  the file held saved lines, and it ignored the stated offsets. Saved lines stay where they are; the
+  picture goes above them only when they show that it pushed them down. Two saved parts of one line,
+  left and right of an object, are drawn side by side instead of one below the other. The picture
+  must come before the text of its paragraph, in a body of one column, and a `square` picture must
+  touch the left or right edge of the column. Text on both sides of a picture in a file without saved
+  lines, a caption, a negative vertical offset and a paragraph that crosses the page or moves to the
+  next one whole (#1027) keep the old drawing. The lines that `ahwp` saves in a file do not change,
+  so text can still be drawn over the picture in a `.hwp` that `ahwp compose` or `ahwp convert`
+  wrote: it holds lines that ignore the picture. Render the `.hwpx` from `ahwp compose` instead,
+  which holds none.
 - Put a DocumentSpec 2.1 picture in a section's header or footer with `location.header` or
   `location.footer` (#880), for example a chapter tab that repeats on every page of its chapter.
   Supported are the paper and the page with `behind_text`. `ahwp render` now draws such pictures at
