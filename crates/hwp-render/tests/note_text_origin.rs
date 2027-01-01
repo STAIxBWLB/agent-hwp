@@ -8,8 +8,13 @@ use hwp_model::{
     BorderFillId, Cell, Control, GenericControl, GsoPlacement, HwpChar, HwpUnit, Paragraph,
     ParagraphList, Table,
 };
-use hwp_render::display::Item;
+use hwp_render::display::{Item, PathCmd};
 use hwp_render::{FontStore, RenderIssueAccumulator};
+
+#[path = "support/font.rs"]
+mod font;
+#[path = "../../hwp-cli/tests/common/temp_path.rs"]
+mod temp_path;
 
 const RED: u32 = 0x0000_00ff;
 const BLUE: u32 = 0x00ff_0000;
@@ -642,5 +647,349 @@ fn mixed_inline_table_with_cell_notes_keeps_the_note_area() {
             .count(),
         1,
         "the cell note still appears once"
+    );
+}
+
+/// What stands at the bottom of the page above the notes.
+#[derive(Clone, Copy, Debug)]
+enum Tail {
+    Text,
+    TableThenText,
+    TextThenTable,
+    /// The line below the table carries a second note.
+    TableThenNote,
+    /// The last line in the table carries a second note.
+    NoteInTable,
+    /// A paragraph of several lines that carries a second note in its first line.
+    LongText,
+    /// The same with the second note in its third line.
+    LongTextNoteLater,
+}
+
+/// `fillers` one-line paragraphs, the first with a footnote, then `tail`. None has saved lines.
+/// The table's cell is blue, the cells of the notes are red, and only body text has letters.
+fn body_above_a_note(fillers: usize, tail: Tail) -> hwp_model::Document {
+    let mut doc = hwp_convert::from_markdown("A\n");
+    let red = add_fill(&mut doc, RED);
+    let blue = add_fill(&mut doc, BLUE);
+    let mut line = doc.sections[0].paragraphs[0].clone();
+    line.line_segs.clear();
+    line.controls.clear();
+    line.chars.retain(|ch| matches!(ch, HwpChar::Text(_)));
+    let mut shape = doc.header.para_shapes[line.para_shape.0 as usize].clone();
+    shape.border_fill_id = 0;
+    let mut styled = |keep: u32| {
+        let mut shape = shape.clone();
+        shape.attr1 |= keep;
+        doc.header.para_shapes.push(shape);
+        hwp_model::ParaShapeId(doc.header.para_shapes.len() as u16 - 1)
+    };
+    let (plain, kept) = (styled(0), styled(1 << 17));
+    line.para_shape = plain;
+
+    let note = |height: i32| {
+        let mut note = table_para(red, 5_000);
+        if let Control::Table(table) = &mut note.controls[0] {
+            table.cells[0].height = HwpUnit(height);
+        }
+        note
+    };
+    // The stored height holds one line of the three.
+    let mut grown = marker_table(blue, 5_000);
+    grown.cells[0].paragraphs = vec![line.clone(); 3];
+    if let Tail::NoteInTable = tail {
+        attach_note(&mut grown.cells[0].paragraphs[2], note(3_000));
+    }
+    let mut table = Paragraph {
+        para_shape: plain,
+        ..Paragraph::default()
+    };
+    table.chars.push(HwpChar::ExtCtrl {
+        code: hwp_model::ctrl_char::OBJECT,
+        ctrl_id: *b"tbl ",
+        payload: vec![0; 12],
+        ctrl_index: Some(0),
+    });
+    table.controls.push(Control::Table(grown));
+
+    let body = &mut doc.sections[0].paragraphs;
+    for _ in 0..fillers {
+        body.push(line.clone());
+    }
+    attach_note(&mut body[1], note(6_000));
+    match tail {
+        Tail::Text => {}
+        Tail::TableThenText | Tail::TableThenNote | Tail::NoteInTable => {
+            if let Tail::TableThenNote = tail {
+                attach_note(&mut line, note(3_000));
+            }
+            table.para_shape = kept;
+            body.extend([table, line]);
+        }
+        Tail::TextThenTable => {
+            line.para_shape = kept;
+            body.extend([line, table]);
+        }
+        Tail::LongText | Tail::LongTextNoteLater => {
+            let note_line = if let Tail::LongText = tail { 0 } else { 2 };
+            let mut long = line.clone();
+            for at in 0..6 {
+                if at == note_line {
+                    attach_note(&mut long, note(3_000));
+                }
+                if at == 5 {
+                    break;
+                }
+                long.chars
+                    .push(HwpChar::CharCtrl(hwp_model::ctrl_char::LINE_BREAK));
+                long.chars.push(HwpChar::Text('A'));
+            }
+            body.push(long);
+        }
+    }
+    doc
+}
+
+/// The one-letter face, and every font of `doc` named after it: a line without glyphs is not
+/// laid out. The store reads the file when it first needs the face, so keep the path as long.
+fn fixture_fonts(doc: &mut hwp_model::Document) -> (FontStore, temp_path::TempPath) {
+    let family = "HWP Layout Fixture";
+    let file = temp_path::TempPath::new(
+        "note-room",
+        &format!("{:?}.ttf", std::thread::current().id()),
+    );
+    std::fs::write(&file, font::weight_font(family, 400)).unwrap();
+    let mut fonts = FontStore::new_isolated();
+    fonts.load_file(&file).unwrap();
+    for face in doc.header.fonts.iter_mut().flatten() {
+        face.name = family.into();
+    }
+    (fonts, file)
+}
+
+/// The number of text lines on every page.
+fn body_lines(doc: &hwp_model::Document, store: &mut FontStore) -> Vec<usize> {
+    let mut warnings = RenderIssueAccumulator::new();
+    let list = hwp_render::layout::layout_document(doc, store, &mut warnings);
+    let letter = |item: &&Item| matches!(item, Item::Glyphs { run, .. } if run.text.contains('A'));
+    list.pages
+        .iter()
+        .map(|page| page.items.iter().filter(letter).count())
+        .collect()
+}
+
+/// Every page as the bottom of its lowest text line or body table, the separator of its notes, and the
+/// number of its red cells.
+fn body_and_separators(doc: &hwp_model::Document, store: &mut FontStore) -> Vec<(f32, f32, usize)> {
+    let mut warnings = RenderIssueAccumulator::new();
+    let list = hwp_render::layout::layout_document(doc, store, &mut warnings);
+    list.pages
+        .iter()
+        .map(|page| {
+            let rects = |color: u32| {
+                page.items.iter().filter_map(move |item| match item {
+                    Item::Rect { y, h, fill, .. } if *fill == color => Some((*y, y + h)),
+                    _ => None,
+                })
+            };
+            let letters = page.items.iter().filter_map(|item| match item {
+                // A saved line ends 0.15 em below its baseline.
+                Item::Glyphs { y, run, .. } if run.text.contains('A') => {
+                    Some(y + 0.15 * run.size_pt)
+                }
+                _ => None,
+            });
+            let body = rects(BLUE)
+                .map(|(_, bottom)| bottom)
+                .chain(letters)
+                .fold(0.0, f32::max);
+            let note = rects(RED).map(|(top, _)| top).fold(f32::INFINITY, f32::min);
+            // The separator is the last rule above the note.
+            let separator = page
+                .items
+                .iter()
+                .filter_map(|item| match item {
+                    Item::Path { commands, .. } => match commands.first() {
+                        Some(PathCmd::MoveTo(_, y)) => Some(*y),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .filter(|y| *y < note && note.is_finite())
+                .fold(f32::NEG_INFINITY, f32::max);
+            (body, separator, rects(RED).count())
+        })
+        .collect()
+}
+
+/// #987: text without saved lines stops above the notes of its page, and so does a kept pair of
+/// a line and a grown table, whichever comes first. The page is still filled to within a line.
+#[test]
+fn body_without_saved_lines_stops_above_the_notes_of_its_page() {
+    for (tail, notes) in [
+        (Tail::Text, 1),
+        (Tail::TableThenText, 1),
+        (Tail::TextThenTable, 1),
+        (Tail::TableThenNote, 2),
+        (Tail::NoteInTable, 2),
+        (Tail::LongText, 2),
+    ] {
+        let mut slack = f32::INFINITY;
+        let mut pages = 0;
+        for fillers in 20..60 {
+            let mut doc = body_above_a_note(fillers, tail);
+            let (mut store, _file) = fixture_fonts(&mut doc);
+            let drawn = body_and_separators(&doc, &mut store);
+            pages = pages.max(drawn.len());
+            assert_eq!(
+                drawn.iter().map(|page| page.2).sum::<usize>(),
+                notes,
+                "{tail:?} {fillers}: every note is drawn once"
+            );
+            for (at, &(body, separator, red)) in drawn.iter().enumerate() {
+                if red == 0 {
+                    continue;
+                }
+                assert!(separator.is_finite(), "{tail:?} {fillers}: a separator");
+                assert!(
+                    body <= separator + 0.01,
+                    "{tail:?} {fillers}: page {at} text ends at {body}, its notes at {separator}"
+                );
+                slack = slack.min(separator - body);
+            }
+        }
+        assert!(pages > 1, "{tail:?}: the sweep crosses a page");
+        assert!(
+            slack < 21.5,
+            "{tail:?}: {slack} pt stay free above the notes"
+        );
+    }
+}
+
+/// #987: the kept pair leaves the page together when the notes take its room.
+#[test]
+fn a_kept_pair_moves_as_one_when_the_notes_take_its_room() {
+    for tail in [
+        Tail::TableThenText,
+        Tail::TextThenTable,
+        Tail::TableThenNote,
+        Tail::NoteInTable,
+    ] {
+        // The pair alone: the page on which its two paragraphs are drawn.
+        let pages_of = |fillers: usize| {
+            let mut doc = body_above_a_note(fillers, tail);
+            let (mut store, _file) = fixture_fonts(&mut doc);
+            let mut warnings = RenderIssueAccumulator::new();
+            let (_, map) =
+                hwp_render::layout::layout_document_with_segments(&doc, &mut store, &mut warnings);
+            let last = doc.sections[0].paragraphs.len() - 1;
+            [last - 1, last].map(|para| {
+                map.rows
+                    .iter()
+                    .find(|row| {
+                        row.kind == "para"
+                            && row
+                                .id
+                                .split_once('.')
+                                .is_some_and(|(_, path)| path == format!("0.{para}"))
+                    })
+                    .map(|row| row.page)
+            })
+        };
+        let mut moved = 0;
+        for fillers in 20..60 {
+            let [first, second] = pages_of(fillers);
+            assert!(first.is_some(), "{tail:?} {fillers}");
+            assert_eq!(first, second, "{tail:?} {fillers}");
+            moved += usize::from(first != pages_of(20)[0]);
+        }
+        assert!(moved > 0, "{tail:?}: the sweep moves the pair");
+    }
+}
+
+/// #987: saved lines synthesized for the same document open their pages at the same lines, so
+/// the two readings draw the body at one place each and both clear the notes.
+#[test]
+fn synthesized_lines_leave_the_room_of_the_notes() {
+    for tail in [
+        Tail::Text,
+        Tail::TableThenText,
+        Tail::TextThenTable,
+        Tail::TableThenNote,
+        Tail::NoteInTable,
+        Tail::LongText,
+        Tail::LongTextNoteLater,
+    ] {
+        for fillers in 20..60 {
+            let mut doc = body_above_a_note(fillers, tail);
+            let (mut store, _file) = fixture_fonts(&mut doc);
+            let plain = body_and_separators(&doc, &mut store);
+            let plain_lines = body_lines(&doc, &mut store);
+            let mut warnings = RenderIssueAccumulator::new();
+            hwp_render::lineseg::synthesize_linesegs(&mut doc, &mut store, &mut warnings);
+            let saved = body_and_separators(&doc, &mut store);
+            assert_eq!(saved.len(), plain.len(), "{tail:?} {fillers}: pages");
+            assert_eq!(
+                body_lines(&doc, &mut store),
+                plain_lines,
+                "{tail:?} {fillers}: lines on each page"
+            );
+            let notes = |pages: &[(f32, f32, usize)]| pages.iter().map(|p| p.2).collect::<Vec<_>>();
+            assert_eq!(
+                notes(&saved),
+                notes(&plain),
+                "{tail:?} {fillers}: notes on each page"
+            );
+            for &(body, separator, red) in saved.iter().filter(|page| page.2 > 0) {
+                assert!(
+                    body <= separator + 0.01,
+                    "{tail:?} {fillers}: {red} notes, text ends at {body}, notes at {separator}"
+                );
+            }
+        }
+    }
+}
+
+/// #987: a note of a paragraph with saved lines belongs to the page of the line that carries it,
+/// also when the paragraph opens a page or crosses one.
+#[test]
+fn a_note_follows_its_saved_line_over_a_page_break() {
+    // The first line's note, in a paragraph that crosses the page and in one that opens it.
+    for (fillers, notes) in [(25, [2, 0]), (28, [1, 1])] {
+        let mut doc = body_above_a_note(fillers, Tail::LongText);
+        let (mut store, _file) = fixture_fonts(&mut doc);
+        let mut warnings = RenderIssueAccumulator::new();
+        hwp_render::lineseg::synthesize_linesegs(&mut doc, &mut store, &mut warnings);
+        let drawn = body_and_separators(&doc, &mut store);
+        assert_eq!(
+            drawn.iter().map(|page| page.2).collect::<Vec<_>>(),
+            notes,
+            "{fillers}"
+        );
+    }
+    // The last line's note, in a paragraph that crosses the page.
+    let mut doc = body_above_a_note(28, Tail::Text);
+    let red = add_fill(&mut doc, RED);
+    let mut long = doc.sections[0].paragraphs[2].clone();
+    for _ in 0..5 {
+        long.chars
+            .push(HwpChar::CharCtrl(hwp_model::ctrl_char::LINE_BREAK));
+        long.chars.push(HwpChar::Text('A'));
+    }
+    attach_note(&mut long, table_para(red, 5_000));
+    doc.sections[0].paragraphs.push(long);
+    let (mut store, _file) = fixture_fonts(&mut doc);
+    let mut warnings = RenderIssueAccumulator::new();
+    hwp_render::lineseg::synthesize_linesegs(&mut doc, &mut store, &mut warnings);
+    let lines = &doc.sections[0].paragraphs.last().unwrap().line_segs;
+    assert!(
+        lines[1..].iter().any(|line| line.v_pos == 0),
+        "the paragraph crosses a page"
+    );
+    let drawn = body_and_separators(&doc, &mut store);
+    assert_eq!(
+        drawn.iter().map(|page| page.2).collect::<Vec<_>>(),
+        [1, 1],
+        "the last line"
     );
 }

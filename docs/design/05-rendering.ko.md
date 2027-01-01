@@ -115,6 +115,8 @@ body_bottom     = h - (margin_bottom + margin_footer) / 100
 
 섹션에서 처음 나온 `b"head"`/`b"foot"` gso를 모든 페이지에 반복. 각주는 `footnote::collect_notes`로 섹션 전체 번호 매김 후, 페이지별 앵커 노트를 스크래치에 y=0부터 쌓아 총높이 측정 → 블록 하단을 `body_bottom`에 닿게 위로 올리고 구분선(`body_width*0.34` 폭) + `translate_item`으로 합친다. 주석 글자는 단 왼쪽에서 단 전체 폭으로 시작하고, 그리는 번호는 `shape::note_auto_text`가 본문 안에 셰이핑하는 주석 자신의 자동 번호(atno 종류 1/2)뿐이며, 위첨자 번호는 `shape::apply_auto_superscript`가 본문 크기의 75%로 그린다(규칙 B19).
 
+저장 줄이 없는 문단은 그 쪽의 각주 위에서 끝난다(#987). 줄마다 자기 높이에 그 쪽에 이미 있는 각주와 그 줄에 달린 각주의 높이를 더한 자리가 필요하고, 함께 두는 묶음은 자기 각주까지 더해 통째로 그 자리가 필요하다. 각주 때문에 빈 쪽에도 들어갈 수 없는 줄이나 묶음은 그 각주를 셈하지 않는다. `synthesize_linesegs`도 같은 줄에서 쪽을 나눈다: 레이아웃이 들어간 마지막 줄의 끝(`BodyAnchor::room`)을 넘겨준다. 세 쪽에 걸친 문단은 둘째 쪽에도 그 높이를 쓴다. 저장된 줄은 이미 이 자리를 비워 둔다: 측정한 파일에서 각주가 있는 63쪽 중 62쪽(44개 파일)은 각주가 없었다면 다음 저장 줄이 들어갔을 것이고, 62쪽은 줄과 각주가 본문 안에 들어간다. 각주는 저장 줄이 쪽을 새로 열거나 쪽을 넘는 문단에서도 그 표시가 있는 줄의 쪽에 놓인다.
+
 ### 1.8 다단(multi-column) — `cold`/`ColumnDef`
 
 **IR:** `cold` CTRL_HEADER → `ColumnDef{count,kind,direction,same_width,gap,widths,divider}`. hwp5는 페이로드에서 파싱(실측 `08 10 dc 08 …` = attr `0x1008`[bit2-9 단수·bit12 동일폭] + gap 2268), hwpx는 `<hp:colPr>` 속성에서. hwplib COLDEF와 bit단위 일치.
