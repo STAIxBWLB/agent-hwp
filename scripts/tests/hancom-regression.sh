@@ -637,6 +637,39 @@ for kind in pipe file; do
 done
 exec 8>&-
 
+# The open of the lock is where this one fails. In POSIX mode a failed `exec` ends the shell.
+dest="$ROOT/gone-before-lock"
+stub_command shasum "rmdir '$dest' 2>/dev/null"
+status="$(run_gate "$dest" PATH="$STUB_DIR:$PATH" POSIXLY_CORRECT=1)"
+if [[ "$status" == '2' ]] && grep -F 'the destination cannot be read' "$dest.log" >/dev/null; then
+  pass 'a destination that cannot be opened is refused with exit 2 in POSIX mode'
+else
+  fail 'unopened destination' "expected exit 2, got $status"
+fi
+
+# Options a caller's BASH_ENV turns on.
+printf '%s\n' 'shopt -s nocasematch' >"$ROOT/shell-env"
+mkdir "$ROOT/case-repo"
+mkdir "$ROOT/CASE-REPO" 2>/dev/null || true # the same directory where case does not count
+status=0
+env HWP_BIN="$STUB_HWP" HWP_REGRESSION_GENERATOR="$STUB_GEN" BASH_ENV="$ROOT/shell-env" \
+  HWP_REGRESSION_REPO="$ROOT/case-repo" bash "$GATE" "$ROOT/CASE-REPO/out" \
+  >"$ROOT/case-repo.log" 2>&1 || status=$?
+if [[ "$status" == '2' && ! -e "$ROOT/CASE-REPO/out" ]] \
+  && grep -F 'outside the repository' "$ROOT/case-repo.log" >/dev/null; then
+  pass 'nocasematch still refuses the repository in another case'
+else
+  fail 'repository in another case' "expected exit 2, got $status"
+fi
+printf '%s\n' 'shopt -s failglob' >"$ROOT/shell-env"
+dest="$ROOT/failglob"
+status="$(run_gate "$dest" BASH_ENV="$ROOT/shell-env")"
+if [[ "$status" == '3' && -L "$dest/current" ]]; then
+  pass 'failglob does not stop a first run'
+else
+  fail 'failglob on a first run' "expected exit 3, got $status"
+fi
+
 dest="$ROOT/through"
 mkdir -p "$dest/gen-run/receipts" "$dest/elsewhere"
 for target in gen-run/receipts gen-run/../elsewhere; do

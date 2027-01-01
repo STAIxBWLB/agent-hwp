@@ -60,8 +60,6 @@
 #   4  unknown: the finished set is in the destination, but the run could not
 #      confirm which generation `current` serves. No generation was removed.
 set -uo pipefail
-# BASHOPTS or BASH_ENV can turn these on, and the prune filter below must match exact names.
-shopt -u nocasematch nocaseglob
 # A reader of the output that has gone away must not replace an exit status below with 141.
 trap '' PIPE
 # Under pipefail, `printf ... | grep -q` can read a match as a miss: grep -q exits on the
@@ -177,6 +175,9 @@ DEST_REAL="$(python3 -c 'from pathlib import Path; import sys; print(Path(sys.ar
 if [[ "$DEST_REAL" == "$REPO_REAL" || "$DEST_REAL" == "$REPO_REAL/"* ]]; then
   refuse "regression destination must be outside the repository: $DEST_REAL"
 fi
+# BASHOPTS or BASH_ENV can turn these on. The generation names below need exact matches and a
+# scan that may find none; the comparison above only refuses more with them, so it comes first.
+shopt -u nocasematch nocaseglob failglob
 DEST="$DEST_REAL"
 if ! mkdir -p "$DEST" || [[ ! -d "$DEST" ]]; then
   refuse "the destination is not a directory this run can create or use: $DEST" \
@@ -248,7 +249,8 @@ print(json.dumps({
 # One run at a time per destination, or one run could prune what another has just
 # published. The lock belongs to descriptor 9, so it leaves no file behind and the
 # kernel drops it once this run and every command it started have ended.
-exec 9<"$DEST" || {
+# `command` keeps a failed open from ending the shell itself in POSIX mode.
+command exec 9<"$DEST" || {
   refuse "the destination cannot be read: $DEST. Check its permissions, then run again."
 }
 python3 -I -c '
