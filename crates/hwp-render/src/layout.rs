@@ -2841,6 +2841,11 @@ fn layout_document_pages(
                                 page_budget_spent = true;
                                 break;
                             }
+                            if i == 0 {
+                                // No part of the paragraph is on the page before, even when it
+                                // paints nothing.
+                                rec.line_moved(rec.current_owner(), page.items.len(), &page);
+                            }
                             grid_bottom = 0.0;
                             prev_v_pos = -1;
                             // The continuation is real flow on the new page: a later explicit
@@ -18475,20 +18480,13 @@ mod inline_table_anchor_cursor_tests {
                 if let Some(beside) = &beside {
                     put_before_the_table(&mut doc, strip, beside.clone());
                 }
-                let mut got = drawn(&doc, strip);
+                let got = drawn(&doc, strip);
                 // An explicit break keeps half the space before its paragraph (rule B5). A line
                 // that opens a page by itself has none (rule B11).
                 let para = &mut doc.sections[0].paragraphs[strip];
                 para.header.break_type |= 0x04;
                 doc.header.para_shapes[para.para_shape.0 as usize].spacing_top = 0;
-                let mut want = drawn(&doc, strip);
-                if line_moves && !painted {
-                    // A paragraph that paints nothing is reported on the page it began on, here
-                    // the page before, whatever it holds.
-                    let own = format!(".0.{strip} ");
-                    got.2.retain(|row| !row.contains(&own));
-                    want.2.retain(|row| !row.contains(&own));
-                }
+                let want = drawn(&doc, strip);
                 assert_eq!(painted, want.1.iter().any(|item| item.contains("77")));
                 assert!(!want.2.is_empty(), "the strip has rows");
                 if got != want {
