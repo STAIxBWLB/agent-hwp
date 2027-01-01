@@ -200,6 +200,28 @@ fn toc_fits_one_page(
             }
         }
     });
+    // A line breaks only where its text allows it, so a label without a break can run over its cell.
+    // The recorded box of a cell holds its borders and grows with its text. Up to one cell margin the
+    // text stays in the empty margin of the next cell, and the borders are thinner than that.
+    let overrun = closes_front
+        && table.cells.iter().enumerate().any(|(k, cell)| {
+            let mut indices = table_path.indices.clone();
+            indices.push(k);
+            let id = hwp_render::segment_id::cell_id(
+                &hwp_render::segment_id::SegmentPath { section, indices },
+                cell,
+            );
+            let room = cell.width.0 as f32 / 100.0 + f32::from(cell.margins[0]) / 100.0;
+            map.rows
+                .iter()
+                .filter(|r| r.id == id)
+                .any(|r| r.bbox.is_some_and(|b| b.x1 - b.x0 > room))
+        });
+    if overrun && !clipped && page.is_some() {
+        anyhow::bail!(
+            "{switch}: 목차에 넣을 제목이 목차 칸보다 길고 줄을 나눌 곳이 없습니다\n해결: 제목의 묶음 빈칸을 보통 빈칸으로 바꾸거나 제목을 줄이세요. 본문 앞 구역의 본문 폭을 넓혀도 됩니다"
+        );
+    }
     if title_apart && !clipped && page.is_some() {
         anyhow::bail!(
             "{switch}: 목차 제목과 목차 표(항목 {rows}개)가 같은 쪽에 들어가지 않습니다\n해결: 본문 앞 구역의 쪽 높이를 늘리거나 위아래 여백을 줄이세요. 목차에 넣을 제목(개요 2·개요 3)을 줄여도 됩니다"

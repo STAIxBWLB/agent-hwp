@@ -494,7 +494,7 @@ ahwp new --from report.md -o report.hwpx --preset report --toc --section-strips 
   paragraphs whose style is named `개요 2` or `개요 3`. Neither works with a multi-column section
   yet: compose refuses the pair, so turn the block off or keep every section in one column. A strip is
   150 mm wide, or as wide as the text of a narrower page. A page whose text is too narrow for a strip
-  is refused.
+  is refused. With `toc` a strip is 150 mm wide on every page.
 - Contents after a cover (DocumentSpec 2.1): instead of `toc`, give the ids of the first and last body
   section, for example
   `"report_blocks": {"body_toc": {"first_section": "chapter-1", "last_section": "chapter-2"}}`.
@@ -504,9 +504,10 @@ ahwp new --from report.md -o report.hwpx --preset report --toc --section-strips 
   blank because the section starts with a page break, and the numbers run
   on through `last_section`. `body_toc` cannot be combined with `toc`, with a multi-column section, with
   `page_number` in a section before the body, or with a `page_number.start` other than 1 in the body.
-  An unknown id, a wrong order, a body without headings and contents longer than one page are errors.
-  `--dry-run` checks everything but the last: whether the contents fit on their page is known only
-  when the file is written.
+  An unknown id, a wrong order, a body without headings, contents longer than one page and a listed
+  heading that runs over its cell because nonbreaking spaces leave no place to break it are errors.
+  `--dry-run` checks everything but the last two: whether the contents fit is known only when the
+  file is written.
 - Limits: the TOC table must fit in one page's body area, above the bottom and footer margins
   (an inline table never splits); a longer one is refused with a next step. With `body_toc` its title
   must fit on that page too, and the page must be wide enough for both columns. `toc` takes its page from the first section and lists only that section's headings;

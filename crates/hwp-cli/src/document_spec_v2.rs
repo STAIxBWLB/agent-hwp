@@ -496,7 +496,12 @@ pub fn compile_spec_v2_with_fonts(
             }
         }
     }
-    let strips = if spec.report_blocks.section_strips {
+    let strips = if !spec.report_blocks.section_strips {
+        0
+    } else if spec.report_blocks.toc {
+        // The output of `toc` stays as it was, also on a narrow page.
+        hwp_convert::report_blocks::apply_section_strips(&mut document)
+    } else {
         // A strip stays inside a page narrower than the one it is made for.
         let width = |section: usize, paragraph: usize| {
             let line = body_sources.line_width(section, paragraph);
@@ -504,8 +509,6 @@ pub fn compile_spec_v2_with_fonts(
         };
         refuse_strips_without_room(&document, &body_sources, &width).map_err(under_document)?;
         hwp_convert::report_blocks::apply_section_strips_with(&mut document, width)
-    } else {
-        0
     };
     let body_toc = match body {
         Some(body) => {
@@ -523,11 +526,9 @@ pub fn compile_spec_v2_with_fonts(
         }
         None => None,
     };
-    // The report counts the strips, a table of three cells each, and the contents: one table, and
-    // its title, anchor and two cells a row.
-    let (toc_tables, toc_paragraphs) = body_toc.as_ref().map_or((0, 0), |plan| {
-        (1, plan.front_paragraphs + 2 * plan.entries.len())
-    });
+    // Counted here, so the report has the strips, the contents and the text of native shapes too.
+    let paragraphs = document_spec::count_document_paragraphs(&document);
+    let toc_tables = usize::from(body_toc.is_some());
     document.meta.source_format = "document-spec-v2".to_string();
     document.meta.source_version = match spec.version {
         SpecVersionV2::V2 => "2.0",
@@ -545,7 +546,7 @@ pub fn compile_spec_v2_with_fonts(
             deterministic: true,
             target_format: target.name().to_string(),
             sections: base_report.sections,
-            paragraphs: base_report.paragraphs + 3 * strips + toc_paragraphs,
+            paragraphs,
             tables: base_report.tables + strips + toc_tables,
             images: base_report.images
                 + reports
@@ -795,15 +796,13 @@ fn refuse_report_blocks_in_columns(
     Ok(())
 }
 
-/// The path of a 1.0 compiler error starts at the root of its own document, which a 2.x spec holds
-/// under `document`. Its messages are right already (`root` of `compile_spec_with_options`).
 /// A strip has a number cell of a fixed width, so a narrow page leaves its title no room.
 fn refuse_strips_without_room(
     document: &hwp_model::Document,
     sources: &document_spec::BodySources,
     width: &impl Fn(usize, usize) -> i32,
 ) -> Result<(), ComposeError> {
-    let least = hwp_convert::report_blocks::MIN_STRIP_WIDTH;
+    let least = hwp_convert::report_blocks::min_strip_width(document);
     for (at, section) in document.sections.iter().enumerate() {
         for (index, paragraph) in section.paragraphs.iter().enumerate() {
             let width = width(at, index);
@@ -825,6 +824,8 @@ fn refuse_strips_without_room(
     Ok(())
 }
 
+/// The path of a 1.0 compiler error starts at the root of its own document, which a 2.x spec holds
+/// under `document`. Its messages are right already (`root` of `compile_spec_with_options`).
 fn under_document(mut error: ComposeError) -> ComposeError {
     let place = |path: &mut String| {
         if path.starts_with('$') {

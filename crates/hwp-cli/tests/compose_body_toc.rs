@@ -556,6 +556,10 @@ fn the_report_counts_the_contents() {
     fn paragraphs(list: &[Paragraph]) -> usize {
         let cells = list.iter().flat_map(|p| &p.controls).map(|c| match c {
             Control::Table(t) => t.cells.iter().map(|c| paragraphs(&c.paragraphs)).sum(),
+            Control::Generic(g) => {
+                let lists = g.paragraph_lists.iter();
+                lists.map(|list| paragraphs(&list.paragraphs)).sum()
+            }
             _ => 0,
         });
         list.len() + cells.sum::<usize>()
@@ -572,9 +576,18 @@ fn the_report_counts_the_contents() {
     let sections = front["document"]["sections"].as_array_mut().unwrap();
     sections.remove(0);
     front["report_blocks"] = json!({"section_strips": true, "toc": true});
+    // The two lines of a native text box on the cover are paragraphs too.
+    let mut boxed = spec.clone();
+    boxed["visuals"] = json!([{
+        "id": "box", "location": {"section": 0, "paragraph": 0},
+        "policy": {"hwpx": "required_native"}, "alt": "Two lines",
+        "width_mm": 60, "height_mm": 24,
+        "content": {"type": "text_box", "text": "First\nSecond"},
+    }]);
     for (spec, target) in [&spec, &front]
         .into_iter()
         .flat_map(|s| FORMATS.map(|t| (s, t)))
+        .chain([(&boxed, "out.hwpx")])
     {
         let document = composed(&dir, spec, target);
         let path = dir.join(target);
@@ -709,8 +722,38 @@ fn a_final_column_break_leaves_no_blank_page_before_the_contents() {
     }
 }
 
+/// A line may break between two letters but not beside a nonbreaking space, so a label of single
+/// letters joined by such spaces stays on one line, and a long one would run into the page numbers.
+/// It is refused; with ordinary spaces the same title takes more lines.
+#[test]
+fn a_label_that_cannot_break_is_refused_when_it_leaves_its_cell() {
+    let dir = workspace("label");
+    let title = |letters: usize, space: &str| vec!["A"; letters].join(space);
+    for target in FORMATS {
+        for (letters, space) in [(90, " "), (9, "\u{a0}")] {
+            let mut spec = after_a_preface(1, 200.0);
+            spec["document"]["sections"][2]["blocks"] =
+                json!([para("개요 2", &title(letters, space))]);
+            composed(&dir, &spec, target);
+        }
+        let mut spec = after_a_preface(1, 200.0);
+        spec["document"]["sections"][2]["blocks"] = json!([para("개요 2", &title(90, "\u{a0}"))]);
+        fs::write(dir.join("spec.json"), spec.to_string()).unwrap();
+        let refused = format!("refused-{target}");
+        let output = run(&dir, &["compose", "spec.json", "-o", &refused]);
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{target}: the label was composed");
+        assert!(
+            error.contains("줄을 나눌 곳이 없습니다"),
+            "{target}: {error}"
+        );
+        assert!(!dir.join(&refused).exists(), "{target}");
+    }
+}
+
 /// A strip is as wide as the text of a page narrower than the one it is made for, whatever the
-/// width of the contents, and a page without room for its title is refused at the heading.
+/// width of the contents, and a page without room for its title is refused at the heading. With
+/// `toc` the strip keeps its fixed width on any page.
 #[test]
 fn a_strip_stays_inside_a_narrow_page() {
     let dir = workspace("strip");
@@ -734,14 +777,36 @@ fn a_strip_stays_inside_a_narrow_page() {
         );
         assert_eq!(strip(&document, 2), 42520, "{target}");
     }
-    spec["document"]["sections"][1]["page"] = page(155.5);
-    fs::write(dir.join("spec.json"), spec.to_string()).unwrap();
-    let output = run(&dir, &["compose", "spec.json", "-o", "narrow.hwpx"]);
-    let error = String::from_utf8_lossy(&output.stderr);
-    assert!(!output.status.success());
-    assert!(
-        error.contains("$.document.sections[1].blocks[1]")
-            && error.contains("a section strip needs a line of at least"),
-        "{error}"
-    );
+    // 14.5 mm is less than the two fixed cells and the margins; 15.5 mm leaves less than a letter.
+    for right in [155.5, 154.5] {
+        spec["document"]["sections"][1]["page"] = page(right);
+        fs::write(dir.join("spec.json"), spec.to_string()).unwrap();
+        let output = run(&dir, &["compose", "spec.json", "-o", "narrow.hwpx"]);
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{right}");
+        assert!(
+            error.contains("$.document.sections[1].blocks[1]")
+                && error.contains("a section strip needs a line of at least"),
+            "{right}: {error}"
+        );
+    }
+    spec["document"]["sections"]
+        .as_array_mut()
+        .unwrap()
+        .remove(0);
+    spec["report_blocks"] = json!({"section_strips": true, "toc": true});
+    for (right, target) in [62.0, 155.5]
+        .into_iter()
+        .flat_map(|right| FORMATS.map(|target| (right, target)))
+    {
+        spec["document"]["sections"][0]["page"] = page(right);
+        let document = composed(&dir, &spec, target);
+        let strips = document.sections.iter().flat_map(|s| &s.paragraphs);
+        let widths: Vec<i32> = strips
+            .filter_map(table)
+            .filter(|t| t.cells.len() == 3)
+            .map(|t| t.cells.iter().map(|cell| cell.width.0).sum())
+            .collect();
+        assert_eq!(widths, [42520; 3], "{target}, {right}");
+    }
 }

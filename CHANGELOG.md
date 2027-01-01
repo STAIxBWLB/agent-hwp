@@ -33,15 +33,17 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - Put the table of contents of a DocumentSpec 2.1 document after its cover with
   `report_blocks.body_toc` (#885). It names the first and the last body section, lists only the
   headings between them and starts the page numbers at 1 on the first body page. `report_blocks.toc`
-  keeps its output, except that a tab or line break in a listed heading becomes a space. Wrong section
-  ids, a body without headings, a conflicting page number, a page too narrow for the contents, and
-  contents that do not fit on one page with their title are refused before a file is written. A
-  section strip keeps a tab or line break of its heading instead of failing the check of the written
-  file, and on a page with less than 150 mm of text the strip is as wide as that text; a page with
-  no room for one is refused. A column break that ends the section before the contents becomes a
-  page break, so no blank page comes before them. The compose report counts the tables and
-  paragraphs of the strips and of the contents, also with `toc`; a dry run counts them too, and
-  warns when `toc` finds no heading to list.
+  keeps its output, except that a tab or line break in a listed heading becomes a space. Wrong
+  section ids, a body without headings, a conflicting page number, a page too narrow for the
+  contents, contents that do not fit on one page with their title, and a listed heading that runs
+  over its cell because its words are joined by nonbreaking spaces are refused before a file is
+  written. A section strip keeps a tab or line break inside the title of its heading instead of
+  failing the check of the written file, and on a page with less than 150 mm of text the strip is as
+  wide as that text. A page with no room for a strip is refused. With `toc` a strip stays 150 mm
+  wide. A column break that ends the section before the contents becomes a page break, so no blank
+  page comes before them. The compose report counts the tables and paragraphs of the strips and of
+  the contents, also with `toc`, and the paragraphs inside native shapes of any DocumentSpec 2.x
+  document; a dry run counts them too, and warns when `toc` finds no heading to list.
 
 **Changed**
 

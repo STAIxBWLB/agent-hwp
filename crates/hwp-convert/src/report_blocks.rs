@@ -44,9 +44,6 @@ const NUMBER_WIDTH: i32 = 3402;
 const GAP_WIDTH: i32 = 567;
 /// The width of a section strip: the body of an A4 page with the default margins.
 pub const STRIP_WIDTH: i32 = BODY_WIDTH;
-/// The least width of a section strip whose title cell still has room for text between its left
-/// and right margins: one step of 4, the unit line synthesis rounds a line to.
-pub const MIN_STRIP_WIDTH: i32 = NUMBER_WIDTH + GAP_WIDTH + 2 * CELL_MARGIN as i32 + 4;
 const STRIP_HEIGHT: i32 = 2268;
 /// The placeholder a TOC page cell holds until [`fill_toc`] runs.
 pub const TOC_PLACEHOLDER: &str = "0";
@@ -274,6 +271,16 @@ pub fn section_strip_heading(doc: &Document, para: &Paragraph) -> Option<(String
     Some((number.to_string(), title.to_string()))
 }
 
+/// The least width of a section strip: its title cell holds one letter as wide as it is high
+/// between its left and right margins. The unit line synthesis rounds a line to is 4.
+pub fn min_strip_width(doc: &Document) -> i32 {
+    let letter = style_index(doc, "개요 3")
+        .and_then(|i| doc.header.styles.get(usize::from(i)))
+        .and_then(|s| doc.header.char_shapes.get(usize::from(s.char_shape.0)))
+        .map_or(1000, |s| s.base_size);
+    NUMBER_WIDTH + GAP_WIDTH + 2 * i32::from(CELL_MARGIN) + letter.max(0) + 4
+}
+
 /// Replaces every level-3 heading of the form `N. Title` with a 1x3 section strip. Returns how
 /// many headings became strips. Headings without a leading number, and headings in nested
 /// lists, stay as they are. A strip is [`STRIP_WIDTH`] wide.
@@ -282,7 +289,7 @@ pub fn apply_section_strips(doc: &mut Document) -> usize {
 }
 
 /// [`apply_section_strips`] with the width of the strip that replaces a paragraph, by section and
-/// paragraph index. The caller keeps it at [`MIN_STRIP_WIDTH`] or more.
+/// paragraph index. The caller keeps it at [`min_strip_width`] or more.
 pub fn apply_section_strips_with(doc: &mut Document, width: impl Fn(usize, usize) -> i32) -> usize {
     let Some(h3) = style_index(doc, "개요 3") else {
         return 0;
