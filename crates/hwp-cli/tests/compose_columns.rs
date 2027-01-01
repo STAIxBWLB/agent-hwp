@@ -3413,10 +3413,22 @@ fn a_table_is_checked_with_the_width_the_file_stores() {
             table["columns"][column]["width_mm"] = json!(width);
         }
         table["width_mm"] = json!(1999);
-        let expected = "table width 1999 mm must equal column sum 2000 mm";
+        let expected = "table width 1999 mm must equal column sum 2000.0001 mm; the width to enter is 2000 mm, the largest a width may be";
         refused(&dir, &widest, file, expected);
         widest["sections"][0]["blocks"][1]["width_mm"] = json!(2000);
         compose(&dir, &widest, file);
+        // 1000 + 1000.006 mm is too wide for the page as well: both messages give the same sum.
+        let mut near = page(json!([para("Head"), sized(2, 1000.0)]));
+        near["page"] = widest["page"].clone();
+        let table = &mut near["sections"][0]["blocks"][1];
+        table["columns"][1]["width_mm"] = json!(1000.006);
+        table["width_mm"] = json!(1999);
+        for expected in [
+            "column widths total 2000.006 mm; available column width is 2000.000 mm",
+            "table width 1999 mm must equal column sum 2000.006 mm; the width to enter is 2000 mm",
+        ] {
+            refused(&dir, &near, file, expected);
+        }
         // 1000 + 1000.01 mm is too far from 2000 mm, so no width matches and the message says so.
         let mut over = page(json!([para("Head"), sized(2, 1000.0)]));
         over["page"] = widest["page"].clone();

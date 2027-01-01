@@ -96,9 +96,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   are both too wide, both are given. A refused table `width_mm` is shown with enough digits to give the
   same refusal when it is entered again, and when the gap leaves no column, no message
   gives a negative width for it. A `width_mm` more than 0.01 mm away from the sum of the columns is
-  refused with that sum unrounded, so the number shown can be used as it is. A sum just above the
-  2000 mm a width may be is shown as 2000 mm while that passes; when no allowed width matches the sum,
-  the message names the limit and asks for narrower columns. A 2.x picture placed on the paper or page beside several columns is pointed to a
+  refused with that sum unrounded, so the number shown can be used as it is. When the sum
+  is just above the 2000 mm a width may be, the message also names 2000 mm as the width to enter; when
+  no allowed width matches the sum, it names the limit and asks for narrower columns. A 2.x picture placed on the paper or page beside several columns is pointed to a
   separate one-column `sections[]` entry. A list name keeps the words the author wrote. The hint about
   cell indices appears only for `visuals[].location.cell`, not for a `header`, a `footer` or a list
   named `cell`.

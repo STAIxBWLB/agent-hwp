@@ -2867,8 +2867,12 @@ impl Validator<'_> {
                     format!(
                         "table width {width} mm must equal column sum {column_sum} mm, which is more than a width may be (2000 mm); reduce the column widths"
                     )
+                } else if usable < column_sum {
+                    format!(
+                        "table width {width} mm must equal column sum {column_sum} mm; the width to enter is {usable} mm, the largest a width may be"
+                    )
                 } else {
-                    format!("table width {width} mm must equal column sum {usable} mm")
+                    format!("table width {width} mm must equal column sum {column_sum} mm")
                 };
                 self.issue("inconsistent_width", format!("{path}.width_mm"), message);
             }
