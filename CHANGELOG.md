@@ -161,8 +161,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - `ahwp render` of a file without saved lines moves the whole paragraph when its only content is an
   inline table that does not fit the page (#1001). The list marker and the page number controls (a
   restart, a hidden number) of the paragraph stayed on the page before, and the paragraph's border had
-  no top edge on the page with the table. A text paragraph whose first line opens the next page
-  restarts the number on that page too.
+  no top edge on the page with the table. A bookmark, a memo or another field beside the table does
+  not keep the line back, the next paragraph starts below the whole moved line, and the layout report
+  lists the table on its new page also when it paints nothing. A text paragraph whose first line
+  opens the next page restarts the number on that page too.
 
 ## [2.9.0]
 

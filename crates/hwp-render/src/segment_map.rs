@@ -558,11 +558,21 @@ impl SegmentRecorder {
     }
 
     /// The page of span `owner`'s paragraph has just been pushed and its one line goes to the page
-    /// that is now being filled: the bookmarks of that line go with it.
-    pub(crate) fn bookmarks_moved(&mut self, owner: Option<usize>) {
+    /// that is now being filled, where its items start at `at`. The paragraph, the open spans in it
+    /// (the table that moved) and the bookmarks of the line start there too, also when they paint
+    /// nothing.
+    pub(crate) fn line_moved(&mut self, owner: Option<usize>, at: usize, page: &PageList) {
         let Some(owner) = owner.filter(|_| self.enabled) else {
             return;
         };
+        for open in self.open.iter_mut().filter(|open| open.uid >= owner) {
+            open.start_page = self.page;
+            open.start_item = if open.uid == owner {
+                at
+            } else {
+                page.items.len()
+            };
+        }
         // Spans are stored in the order they close, so these are the last ones, and the page that
         // is now being filled starts with them.
         let moves = |span: &&mut Span| span.uid > owner && span.kind == kind::BOOKMARK;
@@ -3778,7 +3788,7 @@ mod tests {
         rec.bookmark(para.controls.len() - 1, &control, &para);
         rec.page_pushed();
         assert_eq!(rec.page_spans_from(), rec.spans.len());
-        rec.bookmarks_moved(owner);
+        rec.line_moved(owner, 0, &page_with(0));
         assert_eq!(rec.page_spans_from(), rec.spans.len() - 1);
         assert_eq!(rec.spans[rec.page_spans_from()].kind, kind::BOOKMARK);
     }

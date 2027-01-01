@@ -2983,6 +2983,7 @@ fn layout_document_pages(
                     .then(|| rec.objects_in_columns(para, &page))
                     .flatten();
                 let mut grid_growth = 0.0;
+                let text_height = content_bottom - para_top.unwrap_or(content_bottom);
                 let (objects_bottom, objects_split, objects_moved_whole, row_growth) =
                     layout_para_objects(
                         doc,
@@ -3026,7 +3027,12 @@ fn layout_document_pages(
                 if bg_closed_by_split && !objects_split {
                     bg_slice_top = None;
                 }
-                content_bottom = objects_bottom;
+                // On the new page the line still takes the height of its empty text line.
+                content_bottom = if line_moved {
+                    objects_bottom.max(body_top + text_height)
+                } else {
+                    objects_bottom
+                };
                 equation_flow.shift += row_growth;
                 equation_flow.active |= row_growth > 0.0;
                 // Rule B11 (#644), cacheless reading: a table-only inline anchor occupies one line as
@@ -4260,7 +4266,7 @@ impl TableSplitCtx<'_, '_> {
                 .extend(items.map(|item| translate_item(item, 0.0, dy)));
             rec.items_attached(line.owner, at, page.items.len() - at);
             if opened {
-                rec.bookmarks_moved(line.owner);
+                rec.line_moved(line.owner, at, page);
                 self.line_moved = true;
             }
         }
@@ -18004,6 +18010,47 @@ mod inline_table_anchor_cursor_tests {
 
     const RED: u32 = 0x0000_00FF;
 
+    /// Letters of 16 pt and a space after of 24 pt for the strip's own line.
+    fn enlarge_line(doc: &mut Document, strip: usize) {
+        let header = &mut doc.header;
+        let para = &mut doc.sections[0].paragraphs[strip];
+        let mut letters = header.char_shapes[0].clone();
+        letters.base_size = 1600;
+        header.char_shapes.push(letters);
+        let id = hwp_model::CharShapeId(header.char_shapes.len() as u16 - 1);
+        para.char_shape_runs = vec![(0, id)];
+        let mut shape = header.para_shapes[para.para_shape.0 as usize].clone();
+        shape.spacing_bottom = 4800; // Stored doubled.
+        header.para_shapes.push(shape);
+        para.para_shape = hwp_model::ParaShapeId(header.para_shapes.len() as u16 - 1);
+    }
+
+    /// Puts a bookmark or a memo first in the line of the strip, and first among its controls.
+    fn put_before_the_table(doc: &mut Document, strip: usize, ctrl_id: [u8; 4]) {
+        let para = &mut doc.sections[0].paragraphs[strip];
+        for c in &mut para.chars {
+            if let hwp_model::HwpChar::ExtCtrl { ctrl_index, .. } = c {
+                *ctrl_index = ctrl_index.map(|at| at + 1);
+            }
+        }
+        para.controls.insert(0, control(ctrl_id, Vec::new()));
+        let mark = |code| hwp_model::HwpChar::ExtCtrl {
+            code,
+            ctrl_id,
+            payload: vec![0; 12],
+            ctrl_index: Some(0),
+        };
+        if ctrl_id[0] == b'%' {
+            let end = hwp_model::HwpChar::InlineCtrl {
+                code: 4,
+                payload: vec![0; 12],
+            };
+            para.chars.splice(0..0, [mark(3), end]);
+        } else {
+            para.chars.insert(0, mark(hwp_model::ctrl_char::BOOKMARK));
+        }
+    }
+
     /// A dressed strip whose stored object height moves the table, and only the table, to the
     /// next page: its empty text line fits on the page before.
     fn dressed_strip_that_moves() -> (Document, usize) {
@@ -18319,32 +18366,85 @@ mod inline_table_anchor_cursor_tests {
                 .collect();
             (list.pages.len(), items, rows)
         };
-        let mut moved = [0, 0];
-        for filler in 20..40 {
-            let (mut doc, strip) = strip_document(filler);
-            let line_moves = {
-                let anchors = anchors_of(&doc);
-                anchors.slot(0, strip).expect("strip anchor").starts_page
-            };
-            let placement = strip_table(&mut doc, strip).placement.as_mut();
-            placement.expect("placement").height = 9000;
-            dress_strip(&mut doc, strip);
-            let table_moves = {
-                let anchors = anchors_of(&doc);
-                anchors.slot(0, strip).expect("strip anchor").starts_page
-            };
-            if !table_moves {
-                continue;
+        let starts_page = |doc: &Document, strip: usize| {
+            let anchors = anchors_of(doc);
+            anchors.slot(0, strip).expect("strip anchor").starts_page
+        };
+        // The height of the grid, whether the paragraph and the table paint anything, the letter
+        // size and space after of the line, and a control that prints nothing in it.
+        type Case = (&'static str, i32, bool, bool, Option<[u8; 4]>);
+        let cases: [Case; 6] = [
+            ("dressed", 9000, true, false, None),
+            ("bookmark", 9000, true, false, Some(*b"bokm")),
+            ("memo", 9000, true, false, Some(*b"%unk")),
+            ("no paint at all", 9000, false, false, None),
+            (
+                "no paint and a bookmark",
+                9000,
+                false,
+                false,
+                Some(*b"bokm"),
+            ),
+            (
+                "line and space taller than the table",
+                3600,
+                true,
+                true,
+                Some(*b"bokm"),
+            ),
+        ];
+        let mut errors = Vec::new();
+        for (name, height, painted, large_text, beside) in cases {
+            let mut moved = [0, 0];
+            for filler in 20..40 {
+                let (mut doc, strip) = strip_document(filler);
+                if large_text {
+                    enlarge_line(&mut doc, strip);
+                }
+                let line_moves = starts_page(&doc, strip);
+                let table = strip_table(&mut doc, strip);
+                table.placement.as_mut().expect("placement").height = height;
+                for cell in &mut table.cells {
+                    cell.height.0 = height;
+                    if !painted {
+                        cell.border_fill = hwp_model::BorderFillId(0);
+                        cell.paragraphs.truncate(1);
+                        cell.paragraphs[0].chars.clear();
+                    }
+                }
+                if painted {
+                    dress_strip(&mut doc, strip);
+                } else {
+                    table.border_fill = hwp_model::BorderFillId(0);
+                }
+                if !starts_page(&doc, strip) {
+                    continue;
+                }
+                if let Some(ctrl_id) = beside {
+                    put_before_the_table(&mut doc, strip, ctrl_id);
+                }
+                let mut got = drawn(&doc, strip);
+                doc.sections[0].paragraphs[strip].header.break_type |= 0x04;
+                let mut want = drawn(&doc, strip);
+                if line_moves && !painted {
+                    // A paragraph that paints nothing is reported on the page it began on, here
+                    // the page before, whatever it holds.
+                    let own = format!(".0.{strip} ");
+                    got.2.retain(|row| !row.contains(&own));
+                    want.2.retain(|row| !row.contains(&own));
+                }
+                assert_eq!(painted, want.1.iter().any(|item| item.contains("77")));
+                assert!(!want.2.is_empty(), "the strip has rows");
+                if got != want {
+                    errors.push(format!(
+                        "{name}, filler {filler}, line moves: {line_moves}\n got {got:?}\nwant {want:?}"
+                    ));
+                }
+                moved[usize::from(line_moves)] += 1;
             }
-            let got = drawn(&doc, strip);
-            doc.sections[0].paragraphs[strip].header.break_type |= 0x04;
-            let want = drawn(&doc, strip);
-            assert!(want.1.iter().any(|item| item.contains("77")), "{want:?}");
-            assert!(!want.2.is_empty(), "the strip has rows");
-            assert_eq!(got, want, "filler {filler}, line moves: {line_moves}");
-            moved[usize::from(line_moves)] += 1;
+            assert!(moved.iter().all(|&count| count > 0), "{name}: {moved:?}");
         }
-        assert!(moved.iter().all(|&count| count > 0), "{moved:?}");
+        assert!(errors.is_empty(), "{}", errors.join("\n"));
     }
 
     /// #1001: a table of the second column that moves to the next page is drawn in that column,
@@ -18541,25 +18641,7 @@ mod inline_table_anchor_cursor_tests {
         for cell in &mut strip_table(&mut doc, strip).cells {
             cell.height.0 = 9000;
         }
-        let para = &mut doc.sections[0].paragraphs[strip];
-        let index = para.controls.len() as u32;
-        para.controls.push(control(*b"bokm", Vec::new()));
-        para.chars.insert(
-            0,
-            hwp_model::HwpChar::ExtCtrl {
-                code: hwp_model::ctrl_char::BOOKMARK,
-                ctrl_id: *b"bokm",
-                payload: vec![0; 12],
-                ctrl_index: Some(index),
-            },
-        );
-        // Controls are placed in their order, and a file lists them in the order of the line.
-        para.controls.rotate_right(1);
-        for c in &mut para.chars {
-            if let hwp_model::HwpChar::ExtCtrl { ctrl_index, .. } = c {
-                *ctrl_index = ctrl_index.map(|at| (at + 1) % (index + 1));
-            }
-        }
+        put_before_the_table(&mut doc, strip, *b"bokm");
         let (_, map) = laid_out(&doc);
         assert_eq!(pages_of(&map, crate::segment_map::kind::TABLE, strip), [1]);
         assert_eq!(
