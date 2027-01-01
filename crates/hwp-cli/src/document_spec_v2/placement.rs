@@ -380,7 +380,7 @@ pub(super) fn resolve(
                 "layout_overflow",
                 format!("{path}.placement.{name}"),
                 format!(
-                    "the box runs from {:.2} to {:.2} mm and leaves {area_name}, which is {:.2} mm. Change the position or the size",
+                    "the box runs from {:.3} to {:.3} mm and leaves {area_name}, which is {:.3} mm. Change the position or the size",
                     hwp_to_mm(start),
                     hwp_to_mm(end),
                     hwp_to_mm(limit)

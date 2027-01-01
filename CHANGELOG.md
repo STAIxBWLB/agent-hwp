@@ -61,7 +61,7 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   picture there is stored as 36351 instead of 36352.
 - In an entry with several columns, `ahwp compose` also refuses text in a column or table cell whose
   usable width is under 4 HWP units (0.014 mm), without any margin or indent (#1039). It composed
-  before, with lines one unit wide.
+  before.
 
 **Fixed**
 
