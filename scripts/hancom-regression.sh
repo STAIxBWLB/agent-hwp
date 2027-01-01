@@ -180,8 +180,9 @@ fi
 shopt -u nocasematch nocaseglob failglob
 
 # Progress for whoever reads the output. A reader that has gone away must not end the run.
+# Not the echo builtin: bash 3.2 keeps text it could not write and puts it into the next $(...).
 progress() {
-  echo "$1" || true
+  env printf '%s\n' "$1" || true
 }
 DEST="$DEST_REAL"
 if ! mkdir -p "$DEST" || [[ ! -d "$DEST" ]]; then
