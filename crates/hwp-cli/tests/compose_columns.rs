@@ -3423,8 +3423,13 @@ fn a_table_is_checked_with_the_width_the_file_stores() {
         let table = &mut over["sections"][0]["blocks"][1];
         table["columns"][1]["width_mm"] = json!(1000.01);
         table["width_mm"] = json!(2000);
-        let expected = "table width 2000 mm must equal column sum 2000.01 mm, which is more than a width may be (2000 mm); reduce the column widths or omit width_mm";
+        let expected = "table width 2000 mm must equal column sum 2000.01 mm, which is more than a width may be (2000 mm); reduce the column widths";
         refused(&dir, &over, file, expected);
+        // Without width_mm the columns do not fit either, so the message does not offer that.
+        let out = run(&dir, &["compose", "spec.json", "-o", file, "--dry-run"]);
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && error.contains(expected), "{error}");
+        assert!(!error.contains("omit width_mm"), "{error}");
         // Columns that are too wide in both totals are refused with both: 15 x 5.47 mm is 23258
         // converted and 15 x 1551 = 23265 stored, in a column of 23244.
         let mut both = page(json!([para("Head"), two(), para("Left"), sized(15, 5.47)]));

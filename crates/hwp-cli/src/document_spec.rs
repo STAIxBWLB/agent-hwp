@@ -2865,7 +2865,7 @@ impl Validator<'_> {
                 let usable = column_sum.min(2000.0);
                 let message = if (usable - column_sum).abs() > 0.01 {
                     format!(
-                        "table width {width} mm must equal column sum {column_sum} mm, which is more than a width may be (2000 mm); reduce the column widths or omit width_mm"
+                        "table width {width} mm must equal column sum {column_sum} mm, which is more than a width may be (2000 mm); reduce the column widths"
                     )
                 } else {
                     format!("table width {width} mm must equal column sum {usable} mm")
