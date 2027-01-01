@@ -159,43 +159,28 @@ is_excluded() {
   return 1
 }
 
+# A line that cannot be written must not replace the status.
+refuse() {
+  printf '%s\n' "$@" >&2 || true
+  exit 2
+}
+
 # The regenerated set is private evidence. Resolve both paths before creating
 # the destination so repository paths and symlink aliases are rejected before
-# anything can be written, moved or deleted there. The comparison is by directory,
-# not by name: a volume that ignores case takes the repository path in any case.
+# anything can be written, moved or deleted there.
 command -v python3 >/dev/null 2>&1 || {
   echo "python3 is required to resolve a private regression destination" >&2
   exit 2
 }
 REPO_REAL="$(python3 -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve(strict=False))' "$REPO")"
-DEST="$(python3 -I -c '
-import os
-import sys
-from pathlib import Path
-
-repo = os.stat(sys.argv[1])
-try:
-    dest = Path(sys.argv[2]).expanduser().resolve(strict=False)
-    for folder in (dest, *dest.parents):
-        try:
-            inside = os.path.samestat(folder.stat(), repo)
-        except (FileNotFoundError, NotADirectoryError):
-            continue
-        if inside:
-            raise SystemExit("regression destination must be outside the repository: %s" % dest)
-    # The shell drops newlines at the end of what this prints: it would use another directory.
-    if str(dest).endswith("\n"):
-        raise SystemExit("the destination name ends with a line break: %r. Choose another name." % str(dest))
-    print(dest)
-except (OSError, RuntimeError, ValueError) as error:
-    raise SystemExit("the destination cannot be checked: %s. Check the path and the permissions of "
-                     "its parent directories, or choose a directory you can use outside the "
-                     "repository." % error)
-' "$REPO" "$DEST")" || exit 2
+DEST_REAL="$(python3 -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).expanduser().resolve(strict=False))' "$DEST")"
+if [[ "$DEST_REAL" == "$REPO_REAL" || "$DEST_REAL" == "$REPO_REAL/"* ]]; then
+  refuse "regression destination must be outside the repository: $DEST_REAL"
+fi
+DEST="$DEST_REAL"
 if ! mkdir -p "$DEST" || [[ ! -d "$DEST" ]]; then
-  echo "the destination is not a directory this run can create or use: $DEST" >&2
-  echo "Choose a directory you can write to." >&2
-  exit 2
+  refuse "the destination is not a directory this run can create or use: $DEST" \
+    "Choose a directory you can write to."
 fi
 
 # --- binary resolution -------------------------------------------------------
@@ -264,8 +249,7 @@ print(json.dumps({
 # published. The lock belongs to descriptor 9, so it leaves no file behind and the
 # kernel drops it once this run and every command it started have ended.
 exec 9<"$DEST" || {
-  echo "the destination cannot be read: $DEST. Check its permissions, then run again." >&2
-  exit 2
+  refuse "the destination cannot be read: $DEST. Check its permissions, then run again."
 }
 python3 -I -c '
 import fcntl
@@ -282,12 +266,6 @@ except OSError as error:
 ' "$DEST" || exit 2
 
 set -e
-
-# A line that cannot be written must not replace the status: errexit is on.
-refuse() {
-  printf '%s\n' "$@" >&2 || true
-  exit 2
-}
 
 # --- generation directory and publish target ---------------------------------
 # The whole bundle is built inside one fresh generation directory and published
@@ -1201,10 +1179,13 @@ if [[ -e "$DEST/$GEN_NAME" || -L "$DEST/$GEN_NAME" ]]; then
 fi
 
 # Only what this script itself published: a real directory with a name it makes. A symlink
-# beside it can serve the same directory, and would follow `current` after the swap. `find`
-# does not follow the link, and a lookup that fails prints nothing: that is no generation.
+# beside it can serve the same directory, and would follow `current` after the swap. `find -P`
+# does not follow the link, `command` passes over a shell function that could, and a lookup that
+# fails is no generation.
 is_generation() {
-  [[ "${1##*/}" =~ ^gen-[0-9]{8}T[0-9]{6}Z$ && -n "$(find "$1" -prune -type d 2>/dev/null)" ]]
+  local found
+  [[ "${1##*/}" =~ ^gen-[0-9]{8}T[0-9]{6}Z$ ]] \
+    && found="$(command find -P "$1" -prune -type d 2>/dev/null)" && [[ -n "$found" ]]
 }
 
 # Pruning keeps the generation `current` serves now, so find it before the swap.

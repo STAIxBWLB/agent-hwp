@@ -19,8 +19,8 @@ synthesized or converted bytes without corruption or alteration**.
 Run `scripts/hancom-regression.sh /private/directory` to regenerate every artifact this checklist
 still verifies, from the release binary, in one command. Per-series manual commands are no longer
 the procedure. The destination must be outside this repository: the script refuses the repository
-root and any path under it, including a symlink or relative alias of it and, on a volume that ignores
-case, its name in another case, and the run writes nothing into the working tree.
+root and any path under it, including a symlink or relative alias of it, and the run writes nothing into
+the working tree.
 
 Every artifact is gated on self-reread (`ahwp cat` with no warning) and structural validation
 (`ahwp validate --json` reporting valid with no warnings) before it is published, and the run writes

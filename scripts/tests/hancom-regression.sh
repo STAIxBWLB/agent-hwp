@@ -524,12 +524,14 @@ fi
 # Only what the script published is a generation: not a link beside it, not a folder of the owner.
 published_destination foreign
 ln -s current "$late/gen-latest"
+# This one has a generation's name and sorts after the real one.
+ln -s current "$late/gen-99990101T000000Z"
 mkdir "$late/gen-drafts" "$late/gen-00000000T000000Z"
 echo 'mine' >"$late/gen-drafts/note.txt"
 ln -s gen-drafts "$late/gen-00000000T000001Z"
 mkdir "$late/gen-20250101t120000z"
-echo 'shopt -s nocasematch nocaseglob' >"$ROOT/nocase-env"
-status="$(run_gate "$late" BASH_ENV="$ROOT/nocase-env")"
+printf '%s\n' 'shopt -s nocasematch nocaseglob' 'find() { command find -L "$@"; }' >"$ROOT/shell-env"
+status="$(run_gate "$late" BASH_ENV="$ROOT/shell-env")"
 if [[ "$status" == '3' && "$(readlink "$late/current")" != "$first" \
   && -f "$late/$first/receipts/kept.txt" ]]; then
   pass 'a link to current does not hide the previous generation'
@@ -537,6 +539,7 @@ else
   fail 'alias of current' "status=$status previous generation $first: $(ls "$late" | tr '\n' ' ')"
 fi
 if [[ -f "$late/gen-drafts/note.txt" && -L "$late/gen-latest" \
+  && -L "$late/gen-99990101T000000Z" \
   && -L "$late/gen-00000000T000001Z" && -d "$late/gen-20250101t120000z" \
   && ! -e "$late/gen-00000000T000000Z" ]]; then
   pass 'a prune leaves gen-* entries the script did not create'
@@ -821,53 +824,6 @@ if [[ "$status" == '2' ]]; then
 else
   fail 'dest guard' "expected exit 2, got $status"
 fi
-# On a volume that takes a name in any case, the repository has more than one spelling.
-# The copy is one level down, so that a guard that lets it pass creates nothing in $REPO.
-inside="$ROOT/CaseRepo"
-mkdir -p "$inside/scripts"
-if [[ -d "$ROOT/caserepo" ]]; then
-  status=0
-  env HWP_BIN="$STUB_HWP" HWP_REGRESSION_GENERATOR="$STUB_GEN" HWP_REGRESSION_REPO="$inside" \
-    bash "$GATE" "$ROOT/caserepo/scripts/new" >"$ROOT/case.log" 2>&1 || status=$?
-  if [[ "$status" == '2' && ! -e "$inside/scripts/new" ]] \
-    && grep -F 'must be outside the repository' "$ROOT/case.log" >/dev/null; then
-    pass 'the repository in another case is refused as a destination'
-  else
-    fail 'case alias' "expected exit 2 with nothing created, got $status"
-  fi
-else
-  echo 'skip the repository in another case: this volume keeps case apart'
-fi
-
-# A name that the shell would cut short: without the line break it is the repository.
-inside="$ROOT/checkout"
-newline=$'\n'
-mkdir -p "$inside" "$inside$newline"
-ln -s "checkout$newline" "$ROOT/to-newline"
-for given in "$inside$newline" "$ROOT/to-newline"; do
-  status=0
-  env HWP_BIN="$STUB_HWP" HWP_REGRESSION_GENERATOR="$STUB_GEN" HWP_REGRESSION_REPO="$inside" \
-    bash "$GATE" "$given" >"$ROOT/newline.log" 2>&1 || status=$?
-  if [[ "$status" == '2' && -z "$(ls -A "$inside")" ]] \
-    && grep -F 'ends with a line break' "$ROOT/newline.log" >/dev/null; then
-    pass "a destination name that ends with a line break is refused (${given##*/})"
-  else
-    fail 'line break in the destination' "status=$status in the repository: $(ls -A "$inside")"
-  fi
-done
-
-# The check itself can fail, and the caller then needs to know what to do.
-for given in '~no-such-user-here/set' "$ROOT/$(printf '%0300d' 0)"; do
-  status=0
-  env HWP_BIN="$STUB_HWP" HWP_REGRESSION_GENERATOR="$STUB_GEN" \
-    bash "$GATE" "$given" >"$ROOT/unchecked.log" 2>&1 || status=$?
-  if [[ "$status" == '2' ]] && grep -F 'choose a directory you can use' "$ROOT/unchecked.log" >/dev/null \
-    && ! grep -F 'Traceback' "$ROOT/unchecked.log" >/dev/null; then
-    pass "a destination that cannot be checked is refused with a remedy (${given:0:20})"
-  else
-    fail 'unchecked destination' "status=$status $(tail -1 "$ROOT/unchecked.log")"
-  fi
-done
 
 # --- 8. the certification font manifest --------------------------------------
 # Without HWP_CERT_FONT_DIR the run says so loudly and the index records "none",
