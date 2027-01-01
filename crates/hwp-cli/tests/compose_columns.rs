@@ -3337,14 +3337,14 @@ fn a_table_is_checked_with_the_width_the_file_stores() {
         declared["page"]["margin_right_mm"] = json!(20);
         let too_wide = "table width 80.929 mm (22941 HWPUNIT) exceeds available column width 80.925 mm (at most 22940 HWPUNIT)";
         refused(&dir, &declared, file, too_wide);
-        // A declared width that is not the sum of the columns is named with three decimals too.
+        // A declared width that is not the sum of the columns is refused with that sum.
         let mut unequal = sized(1, 40.0);
         unequal["width_mm"] = json!(40.012);
         refused(
             &dir,
             &page(json!([para("Head"), unequal])),
             file,
-            "table width 40.012 mm must equal column sum 40.000 mm",
+            "table width 40.012 mm must equal column sum 40 mm",
         );
         // The column here is 23091 HWPUNIT and printed as 81.462 mm, which would be 23092. So the
         // message gives the limit, not that number as the value of the printed width.
@@ -3383,6 +3383,48 @@ fn a_table_is_checked_with_the_width_the_file_stores() {
         exact["sections"][0]["blocks"][3] = sized(1, 81.465);
         exact["sections"][0]["blocks"][3]["width_mm"] = json!(81.465);
         compose(&dir, &exact, file);
+        // The column sum is given unrounded: 82.0049 mm is 23245 HWPUNIT and fits, and 82.005 mm
+        // would be 23246 and be refused. The width composes as the message shows it.
+        let gap = json!({"type":"columns","count":2,"gap_mm":6});
+        let mut shown = page(json!([para("Head"), gap, para("Left"), sized(1, 82.0049)]));
+        shown["page"]["margin_left_mm"] = json!(20);
+        shown["page"]["margin_right_mm"] = json!(20);
+        for (width, expected) in [
+            (81.9, "table width 81.9 mm must equal column sum 82.0049 mm"),
+            (82.005, "table width 82.005 mm (23246 HWPUNIT) exceeds"),
+        ] {
+            shown["sections"][0]["blocks"][3]["width_mm"] = json!(width);
+            refused(&dir, &shown, file, expected);
+        }
+        shown["sections"][0]["blocks"][3]["width_mm"] = json!(82.0049);
+        compose(&dir, &shown, file);
+        // Four columns of 2000 mm in all add up to 2000.0001 mm, more than a dimension may be.
+        let mut widest = page(json!([para("Head"), sized(4, 500.0)]));
+        for (key, value) in [
+            ("width_mm", 2000),
+            ("height_mm", 2000),
+            ("margin_left_mm", 0),
+            ("margin_right_mm", 0),
+        ] {
+            widest["page"][key] = json!(value);
+        }
+        let table = &mut widest["sections"][0]["blocks"][1];
+        for (column, width) in [511.2, 511.2, 511.2, 466.4].iter().enumerate() {
+            table["columns"][column]["width_mm"] = json!(width);
+        }
+        table["width_mm"] = json!(1999);
+        let expected = "table width 1999 mm must equal column sum 2000 mm";
+        refused(&dir, &widest, file, expected);
+        widest["sections"][0]["blocks"][1]["width_mm"] = json!(2000);
+        compose(&dir, &widest, file);
+        // 1000 + 1000.01 mm is too far from 2000 mm, so no width matches and the message says so.
+        let mut over = page(json!([para("Head"), sized(2, 1000.0)]));
+        over["page"] = widest["page"].clone();
+        let table = &mut over["sections"][0]["blocks"][1];
+        table["columns"][1]["width_mm"] = json!(1000.01);
+        table["width_mm"] = json!(2000);
+        let expected = "table width 2000 mm must equal column sum 2000.01 mm, which is more than a width may be (2000 mm); reduce the column widths or omit width_mm";
+        refused(&dir, &over, file, expected);
         // Columns that are too wide in both totals are refused with both: 15 x 5.47 mm is 23258
         // converted and 15 x 1551 = 23265 stored, in a column of 23244.
         let mut both = page(json!([para("Head"), two(), para("Left"), sized(15, 5.47)]));
