@@ -356,10 +356,13 @@ fn inline_table_anchor(para: &Paragraph) -> Option<(&Table, (i32, i32, i32))> {
 /// A field (`%...`, a memo too) prints only the text between its two ends, and a paragraph with text
 /// is not such a line. What prints by itself is left out: objects, numbers, note marks, overlapped
 /// characters and ruby text. So is a character that prints, such as a hyphen or a space.
+/// The HWPX reader names a control it has no HWP id for after the first four letters of its
+/// element: `inde` is an index mark (`idxm` in HWP) and `hidd` a hidden comment (`tcmt`).
 /// Only a stored placement counts, because only such a table never splits between rows.
 pub(crate) fn is_inline_table_line(para: &Paragraph) -> bool {
-    const SILENT: [&[u8; 4]; 10] = [
-        b"cold", b"pgnp", b"nwno", b"pghd", b"pgct", b"head", b"foot", b"bokm", b"idxm", b"tcmt",
+    const SILENT: [&[u8; 4]; 12] = [
+        b"cold", b"pgnp", b"nwno", b"pghd", b"pgct", b"head", b"foot", b"bokm", b"idxm", b"inde",
+        b"tcmt", b"hidd",
     ];
     let silent = |id: &[u8; 4]| SILENT.contains(&id) || id[0] == b'%';
     sole_inline_table(para, silent).is_some_and(|(table, _)| table.placement.is_some())

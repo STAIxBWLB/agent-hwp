@@ -18020,20 +18020,24 @@ mod inline_table_anchor_cursor_tests {
         let id = hwp_model::CharShapeId(header.char_shapes.len() as u16 - 1);
         para.char_shape_runs = vec![(0, id)];
         let mut shape = header.para_shapes[para.para_shape.0 as usize].clone();
-        shape.spacing_bottom = 4800; // Stored doubled.
+        // Stored doubled.
+        shape.spacing_top = 1200;
+        shape.spacing_bottom = 4800;
         header.para_shapes.push(shape);
         para.para_shape = hwp_model::ParaShapeId(header.para_shapes.len() as u16 - 1);
     }
 
-    /// Puts a bookmark or a memo first in the line of the strip, and first among its controls.
-    fn put_before_the_table(doc: &mut Document, strip: usize, ctrl_id: [u8; 4]) {
+    /// Puts a control, such as a bookmark or a memo, first in the line of the strip, and first
+    /// among its controls.
+    fn put_before_the_table(doc: &mut Document, strip: usize, added: Control) {
+        let ctrl_id = added.ctrl_id();
         let para = &mut doc.sections[0].paragraphs[strip];
         for c in &mut para.chars {
             if let hwp_model::HwpChar::ExtCtrl { ctrl_index, .. } = c {
                 *ctrl_index = ctrl_index.map(|at| at + 1);
             }
         }
-        para.controls.insert(0, control(ctrl_id, Vec::new()));
+        para.controls.insert(0, added);
         let mark = |code| hwp_model::HwpChar::ExtCtrl {
             code,
             ctrl_id,
@@ -18049,6 +18053,16 @@ mod inline_table_anchor_cursor_tests {
         } else {
             para.chars.insert(0, mark(hwp_model::ctrl_char::BOOKMARK));
         }
+    }
+
+    /// The control the HWPX reader makes of an element under `hp:ctrl`.
+    fn read_from_hwpx(element: &str) -> Control {
+        let xml = format!(
+            "<hs:sec xmlns:hs=\"s\" xmlns:hp=\"p\"><hp:p><hp:run><hp:ctrl>{element}</hp:ctrl>\
+             </hp:run></hp:p></hs:sec>"
+        );
+        let (mut section, _) = hwpx::read::section::parse_section(&xml).expect("a section");
+        section.paragraphs[0].controls.remove(0)
     }
 
     /// A dressed strip whose stored object height moves the table, and only the table, to the
@@ -18372,25 +18386,63 @@ mod inline_table_anchor_cursor_tests {
         };
         // The height of the grid, whether the paragraph and the table paint anything, the letter
         // size and space after of the line, and a control that prints nothing in it.
-        type Case = (&'static str, i32, bool, bool, Option<[u8; 4]>);
-        let cases: [Case; 6] = [
+        type Case = (&'static str, i32, bool, bool, Option<Control>);
+        let empty = |ctrl_id| Some(control(ctrl_id, Vec::new()));
+        // A field without the command that would make it a memo.
+        let Some(Control::Generic(mut field)) = empty(*b"%unk") else {
+            unreachable!()
+        };
+        field.paragraph_lists = vec![hwp_model::ParagraphList {
+            header_data: Vec::new(),
+            paragraphs: vec![hwp_model::Paragraph {
+                chars: vec![hwp_model::HwpChar::Text('F')],
+                ..Default::default()
+            }],
+        }];
+        let cases: [Case; 9] = [
             ("dressed", 9000, true, false, None),
-            ("bookmark", 9000, true, false, Some(*b"bokm")),
-            ("memo", 9000, true, false, Some(*b"%unk")),
+            ("bookmark", 9000, true, false, empty(*b"bokm")),
+            ("memo", 9000, true, false, empty(*b"%unk")),
+            (
+                "field with a list",
+                9000,
+                true,
+                false,
+                Some(Control::Generic(field)),
+            ),
+            (
+                "index mark of a .hwpx",
+                9000,
+                true,
+                false,
+                Some(read_from_hwpx(
+                    "<hp:indexmark><hp:firstKey>K</hp:firstKey></hp:indexmark>",
+                )),
+            ),
+            (
+                "hidden comment of a .hwpx",
+                9000,
+                true,
+                false,
+                Some(read_from_hwpx(
+                    "<hp:hiddenComment><hp:subList><hp:p><hp:run><hp:t>H</hp:t></hp:run></hp:p>\
+                     </hp:subList></hp:hiddenComment>",
+                )),
+            ),
             ("no paint at all", 9000, false, false, None),
             (
                 "no paint and a bookmark",
                 9000,
                 false,
                 false,
-                Some(*b"bokm"),
+                empty(*b"bokm"),
             ),
             (
                 "line and space taller than the table",
                 3600,
                 true,
                 true,
-                Some(*b"bokm"),
+                empty(*b"bokm"),
             ),
         ];
         let mut errors = Vec::new();
@@ -18420,11 +18472,15 @@ mod inline_table_anchor_cursor_tests {
                 if !starts_page(&doc, strip) {
                     continue;
                 }
-                if let Some(ctrl_id) = beside {
-                    put_before_the_table(&mut doc, strip, ctrl_id);
+                if let Some(beside) = &beside {
+                    put_before_the_table(&mut doc, strip, beside.clone());
                 }
                 let mut got = drawn(&doc, strip);
-                doc.sections[0].paragraphs[strip].header.break_type |= 0x04;
+                // An explicit break keeps half the space before its paragraph (rule B5). A line
+                // that opens a page by itself has none (rule B11).
+                let para = &mut doc.sections[0].paragraphs[strip];
+                para.header.break_type |= 0x04;
+                doc.header.para_shapes[para.para_shape.0 as usize].spacing_top = 0;
                 let mut want = drawn(&doc, strip);
                 if line_moves && !painted {
                     // A paragraph that paints nothing is reported on the page it began on, here
@@ -18447,6 +18503,59 @@ mod inline_table_anchor_cursor_tests {
         assert!(errors.is_empty(), "{}", errors.join("\n"));
     }
 
+    fn put_in_two_columns(doc: &mut Document) {
+        let Control::Generic(mut columns) = control(*b"cold", Vec::new()) else {
+            unreachable!()
+        };
+        columns.column_def = Some(hwp_model::ColumnDef {
+            count: 2,
+            kind: 0,
+            direction: 0,
+            same_width: true,
+            gap: 1000,
+            widths: Vec::new(),
+            gaps: Vec::new(),
+            divider: None,
+        });
+        let first = &mut doc.sections[0].paragraphs[0];
+        first.controls.push(Control::Generic(columns));
+    }
+
+    /// #1001: in columns too, every row of a table that moved is on the page of the table, also
+    /// when nothing of it paints.
+    #[test]
+    fn a_moved_table_in_a_column_leaves_no_row_on_the_page_before() {
+        let mut moves = 0;
+        for filler in 40..90 {
+            let (mut doc, strip) = strip_document(filler);
+            let table = strip_table(&mut doc, strip);
+            table.border_fill = hwp_model::BorderFillId(0);
+            // Taller than the rows: the line fits the column and the table then leaves it.
+            table.placement.as_mut().expect("placement").height = 9000;
+            for cell in &mut table.cells {
+                cell.border_fill = hwp_model::BorderFillId(0);
+                cell.paragraphs.truncate(1);
+                cell.paragraphs[0].chars.clear();
+            }
+            put_in_two_columns(&mut doc);
+            // Wide enough for every table: only the kind of content is checked here.
+            assert!(flowing_columns(&doc.sections[0], 10_000.0), "setup");
+            let (_, map) = laid_out(&doc);
+            if pages_of(&map, crate::segment_map::kind::TABLE, strip) != [1] {
+                continue;
+            }
+            moves += 1;
+            let strip = format!(".0.{strip}");
+            let rows = map.rows.iter().filter(|row| row.id.contains(&strip));
+            let left: Vec<_> = rows
+                .filter(|row| row.page != 1)
+                .map(|row| (&row.id, row.kind))
+                .collect();
+            assert!(left.is_empty(), "filler {filler}: {left:?}");
+        }
+        assert!(moves > 0, "no filler count moved the table");
+    }
+
     /// #1001: a table of the second column that moves to the next page is drawn in that column,
     /// and the border of its paragraph with it.
     #[test]
@@ -18457,31 +18566,7 @@ mod inline_table_anchor_cursor_tests {
             let placement = strip_table(&mut doc, strip).placement.as_mut();
             placement.expect("placement").height = 9000;
             dress_strip(&mut doc, strip);
-            doc.sections[0].paragraphs[0]
-                .controls
-                .push(Control::Generic(hwp_model::GenericControl {
-                    ctrl_id: *b"cold",
-                    data: Vec::new(),
-                    paragraph_lists: Vec::new(),
-                    extras: Vec::new(),
-                    raw_children: Vec::new(),
-                    gso_shapes: Vec::new(),
-                    equation: None,
-                    column_def: Some(hwp_model::ColumnDef {
-                        count: 2,
-                        kind: 0,
-                        direction: 0,
-                        same_width: true,
-                        gap: 1000,
-                        widths: Vec::new(),
-                        gaps: Vec::new(),
-                        divider: None,
-                    }),
-                    caption: None,
-                    hwpx_raw_xml: None,
-                    chart: None,
-                    container_box: None,
-                }));
+            put_in_two_columns(&mut doc);
             let (list, _) = laid_out(&doc);
             // The marker's x and the border's left edge, both on the last page.
             let Some(page) = list.pages.get(1) else {
@@ -18641,7 +18726,7 @@ mod inline_table_anchor_cursor_tests {
         for cell in &mut strip_table(&mut doc, strip).cells {
             cell.height.0 = 9000;
         }
-        put_before_the_table(&mut doc, strip, *b"bokm");
+        put_before_the_table(&mut doc, strip, control(*b"bokm", Vec::new()));
         let (_, map) = laid_out(&doc);
         assert_eq!(pages_of(&map, crate::segment_map::kind::TABLE, strip), [1]);
         assert_eq!(

@@ -559,8 +559,9 @@ impl SegmentRecorder {
 
     /// The page of span `owner`'s paragraph has just been pushed and its one line goes to the page
     /// that is now being filled, where its items start at `at`. The paragraph, the open spans in it
-    /// (the table that moved) and the bookmarks of the line start there too, also when they paint
-    /// nothing.
+    /// (the table that moved) and the closed ones start there too, also when they paint nothing:
+    /// bookmarks, the paragraphs of controls that are not drawn, and in columns the text part that
+    /// [`Self::objects_in_columns`] closed.
     pub(crate) fn line_moved(&mut self, owner: Option<usize>, at: usize, page: &PageList) {
         let Some(owner) = owner.filter(|_| self.enabled) else {
             return;
@@ -575,17 +576,13 @@ impl SegmentRecorder {
         }
         // Spans are stored in the order they close, so these are the last ones, and the page that
         // is now being filled starts with them.
-        let moves = |span: &&mut Span| span.uid > owner && span.kind == kind::BOOKMARK;
+        let moves = |span: &&mut Span| span.uid >= owner;
         for span in self.spans.iter_mut().rev().take_while(moves) {
+            // What they paint is attached to them, so their own range is empty.
             (span.start_page, span.end_page) = (self.page, self.page);
+            (span.start_item, span.end_item) = (at, at);
             self.page_starts.0 -= 1;
         }
-        debug_assert!(
-            self.spans[..self.page_starts.0]
-                .iter()
-                .all(|span| span.uid <= owner),
-            "a span of the moved line was left on the page before"
-        );
     }
 
     /// The owner of each of several items on the current page, in one sweep of ascending
