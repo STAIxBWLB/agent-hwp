@@ -41,7 +41,8 @@ fn hu(mm: f64) -> i32 {
 
 fn workspace(name: &str) -> TempPath {
     let dir = TempPath::new("compose-floating", name);
-    fs::create_dir_all(&*dir).unwrap();
+    // Not `create_dir_all`: `TempPath` removes the directory, so it must be this test's own.
+    fs::create_dir(&*dir).unwrap();
     fs::write(dir.join("photo.png"), PHOTO).unwrap();
     dir
 }
