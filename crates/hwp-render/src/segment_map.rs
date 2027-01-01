@@ -557,7 +557,7 @@ impl SegmentRecorder {
         }
     }
 
-    /// The page of span `owner`'s paragraph has just been pushed and its one line goes to the page
+    /// The page of span `owner`'s paragraph has just been pushed and its first line goes to the page
     /// that is now being filled, where its items start at `at`. The paragraph, the open spans in it
     /// (the table that moved) and the closed ones start there too, also when they paint nothing:
     /// bookmarks, the paragraphs of controls that are not drawn, and in columns the text part that
