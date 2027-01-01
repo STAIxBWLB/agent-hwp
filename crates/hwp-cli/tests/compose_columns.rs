@@ -3428,6 +3428,7 @@ fn a_table_is_checked_with_the_width_the_file_stores() {
         // Without width_mm the columns do not fit either, so the message does not offer that.
         let out = run(&dir, &["compose", "spec.json", "-o", file, "--dry-run"]);
         let error = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && error.contains(expected), "{error}");
         assert!(!error.contains("omit width_mm"), "{error}");
         // Columns that are too wide in both totals are refused with both: 15 x 5.47 mm is 23258
         // converted and 15 x 1551 = 23265 stored, in a column of 23244.
