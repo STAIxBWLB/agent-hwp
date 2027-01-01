@@ -3153,8 +3153,15 @@ fn layout_document_pages(
                 // page. A second zero then starts a page without a flag. The cache
                 // decided that with the line and paragraph spacing, so do not measure
                 // the fit again. The same holds for a picture or chart that does not fit below
-                // the only line of a page (#994), and for a lone inline table (#987).
-                let return_wrap = (flowing || visual.is_some() || lone_inline_table)
+                // the only line of a page (#994), and for the line of a lone inline table
+                // (#987), unless the paragraph before it advances nothing. A line lower than
+                // the table is not that line: some writers save one text line at 0 for every
+                // paragraph.
+                let return_wrap = (flowing
+                    || visual.is_some()
+                    || (crate::lineseg::inline_table_line_height(para)
+                        .is_some_and(|height| seg.line_height >= height)
+                        && follows_an_advance(doc, section, para_index)))
                     && col_count == 1
                     && seg.v_pos == 0;
                 let (saved_boundary, saved_page_break) = if seg.flags & 0x3 != 0 {
@@ -5752,7 +5759,7 @@ fn measured_table_height(
         notes,
         cell_anchor,
     );
-    rows_height(&row_h)
+    rows_height(&row_h, is_inline(table))
 }
 
 /// The resolved origin of a B23 floating table (design-150 A4), or `None` (main) when its
@@ -6060,11 +6067,51 @@ fn exceeds_in_units(value: f32, limit: f32) -> bool {
     (value * 100.0).round() > (limit * 100.0).round()
 }
 
-/// The sum of the heights of a table's rows, in pt. The sum is made in `f64`: on a tall page the
-/// rounding of many equal rows in `f32` adds up to more than half a HWPUNIT, which
-/// [`exceeds_in_units`] would count (#987).
-fn rows_height(rows: &[f32]) -> f32 {
-    rows.iter().copied().map(f64::from).sum::<f64>() as f32
+/// Whether the table sits in its line like a character.
+fn is_inline(table: &Table) -> bool {
+    table.placement.as_ref().is_some_and(|p| p.treat_as_char)
+}
+
+/// The sum of the heights of a table's rows, in pt. For an inline table the sum is made in `f64`:
+/// on a tall page the rounding of many equal rows in `f32` adds up to more than half a HWPUNIT,
+/// which [`exceeds_in_units`] would count (#987). A floating table keeps the `f32` sum its own fit
+/// tests were made with.
+fn rows_height(rows: &[f32], inline: bool) -> f32 {
+    if inline {
+        rows.iter().copied().map(f64::from).sum::<f64>() as f32
+    } else {
+        rows.iter().sum()
+    }
+}
+
+/// The top of every row below the table's top, and the bottom of the last one, summed as
+/// [`rows_height`] sums them.
+fn row_tops(rows: &[f32], inline: bool) -> Vec<f32> {
+    if !inline {
+        return prefix_sums(rows, 0.0);
+    }
+    let mut sum = 0.0_f64;
+    std::iter::once(0.0)
+        .chain(rows.iter().map(|&height| {
+            sum += f64::from(height);
+            sum as f32
+        }))
+        .collect()
+}
+
+/// Whether the paragraph before `index` moves the next line down, by its line spacing, its picture
+/// or chart, or the space between the two. After one that does not (fixed line spacing 0) two lines
+/// share a page at `v_pos` 0 (#987).
+fn follows_an_advance(doc: &Document, section: &Section, index: usize) -> bool {
+    let Some(before) = index.checked_sub(1).map(|i| &section.paragraphs[i]) else {
+        return false;
+    };
+    let advance = crate::lineseg::inline_table_line_advance(doc, before)
+        .unwrap_or_else(|| crate::lineseg::paragraph_metrics(doc, before).advance);
+    advance > 0
+        || crate::lineseg::column_visual(before).is_some()
+        || para_geometry(doc, before).spacing_bottom > 0.0
+        || para_geometry(doc, &section.paragraphs[index]).spacing_top > 0.0
 }
 
 /// The page origin (left, top) in pt of a floating text box, shape or equation that takes the
@@ -7835,11 +7882,12 @@ fn layout_table<'s>(
         notes,
         cell_anchor,
     );
-    let original_total = rows_height(&row_h);
+    let treat_as_char = is_inline(table);
+    let original_total = rows_height(&row_h, treat_as_char);
 
     // Prefixes are table-relative so every page fragment can add its own y.
     let col_x: Vec<f32> = prefix_sums(&col_w, x);
-    let mut row_prefix: Vec<f32> = prefix_sums(&row_h, 0.0);
+    let mut row_prefix: Vec<f32> = row_tops(&row_h, treat_as_char);
 
     // Report out-of-grid cells once rather than once per fragment.
     for cell in &table.cells {
@@ -7948,15 +7996,14 @@ fn layout_table<'s>(
             notes,
             cell_anchor,
         );
-        row_prefix = prefix_sums(&row_h, 0.0);
+        row_prefix = row_tops(&row_h, treat_as_char);
     }
     report_cell_overflow(warnings, overflow);
-    let total_h = rows_height(&row_h);
+    let total_h = rows_height(&row_h, treat_as_char);
     let equation_row_growth = (total_h - original_total).max(0.0);
     // The keep probe needs the same grown rows and legal boundaries but
     // must not paginate or paint the grid. A floating continuation starts
     // with the header and the first band that can be separated from it.
-    let treat_as_char = table.placement.as_ref().is_some_and(|p| p.treat_as_char);
     let fit_h = inline_line
         .filter(|_| treat_as_char)
         .map_or(total_h, |line| total_h.max(line));
@@ -8367,7 +8414,7 @@ fn measure_table_rows(
             .iter()
             .any(|para| !para.line_segs.is_empty());
         if cell_cached && (r..end).all(|i| row_stored.get(i).copied().unwrap_or(false)) {
-            let stored: f32 = row_h[r..end].iter().sum();
+            let stored = rows_height(&row_h[r..end], is_inline(table));
             let projected = equation_caches.get(cell_index).and_then(Option::as_deref);
             let floor = stored.max(cell_cache_total(cell, projected) + mt + mb);
             if needed > floor + CELL_CONTENT_OVERFLOW_EPSILON_PT {
@@ -8395,7 +8442,7 @@ fn measure_table_rows(
     spanned.sort_by_key(|&(r, span, _)| (r + span).min(rows));
     for (r, span, needed) in spanned {
         let end = (r + span).min(rows);
-        let cur: f32 = row_h[r..end].iter().sum();
+        let cur = rows_height(&row_h[r..end], is_inline(table));
         if end > r && needed > cur {
             row_h[end - 1] += needed - cur;
         }
@@ -17656,6 +17703,171 @@ mod inline_table_anchor_cursor_tests {
             if let Control::SectionDef(def) = control {
                 def.page.as_mut().expect("page").height.0 = 800_000;
             }
+        }
+    }
+
+    /// The page (0-based) that the first row of the table is on.
+    fn table_page(doc: &Document, strip: usize) -> usize {
+        let mut doc = doc.clone();
+        let mut store = crate::fonts::tests::isolated_layout_font(&mut doc);
+        let mut warnings = crate::RenderIssueAccumulator::new();
+        let (_, map) = layout_document_with_segments(&doc, &mut store, &mut warnings);
+        let path = format!("0.{strip}.");
+        map.rows
+            .iter()
+            .filter(|row| {
+                let (_, at) = row.id.split_once('.').expect("a path");
+                at.starts_with(&path)
+            })
+            .map(|row| row.page)
+            .min()
+            .expect("a table row")
+    }
+
+    /// #987: the exact sum of the rows is for inline tables. A floating table that does not split
+    /// keeps the sum it is placed with, so these tables, which end at the body bottom, stay.
+    #[test]
+    fn a_long_floating_table_that_ends_at_the_body_bottom_stays_on_its_page() {
+        let moved: Vec<_> = [1, 10, 16, 18]
+            .into_iter()
+            .filter(|&extra| {
+                let (mut doc, strip) = grown_strip_document(1, 1, [0, 0]);
+                repeat_rows(&mut doc, strip, 340, extra);
+                let table = strip_table(&mut doc, strip);
+                table.attr &= !3;
+                let placement = table.placement.as_mut().expect("placement");
+                placement.treat_as_char = false;
+                placement.text_wrap = hwp_model::TextWrap::TopAndBottom;
+                let total = 340 * table.cells[0].height.0;
+                let line = synthesized_lines(&doc).1[strip].line_height;
+                let doc = body_ending_at_the_strip((doc, strip), line - total).0;
+                table_page(&doc, strip) != 0
+            })
+            .collect();
+        assert!(moved.is_empty(), "{moved:?}");
+    }
+
+    /// Merges the first column over all rows and leaves the sixth row without a cell of its own.
+    fn merge_first_column(doc: &mut Document, strip: usize, rows: u16) {
+        let table = strip_table(doc, strip);
+        table.cells.retain(|cell| match cell.col {
+            0 => cell.row == 0,
+            _ => cell.row != 5,
+        });
+        for cell in &mut table.cells {
+            if cell.col == 0 {
+                cell.row_span = rows;
+                cell.height.0 *= i32::from(rows);
+            } else if cell.row == 4 {
+                cell.row_span = 2;
+                cell.height.0 *= 2;
+            }
+        }
+        for row in 0..rows {
+            table.row_cell_counts[usize::from(row)] =
+                table.cells.iter().filter(|cell| cell.row == row).count() as u16;
+        }
+    }
+
+    /// #987: a cell merged over many rows is compared with the exact sum of them too. The rounding
+    /// of an `f32` sum made the last row higher.
+    #[test]
+    fn a_long_inline_table_with_a_merged_column_stays_on_its_page() {
+        let mut wrong = Vec::new();
+        for (rows, extras) in [(200, [1, 3, 20, 21]), (340, [1, 3, 5, 8])] {
+            for extra in extras {
+                let (mut doc, strip) = grown_strip_document(1, 1, [0, 0]);
+                repeat_rows(&mut doc, strip, rows, extra);
+                merge_first_column(&mut doc, strip, rows);
+                let moved = [0, 1].map(|short| {
+                    let doc = body_ending_at_the_strip((doc.clone(), strip), short).0;
+                    strip_moved(&doc, strip)
+                });
+                if moved != [false, true] {
+                    wrong.push((rows, extra, moved));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:?}");
+    }
+
+    /// #987: the paragraph after a long inline table starts where the saved lines put it. An `f32`
+    /// sum of the rows would move it by more than three units.
+    #[test]
+    fn the_line_after_a_long_inline_table_starts_where_the_saved_one_does() {
+        let mut wrong = Vec::new();
+        for extra in [4, 6, 8, 10] {
+            let (mut doc, strip) = grown_strip_document(1, 1, [0, 0]);
+            let second = doc.sections[0].paragraphs[strip].clone();
+            doc.sections[0].paragraphs.insert(strip + 1, second);
+            repeat_rows(&mut doc, strip, 340, extra);
+            // The table stores the height of its rows, so the preview reads no growth.
+            let table = strip_table(&mut doc, strip);
+            let total = 340 * table.cells[0].height.0;
+            table.placement.as_mut().expect("placement").height = total;
+            let lines = synthesized_lines(&doc).1;
+            let anchors = anchors_of(&doc);
+            for at in [strip + 1, strip + 2] {
+                let preview = anchors.slot(0, at).map(|slot| slot.v_pos);
+                if preview != Some(lines[at].v_pos) {
+                    wrong.push((extra, at, preview, lines[at].v_pos));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:?}");
+    }
+
+    /// #987: after an opening paragraph with fixed line spacing 0 the table is saved at position 0
+    /// as well, on the same page.
+    #[test]
+    fn a_saved_table_after_a_line_without_advance_stays_on_its_page() {
+        let (mut doc, strip) = grown_strip_document(1, 1, [0, 0]);
+        for shape in &mut doc.header.para_shapes {
+            shape.spacing_top = 0;
+            shape.spacing_bottom = 0;
+        }
+        let used = doc.sections[0].paragraphs[0].para_shape.0;
+        let mut shape = doc.header.para_shapes[usize::from(used)].clone();
+        shape.line_spacing_type = 1;
+        shape.line_spacing = 0;
+        doc.header.para_shapes.push(shape);
+        doc.sections[0].paragraphs[0].para_shape =
+            hwp_model::ParaShapeId(doc.header.para_shapes.len() as u16 - 1);
+        let mut saved = doc.clone();
+        crate::lineseg::synthesize_linesegs(
+            &mut saved,
+            &mut crate::fonts::tests::isolated_layout_font(&mut doc),
+            &mut crate::RenderIssueAccumulator::new(),
+        );
+        let line = &saved.sections[0].paragraphs[strip].line_segs[0];
+        assert_eq!((strip, line.v_pos), (1, 0));
+        assert_eq!(table_page(&saved, strip), 0);
+    }
+
+    /// #987: a saved line at position 0 that is lower than its table says nothing about the page.
+    /// Files exist that hold the same text line at 0 for every paragraph.
+    #[test]
+    fn a_saved_text_line_at_zero_does_not_move_its_table_to_the_next_page() {
+        let (doc, strip) = strip_document(1);
+        let height = crate::lineseg::inline_table_line_height(&doc.sections[0].paragraphs[strip])
+            .expect("a lone inline table");
+        for (line_height, page) in [(height - 1, 0), (height, 1)] {
+            let mut saved = doc.clone();
+            for (index, para) in saved.sections[0].paragraphs.iter_mut().enumerate() {
+                let line_height = if index == strip { line_height } else { 1000 };
+                para.line_segs = vec![hwp_model::LineSeg {
+                    text_start: 0,
+                    v_pos: 0,
+                    line_height,
+                    text_height: line_height,
+                    baseline_gap: line_height * 85 / 100,
+                    line_spacing: 600,
+                    col_start: 0,
+                    seg_width: 42520,
+                    flags: 0x60000,
+                }];
+            }
+            assert_eq!(table_page(&saved, strip), page, "line height {line_height}");
         }
     }
 
