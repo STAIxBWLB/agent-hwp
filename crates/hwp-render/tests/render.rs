@@ -5574,7 +5574,7 @@ fn cacheless_background_slices_across_columns() {
 }
 
 #[test]
-fn behind_picture_paints_above_the_intermediate_cacheless_background() {
+fn behind_picture_paints_below_the_intermediate_cacheless_background() {
     use hwp_model::{BinRef, BinStream, Control, GsoPlacement, HwpUnit, Picture, TextWrap};
     use hwp_render::display::Item;
 
@@ -5619,7 +5619,7 @@ fn behind_picture_paints_above_the_intermediate_cacheless_background() {
         &mut hwp_render::RenderIssueAccumulator::new(),
     );
     let first_page = &list.pages[0].items;
-    let intermediate_fill = first_page.iter().rposition(|item| {
+    let intermediate_fill = first_page.iter().position(|item| {
         matches!(item, Item::Rect {fill: FRAGMENT_FILL, y, ..} if *y > geometry.top + 2.01)
     }).expect("split paragraph has a fill on the first page");
     let picture = first_page
@@ -5627,8 +5627,8 @@ fn behind_picture_paints_above_the_intermediate_cacheless_background() {
         .position(|item| matches!(item, Item::Image { .. }))
         .expect("behind picture must draw on the first page");
     assert!(
-        intermediate_fill < picture,
-        "the intermediate background must paint below the behind picture: fill {intermediate_fill}, image {picture}"
+        picture < intermediate_fill,
+        "the intermediate background must paint above the behind picture: fill {intermediate_fill}, image {picture}"
     );
 }
 

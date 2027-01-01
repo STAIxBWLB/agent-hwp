@@ -45,9 +45,15 @@ symlink, and nothing is ever merged into contents the script does not manage: a 
 real directory, or a symlink aimed anywhere but a sibling `gen-*`, is refused before generation
 starts. The index is written through a temp file and renamed last inside the generation, the whole
 generation is flushed, then the generation is renamed into place and `current` swings onto it. If
-anything fails, the previous `current` is untouched and the staging directory is removed, so a rerun
-never leaves a stale index, a mixed generation or an orphan artifact. The previous generation is
-kept (the owner may have written receipts into it); anything older is removed.
+anything fails before that swing, the previous `current` is untouched and the staging directory is
+removed, so a rerun never leaves a stale index, a mixed generation or an orphan artifact. After it,
+the script looks at `current` itself to decide what was published, and it removes a generation only
+when `current` demonstrably serves another one. The previous generation is kept (the owner may have
+written receipts into it); anything older is removed, unless `current` pointed at no generation
+when the run published. A run says so when it removes nothing for that reason.
+
+One run at a time can use a destination; a second one is refused. The lock leaves no file behind, so
+there is nothing to clean up after an interrupted run.
 
 An artifact whose input is local only (the series A approval document, the series J bordered
 source, the series M and N private sources, and the distribution-document read gated on
@@ -87,15 +93,16 @@ for hwp5 line-segment computation, is unrelated.
 
 ### Exit status
 
-The run tells a caller which of four things happened, and the index carries the same verdict as a
+The run tells a caller which of five things happened, and the index carries the same verdict as a
 top-level `clean` boolean.
 
 | Status | Meaning |
 |--------|---------|
 | 0 | Clean pass. Every expected case published, no known failure, no skip, index `"clean": true`. |
-| 1 | Regression. A case failed, nothing was published, no index was written. |
-| 2 | Usage or precondition error. The destination, the allow list or the binary was refused before generation started. |
+| 1 | Nothing was published: a case failed, or the finished set could not be put in place. `current` is unchanged. |
+| 2 | Usage or precondition error. The destination, the allow list or the binary was refused before generation started, or another run is using the destination. |
 | 3 | Published, but **not** a clean pass: known failures and/or skips are present and the index says `"clean": false`. |
+| 4 | Unknown. The finished set is in the destination, but the script could not confirm which generation `current` serves. No generation was removed; check the link by hand. |
 
 Status 3 is the ordinary outcome on a host without the private corpus, because the private-input
 cases skip. It is not a pass. A caller that treats 3 as success is claiming coverage the set does not
@@ -431,8 +438,8 @@ private certification policy that requires `document.hancom_open`. Never prefill
 
 ## Q. Floating pictures from DocumentSpec 2.1 (issue #880)
 
-`scripts/hancom-regression.sh` composes `examples/document-spec-v2/cover.json` in both formats (Q1
-and Q2). The probe is one page with six pictures, 20 by 20 mm on the paper and page anchors and 40
+`scripts/hancom-regression.sh` composes `examples/document-spec-v2/cover.json` (Q1 and Q2) and
+`chapter-tabs.json` (Q3 and Q4) in both formats. The probe is one page with six pictures, 20 by 20 mm on the paper and page anchors and 40
 by 20 mm on the paragraph anchor. Its spec is not committed; the first five rows describe it.
 
 | Case | Required result |
@@ -443,9 +450,17 @@ by 20 mm on the paragraph anchor. Its spec is not committed; the first five rows
 | Paragraph anchor, `top_and_bottom` | Above the first line of its paragraph |
 | Paragraph anchor, `square` | Beside the first line of its paragraph, with the text to its right |
 | Q1, Q2: `cover.json` | Page-wide background and tab behind the title, with the title and date readable on top |
+| Q3, Q4: `chapter-tabs.json` | The cover shows the background and its title, which can be edited, and no chapter tab, running header or page number. Every page of a chapter shows its running header, page number and its own tab at the right edge, 60 mm down for chapter 1 and 100 mm for chapter 2. The first chapter page is number 1 |
+| Header, footer and body pictures behind the text that overlap | Body picture lowest, then header, then footer, whatever their `z_order` |
 
 **Hancom results (2026-12-28, Hancom Office HWP 12.30.0 on macOS):** both files opened in both
 formats with no corruption or repair dialog, and the HWP and HWPX looked the same. The probe was
 also saved again by Hangul in each format. `ahwp cat --format json` reads the same anchor, offsets,
 size, wrap, order and overlap switch from the saved files as from the composed ones. The saved files
 opened again without a dialog, and the page looked the same as before the save.
+
+Hangul 12.30.0 on macOS opened `chapter-tabs.json` in both formats without a dialog (2026-12-28). Both
+pages of chapter 1 showed the blue tab about 60 mm down, and chapter 2 showed the brown one about
+100 mm down. The pages were numbered 1, 2 and 3 after the cover. A probe with overlapping body, header
+and footer pictures was painted in the order of the table on both of its pages. These files were
+viewed only, not saved again.

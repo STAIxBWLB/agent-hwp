@@ -40,8 +40,7 @@ column or page in a multi-column section, with the paragraph after a tall pictur
 it or trailing line breaks (#1000), and in `.hwp` the paragraph after a table with wrapped text in a cell
 narrower than 1440 HWPUNIT, in one column too (#1013). In `.hwp`, the first saved line of a
 list leaves out the marker width (#1008) and saved line starts after adjacent fields are too early (#1009),
-so such lines can pass the edge of the column; one column has both defects too. With no gap, the layout JSON
-can join the parts of a paragraph in two columns into one row (#1010).
+so such lines can pass the edge of the column; one column has both defects too.
 A standalone, sized inline picture or HWPX chart without a caption or outer margins
 that is taller than the text line of its paragraph uses its own height for the line and
 85 percent of that height for the baseline. A smaller one keeps the text line.
@@ -64,7 +63,7 @@ prove:
 - inline chart visuals starting in 2.1;
 - native inline shapes and shape groups in HWPX starting in 2.1;
 - inline images at table cell paragraphs starting in 2.1;
-- floating pictures at a stated place in the body starting in 2.1.
+- floating pictures at a stated place in the body, a header or a footer starting in 2.1.
 
 Automatic diagram layout, connectors, freeform curves, shape rotation and opacity, native
 floating shapes, SVG text, and any implicit visual fallback are outside this version. They require a later schema
@@ -213,15 +212,15 @@ not know, such as `tight`, fails as `parse_error`, and the message lists the kno
   the body height.
 - Boxes at the same paragraph may overlap only when both set `allow_overlap`, otherwise the later one gets
   `visual_overlap`. With the same `wrap` they also need different `z_order` values
-  (`ambiguous_z_order`); the higher number is painted later. Boxes at different paragraphs are not
+  (`ambiguous_z_order`); the higher number is painted later. Boxes at different body paragraphs are not
   compared, because their pages are known after layout only. `ahwp render` draws those in
   paragraph order, whatever their `z_order` (#1024).
-- A visual at `paper` or `page` needs a paragraph without a table, an inline object or a visual anchored
+- A body visual at `paper` or `page` needs a paragraph without a table, an inline object or a visual anchored
   to the paragraph, otherwise it fails with `unsupported_placement` at `placement.anchor`. The overlap of
   the two is not known before layout, and `ahwp render` would move the visual into the text.
 - A visual cannot stand at or after a column break in its section, at a heading that
-  `report_blocks.section_strips` replaces, or with `report_blocks.toc` at paragraph 0 of section 0, the
-  empty paragraph that the table of contents removes. These fail with `unsupported_placement` at
+  `report_blocks.section_strips` replaces, or, whenever `report_blocks.toc` is on, at paragraph 0 of
+  section 0: the option reserves that empty paragraph, even in a document without a heading to list. These fail with `unsupported_placement` at
   `placement`. A page break is allowed.
 - When the paragraph of a `paper` or `page` visual crosses a page or moves whole to the next page,
   `ahwp render` draws the visual in the text and moves what follows (#1027). The file holds the stated
@@ -234,11 +233,13 @@ not know, such as `tight`, fails as `parse_error`, and the message lists the kno
 - The place, the area and the overlap are those of the stated box. The outline of a shape is drawn around
   its box, so half of the line width may reach past the paper edge or into a neighbor.
 - `outer_margin_mm` applies to a paragraph anchor with `square` only.
-- `location` names a body paragraph. Table cells, headers and footers take no floating visual yet, and
-  neither does a section with several columns, even where it returns to the full width. The
-  object is anchored before the paragraph text, as in files Hangul saves: Hangul measures a paragraph
+- `location` names a body paragraph, or a header or footer paragraph as described below. Table cells
+  take no floating visual yet, and neither does the body of a section with several columns, even where
+  it returns to the full width. The object is anchored before the paragraph text, as in files Hangul saves: Hangul measures a paragraph
   anchor from the line that holds the object. It also comes before a field or hyperlink that starts the
-  paragraph, so an edit of the field value keeps it. Objects at one paragraph are written in ascending
+  paragraph, so an edit of the field value keeps it. A header or footer that holds a picture is the exception in a
+  saved `.hwp`: an edit of its text or fields stops with `raw_backed_edit`, so change the spec and compose
+  again. Objects at one paragraph are written in ascending
   `z_order`; the report keeps the order of the spec.
 - Only pictures were measured. A shape, group or chart needs `prefer_native` or `force_visual_fallback`
   and is then stored as a picture. With `prefer_native` the reason is
@@ -249,6 +250,37 @@ not know, such as `tight`, fails as `parse_error`, and the message lists the kno
 Hangul lays text out around a `square` or `top_and_bottom` picture when it opens the file. `ahwp render`
 does not yet: it ignores the offsets of a paragraph anchor and can draw text over such a picture.
 Pictures behind or in front of the text are drawn at their stated place and move no text.
+
+### Headers and footers
+
+`location.header` or `location.footer` replaces `location.paragraph` for a picture that repeats on every
+page its header or footer shows on, such as a chapter tab:
+
+```json
+"location": {"section": 1, "header": {"pages": "default", "paragraph": 0}}
+```
+
+- `pages` is `default` (the default), `odd` or `even`, and the section must author that header or footer.
+  `paragraph` counts its paragraphs from 0.
+- It needs version 2.1 (`header_footer_location_requires_v2_1`) and a floating placement on `paper` or
+  `page` with `behind_text`. Anything else fails with `unsupported_placement`. A paragraph of a
+  header or footer may also hold a table or an inline image.
+- Offsets are measured as in the table above. The file stores them from the corner of the header or
+  footer box instead, because Hangul measures both anchors from there, so `ahwp cat --format json` reports
+  the stored distances.
+- Hangul paints the body's `behind_text` pictures first, then the header's, then the footer's, then
+  paragraph shading, and all text above them. `z_order` orders only the pictures of one of the three. A full-page
+  `behind_text` body picture therefore never hides a chapter tab.
+- Boxes certain to share a page need `allow_overlap` on both, as in the body: two in headers or footers
+  shown on the same pages, or one at `paper` or `page` in the body and one in a header or footer that
+  is shown on odd and even pages alike. That is the `default` one of a section without an `odd` or `even`
+  one of the same kind. A body visual anchored to its paragraph is not compared with either.
+- A header belongs to one section, so give each chapter its own section. `page_number.start` is stated
+  for each section. Adding a page to one chapter does not renumber the next.
+
+`ahwp render` paints in the same order. One pair is not measured in Hangul yet: `ahwp render` draws
+header and footer text after an `in_front_of_text` body picture, so the text stays visible on top of
+the picture (#1024).
 
 ## Images in table cells in 2.1
 
@@ -277,7 +309,11 @@ asset and policy rules above and below are the same as in the body.
 The image must fit between the cell's left and right padding: the sum of the covered column widths less
 both paddings, each rounded to HWPUNIT as the writers do. The width of the image is converted the same
 way, so an image as wide as an unpadded column fits. A cell without padding of its own has the
-table's. A wider image is refused with `layout_overflow` at `$.visuals[i].width_mm`; it is never scaled.
+table's. One HWPUNIT more is accepted, for rounding: a 40 mm image (11339) fits in two unpadded 20 mm
+columns (11338). An image wider than that is refused with `layout_overflow` at `$.visuals[i].width_mm`;
+it is never scaled. An `image` block in the cell has the same limit, except in a table without any
+formatting when the whole `sections[]` entry stays in one column: there the limit is the body width, as
+it was before cells could be formatted.
 An unknown table or an index out of range is `invalid_location`, and an id used twice is
 `ambiguous_location`. Every index in a location, for a body paragraph too, is a whole number of zero or
 more (`1`, `1.0` and `1e0` are the same); anything else is `invalid_value` at that field. Every refusal

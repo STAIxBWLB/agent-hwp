@@ -2813,14 +2813,8 @@ fn synthesize_pictures(doc: &mut Document, warnings: &mut WriteReport) {
         if !bin_names.is_empty()
             && let Some(pg) = section_page_def(section)
         {
-            let text_width = pg.body_width();
             for para in &mut section.paragraphs {
-                fill_head_foot_list_header(
-                    para,
-                    text_width,
-                    pg.margin_header.0,
-                    pg.margin_footer.0,
-                );
+                fill_head_foot_list_header(para, &pg);
             }
         }
     }
@@ -3140,7 +3134,7 @@ impl InstanceIds {
 }
 
 /// Finds the section PageDef in its SectionDef control.
-fn section_page_def(section: &Section) -> Option<hwp_model::PageDef> {
+pub fn section_page_def(section: &Section) -> Option<hwp_model::PageDef> {
     section
         .paragraphs
         .iter()
@@ -3151,31 +3145,43 @@ fn section_page_def(section: &Section) -> Option<hwp_model::PageDef> {
         })
 }
 
-/// Fills empty head/foot GenericControl LIST_HEADER values from section dimensions: textWidth=body
-/// width, textHeight=header/footer margin. Leave already populated HWP5-origin header_data
-/// untouched.
-fn fill_head_foot_list_header(para: &mut Paragraph, text_width: i32, head_h: i32, foot_h: i32) {
+/// The LIST_HEADER [`synthesize_pictures`] gives a head/foot list that has none: text width is
+/// the body width, text height the header/footer margin, and the list attribute is 0 as in
+/// genuine headers. `None` for any other control.
+pub fn synthesized_head_foot_list_header(
+    ctrl_id: &[u8; 4],
+    paragraph_count: usize,
+    page: &hwp_model::PageDef,
+) -> Option<Vec<u8>> {
+    let text_height = match ctrl_id {
+        b"head" => page.margin_header,
+        b"foot" => page.margin_footer,
+        _ => return None,
+    };
+    let mut header = synthesized_note_list_header(paragraph_count);
+    header[4..8].copy_from_slice(&0u32.to_le_bytes());
+    header[8..12].copy_from_slice(&page.body_width().to_le_bytes());
+    header[12..16].copy_from_slice(&text_height.0.to_le_bytes());
+    Some(header)
+}
+
+/// Fills the empty head/foot list headers of a body paragraph. Leaves already populated
+/// HWP5-origin header_data untouched.
+fn fill_head_foot_list_header(para: &mut Paragraph, page: &hwp_model::PageDef) {
     for control in &mut para.controls {
         let Control::Generic(g) = control else {
             continue;
         };
-        let is_head = g.ctrl_id == *b"head";
-        let is_foot = g.ctrl_id == *b"foot";
-        if !(is_head || is_foot) || !g.raw_children.is_empty() {
+        if !g.raw_children.is_empty() {
             continue;
         }
-        let text_height = if is_head { head_h } else { foot_h };
         for list in &mut g.paragraph_lists {
-            if !list.header_data.is_empty() {
-                continue;
+            if list.header_data.is_empty()
+                && let Some(header) =
+                    synthesized_head_foot_list_header(&g.ctrl_id, list.paragraphs.len(), page)
+            {
+                list.header_data = header;
             }
-            let mut lh = hex_to_bytes(HEADER_LIST_HEADER_TEMPLATE);
-            let npara = list.paragraphs.len().max(1) as u16;
-            lh[0..2].copy_from_slice(&npara.to_le_bytes());
-            lh[4..8].copy_from_slice(&0u32.to_le_bytes()); // list_attr=0, as in genuine headers.
-            lh[8..12].copy_from_slice(&text_width.to_le_bytes());
-            lh[12..16].copy_from_slice(&text_height.to_le_bytes());
-            list.header_data = lh;
         }
     }
 }
@@ -6030,35 +6036,24 @@ fn emit_table(
         let mut common = table.common_data.clone();
         if let Some(placement) = &table.placement {
             // TIGHT/THROUGH have no HWP5 code: store as SQUARE, reported like the
-            // synthesized branch.
-            let code = match crate::body_text::text_wrap_code(placement.text_wrap) {
-                Some(code) => code,
-                None => {
-                    report.loss(
-                        PreservationCode::TextWrapUnrepresentable,
-                        PreservationResourceKind::Control,
-                        PreservationDisposition::Unrepresentable,
-                        1,
-                    );
-                    0
-                }
-            };
-            if common.len() >= 4 {
-                let attr = u32::from_le_bytes(common[..4].try_into().unwrap());
-                if (attr >> 21) & 0x7 != code {
-                    let patched = (attr & !(0x7 << 21)) | (code << 21);
-                    common[..4].copy_from_slice(&patched.to_le_bytes());
-                }
-            } else {
-                // A header shorter than the 4-byte attr word cannot carry the requested
-                // wrap: report it like an unrepresentable code instead of writing the
-                // placement away silently.
+            // synthesized branch. A header shorter than the 4-byte attr word cannot carry
+            // the requested wrap at all. Either way the table loses its wrap once.
+            let code = crate::body_text::text_wrap_code(placement.text_wrap);
+            if code.is_none() || common.len() < 4 {
                 report.loss(
                     PreservationCode::TextWrapUnrepresentable,
                     PreservationResourceKind::Control,
                     PreservationDisposition::Unrepresentable,
                     1,
                 );
+            }
+            if common.len() >= 4 {
+                let code = code.unwrap_or(0);
+                let attr = u32::from_le_bytes(common[..4].try_into().unwrap());
+                if (attr >> 21) & 0x7 != code {
+                    let patched = (attr & !(0x7 << 21)) | (code << 21);
+                    common[..4].copy_from_slice(&patched.to_le_bytes());
+                }
             }
         }
         w.write_bytes(&common);

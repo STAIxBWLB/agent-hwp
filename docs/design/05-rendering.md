@@ -238,10 +238,17 @@ Walks `para.controls`, placing objects vertically from `object_y` (the anchor to
   (`gso::resolve_float_origin`), with a BOTTOM caption joining the vertically aligned box. It takes
   no room in the flow (`object_y` and the paragraph bottom stay where they were), and its items go
   to the page's paint layer (`PageLayers`): IN_FRONT_OF_TEXT after every body item of the page,
-  BEHIND_TEXT after every paragraph background fill on the page and before its first body item
-  (a behind layer moves the page's background fills, in their order, to the front first).
+  BEHIND_TEXT before every paragraph background fill on the page (#992). A behind layer moves the
+  page's background fills, in their order, before its first body item. Hangul's
+  order of a continued BEHIND_TEXT table or a caption against the fills is not measured: the first
+  behind object that draws one stays above the fills, as before, with the behind objects after it
+  and the pictures of headers and footers. The behind objects before it stay below the fills.
   `flush_layers` places them at every page finalization, before `rec.content_end` for the behind
-  layer and after it for the front layer, so notes and furniture still paint last. The segment
+  layer and after it for the front layer, so notes and the text of headers and footers still paint
+  last. Header and footer pictures go right after the body's behind pictures, so they are below
+  the background fills that moved, except on such a page. Among them, too, the first one that draws
+  a caption and those after it go after these fills (`PageLayers::fills`). On a page without a body
+  behind layer no fill moves, and all of them go before the first body item. The segment
   recorder attributes each placed or moved item to the row of the segment that owns it and
   excludes it from every other row (`SegmentRecorder::items_attached`, `owners_at`,
   `page_head_reordered`); the page is rebuilt once and the recorder remapped in one pass. The

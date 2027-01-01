@@ -174,6 +174,8 @@ fn location_indices_take_whole_numbers_in_any_notation() {
     use hwp_cli::document_spec_v2::parse_spec_v2;
     let body = r#"{"section":SECTION,"paragraph":PARAGRAPH}"#;
     let cell = r#"{"section":SECTION,"cell":{"table":"t","row":ROW,"column":COLUMN,"paragraph":PARAGRAPH}}"#;
+    let header = r#"{"section":SECTION,"header":{"paragraph":PARAGRAPH}}"#;
+    let footer = r#"{"section":SECTION,"footer":{"paragraph":PARAGRAPH}}"#;
     let build = |location: &str, fields: &[(&str, &str)], at: &str, value: &str| {
         let mut location = location.to_string();
         for (name, _) in fields {
@@ -196,6 +198,14 @@ fn location_indices_take_whole_numbers_in_any_notation() {
                 ("COLUMN", "cell.column"),
                 ("PARAGRAPH", "cell.paragraph"),
             ],
+        ),
+        (
+            header,
+            &[("SECTION", "section"), ("PARAGRAPH", "header.paragraph")],
+        ),
+        (
+            footer,
+            &[("SECTION", "section"), ("PARAGRAPH", "footer.paragraph")],
         ),
     ] {
         for (at, field) in fields {

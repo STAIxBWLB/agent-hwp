@@ -56,3 +56,14 @@ ahwp compose examples/document-spec-v2/cell-images.json --report -o cell-images.
 ahwp compose examples/document-spec-v2/cover.json --report -o cover.hwpx
 ahwp compose examples/document-spec-v2/cover.json --report -o cover.hwp
 ```
+
+## 2.1 머리말에 넣은 장 색인표
+
+`chapter-tabs.json`은 표지와 두 장을 각각 구역으로 나눈다. 배경은 표지에만 나온다. 장마다 머리말에 장 제목과
+서로 다른 높이의 색인표를 넣어, 쪽이 늘어도 그 장의 모든 쪽에 색인표가 반복된다. 쪽 번호는 표지 다음부터
+1로 시작한다.
+
+```bash
+ahwp compose examples/document-spec-v2/chapter-tabs.json --report -o chapter-tabs.hwpx
+ahwp compose examples/document-spec-v2/chapter-tabs.json --report -o chapter-tabs.hwp
+```

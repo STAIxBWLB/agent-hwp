@@ -49,7 +49,7 @@ fn schema_hash_frozen() {
         .map(|byte| format!("{byte:02x}"))
         .collect::<String>();
     assert_eq!(
-        actual, "1f797971b51cbede7771e0718bc7232b0c191aee436183f322bb5ec4320c0315",
+        actual, "08550216489ce15a78338a49495dee85d5993713554440f6c04f3edd9a655fb4",
         "render-layout-v1.schema.json changed — update the pinned contract hash consciously"
     );
 }
@@ -266,7 +266,7 @@ fn the_load_bearing_descriptions_are_present_in_the_published_text() {
         ),
         (
             "that a para row can carry a null character range",
-            "THREE DIFFERENT THINGS PRODUCE A NULL HERE",
+            "FOUR DIFFERENT THINGS PRODUCE A NULL HERE",
         ),
         (
             "that null source_chars must be checked on para too",

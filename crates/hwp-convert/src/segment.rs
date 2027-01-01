@@ -17,7 +17,7 @@
 //! A paragraph that emits nothing has no `para` segment - with one exception (#285). A
 //! paragraph that emits no markdown but that the renderer still draws, because it holds
 //! whitespace text the markdown trims away or an object ([`always_has_para_segment`]: a table,
-//! a picture, an equation, a drawing object), is published as a **point** `para` segment
+//! a picture, an equation, a chart, a drawing object), is published as a **point** `para` segment
 //! (`start == end`) at the position its text would occupy. The render
 //! layout artifact records a geometry row for such a paragraph, joined by id; an envelope with
 //! no segment for it left that row's id resolving to nothing. The empty range is how the
@@ -521,7 +521,7 @@ pub(crate) fn summarize(
 
 /// Whether a paragraph always has a `para` segment: any text (a range, or a point when it is
 /// only whitespace the markdown trims away), or an object the renderer draws without text - a
-/// table, a picture, an equation, or a drawing object, HWP5 `gso ` or an HWPX shape or
+/// table, a picture, an equation, a chart, or a drawing object, HWP5 `gso ` or an HWPX shape or
 /// container. Nothing emitted and none of these means no segment.
 ///
 /// `hwp-render`'s `segment_map::always_has_para_segment` is a deliberate second copy of this
@@ -536,6 +536,7 @@ pub fn always_has_para_segment(para: &Paragraph) -> bool {
                     || g.container_box.is_some()
                     || !g.gso_shapes.is_empty()
                     || g.equation.is_some()
+                    || g.chart.is_some()
             }
             _ => false,
         })

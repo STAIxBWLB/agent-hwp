@@ -157,7 +157,8 @@ pub(crate) fn resolve_float_origin(
 /// Phase B (design-150 B1, row Q7): the cells of a table and the text of a text box laid out
 /// for that paragraph receive the same anchor with `nested` set, so their objects resolve PARA
 /// against the outer body paragraph and the body column (round 4 G14, S4-S6; round 3 N1, N2;
-/// round 1 p12-13). Headers, footers, notes and captions receive `None`. A table that splits
+/// round 1 p12-13). Headers, footers, notes and captions receive `None` (a header's or footer's
+/// floating pictures are placed by [`furniture_plan`]). A table that splits
 /// or moves passes `None` to its cells (`layout::layout_table`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct AnchorCtx {
@@ -221,8 +222,9 @@ fn scoped_candidate(control: &hwp_model::Control, scope: Scope) -> Option<Candid
 pub(crate) enum Layer {
     /// IN_FRONT_OF_TEXT: after every body item of its page, before notes and furniture.
     Front,
-    /// BEHIND_TEXT: after every paragraph background fill on the page, before its first body
-    /// item.
+    /// BEHIND_TEXT: before every paragraph background fill on the page (#992). On a page
+    /// where a continued BEHIND_TEXT table or the caption of a behind picture draws, after those
+    /// fills and before the first body item.
     Behind,
 }
 
@@ -580,6 +582,17 @@ pub(crate) fn b20_switch_picture(control: &hwp_model::Control) -> bool {
 ///
 /// Such a paragraph is as tall as an empty one: rule B20 gives its pictures no flow room.
 pub(crate) fn only_floating_pictures(para: &hwp_model::Paragraph, scope: Scope) -> bool {
+    only_pictures(para, |control| {
+        matches!(control, hwp_model::Control::Picture(_))
+            && scoped_candidate(control, scope).is_some()
+    })
+}
+
+/// Whether the paragraph holds pictures that `placed` accepts and nothing else.
+pub(crate) fn only_pictures(
+    para: &hwp_model::Paragraph,
+    placed: impl Fn(&hwp_model::Control) -> bool,
+) -> bool {
     // A paragraph read from HWP5 ends with its break; one read from HWPX has none.
     let chars = match para.chars.as_slice() {
         [
@@ -598,10 +611,7 @@ pub(crate) fn only_floating_pictures(para: &hwp_model::Paragraph, scope: Scope) 
                 }
             )
         })
-        && para.controls.iter().all(|control| {
-            matches!(control, hwp_model::Control::Picture(_))
-                && scoped_candidate(control, scope).is_some()
-        })
+        && para.controls.iter().all(placed)
 }
 
 /// Whether a native component tree holds a group (SC_CONTAINER, tag 0x56) at any depth.
@@ -612,7 +622,7 @@ fn has_container(records: &[hwp_model::OpaqueRecord]) -> bool {
 }
 
 /// A control `layout_para_objects` lays out as an object of its own (for design row F2).
-fn is_laid_object(control: &hwp_model::Control) -> bool {
+pub(crate) fn is_laid_object(control: &hwp_model::Control) -> bool {
     match control {
         hwp_model::Control::Table(_) | hwp_model::Control::Picture(_) => true,
         hwp_model::Control::Generic(g) => {
@@ -654,6 +664,38 @@ pub(crate) fn b20_plan(
         pos: c.pos,
         frames: anchor.frames,
         layer: c.layer,
+    })
+}
+
+/// The plan of a floating picture in a header or footer, whose box is `area` (left, top, width,
+/// height).
+///
+/// Hangul 12.30.0 measures both PAPER and PAGE from that box there, not from the paper or the
+/// body (gt880-header, gt880-footer, #880). The other relations are not measured in a header or
+/// footer, nor is any other kind of object, so those keep the text flow.
+pub(crate) fn furniture_plan(
+    control: &hwp_model::Control,
+    paper: (f32, f32),
+    area: (f32, f32, f32, f32),
+) -> Option<B20Plan> {
+    if !matches!(control, hwp_model::Control::Picture(_)) {
+        return None;
+    }
+    let Candidate { mut pos, layer } = object_candidate(control, false, false)?;
+    if pos.vert_rel_to > 1 || pos.horz_rel_to > 1 {
+        return None;
+    }
+    (pos.vert_rel_to, pos.horz_rel_to) = (1, 1);
+    let (left, top, width, _) = area;
+    Some(B20Plan {
+        pos,
+        frames: FloatFrames {
+            paper,
+            body: area,
+            column: (left, width),
+            para: (left, top, width),
+        },
+        layer,
     })
 }
 
