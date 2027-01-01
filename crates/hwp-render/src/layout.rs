@@ -2228,13 +2228,14 @@ fn layout_document_pages(
             let explicit_page =
                 para.header.break_type & 0x04 != 0 || (column_break && col_count == 1);
             let switch_here = column_switch.filter(|&(index, _)| index == para_index);
-            // Only plain text is laid around a picture. A paragraph with an object of its own, or
-            // one that changes the columns, starts below it.
+            // Only plain text without saved lines is laid around a picture. Saved lines keep their
+            // place, and what follows them counts the picture. A paragraph with an object of its
+            // own, or one that changes the columns, starts below it.
             if let Some(placed) = text_float
                 && (placed.page != pages.len()
-                    || (para.line_segs.is_empty()
-                        && (body_column_definition(para).is_some()
-                            || para.controls.iter().any(crate::gso::is_laid_object))))
+                    || !para.line_segs.is_empty()
+                    || body_column_definition(para).is_some()
+                    || para.controls.iter().any(crate::gso::is_laid_object))
             {
                 if placed.page == pages.len() {
                     content_bottom = content_bottom.max(placed.bottom);
@@ -3499,6 +3500,9 @@ fn layout_document_pages(
                                 (line_top, line_top + seg.line_height as f32 / 100.0),
                                 (box_x, box_x + seg.seg_width as f32 / 100.0),
                                 (line_top - geom.spacing_top).max(body_top),
+                                |height| {
+                                    saved_push(doc, &section.paragraphs[..=para_index], height)
+                                },
                                 content_bottom,
                             )
                             && placed.bottom <= body_bottom + 0.01
@@ -13654,12 +13658,15 @@ impl WrapBox {
 /// Where a paragraph with saved lines has its picture (#989). The lines are Hangul's; the paragraph
 /// top is not saved. It is the first line's top less the space before, unless the picture there
 /// covers that line: then the picture moved the line down to its bottom edge, and the top follows
-/// from that. `None` when neither fits below `flow_bottom`, the end of the text above.
+/// from that. `None` when the saved lines show no such move (`pushed`, given the height from the
+/// paragraph's text top to that edge), or when it does not fit below `flow_bottom`, the end of the
+/// text above.
 fn saved_float(
     anchor_at: impl Fn(f32) -> Option<(crate::gso::AnchorCtx, WrapBox)>,
     line: (f32, f32),
     span: (f32, f32),
     top: f32,
+    pushed: impl Fn(f32) -> bool,
     flow_bottom: f32,
 ) -> Option<(crate::gso::AnchorCtx, WrapBox)> {
     let (anchor, placed) = anchor_at(top)?;
@@ -13668,12 +13675,43 @@ fn saved_float(
     if !covers {
         return Some((anchor, placed));
     }
+    if !pushed(placed.bottom - line.0) {
+        return None;
+    }
     let top = top - (placed.bottom - line.0);
     // One point absorbs the rounding of the saved line above.
     if top < flow_bottom - 1.0 {
         return None;
     }
     anchor_at(top)
+}
+
+/// Whether the saved first line of the last of `paras` stands below a picture of `height` at its
+/// paragraph's top: the gap to the saved line above holds the picture, the spacing between the two
+/// paragraphs and less than one line more. A wider gap has another cause, and a line of width 0 is
+/// one Hangul left at the top of a picture as wide as the column (#989).
+fn saved_push(doc: &Document, paras: &[Paragraph], height: f32) -> bool {
+    let Some((para, above)) = paras.split_last() else {
+        return false;
+    };
+    let Some(first) = para.line_segs.first().filter(|seg| seg.seg_width > 0) else {
+        return false;
+    };
+    let (end, spacing) = match above.last() {
+        None => (0, 0.0),
+        Some(prev) => match prev.line_segs.last() {
+            None => return false,
+            // The saved positions start over on each page.
+            Some(seg) if seg.v_pos > first.v_pos => (0, 0.0),
+            Some(seg) => (
+                seg.v_pos + seg.line_height + seg.line_spacing,
+                para_geometry(doc, prev).spacing_bottom,
+            ),
+        },
+    };
+    let spare = (first.v_pos - end) as f32 / 100.0 - height;
+    let line = (first.line_height + first.line_spacing) as f32 / 100.0;
+    spare > -0.02 && spare < spacing + para_geometry(doc, para).spacing_top + line
 }
 
 /// Where the lines of a wrap start: `x`, less the room a picture takes beside them.

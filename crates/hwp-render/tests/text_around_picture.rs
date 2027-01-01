@@ -437,6 +437,54 @@ fn saved_lines_put_a_picture_at_its_offsets_from_the_paragraph() {
     }
 }
 
+/// A picture is above its saved line only when the gap to the line before shows that it moved the
+/// line. Hangul also leaves a line of width 0 at the top of a picture, and a gap too wide for the
+/// picture has another cause.
+#[test]
+fn a_picture_that_moved_no_saved_line_starts_at_its_line() {
+    for (what, above, line) in [
+        ("no gap", 0, (1600, WIDTH)),
+        ("another cause", 0, (30000, WIDTH)),
+        ("width 0", 20000, (9000, 0)),
+    ] {
+        let mut doc = document(&[3, 3], (0, 0));
+        let pic = picture(TextWrap::TopAndBottom, (18000, 9000), (0, 0));
+        anchor(&mut doc, 1, pic);
+        // A line saved above the one before it is on the next page.
+        let page = usize::from(above > line.0);
+        save_lines(
+            &mut doc,
+            &[&[(above, 0, WIDTH, 0)], &[(line.0, 0, line.1, 0)]],
+        );
+        let drawn = draw(&doc);
+        assert_eq!(drawn.lines[1].page, page, "{what}: page of the line");
+        assert_picture(&drawn, (page, 0, line.0, 18000, line.0 + 9000), what);
+    }
+}
+
+/// The saved lines of these paragraphs ignore the pictures, which do not fit on one page: the
+/// paragraph after them starts the next page although its saved position still rises.
+#[test]
+fn a_saved_paragraph_after_pictures_that_fill_the_page_is_on_the_next_page() {
+    let mut doc = document(&[3, 3, 3], (0, 0));
+    let pic = |height, down| picture(TextWrap::TopAndBottom, (18000, height), (0, down));
+    // The first picture starts below its own line, so it moves no line of its paragraph.
+    anchor(&mut doc, 0, pic(28000, 2500));
+    anchor(&mut doc, 1, pic(30000, 0));
+    anchor(&mut doc, 1, pic(10000, 0));
+    save_lines(
+        &mut doc,
+        &[
+            &[(0, 0, WIDTH, 0)],
+            &[(1600, 0, WIDTH, 0)],
+            &[(10000, 0, WIDTH, 0)],
+        ],
+    );
+    let drawn = draw(&doc);
+    let pages: Vec<usize> = drawn.lines.iter().map(|line| line.page).collect();
+    assert_eq!(pages, [0, 0, 1]);
+}
+
 /// Text on both sides of a picture, a negative offset and an anchor after the text have no
 /// measured rule here, so the lines stay where they were: full lines, with the next paragraph
 /// below the picture.
