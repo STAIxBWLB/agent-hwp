@@ -75,6 +75,11 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- **Text without saved lines stays above the footnotes of its page** (#987): the preview filled the page
+  to the bottom of the body and drew the notes over the last lines, or over a table and the paragraph
+  kept with it. Lines and kept groups now leave the room of the notes, and a `.hwp` written from such a
+  document breaks its pages at the same lines. A note of a paragraph with saved lines is drawn on the
+  page of the line that carries it, also when the paragraph opens a page or crosses one.
 - **An inline table that ends exactly at the page or column end stays there in the preview** (#987): a
   rounding difference could move the table to the next page or column although the line cache keeps it,
   or leave out a floating object in one of its cells. The fit is now decided in whole HWPUNIT, as in the

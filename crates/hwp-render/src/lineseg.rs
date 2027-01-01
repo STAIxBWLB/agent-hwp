@@ -942,10 +942,13 @@ fn synthesize_linesegs_inner(
             if crate::layout::section_has_keeps(doc, section) {
                 return true;
             }
+            // The layout also knows how much of a page its footnotes take.
             use_fragment_flow
-                && section.paragraphs.iter().flat_map(|p| &p.controls).any(|c| {
+                && (section.paragraphs.iter().flat_map(|p| &p.controls).any(|c| {
                     matches!(c, Control::Table(t) if t.placement.as_ref().is_some_and(|p| !p.treat_as_char))
-                })
+                }) || crate::footnote::collect_notes(&section.paragraphs)
+                    .iter()
+                    .any(|note| note.kind == crate::footnote::NoteKind::Foot))
         })
         .collect();
     let flow_anchors = if flow_sections.iter().any(|&needs_flow| needs_flow) {
@@ -1267,7 +1270,13 @@ fn synthesize_linesegs_inner(
                     &snap,
                     &mut doc.sections[si].paragraphs[pi],
                     LineBox::full(&snap, src, line_width),
-                    CacheArea::Body(content_h),
+                    // ponytail: a paragraph over three pages keeps this height on the second
+                    // page too; give `room` one value per page if that is seen.
+                    CacheArea::Body(
+                        anchor
+                            .and_then(|anchor| anchor.room)
+                            .map_or(content_h, |room| room.min(content_h)),
+                    ),
                     region.as_mut(),
                     &mut v_pos,
                     warnings,

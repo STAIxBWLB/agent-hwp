@@ -310,6 +310,16 @@ text starts at the column left with the full column width, and the only number d
 own autoNum (atno kind 1/2), shaped inline by `shape::note_auto_text`; a superscript one is drawn at 75% of the body size by
 `shape::apply_auto_superscript` (rule B19).
 
+A paragraph without saved lines stays above the notes of its page (#987). Each line needs its own room,
+the room of the notes already on the page and the room of the notes anchored in the line, and a group
+kept together needs it as a whole, with its own notes. A line or group whose notes leave it no room on a
+page of its own does not count those notes. `synthesize_linesegs` breaks the page at the same line: the
+layout hands it the end of the last line that fits (`BodyAnchor::room`). A paragraph over three pages
+keeps that height on its second page too. Saved lines already leave the room: on 62 of 63 pages with footnotes
+in the measured files (44 files) the next saved line would have fitted without the notes, and the lines
+and notes of 62 stay inside the body. Each note goes to the page of the line that carries its marker,
+also for a paragraph whose saved lines open or cross a page.
+
 ### 1.8 Multi-column layout (`cold` / `ColumnDef`)
 
 **IR:** a `cold` CTRL_HEADER becomes `ColumnDef{count, kind, direction, same_width, gap, widths,

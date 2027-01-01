@@ -935,6 +935,9 @@ pub(crate) struct BodyAnchor {
     pub v_pos: i32,
     /// Only the first line's own page move, never an earlier table continuation.
     pub starts_page: bool,
+    /// Where the last line above the paragraph's first page break ends, when footnotes took part
+    /// of the page.
+    pub room: Option<i32>,
 }
 
 /// Body anchors collected by the prepass, with an explicit completion result.
@@ -1713,8 +1716,9 @@ struct KeepLookahead {
 }
 
 impl KeepLookahead {
+    /// The height of the group that starts here and the footnotes it puts on its page.
     #[allow(clippy::too_many_arguments)]
-    fn measure(
+    fn measure<'a, 'n>(
         &mut self,
         doc: &Document,
         store: &mut FontStore,
@@ -1726,12 +1730,13 @@ impl KeepLookahead {
         column_switch: Option<(usize, f32)>,
         mut anchors_allowed: bool,
         section_measures_equations: bool,
-        notes: &[Note],
+        notes: &'a [Note<'n>],
         page_numbers: &PageNumberState,
         warnings: &mut RenderIssueAccumulator,
-    ) -> f32 {
+    ) -> (f32, Vec<&'a Note<'n>>) {
+        let mut group_notes = Vec::new();
         if start < self.next {
-            return 0.0;
+            return (0.0, group_notes);
         }
         let mut scratch = warnings.scratch();
         // ponytail: use the current page number and anchor frame, including
@@ -1755,7 +1760,7 @@ impl KeepLookahead {
             }
             anchors_allowed &= admits_body_anchor(para, band.switched, col_count);
             numbers.apply_controls(para, &mut scratch);
-            let extent = kept_extent(
+            let (extent, cut) = kept_extent(
                 doc,
                 store,
                 para,
@@ -1773,17 +1778,41 @@ impl KeepLookahead {
             );
             needed += extent;
             top += extent;
+            group_notes.extend(foot_notes_before(notes, para, cut));
             if !continues {
                 break;
             }
         }
         warnings.absorb_budget(&scratch);
-        needed
+        (needed, group_notes)
     }
+}
+
+/// The footnotes anchored in `para` before WCHAR `cut`, with those in the cells of an inline
+/// table that is the whole paragraph.
+// ponytail: a table that splits across pages, or one in a line of text, reserves its cell notes
+// only when it is laid out; count them here if a kept group is seen to part from such a table.
+fn foot_notes_before<'a, 'n>(
+    notes: &'a [Note<'n>],
+    para: &Paragraph,
+    cut: u32,
+) -> Vec<&'a Note<'n>> {
+    let mut found: Vec<_> = footnote::para_notes(notes, para)
+        .into_iter()
+        .filter(|&(at, note)| at < cut && note.kind == footnote::NoteKind::Foot)
+        .map(|(_, note)| note)
+        .collect();
+    if crate::lineseg::inline_table_anchor(para).is_some() {
+        for control in &para.controls {
+            found.extend(footnote::object_footnotes(notes, control));
+        }
+    }
+    found
 }
 
 /// Use the same text lines and object cursor as the body pass. The scratch
 /// page owns no output segments, live page breaks or tab write-back.
+/// The second value is the WCHAR offset the measured part ends at.
 #[allow(clippy::too_many_arguments)]
 fn kept_extent(
     doc: &Document,
@@ -1800,7 +1829,7 @@ fn kept_extent(
     measure_equations: bool,
     anchors_allowed: bool,
     warnings: &mut RenderIssueAccumulator,
-) -> f32 {
+) -> (f32, u32) {
     let mut page = PageList {
         width_pt: band.paper.0,
         height_pt: band.paper.1,
@@ -1831,6 +1860,7 @@ fn kept_extent(
         anchors_allowed,
         band.anchor(geom, top).scope(),
     );
+    let mut cut = u32::MAX;
     let text_end = if empty {
         top + crate::lineseg::paragraph_metrics(doc, para).advance as f32 / 100.0
     } else {
@@ -1852,6 +1882,9 @@ fn kept_extent(
         if whole {
             wrap.last_y + wrap.max_size * 0.4 + wrap.extra + after
         } else {
+            if let Some(next) = wrap.lines.get(1) {
+                cut = next.source_start.unwrap_or(u32::MAX);
+            }
             wrap.lines
                 .first()
                 .map_or(wrap.last_y + wrap.max_size * 0.4, |line| {
@@ -1894,7 +1927,7 @@ fn kept_extent(
         };
         bottom = bottom.max(top + line);
     }
-    bottom - start
+    (bottom - start, cut)
 }
 
 /// Use the live section flow for preflight, so earlier page transitions,
@@ -2265,7 +2298,7 @@ fn layout_document_pages(
                     ),
                 );
             }
-            let needed = if kept {
+            let (needed, mut group_notes) = if kept {
                 lookahead.measure(
                     doc,
                     store,
@@ -2282,7 +2315,7 @@ fn layout_document_pages(
                     warnings,
                 )
             } else {
-                0.0
+                (0.0, Vec::new())
             };
             // Only a kept group can be too tall for its keep rule, not a lone table or picture.
             if needed > body_box.height_hu as f32 / 100.0 + 0.001
@@ -2338,22 +2371,49 @@ fn layout_document_pages(
                 if lone_inline_table && height >= needed {
                     exceeds = exceeds_in_units;
                 }
+                if needed == 0.0 {
+                    group_notes = foot_notes_before(&notes, para, u32::MAX);
+                }
                 needed.max(height)
             } else {
                 needed
+            };
+            // The group stays above the notes of its page, as the lines of `plan` do below.
+            let group_limit = if needed > 0.0 && !(page_notes.is_empty() && group_notes.is_empty())
+            {
+                let mut reserve = |notes: &[&Note]| {
+                    page_notes_reservation_height(
+                        doc,
+                        store,
+                        &page,
+                        notes,
+                        body_left,
+                        notes_width(switched_columns, col_width),
+                    )
+                };
+                // Notes that leave the group no page of its own do not hold it back.
+                let own = reserve(&group_notes);
+                let own = if needed + own > body_bottom - body_top {
+                    0.0
+                } else {
+                    own
+                };
+                (body_bottom - combined_page_note_reserve(reserve(&page_notes), own)).max(body_top)
+            } else {
+                body_bottom
             };
             let moving_group = (needed > 0.0
                 && (has_flow_in_current_band || (flowing && content_bottom > body_top))
                 && !explicit_page
                 && needed <= body_bottom - body_top + 0.001
-                && exceeds(group_top + needed, body_bottom))
+                && exceeds(group_top + needed, group_limit))
             .then_some(needed);
             let advance_column = (switched_columns || placed_break)
                 && col_band + 1 < col_count
                 && moving_group.is_none_or(|needed| {
                     !exceeds(
                         needed,
-                        body_bottom - band_origin_on(switch_top, pages.len()),
+                        group_limit - band_origin_on(switch_top, pages.len()),
                     )
                 });
             let body_overflow = moving_group.is_some()
@@ -2502,18 +2562,14 @@ fn layout_document_pages(
 
             // Collect directly anchored footnotes for this paragraph.
             // Held with the WCHAR offset of each anchor rather than queued straight onto the
-            // page: the fallback band can break a page in the middle of this paragraph (#282),
-            // and a footnote belongs to the page its marker landed on. The cached band never
-            // breaks mid-paragraph, so it queues the whole set at once.
+            // page: a page can break before or inside this paragraph, saved lines or not (#282,
+            // #987), and a footnote belongs to the page its marker landed on.
             let has_inline_equation =
                 measure_equations && crate::shape::has_unsized_inline_equation(para);
             let mut para_foot_notes: Vec<_> = footnote::para_notes(&notes, para)
                 .into_iter()
                 .filter(|(_, note)| note.kind == footnote::NoteKind::Foot)
                 .collect();
-            if !para.line_segs.is_empty() && !has_inline_equation && !equation_flow.active {
-                page_notes.extend(para_foot_notes.drain(..).map(|(_, note)| note));
-            }
             let tabs = crate::tab::tab_stops(doc, para);
             // #540 G1 establishes plain-body section-start spacing. #570 separately confirms
             // omitted space-before for a paragraph-anchored floating table host.
@@ -2575,6 +2631,7 @@ fn layout_document_pages(
                         * 100.0)
                         .round() as i32,
                     starts_page: keep_starts_page,
+                    room: None,
                 });
             }
             let measured_lines = if has_inline_equation {
@@ -2707,22 +2764,63 @@ fn layout_document_pages(
                     } else {
                         body_top
                     };
+                    // A line stays above the notes of its page, its own included: genuine saved
+                    // lines end there, and the rows of a table already do (#708).
+                    let mut reserve = |notes: &[&Note]| {
+                        page_notes_reservation_height(
+                            doc,
+                            store,
+                            &page,
+                            notes,
+                            body_left,
+                            notes_width(switched_columns, col_width),
+                        )
+                    };
+                    let mut note_reserve = reserve(&page_notes);
+                    let mut own_notes = para_foot_notes
+                        .iter()
+                        .map(|&(at, note)| (at, reserve(&[note])))
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        .peekable();
+                    let mut room = None;
+                    let mut fitted = body_top;
                     for (i, line) in lines.iter().enumerate() {
                         let start_item = line.start;
                         let mut opens_page = None;
                         let line_end = line.baseline + dy + line.descent(max_size);
+                        let line_cut = lines
+                            .get(i + 1)
+                            .map_or(u32::MAX, |next| next.source_start.unwrap_or(u32::MAX));
+                        let mut line_notes = 0.0;
+                        while let Some((_, height)) = own_notes.next_if(|&(at, _)| at < line_cut) {
+                            line_notes = combined_page_note_reserve(line_notes, height);
+                        }
+                        // Notes that leave their line no page of its own do not hold it back.
+                        let line_height = line.ascent(max_size) + line.descent(max_size);
+                        let held = if line_notes + line_height > body_bottom - body_top {
+                            0.0
+                        } else {
+                            line_notes
+                        };
+                        let limit = (body_bottom - combined_page_note_reserve(note_reserve, held))
+                            .max(body_top);
                         // The empty line of an inline table can end where the table does.
                         let overflows = if lone_inline_table {
-                            exceeds_in_units(line_end, body_bottom)
+                            exceeds_in_units(line_end, limit)
                         } else {
-                            line_end > body_bottom
+                            line_end > limit
                         };
                         if (lines_in_band > 0 || band_has_content) && overflows {
+                            if i > 0 && room.is_none() && limit < body_bottom {
+                                // The end of the last line that fits, not `limit`: a saved line is
+                                // shorter than a drawn one, and the note of this line lowers
+                                // `limit` under lines that fit.
+                                room = Some(((fitted - body_top) * 100.0) as i32);
+                            }
                             if switched_columns
                                 && band + 1 < col_count
-                                && (!flowing
-                                    || region_top + line.ascent(max_size) + line.descent(max_size)
-                                        <= body_bottom)
+                                && (!flowing || region_top + line_height <= limit)
                             {
                                 band += 1;
                             } else {
@@ -2734,12 +2832,15 @@ fn layout_document_pages(
                                 } else {
                                     line.source_start.unwrap_or(u32::MAX)
                                 });
+                                note_reserve = 0.0;
                             }
                             dy = region_top + line.ascent(max_size) - line.baseline;
                             lines_in_band = 0;
                             band_has_content = false;
                         }
                         lines_in_band += 1;
+                        fitted = line.baseline + dy + line.descent(max_size);
+                        note_reserve = combined_page_note_reserve(note_reserve, line_notes);
                         plan.push((start_item, dy, band, opens_page));
                     }
                     // Pagination may move the first line away from the entry cursor.
@@ -2762,6 +2863,7 @@ fn layout_document_pages(
                                 * 100.0)
                                 .round() as i32,
                             starts_page: keep_starts_page || first_opens_page.is_some(),
+                            room,
                         });
                     }
                     let para_split = plan.iter().any(|&(_, _, _, opens)| opens.is_some());
@@ -3072,6 +3174,7 @@ fn layout_document_pages(
                         anchors[section_index][para_index] = Some(BodyAnchor {
                             v_pos: 0,
                             starts_page: true,
+                            room: None,
                         });
                     }
                 }
