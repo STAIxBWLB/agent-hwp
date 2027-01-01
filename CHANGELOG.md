@@ -30,9 +30,19 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   them at the left margin. `examples/document-spec-v2/chapter-tabs.json` has a cover and two chapters.
   The page-hiding control does not hide them yet, and the order of pictures with different wraps in
   one header is not verified against Hangul (#1032).
+- `ahwp render --receipt <path>` binds one PDF to its `--layout-json` and `--report` files (#971).
+  The receipt records the length and SHA-256 of the input and the three files, with the page
+  selection, DPI, renderer version, font coverage and font outcomes. A layout from another render is
+  detected when its bytes differ, even if the page count is equal. The receipt path must be free.
+  An existing entry is refused before reading the document. The run never deletes or replaces a
+  file there. It writes and syncs the receipt last, then publishes it in one step. If the directory
+  cannot be synced afterwards, the run still succeeds even if the warning cannot be displayed.
+  The receipt uses `render-receipt-v1.schema.json`. The layout and report formats are unchanged.
 
 **Changed**
 
+- The `ahwp render` report takes `input.format` from the file's content instead of its extension
+  (#971).
 - The JSON document model keeps `placement.picture_settings` for pictures in those six
   combinations, not only for paragraph-anchored `square` ones (#880). `ahwp cat --format json` shows the
   group on more pictures, and a conversion between HWP and HWPX keeps their text-flow and overlap

@@ -453,8 +453,8 @@ Hancom Office can save certificate-signed HWPX. The package rewrite gate current
 
 A report path that names the input or the output is refused before anything is written, and so is
 one that names the `--ops` file. The check resolves relative paths and symlinks first, and it
-covers `edit --report` and the MCP `report` argument, `redact --report`, `render --report` and
-`--layout-json`, `--loss-report`, and `split --range-report`. Such a run leaves no report file;
+covers `edit --report` and the MCP `report` argument, `redact --report`, `render --report`,
+`--layout-json` and `--receipt`, `--loss-report`, and `split --range-report`. Such a run leaves no report file;
 the message names both arguments. Give the report its own path and run again.
 Some volumes treat two new names as one file (for example, NFC and NFD spellings of
 `한글` on macOS). The conflict becomes visible once one file exists. If a dry run or refusal of
