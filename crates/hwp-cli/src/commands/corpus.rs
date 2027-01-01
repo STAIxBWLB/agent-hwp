@@ -2150,7 +2150,7 @@ fn pretty_json_bounded(value: &impl Serialize, max_bytes: u64) -> Result<Vec<u8>
     Ok(bytes)
 }
 
-fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(super) fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
     let mut file = OpenOptions::new().create_new(true).write(true).open(path)?;
     file.write_all(bytes)?;
     file.sync_all()?;

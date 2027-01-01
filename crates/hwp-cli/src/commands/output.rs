@@ -620,8 +620,10 @@ impl NewFile {
     /// Writes and synchronizes the content, then publishes it. An error means that nothing was
     /// published; `Some` is a warning about a file that was.
     pub(crate) fn publish(self, bytes: &[u8]) -> anyhow::Result<Option<String>> {
-        fs::write(self.0.path(), bytes)?;
-        self.0.sync_file()?;
+        // Discard only the private name probe. Write and sync the receipt on one handle
+        // so a delayed write error stops publication before the exclusive rename.
+        fs::remove_file(self.0.path())?;
+        super::corpus::write_new(self.0.path(), bytes)?;
         #[cfg(windows)]
         windows_apply_parent_default_dacl(self.0.path(), &self.0.destination, false)?;
         super::corpus::rename_noreplace(self.0.path(), &self.0.destination)?;

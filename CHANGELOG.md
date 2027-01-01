@@ -33,11 +33,11 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - `ahwp render --receipt <path>` binds one PDF to its `--layout-json` and `--report` files (#971).
   The receipt records the length and SHA-256 of the input and the three files, with the page
   selection, DPI, renderer version, font coverage and font outcomes. A layout from another render is
-  detected when its bytes differ, even if the page count is equal. The receipt path must be
-  free: anything there, an earlier receipt included, is refused before the document is read, and the
-  run deletes and replaces nothing at that path. The receipt is written last and appears only when
-  it is complete, so a failed run leaves none. Its format is `render-receipt-v1.schema.json`; the
-  layout and report formats are unchanged.
+  detected when its bytes differ, even if the page count is equal. The receipt path must be free.
+  An existing entry is refused before reading the document. The run never deletes or replaces a
+  file there. It writes and syncs the receipt last, then publishes it in one step. If the directory
+  cannot be synced afterwards, the run still succeeds even if the warning cannot be displayed.
+  The receipt uses `render-receipt-v1.schema.json`. The layout and report formats are unchanged.
 
 **Changed**
 

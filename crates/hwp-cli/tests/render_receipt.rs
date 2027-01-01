@@ -451,7 +451,7 @@ fn a_receipt_counts_the_font_outcomes_of_its_report() {
 }
 
 #[test]
-fn receipt_options_and_paths_are_checked_before_the_password_is_read() {
+fn receipt_options_and_identical_names_are_checked_before_the_password_is_read() {
     let fixture = Fixture::new("password");
     let read_first = fixture.run_with_long_password(&["render", "a.hwpx", "-o", "o.pdf"]);
     let password_error = String::from_utf8_lossy(&read_first.stderr).into_owned();
@@ -633,23 +633,67 @@ fn a_receipt_name_the_volume_folds_with_another_file_is_refused_before_writing()
             }
         }
     }
+
+    // With a distinct receipt name the other two names may first coincide once the
+    // layout exists. A late refusal must preserve the layout and leave no receipt.
+    let run = fixture.run(&[
+        "render",
+        "a.hwpx",
+        "-o",
+        "a.pdf",
+        "--layout-json",
+        NFC_NAME,
+        "--report",
+        NFD_NAME,
+        "--receipt",
+        "fresh.json",
+    ]);
+    if folds {
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(!run.status.success(), "{stderr}");
+        assert!(
+            stderr.contains("--layout-json") && stderr.contains("--report"),
+            "{stderr}"
+        );
+        assert!(!fixture.path("fresh.json").exists());
+        if fixture.path(NFC_NAME).exists() {
+            assert_eq!(fixture.json(NFC_NAME)["contract"], "hwp-render-layout-v1");
+        }
+    } else {
+        assert!(run.status.success(), "{run:?}");
+        let receipt = fixture.json("fresh.json");
+        assert_eq!(receipt["layout"], fixture.artifact(NFC_NAME));
+        assert_eq!(receipt["report"], fixture.artifact(NFD_NAME));
+    }
 }
 
-/// The occupied path is refused by what it is, not after reading what it holds.
+/// A metadata check can report the occupied name even when the content cannot be opened.
 #[test]
-fn a_file_too_large_to_read_at_the_receipt_path_is_refused_by_name() {
-    let fixture = Fixture::new("large");
-    let large = std::fs::File::create(fixture.path("a-receipt.json")).unwrap();
-    // Sparse: 1 TiB of length and no content.
-    if large.set_len(1 << 40).is_err() {
-        return;
+fn an_unreadable_receipt_is_refused_by_name() {
+    let fixture = Fixture::new("unreadable");
+    let path = fixture.path("a-receipt.json");
+    std::fs::write(&path, b"keep").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
     }
-    let started = std::time::Instant::now();
+    #[cfg(windows)]
+    let _exclusive = {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::File::options()
+            .read(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap()
+    };
     let run = fixture.render("a");
     let stderr = String::from_utf8_lossy(&run.stderr);
     assert!(!run.status.success(), "{stderr}");
-    assert!(stderr.contains("a-receipt.json"), "{stderr}");
-    assert!(started.elapsed().as_secs() < 30, "{stderr}");
+    assert!(
+        stderr.contains("--receipt 경로에 이미") && stderr.contains("a-receipt.json"),
+        "{stderr}"
+    );
     assert!(!fixture.path("a.pdf").exists());
 }
 

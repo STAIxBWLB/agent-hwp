@@ -166,7 +166,8 @@ pub fn run_with_password(
     password_args: PasswordArgs,
     policy: &OutputPolicy,
 ) -> anyhow::Result<()> {
-    // Refused before a password is asked for or read from standard input.
+    // Check options and known path conflicts before reading a password. A volume may
+    // only reveal that two names coincide when we stage or publish the files.
     let receipt = receipt_paths(
         receipt_path,
         layout_path,
@@ -460,7 +461,9 @@ fn run_with_report_with_options(
                     font_outcomes: font_outcomes(&result.fonts),
                     font_resolution_complete: result.font_resolution_complete,
                 };
-                write_receipt(paths, new_receipt, output, &receipt)?;
+                if let Some(warning) = write_receipt(paths, new_receipt, output, &receipt)? {
+                    policy.warning(Label::RenderReceipt, &warning);
+                }
                 policy.diagnostic(Label::RenderReceipt, &paths.receipt.display().to_string());
             }
         }
@@ -814,13 +817,14 @@ fn name_failed_file<T>(
 
 /// Publishes the receipt last, after reading the three files back: a file another process
 /// replaced in between is refused instead of being bound to this render. A replacement after the
-/// read back is not seen here; whoever uses the files hashes them again.
+/// read back is not seen here. Callers verify the files again when they use them.
+/// A parent directory sync failure after publication is a warning. Reporting it is best effort.
 fn write_receipt(
     paths: &ReceiptPaths<'_>,
     new_receipt: crate::commands::output::NewFile,
     output: &Path,
     receipt: &RenderReceiptFile,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Option<String>> {
     let published = [
         ("-o", output, &receipt.output),
         ("--layout-json", paths.layout, &receipt.layout),
@@ -843,16 +847,12 @@ fn write_receipt(
         }
     }
     let bytes = serde_json::to_vec_pretty(receipt)?;
-    let warning = new_receipt.publish(&bytes).with_context(|| {
+    new_receipt.publish(&bytes).with_context(|| {
         format!(
             "영수증을 쓰지 못해 --receipt 경로에 아무것도 남기지 않았습니다 ({}). 이번에 쓴 PDF와 레이아웃, 보고서는 그대로 있습니다. 렌더하는 동안 같은 이름의 파일이 생겼는지와 디렉터리의 쓰기 권한, 남은 공간을 확인하고 다시 렌더하세요",
             paths.receipt.display()
         )
-    })?;
-    if let Some(warning) = warning {
-        eprintln!("경고: {warning}");
-    }
-    Ok(())
+    })
 }
 
 /// Writes one JSON side file atomically and returns the identity of what it published.
