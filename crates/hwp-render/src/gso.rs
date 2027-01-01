@@ -252,7 +252,8 @@ struct Candidate {
 }
 
 /// The wrap's paint layer: only IN_FRONT_OF_TEXT and BEHIND_TEXT are placed (design rows P10,
-/// P12; Q3 for the other kinds: their text flow around SQUARE and TOP_AND_BOTTOM is not modelled).
+/// P12; Q3 for the other kinds). SQUARE and TOP_AND_BOTTOM have no layer: [`text_float`] tells
+/// which of them the text flows around.
 fn wrap_layer(wrap: hwp_model::TextWrap) -> Option<Layer> {
     match wrap {
         hwp_model::TextWrap::InFrontOfText => Some(Layer::Front),
@@ -719,6 +720,13 @@ pub(crate) fn is_laid_object(control: &hwp_model::Control) -> bool {
         }
         hwp_model::Control::SectionDef(_) => false,
     }
+}
+
+/// A laid object that leaves the lines of its paragraph where they are: a picture in front of or
+/// behind the text (#989). One whose data is missing is a placeholder in the flow.
+pub(crate) fn beside_flow(doc: &hwp_model::Document, control: &hwp_model::Control) -> bool {
+    matches!(control, hwp_model::Control::Picture(pic) if doc.resolve_bin(&pic.bin_ref).is_some())
+        && object_candidate(control, false, false).is_some()
 }
 
 /// The one B20 eligibility decision for every kind (rules B20 and B23, #633; design

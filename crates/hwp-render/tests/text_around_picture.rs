@@ -11,7 +11,7 @@
 
 use hwp_model::{
     BinRef, BinStream, BorderFill, BorderFillId, Control, Document, GenericControl, GsoPlacement,
-    HwpChar, HwpUnit, LineSeg, Paragraph, Picture, TextWrap,
+    HwpChar, HwpUnit, LineSeg, Paragraph, Picture, TabDef, TabItem, TextWrap,
 };
 use hwp_render::display::Item;
 use hwp_render::{FontStore, RenderIssueAccumulator};
@@ -49,7 +49,8 @@ struct Drawn {
 }
 
 /// A cacheless document with one paragraph per entry of `words`, each of that many four-letter
-/// words. Seventeen words fill a line of the body, ten a line beside an 18000 wide picture.
+/// words. Sixteen words fill a line of the body; beside an 18000 wide picture a line holds nine words
+/// and a letter, since a line may break inside a word.
 fn document(words: &[usize], (before, after): (i32, i32)) -> Document {
     let text: Vec<String> = words.iter().map(|_| "AAAA\n".to_string()).collect();
     let mut doc = hwp_convert::from_markdown(&text.join("\n"));
@@ -183,7 +184,7 @@ fn draw(doc: &Document) -> Drawn {
                             .text
                             .trim_end()
                             .chars()
-                            .map(|c| if c == 'A' { 540 } else { 300 })
+                            .map(|c| if c == 'A' { 540 } else { 500 })
                             .sum::<i32>();
                     let top = unit(*y) - top - baseline;
                     match out.lines.last_mut() {
@@ -513,6 +514,137 @@ fn a_saved_paragraph_after_pictures_that_fill_the_page_is_on_the_next_page() {
     let drawn = draw(&doc);
     let pages: Vec<usize> = drawn.lines.iter().map(|line| line.page).collect();
     assert_eq!(pages, [0, 0, 1]);
+}
+
+/// A page break leaves the picture behind: the paragraph after it starts at the page's corner.
+#[test]
+fn a_page_break_ends_the_lines_beside_a_picture() {
+    let mut doc = document(&[3, 3], CORNER);
+    let pic = picture(TextWrap::Square, (18000, 9000), (0, 0));
+    anchor(&mut doc, 0, pic);
+    doc.sections[0].paragraphs[1].header.break_type |= 0x04;
+    let drawn = draw(&doc);
+    let lines: Vec<(usize, i32)> = drawn.lines.iter().map(|l| (l.page, l.top)).collect();
+    assert_eq!(lines, [(0, 0), (1, 0)]);
+    assert_near(&starts(&drawn), &[18000, 0], "line starts");
+}
+
+/// The preview sets the letters of a line lower than Hangul does, so a picture between the two
+/// positions of their lower ends still clears the line.
+#[test]
+fn a_picture_just_below_a_line_box_does_not_cover_its_letters() {
+    for (wrap, top, start) in [
+        (TextWrap::Square, 0, 18000),
+        (TextWrap::TopAndBottom, 1134 + 9000, 0),
+    ] {
+        let what = format!("{wrap:?}");
+        let mut doc = document(&[3], CORNER);
+        anchor(&mut doc, 0, picture(wrap, (18000, 9000), (0, 1134)));
+        let drawn = draw(&doc);
+        assert_near(&tops(&drawn), &[top], &what);
+        assert_near(&starts(&drawn), &[start], &what);
+        assert_picture(&drawn, (0, 0, 1134, 18000, 1134 + 9000), &what);
+    }
+}
+
+/// Saved positions start over on each page, so the lines a paragraph has on the next page are not
+/// at the picture.
+#[test]
+fn saved_lines_of_the_next_page_are_not_beside_the_picture() {
+    let mut doc = document(&[3, 20], CORNER);
+    let pic = picture(TextWrap::Square, (18000, 9000), (0, 0));
+    anchor(&mut doc, 0, pic);
+    save_lines(
+        &mut doc,
+        &[&[], &[(1900, 18000, 24520, 0), (0, 0, WIDTH, 10)]],
+    );
+    doc.sections[0].paragraphs[1].line_segs[1].flags |= 1;
+    let drawn = draw(&doc);
+    // The first paragraph has no saved lines, which puts its baseline 350 lower.
+    let lines: Vec<(usize, i32)> = drawn.lines.iter().map(|l| (l.page, l.top)).collect();
+    assert_eq!(lines, [(0, 350), (0, 1900), (1, 0)]);
+    assert_near(&starts(&drawn), &[18000, 18000, 0], "line starts");
+}
+
+/// The first line of a page is measured from the top of the page, not from the paragraph before.
+#[test]
+fn saved_lines_put_a_picture_at_the_top_of_a_new_page() {
+    let mut doc = document(&[3, 3], CORNER);
+    let pic = picture(TextWrap::TopAndBottom, (18000, 9000), (0, 0));
+    anchor(&mut doc, 1, pic);
+    doc.sections[0].paragraphs[1].header.break_type |= 0x04;
+    save_lines(&mut doc, &[&[(0, 0, WIDTH, 0)], &[(9000, 0, WIDTH, 0)]]);
+    let drawn = draw(&doc);
+    let lines: Vec<(usize, i32)> = drawn.lines.iter().map(|l| (l.page, l.top)).collect();
+    assert_eq!(lines, [(0, 0), (1, 9000)]);
+    assert_picture(&drawn, (1, 0, 0, 18000, 9000), "picture");
+}
+
+/// A picture over or behind the text takes no room, so the paragraph that holds one still runs
+/// beside the picture above it.
+#[test]
+fn a_paragraph_with_a_picture_over_or_behind_it_stays_beside_the_picture() {
+    for wrap in [TextWrap::InFrontOfText, TextWrap::BehindText] {
+        let what = format!("{wrap:?}");
+        let mut doc = document(&[3, 18], CORNER);
+        let pic = picture(TextWrap::Square, (18000, 9000), (0, 0));
+        anchor(&mut doc, 0, pic);
+        anchor(&mut doc, 1, picture(wrap, (5670, 5670), (30000, 0)));
+        let drawn = draw(&doc);
+        assert_near(&tops(&drawn), &[0, 1900, 3500], &what);
+        assert_near(&starts(&drawn), &[18000; 3], &what);
+        assert_eq!(drawn.pictures.len(), 2, "{what}");
+    }
+}
+
+/// A tab stop keeps its distance from the edge of the column when the line starts beside a picture.
+#[test]
+fn a_tab_stop_beside_a_picture_is_measured_from_the_column() {
+    for saved in [false, true] {
+        let what = if saved { "saved" } else { "unsaved" };
+        let mut doc = document(&[3], CORNER);
+        doc.header.tab_stops.push(TabDef {
+            attr: 0,
+            items: vec![TabItem {
+                pos: 20000,
+                kind: 0,
+                fill: 0,
+            }],
+        });
+        let tab_def = doc.header.tab_stops.len() - 1;
+        let shape = doc.sections[0].paragraphs[0].para_shape.0 as usize;
+        doc.header.para_shapes[shape].tab_def_id = tab_def as u16;
+        let pic = picture(TextWrap::Square, (18000, 9000), (0, 0));
+        anchor(&mut doc, 0, pic);
+        let chars = &mut doc.sections[0].paragraphs[0].chars;
+        let text = chars.iter().position(|c| matches!(c, HwpChar::Text(_)));
+        let tab = HwpChar::InlineCtrl {
+            code: hwp_model::ctrl_char::TAB,
+            payload: [0; 12].into(),
+        };
+        chars.insert(text.expect("text"), tab);
+        if saved {
+            save_lines(&mut doc, &[&[(0, 18000, 24520, 0)]]);
+        }
+        let drawn = draw(&doc);
+        assert_near(&starts(&drawn), &[20000], what);
+    }
+}
+
+/// A gap that the text size fits but a widened letter does not holds no text.
+#[test]
+fn a_gap_narrower_than_a_widened_letter_holds_no_line() {
+    for (ratio, top, start) in [(100, 0, 41500), (200, 9000, 0)] {
+        let mut doc = document(&[3], CORNER);
+        for shape in &mut doc.header.char_shapes {
+            shape.ratios = [ratio; 7];
+        }
+        let pic = picture(TextWrap::Square, (WIDTH - 1020, 9000), (0, 0));
+        anchor(&mut doc, 0, pic);
+        let drawn = draw(&doc);
+        assert_near(&tops(&drawn)[..1], &[top], &format!("{ratio}% top"));
+        assert_near(&starts(&drawn)[..1], &[start], &format!("{ratio}% start"));
+    }
 }
 
 /// Text on both sides of a picture, a negative offset and an anchor after the text have no

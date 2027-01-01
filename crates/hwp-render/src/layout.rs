@@ -2230,7 +2230,7 @@ fn layout_document_pages(
             let switch_here = column_switch.filter(|&(index, _)| index == para_index);
             // Only plain text without saved lines is laid around a picture. Saved lines that keep
             // clear of it stay where they are. Saved lines that ignore it, a paragraph with an
-            // object of its own and one that changes the columns start below it.
+            // object of its own that takes room and one that changes the columns start below it.
             if let Some(placed) = text_float
                 && (placed.page != pages.len()
                     || placed.covers(
@@ -2238,7 +2238,10 @@ fn layout_document_pages(
                         (body_left, band_origin_on(switch_top, pages.len())),
                     )
                     || body_column_definition(para).is_some()
-                    || para.controls.iter().any(crate::gso::is_laid_object))
+                    || para
+                        .controls
+                        .iter()
+                        .any(|c| crate::gso::is_laid_object(c) && !crate::gso::beside_flow(doc, c)))
             {
                 if placed.page == pages.len() {
                     content_bottom = content_bottom.max(placed.bottom);
@@ -2566,6 +2569,8 @@ fn layout_document_pages(
             // the ones beside a picture with offsets or margins.
             let hosts_float = anchors.is_none() && single_column && !switched_columns && !flowing;
             let mut host_float: Option<WrapBox> = None;
+            // A page break before this paragraph leaves the picture of an earlier one behind.
+            text_float = text_float.filter(|placed| placed.page == pages.len());
 
             // Paragraph background/border pass (border_fill). Split the background into per-page
             // fragments when a paragraph crosses a page or column boundary (GC-9). Fragment state:
@@ -2618,7 +2623,7 @@ fn layout_document_pages(
                         .beside(
                             (body_left, body_width),
                             body_width - geom.left - geom.right,
-                            height,
+                            (height, height),
                             body_bottom,
                         )
                         .is_none()
@@ -7567,7 +7572,7 @@ fn wrap_body(
         placed.beside(
             (column_left, width),
             avail - first.max(rest).clamp(0.0, avail * 0.8),
-            max_size,
+            (max_size, widest_glyph(&items)),
             body_bottom,
         )
     });
@@ -7661,11 +7666,11 @@ fn wrap_body(
     let push = float.filter(|_| beside.is_none()).and_then(|(placed, _)| {
         lines.iter().enumerate().find_map(|(index, line)| {
             let top = line.baseline - line.ascent(max_size);
-            overlaps(
-                (top, line.box_bottom(max_size)),
-                (placed.top, placed.bottom),
-            )
-            .then_some((index, placed.bottom - top))
+            let bottom = line
+                .box_bottom(max_size)
+                .max(line.baseline + max_size * GLYPH_DESCENT);
+            overlaps((top, bottom), (placed.top, placed.bottom))
+                .then_some((index, placed.bottom - top))
         })
     });
     // Taken before the trim below: a trailing line that draws nothing still takes its place.
@@ -10716,6 +10721,18 @@ fn marker_size(doc: &Document, para: &Paragraph, items: &[InlineItem]) -> f32 {
         .unwrap_or_else(|| crate::lineseg::paragraph_metrics(doc, para).height as f32 / 100.0)
 }
 
+/// The advance of the widest glyph, which no line can break.
+fn widest_glyph(items: &[InlineItem]) -> f32 {
+    items
+        .iter()
+        .filter_map(|item| match item {
+            InlineItem::Run(run) => Some(&run.glyphs),
+            _ => None,
+        })
+        .flatten()
+        .fold(0.0, |widest, glyph| glyph.x_advance.max(widest))
+}
+
 fn items_max_size(items: &[InlineItem]) -> Option<f32> {
     items
         .iter()
@@ -13576,7 +13593,7 @@ struct Beside {
     bottom: f32,
     shift: f32,
     trim: f32,
-    /// The paragraph's largest text size: a line box runs that far down from the line's top.
+    /// The paragraph's largest text size, which gives a line's top and the end of its letters.
     // ponytail: one height for every line; a line of smaller text next to the box edge is judged
     // by the largest size. Measure each line once a mixed-size paragraph is saved by Hangul.
     size: f32,
@@ -13631,11 +13648,15 @@ impl WrapBox {
     }
 
     /// Whether the picture covers part of one of the saved `lines`, whose positions count from
-    /// `origin`.
+    /// `origin`. The lines after a page break are on another page than the picture.
     fn covers(&self, lines: &[hwp_model::LineSeg], origin: (f32, f32)) -> bool {
         // Saved positions are whole HWPUNITs, so less than two of them is rounding.
         let apart = 0.02;
-        lines.iter().any(|seg| {
+        let page_end = lines
+            .windows(2)
+            .position(|pair| pair[1].flags & 1 != 0 || pair[1].v_pos < pair[0].v_pos)
+            .map_or(lines.len(), |index| index + 1);
+        lines[..page_end].iter().any(|seg| {
             let left = origin.0 + seg.col_start as f32 / 100.0;
             let top = origin.1 + seg.v_pos as f32 / 100.0;
             left + apart < self.right
@@ -13658,16 +13679,17 @@ impl WrapBox {
     }
 
     /// The narrowed lines beside the picture, or `None` when lines go below it: for a
-    /// TOP_AND_BOTTOM picture, or when less than one character of `avail` is left.
+    /// TOP_AND_BOTTOM picture, or when `avail` has no room left for one character: the larger of
+    /// the text size and the widest glyph.
     fn beside(
         &self,
         column: (f32, f32),
         avail: f32,
-        size: f32,
+        (size, widest): (f32, f32),
         body_bottom: f32,
     ) -> Option<Beside> {
         let (shift, trim) = self.room(column).filter(|_| !self.pushes)?;
-        (avail - shift - trim >= size).then_some(Beside {
+        (avail - shift - trim >= size.max(widest)).then_some(Beside {
             top: self.top,
             bottom: self.bottom,
             shift,
@@ -13720,20 +13742,21 @@ fn saved_push(doc: &Document, paras: &[Paragraph], height: f32) -> bool {
     let Some(first) = para.line_segs.first().filter(|seg| seg.seg_width > 0) else {
         return false;
     };
-    let (end, spacing) = match above.last() {
+    // The saved positions start over on each page.
+    let starts_page = para.header.break_type & 0x04 != 0 || first.flags & 1 != 0;
+    let (end, spacing) = match above.last().filter(|_| !starts_page) {
         None => (0, 0.0),
         Some(prev) => match prev.line_segs.last() {
             None => return false,
-            // The saved positions start over on each page.
             Some(seg) if seg.v_pos > first.v_pos => (0, 0.0),
             Some(seg) => (
-                seg.v_pos + seg.line_height + seg.line_spacing,
+                i64::from(seg.v_pos) + i64::from(seg.line_height) + i64::from(seg.line_spacing),
                 para_geometry(doc, prev).spacing_bottom,
             ),
         },
     };
-    let spare = (first.v_pos - end) as f32 / 100.0 - height;
-    let line = (first.line_height + first.line_spacing) as f32 / 100.0;
+    let spare = (i64::from(first.v_pos) - end) as f32 / 100.0 - height;
+    let line = (i64::from(first.line_height) + i64::from(first.line_spacing)) as f32 / 100.0;
     spare > -0.02 && spare < spacing + para_geometry(doc, para).spacing_top + line
 }
 
@@ -13757,13 +13780,20 @@ impl LineStart {
             .beside
             .filter(|b| {
                 let top = baseline - b.size * 1.2;
-                overlaps((top, top + b.size), (b.top, b.bottom))
+                let bottom = baseline + b.size * GLYPH_DESCENT;
+                overlaps((top, bottom), (b.top, b.bottom))
                     && baseline + b.size * 0.4 <= b.body_bottom
             })
             .map_or((0.0, 0.0), |b| (b.shift, b.trim));
         (self.x + shift, self.x + max_width - trim)
     }
 }
+
+/// How far the letters reach below their baseline, as a part of their size (`crate::item_bounds`).
+/// The preview puts a line without saved lines on a baseline 1.2 of the size below its top, where
+/// Hangul puts it at 0.85, so the letters reach past the line box Hangul tests. A line is kept clear
+/// of a picture by its letters (#989).
+const GLYPH_DESCENT: f32 = 0.25;
 
 /// Whether two vertical ranges share more than a rounding error: Hangul lets a line start exactly
 /// on the bottom edge of a picture.
@@ -13912,7 +13942,7 @@ fn place_wrapped(
     // Being measured is carried by `Some`, so a first line that starts on the column edge keeps
     // it. The distance from that edge to the line start is read off `line_left` at the tab, since
     // `line_left` - not `x0` - is the start of the line being placed.
-    let mut first_line_edge = tab_origin.map(|edge| edge + (x0 - origin.x));
+    let mut first_line_edge = tab_origin;
     let mut first_item = page.items.len();
     let word_widths = (wrap_hangul_words && max_width.is_finite())
         .then(|| crate::shape::hangul_word_widths(&items));

@@ -27,7 +27,7 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   the file held saved lines, and it ignored the stated offsets. Saved lines stay where they are; the
   picture goes above them only when they show that it pushed them down. Two saved parts of one line,
   left and right of an object, are drawn side by side instead of one below the other. The picture
-  must come before the text of its paragraph, in a body of one column, and a `square` picture must
+  must be the only object laid out in its paragraph and come before its text, in a body of one column, and a `square` picture must
   touch the left or right edge of the column. Text on both sides of a picture in a file without saved
   lines, a caption, a negative vertical offset and a paragraph that crosses the page or moves to the
   next one whole (#1027) keep the old drawing. The lines that `ahwp` saves in a file do not change,
