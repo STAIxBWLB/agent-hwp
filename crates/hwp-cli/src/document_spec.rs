@@ -2029,7 +2029,9 @@ impl Validator<'_> {
                 "choose a column count from 1 to 4",
             );
         }
-        let width = columns.column_width_mm(full_width_mm);
+        // A gap that leaves no column is refused below. The blocks in it are still checked, against no
+        // width and not against a negative one.
+        let width = columns.column_width_mm(full_width_mm).max(0.0);
         if !(0.0..=115.0).contains(&columns.gap_mm)
             || (columns.count == 1 && columns.gap_mm != 0.0)
             || (columns.count <= 1 && mm_to_hwp(width) <= 0)
@@ -2795,16 +2797,19 @@ impl Validator<'_> {
         let beside_a_column = self.beside_a_column;
         let too_wide = is_wider(column_sum, body_width_mm)
             || beside_a_column && stored_sum > width_limit(body_width_mm);
-        // Lengths that look equal need the numbers that differ: the stored total where the check above
-        // reads it, or the converted one, and the limit it is held to. The limit is the nominal one:
+        // Lengths that look equal need the numbers that differ: each total that is over the limit, the
+        // converted one and, where the check above reads it, the stored one. The limit is the nominal one:
         // the page can store its columns a unit wider or narrower. It is not given as the value of the
         // width in mm, which the message rounds.
         let compared = |length_mm: f32, stored: i32| {
             let limit = width_limit(body_width_mm);
-            let total = if beside_a_column && stored > limit {
-                format!("the file stores the total as {stored}")
+            let converted = mm_to_hwp(length_mm);
+            let total = if !beside_a_column || stored <= limit {
+                format!("the total is {converted}")
+            } else if converted > limit && converted != stored {
+                format!("the total is {converted} HWPUNIT, the file stores the total as {stored}")
             } else {
-                format!("the total is {}", mm_to_hwp(length_mm))
+                format!("the file stores the total as {stored}")
             };
             format!("{total} HWPUNIT, and at most {limit} HWPUNIT fits")
         };
@@ -2830,34 +2835,47 @@ impl Validator<'_> {
             }
         }
         if too_wide {
+            // The sum is not rounded: the message about `width_mm` below gives the same number (#1039).
             self.overflow(
                 format!("{path}.columns"),
                 column_sum,
                 format!(
-                    "column widths total {column_sum:.3} mm; available column width is {body_width_mm:.3} mm; reduce the column widths to fit or place the table in a wider column ({})",
+                    "column widths total {column_sum} mm; available column width is {body_width_mm:.3} mm; reduce the column widths to fit or place the table in a wider column ({})",
                     compared(column_sum, stored_sum)
                 ),
             );
         }
         if let Some(width) = *width_mm {
             self.validate_positive_dimension(width, &format!("{path}.width_mm"));
+            // Three decimals can round to a width that passes, so both messages show enough digits to
+            // give the same number back.
             if is_wider(width, body_width_mm) {
                 self.overflow(
                     format!("{path}.width_mm"),
                     width,
                     format!(
-                        "table width {width:.3} mm ({} HWPUNIT) exceeds available column width {body_width_mm:.3} mm (at most {} HWPUNIT); reduce width_mm and the column widths to fit or place the table in a wider column",
+                        "table width {width} mm ({} HWPUNIT) exceeds available column width {body_width_mm:.3} mm (at most {} HWPUNIT); reduce width_mm and the column widths to fit or place the table in a wider column",
                         mm_to_hwp(width),
                         width_limit(body_width_mm)
                     ),
                 );
             }
             if (width - column_sum).abs() > 0.01 {
-                self.issue(
-                    "inconsistent_width",
-                    format!("{path}.width_mm"),
-                    format!("table width {width:.3} mm must equal column sum {column_sum:.3} mm"),
-                );
+                // Not rounded: the rounded sum can be a HWPUNIT wider and be refused itself (#1039).
+                // A dimension is at most 2000 mm, and columns can add up to more than that.
+                let usable = column_sum.min(2000.0);
+                let message = if (usable - column_sum).abs() > 0.01 {
+                    format!(
+                        "table width {width} mm must equal column sum {column_sum} mm, which is more than a width may be (2000 mm); reduce the column widths"
+                    )
+                } else if usable < column_sum {
+                    format!(
+                        "table width {width} mm must equal column sum {column_sum} mm (less than 0.01 mm apart); a width may be at most {usable} mm"
+                    )
+                } else {
+                    format!("table width {width} mm must equal column sum {column_sum} mm")
+                };
+                self.issue("inconsistent_width", format!("{path}.width_mm"), message);
             }
         }
         let mut occupied = vec![vec![false; columns.len()]; rows.len()];
@@ -5561,7 +5579,8 @@ fn hwpunit_to_mm_f32(value: i32) -> f32 {
 /// width for a line, or the margins and indent take all of it. `at` says which paragraph it is, and
 /// `width` and `place` describe that column or cell; `parts` says what the width is left from.
 /// A paragraph without text, margins or indent passes whatever the width is.
-/// Every length is the stored one, so it is shown in HWPUNIT too: 20 mm is stored as 19.999 mm.
+/// Every length is the stored one: 20 mm is stored as 19.999 mm. Those that the spec sets are shown in
+/// HWPUNIT too, and the line width that is left is shown in mm only.
 fn without_text_width(
     document: &hwp_model::Document,
     paragraph: &hwp_model::Paragraph,

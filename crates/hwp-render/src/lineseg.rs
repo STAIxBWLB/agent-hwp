@@ -346,7 +346,7 @@ fn store_uncached_object_height(para: &mut Paragraph, body_height: i32) {
 
 /// The table of a paragraph that holds nothing but one inline table, with its object extent
 /// ([`inline_table_object_extent`]).
-fn inline_table_anchor(para: &Paragraph) -> Option<(&Table, (i32, i32, i32))> {
+pub(crate) fn inline_table_anchor(para: &Paragraph) -> Option<(&Table, (i32, i32, i32))> {
     sole_inline_table(para, |id| matches!(id, b"cold" | b"pgnp" | b"nwno"))
 }
 

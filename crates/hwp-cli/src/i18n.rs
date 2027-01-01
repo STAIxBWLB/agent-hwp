@@ -254,6 +254,7 @@ const KO_FLAG_SUMMARIES: &[(&str, &str, &str)] = &[
     ("split", "from", "제목, 책갈피 또는 주소에서 조각 시작하기"),
     ("split", "to", "제목, 책갈피 또는 주소에서 조각 끝내기"),
     ("render", "layout_json", "배치 좌표를 JSON으로 기록하기"),
+    ("render", "receipt", "PDF 렌더를 레이아웃·보고서와 묶기"),
     ("new", "doc_foot", "문서 결문 필드 설정하기"),
     (
         "fill",
@@ -630,6 +631,11 @@ pub const KO: &[(&str, &str, &str)] = &[
         "render",
         "layout_json",
         "쪽별 세그먼트 기하(hwp-render-layout-v1)를 원자적으로 기록. 상자는 쪽 좌상단을 원점으로 한 포인트 단위라 PNG·SVG·PDF와 모든 --dpi에서 동일한 파일이 나옴. 기록은 옵트인이며 비용은 비대칭: 이 플래그가 없으면 비용이 전혀 없고, 있으면 스팬 기록을 위해 문서를 한 번 더 배치하므로 렌더 시간이 대략 두 배가 됨",
+    ),
+    (
+        "render",
+        "receipt",
+        "입력, PDF, --layout-json 파일, --report 파일의 SHA-256과 선택한 쪽, 렌더러 버전, 폰트 적용 범위를 담은 영수증(hwp-render-receipt-v1)을 기록. PDF 출력과 --layout-json, --report가 모두 필요하며, 다른 파일을 모두 쓴 뒤 마지막에만 기록함. 이 경로에는 아직 아무것도 없어야 하며, 있는 파일을 지우거나 덮어쓰지 않음",
     ),
     ("render", "font_dir", "추가 폰트 디렉터리 (반복 가능)"),
     // new
@@ -1418,6 +1424,7 @@ pub enum ReportLabel {
     RenderedOutput,
     RenderReport,
     LayoutReport,
+    RenderReceipt,
     FontCoverage,
     UpdateProgress,
     Redaction,
@@ -1504,6 +1511,7 @@ impl ReportLabel {
             Self::RenderedOutput => ("Rendered output", "렌더 출력 저장 완료"),
             Self::RenderReport => ("Render report", "렌더 보고서"),
             Self::LayoutReport => ("Layout JSON", "레이아웃 JSON"),
+            Self::RenderReceipt => ("Render receipt", "렌더 영수증"),
             Self::FontCoverage => ("Font coverage", "글꼴 커버리지"),
             Self::UpdateProgress => ("Update", "업데이트"),
             Self::Redaction => ("Redaction", "개인정보 가리기"),
