@@ -6028,7 +6028,18 @@ fn flow_table_cell_anchor<'s>(
         ctx.notes_width,
     );
     let bottom = (ctx.body_bottom - combined_page_note_reserve(earlier, 0.0)).max(ctx.body_top);
-    (y + fit <= bottom).then_some(nested)
+    let fits = match inline_line {
+        Some(_) if treat_as_char => !exceeds_in_units(y + fit, bottom),
+        _ => y + fit <= bottom,
+    };
+    fits.then_some(nested)
+}
+
+/// Whether `value` is greater than `limit`, both in pt, counted in whole HWPUNIT. Cache synthesis
+/// decides in HWPUNIT whether the line of an inline table fits the page, and sums in `f32` can put
+/// a line that ends exactly at the limit just past it (#987).
+fn exceeds_in_units(value: f32, limit: f32) -> bool {
+    (value * 100.0).round() > (limit * 100.0).round()
 }
 
 /// The page origin (left, top) in pt of a floating text box, shape or equation that takes the
@@ -7978,13 +7989,18 @@ fn layout_table<'s>(
             reserved_notes,
             minimum_fragment_height,
         );
-        if y + fit_h > first_body_bottom {
+        // Only a table without a saved line has an `inline_line`.
+        let exceeds = match inline_line {
+            Some(_) if treat_as_char => exceeds_in_units,
+            _ => |value: f32, limit: f32| value > limit,
+        };
+        if exceeds(y + fit_h, first_body_bottom) {
             if keeps_whole {
                 // An inline table is one indivisible character (GE-8).
                 // NONE also keeps a page-sized table together.
-                if y > body_top + top_caption_extent && unsplit_h <= page_h {
+                if y > body_top + top_caption_extent && !exceeds(unsplit_h, page_h) {
                     fragments = vec![(0, rows, body_top + top_caption_extent, false, true)];
-                } else if unsplit_h > page_h {
+                } else if exceeds(unsplit_h, page_h) {
                     // An indivisible table taller than a page must surface its overflow.
                     warnings.push(RenderIssueCode::TableRowTooTallClipped, b"treat-as-char");
                 }
@@ -17468,6 +17484,134 @@ mod inline_table_anchor_cursor_tests {
             }
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// `doc` with `space` HWPUNIT before the strip paragraph.
+    fn with_space_before((mut doc, strip): (Document, usize), space: i32) -> (Document, usize) {
+        let para = doc.sections[0].paragraphs[strip].para_shape.0;
+        let mut shape = doc.header.para_shapes[usize::from(para)].clone();
+        shape.spacing_top = space * 2;
+        doc.header.para_shapes.push(shape);
+        doc.sections[0].paragraphs[strip].para_shape =
+            hwp_model::ParaShapeId(doc.header.para_shapes.len() as u16 - 1);
+        (doc, strip)
+    }
+
+    /// A copy of the strip paragraph of `doc` whose table floats.
+    fn floating_copy((doc, strip): &(Document, usize)) -> Paragraph {
+        let mut host = doc.sections[0].paragraphs[*strip].clone();
+        for control in &mut host.controls {
+            if let Control::Table(table) = control {
+                let placement = table.placement.as_mut().expect("placement");
+                placement.treat_as_char = false;
+                placement.text_wrap = hwp_model::TextWrap::InFrontOfText;
+            }
+        }
+        host
+    }
+
+    /// `doc` on a page whose body ends `short` HWPUNIT above the end of the strip's line.
+    fn body_ending_at_the_strip(
+        (mut doc, strip): (Document, usize),
+        short: i32,
+    ) -> (Document, usize) {
+        let (body, cached) = synthesized_lines(&doc);
+        let end = cached[strip].v_pos + cached[strip].line_height;
+        for control in &mut doc.sections[0].paragraphs[0].controls {
+            if let Control::SectionDef(def) = control {
+                def.page.as_mut().expect("page").margin_bottom.0 += body - end + short;
+            }
+        }
+        (doc, strip)
+    }
+
+    /// #987: a line that ends exactly at the body bottom stays and one unit more moves the table,
+    /// in the preview and in the synthesized cache alike, whatever the space before the table
+    /// does to the `f32` sum: with and without outer margins, and next to a floating table.
+    #[test]
+    fn an_inline_table_that_ends_at_the_body_bottom_stays_whatever_the_sum_rounds_to() {
+        for floating in [false, true] {
+            for margins in [[0, 0], [283, 283]] {
+                let mut wrong = Vec::new();
+                for (lines, filler) in [(1, 7), (2, 1), (2, 23), (3, 12)] {
+                    for space in (0..400).step_by(19) {
+                        for short in [0, 1] {
+                            let probe = with_space_before(
+                                grown_strip_document(filler, lines, margins),
+                                space,
+                            );
+                            let host = floating_copy(&probe);
+                            let (mut doc, strip) = body_ending_at_the_strip(probe, short);
+                            if floating {
+                                doc.sections[0].paragraphs.push(host);
+                            }
+                            let cached = synthesized_lines(&doc).1[strip].v_pos == 0;
+                            let preview = anchors_of(&doc).slot(0, strip).expect("anchor");
+                            if (cached, preview.starts_page) != (short == 1, short == 1) {
+                                wrong.push((lines, filler, space, short, cached));
+                            }
+                        }
+                    }
+                }
+                assert!(
+                    wrong.is_empty(),
+                    "floating={floating}, margins={margins:?}: {wrong:?}"
+                );
+            }
+        }
+    }
+
+    /// #987: the same exact fit decides whether the cells get an anchor, so a floating table in a
+    /// cell is drawn where it is on a page with room to spare.
+    #[test]
+    fn a_floating_table_in_a_cell_stays_when_its_table_ends_at_the_body_bottom() {
+        let draw = |doc: &Document| {
+            let mut doc = doc.clone();
+            let mut store = crate::fonts::tests::isolated_layout_font(&mut doc);
+            let mut warnings = crate::RenderIssueAccumulator::new();
+            let mut pages = layout_document(&doc, &mut store, &mut warnings).pages;
+            pages.swap_remove(0).items
+        };
+        let bounds = |items: &[Item]| items.iter().map(crate::item_bounds).collect::<Vec<_>>();
+        let mut wrong = Vec::new();
+        for (filler, space) in [5, 7, 12, 17, 23]
+            .into_iter()
+            .flat_map(|f| (0..400).step_by(19).map(move |s| (f, s)))
+        {
+            let (mut doc, strip) =
+                with_space_before(grown_strip_document(filler, 2, [0, 0]), space);
+            let before = (doc.clone(), strip);
+            // Lower than the strip table, so the end of the page is the end of the strip.
+            let mut inner = floating_copy(&grown_strip_document(1, 1, [0, 0]));
+            for control in &mut inner.controls {
+                if let Control::Table(table) = control {
+                    let placement = table.placement.as_mut().expect("placement");
+                    (placement.vert_rel_to, placement.vert_align) = (2, 0);
+                    (placement.vert_offset, placement.horz_offset) = (0, 900);
+                }
+            }
+            let cell = strip_table(&mut doc, strip).cells.first_mut();
+            cell.expect("a cell").paragraphs[0] = inner;
+            doc.sections[0].paragraphs.truncate(strip + 1);
+            let host = floating_copy(&before);
+            doc.sections[0].paragraphs.insert(1, host);
+            let roomy = bounds(&draw(&doc));
+            let drawn_end = roomy.iter().flatten().map(|b| b.3).fold(0.0, f32::max);
+            // Half of the last border, 17 units, lies past the end of the table.
+            let end = (drawn_end * 100.0).round() as i32 - 17;
+            for short in [0, 1] {
+                for control in &mut doc.sections[0].paragraphs[0].controls {
+                    if let Control::SectionDef(def) = control {
+                        let page = def.page.as_mut().expect("page");
+                        page.margin_bottom.0 = page.height.0 - page.margin_footer.0 - end + short;
+                    }
+                }
+                if (bounds(&draw(&doc)) == roomy) != (short == 0) {
+                    wrong.push((filler, space, short));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:?}");
     }
 
     /// #969: no saved file shows a line whose margins do not fit the page body, so there the
