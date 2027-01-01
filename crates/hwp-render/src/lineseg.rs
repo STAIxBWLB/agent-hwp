@@ -353,12 +353,16 @@ fn inline_table_anchor(para: &Paragraph) -> Option<(&Table, (i32, i32, i32))> {
 /// Whether the paragraph's one line is its inline table, so that the line moves with a table that
 /// opens the next page (#1001). Every control that prints nothing in the line may stand beside the
 /// table. That is wider than [`inline_table_anchor`], whose line height was measured with fewer.
+/// A character that prints, such as a hyphen or a space, is text and keeps its place in the source.
 /// Only a stored placement counts, because only such a table never splits between rows.
 pub(crate) fn is_inline_table_line(para: &Paragraph) -> bool {
     const SILENT: [&[u8; 4]; 10] = [
         b"cold", b"pgnp", b"nwno", b"pghd", b"pgct", b"head", b"foot", b"bokm", b"idxm", b"tcmt",
     ];
     sole_inline_table(para, &SILENT).is_some_and(|(table, _)| table.placement.is_some())
+        && !para.chars.iter().any(|c| {
+            matches!(c, hwp_model::HwpChar::CharCtrl(code) if *code != hwp_model::ctrl_char::PARA_BREAK)
+        })
 }
 
 /// The one inline table of a paragraph without text, beside nothing but its section definition

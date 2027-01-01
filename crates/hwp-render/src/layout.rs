@@ -2973,7 +2973,7 @@ fn layout_document_pages(
                         numbers_before: numbers_before.take(),
                         owner: rec.current_owner(),
                     }),
-                    moved_line: None,
+                    line_moved: false,
                     detached: false,
                     cut_bottoms: Vec::new(),
                 };
@@ -3018,17 +3018,11 @@ fn layout_document_pages(
                 // `break_page` took the open fragment and drew it on the page it finished. If
                 // that break then failed (an exhausted page budget), no new page opened and the
                 // final-page slice below would draw on the same page a second time.
-                let moved_line = split_ctx.moved_line.take();
+                // #1001: a paragraph's one line that moved with its table took its fragment along,
+                // which is still the first one.
+                let line_moved = split_ctx.line_moved;
                 let bg_closed_by_split =
-                    bg_slice_top.is_some() && split_ctx.bg_slice.is_none() && moved_line.is_none();
-                // #1001: the paragraph's one line moved with its table. Its items go above the
-                // table, whose cells may be filled, and its fragment is still the first one.
-                let line_moved = moved_line.is_some();
-                if let Some(items) = moved_line {
-                    let at = page.items.len();
-                    page.items.extend(items);
-                    rec.items_attached(rec.current_owner(), at, page.items.len() - at);
-                }
+                    bg_slice_top.is_some() && split_ctx.bg_slice.is_none() && !line_moved;
                 if bg_closed_by_split && !objects_split {
                     bg_slice_top = None;
                 }
@@ -3559,7 +3553,7 @@ fn layout_document_pages(
                     layers: &mut layers,
                     // A cached paragraph's fragments are outside #723's scope.
                     bg_slice: None,
-                    moved_line: None,
+                    line_moved: false,
                     detached: false,
                     cut_bottoms: Vec::new(),
                 }),
@@ -4117,9 +4111,8 @@ struct TableSplitCtx<'a, 's: 'a> {
     /// caller's approximation. It carries its own column x and width, and `break_page` always
     /// ends a page, never a column. `None` elsewhere.
     bg_slice: Option<PendingBgSlice<'a>>,
-    /// The items of a paragraph's one line that moved to the page opened by `break_page` with its
-    /// table (#1001), in that page's coordinates. The caller draws them above the table.
-    moved_line: Option<Vec<Item>>,
+    /// `break_page` took a paragraph's one line to the page it opened, with its table (#1001).
+    line_moved: bool,
     /// A scratch context (#738): `break_page` only moves the finished scratch page to `pages`
     /// and opens an empty one, with no layers, notes, numbering or flow state, so a switched-body
     /// crossing table can be cut into pieces that the caller places itself.
@@ -4254,15 +4247,21 @@ impl TableSplitCtx<'_, '_> {
             if controls_move {
                 self.page_numbers.apply_controls(line.para, warnings);
             }
-            if opened {
-                let dy = self.body_top - line.top;
-                let items = line_items.into_iter();
-                self.moved_line = Some(items.map(|item| translate_item(item, 0.0, dy)).collect());
+            // The line opens the new page, as it does when it starts there by itself: under the
+            // table. Without a new page (the page budget is spent) it stays where it was.
+            let dy = if opened {
+                self.body_top - line.top
             } else {
-                // Without a new page (the page budget is spent) the line stays where it was.
-                let at = page.items.len();
-                page.items.extend(line_items);
-                rec.items_attached(line.owner, at, page.items.len() - at);
+                0.0
+            };
+            let at = page.items.len();
+            let items = line_items.into_iter();
+            page.items
+                .extend(items.map(|item| translate_item(item, 0.0, dy)));
+            rec.items_attached(line.owner, at, page.items.len() - at);
+            if opened {
+                rec.bookmarks_moved(line.owner);
+                self.line_moved = true;
             }
         }
         if !opened {
@@ -5990,7 +5989,7 @@ fn place_b23_crossing<'s>(
                 has_flow: &mut has_flow,
                 layers: &mut layers,
                 bg_slice: None,
-                moved_line: None,
+                line_moved: false,
                 detached: true,
                 cut_bottoms: Vec::new(),
             };
@@ -17948,25 +17947,26 @@ mod inline_table_anchor_cursor_tests {
         }
     }
 
+    fn control(ctrl_id: [u8; 4], data: Vec<u8>) -> Control {
+        Control::Generic(hwp_model::GenericControl {
+            ctrl_id,
+            data,
+            paragraph_lists: Vec::new(),
+            extras: Vec::new(),
+            raw_children: Vec::new(),
+            gso_shapes: Vec::new(),
+            equation: None,
+            column_def: None,
+            caption: None,
+            hwpx_raw_xml: None,
+            chart: None,
+            container_box: None,
+        })
+    }
+
     /// What #1001 puts on the strip paragraph: a page number restart at 7 with its placement, a
     /// list number no other text of the document has, and a paragraph border on all four sides.
     fn dress_strip(doc: &mut Document, strip: usize) {
-        let control = |ctrl_id: [u8; 4], data: Vec<u8>| {
-            Control::Generic(hwp_model::GenericControl {
-                ctrl_id,
-                data,
-                paragraph_lists: Vec::new(),
-                extras: Vec::new(),
-                raw_children: Vec::new(),
-                gso_shapes: Vec::new(),
-                equation: None,
-                column_def: None,
-                caption: None,
-                hwpx_raw_xml: None,
-                chart: None,
-                container_box: None,
-            })
-        };
         let mut restart = vec![0u8; 8];
         restart[4..6].copy_from_slice(&7u16.to_le_bytes());
         let mut position = vec![0u8; 12];
@@ -18280,24 +18280,71 @@ mod inline_table_anchor_cursor_tests {
         assert!(!red_paths(&list.pages[0]).is_empty());
     }
 
-    /// #1001: the cells may be filled, so the marker that moved is drawn above them.
+    /// #1001: a table that moved is drawn like one whose paragraph starts the page: the same items
+    /// in the same order (border, marker, table, page number) and the same rows, whether only the
+    /// table or its empty line too had no room on the page before.
     #[test]
-    fn a_marker_that_moved_is_drawn_above_the_filled_cells() {
-        let (doc, _) = dressed_strip_that_moves();
-        let (list, _) = laid_out(&doc);
-        let items = &list.pages[1].items;
-        let marker = items
-            .iter()
-            .position(|item| matches!(item, Item::Glyphs { run, .. } if run.text.starts_with("77")))
-            .expect("the marker");
-        let fills = |items: &[Item]| {
-            items
-                .iter()
-                .filter(|item| matches!(item, Item::Rect { .. } | Item::Path { fill: Some(_), .. }))
-                .count()
+    fn a_moved_table_is_drawn_like_one_that_starts_the_page() {
+        // Hundredths of a point: the two ways add the same lengths in another order.
+        let round = |(x0, y0, x1, y1): (f32, f32, f32, f32)| {
+            [x0, y0, x1, y1].map(|value| (value * 100.0).round() as i32)
         };
-        assert!(fills(&items[..marker]) > 0);
-        assert_eq!(fills(&items[marker..]), 0);
+        let drawn = |doc: &Document, strip: usize| {
+            let (list, map) = laid_out(doc);
+            let items: Vec<String> = list.pages[1]
+                .items
+                .iter()
+                .map(|item| {
+                    let bounds = crate::item_bounds(item).map(round);
+                    match item {
+                        Item::Glyphs { run, .. } => format!("text {:?} {bounds:?}", run.text),
+                        Item::Rect { .. } => format!("rect {bounds:?}"),
+                        Item::Path { fill, .. } => {
+                            format!("path filled={} {bounds:?}", fill.is_some())
+                        }
+                        _ => format!("other {bounds:?}"),
+                    }
+                })
+                .collect();
+            let strip = format!(".0.{strip}");
+            let rows: Vec<String> = map
+                .rows
+                .iter()
+                .filter(|row| row.id.contains(&strip))
+                .map(|row| {
+                    let bounds = row.bbox.map(|b| round((b.x0, b.y0, b.x1, b.y1)));
+                    let (id, page, chars) = (&row.id, row.page, row.chars);
+                    format!("{id} {page} {chars:?} {} {bounds:?}", row.item_count)
+                })
+                .collect();
+            (list.pages.len(), items, rows)
+        };
+        let mut moved = [0, 0];
+        for filler in 20..40 {
+            let (mut doc, strip) = strip_document(filler);
+            let line_moves = {
+                let anchors = anchors_of(&doc);
+                anchors.slot(0, strip).expect("strip anchor").starts_page
+            };
+            let placement = strip_table(&mut doc, strip).placement.as_mut();
+            placement.expect("placement").height = 9000;
+            dress_strip(&mut doc, strip);
+            let table_moves = {
+                let anchors = anchors_of(&doc);
+                anchors.slot(0, strip).expect("strip anchor").starts_page
+            };
+            if !table_moves {
+                continue;
+            }
+            let got = drawn(&doc, strip);
+            doc.sections[0].paragraphs[strip].header.break_type |= 0x04;
+            let want = drawn(&doc, strip);
+            assert!(want.1.iter().any(|item| item.contains("77")), "{want:?}");
+            assert!(!want.2.is_empty(), "the strip has rows");
+            assert_eq!(got, want, "filler {filler}, line moves: {line_moves}");
+            moved[usize::from(line_moves)] += 1;
+        }
+        assert!(moved.iter().all(|&count| count > 0), "{moved:?}");
     }
 
     /// #1001: a table of the second column that moves to the next page is drawn in that column,
@@ -18423,11 +18470,15 @@ mod inline_table_anchor_cursor_tests {
         let (mut doc, strip) = dressed_strip_that_moves();
         let placement = |doc: &mut Document, height: i32| {
             let placement = strip_table(doc, strip).placement.as_mut();
-            std::mem::replace(&mut placement.expect("placement").height, height)
+            placement.expect("placement").height = height;
         };
-        let height = placement(&mut doc, 1000);
+        placement(&mut doc, 1000);
         let line = anchors_of(&doc).slot(0, strip).expect("strip anchor").v_pos;
-        placement(&mut doc, height);
+        placement(&mut doc, 9000);
+        // With a saved line the height of the grid decides whether the table moves.
+        for cell in &mut strip_table(&mut doc, strip).cells {
+            cell.height.0 = 9000;
+        }
         doc.sections[0].paragraphs[strip].line_segs = vec![hwp_model::LineSeg {
             text_start: 0,
             v_pos: line,
@@ -18439,10 +18490,82 @@ mod inline_table_anchor_cursor_tests {
             seg_width: 42520,
             flags: 0x0006_0000,
         }];
-        let (list, _) = laid_out(&doc);
+        let (list, map) = laid_out(&doc);
+        assert_eq!(pages_of(&map, crate::segment_map::kind::TABLE, strip), [1]);
         assert_eq!(page_with(&list, "- 7 -"), [0]);
         assert_eq!(page_with(&list, "77"), [0]);
-        assert!(!red_paths(&list.pages[0]).is_empty());
+        // The border goes around the table, not around the line.
+        let borders: Vec<bool> = list
+            .pages
+            .iter()
+            .map(|p| !red_paths(p).is_empty())
+            .collect();
+        assert_eq!(borders, [false, true]);
+    }
+
+    /// The pages of the rows of `kind` that belong to body paragraph `para`.
+    fn pages_of(map: &SegmentMap, kind: &str, para: usize) -> Vec<usize> {
+        let own = format!(".0.{para}");
+        map.rows
+            .iter()
+            .filter(|row| row.kind == kind)
+            .filter(|row| row.id.ends_with(&own) || row.id.contains(&format!("{own}.")))
+            .map(|row| row.page)
+            .collect()
+    }
+
+    /// #1001: a character that prints is text of the line, so the line keeps its place and its
+    /// source range when the table moves.
+    #[test]
+    fn a_printed_hyphen_beside_the_table_keeps_its_source_range() {
+        let (mut doc, strip) = dressed_strip_that_moves();
+        let hyphen = hwp_model::HwpChar::CharCtrl(hwp_model::ctrl_char::HYPHEN);
+        doc.sections[0].paragraphs[strip].chars.insert(0, hyphen);
+        let (_, map) = laid_out(&doc);
+        assert_eq!(pages_of(&map, crate::segment_map::kind::TABLE, strip), [1]);
+        let own = format!(".0.{strip}");
+        let ranges: Vec<_> = map
+            .rows
+            .iter()
+            .filter(|row| row.kind == crate::segment_map::kind::PARA && row.id.ends_with(&own))
+            .filter_map(|row| row.chars.map(|chars| (row.page, chars.start, chars.end)))
+            .collect();
+        assert_eq!(ranges, [(0, 0, 1)]);
+    }
+
+    /// #1001: a bookmark in the line of a table that moved is on the page of the table.
+    #[test]
+    fn a_bookmark_beside_the_table_moves_with_it() {
+        let (mut doc, strip) = dressed_strip_that_moves();
+        // The height of the grid decides for a line that holds a bookmark.
+        for cell in &mut strip_table(&mut doc, strip).cells {
+            cell.height.0 = 9000;
+        }
+        let para = &mut doc.sections[0].paragraphs[strip];
+        let index = para.controls.len() as u32;
+        para.controls.push(control(*b"bokm", Vec::new()));
+        para.chars.insert(
+            0,
+            hwp_model::HwpChar::ExtCtrl {
+                code: hwp_model::ctrl_char::BOOKMARK,
+                ctrl_id: *b"bokm",
+                payload: vec![0; 12],
+                ctrl_index: Some(index),
+            },
+        );
+        // Controls are placed in their order, and a file lists them in the order of the line.
+        para.controls.rotate_right(1);
+        for c in &mut para.chars {
+            if let hwp_model::HwpChar::ExtCtrl { ctrl_index, .. } = c {
+                *ctrl_index = ctrl_index.map(|at| (at + 1) % (index + 1));
+            }
+        }
+        let (_, map) = laid_out(&doc);
+        assert_eq!(pages_of(&map, crate::segment_map::kind::TABLE, strip), [1]);
+        assert_eq!(
+            pages_of(&map, crate::segment_map::kind::BOOKMARK, strip),
+            [1]
+        );
     }
 }
 

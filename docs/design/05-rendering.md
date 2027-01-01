@@ -345,8 +345,8 @@ page number controls are applied after the page break decision, so a control on 
 a new page cannot pollute the previous page. The page of a paragraph without saved lines may be known
 only when its first line is placed, or when the inline table that is its one line moves whole. The page
 that is left then closes with its own number and the controls are applied again on the new page. The
-paragraph of such a table also takes its list marker, drawn above the cells, and its top border along
-(#1001). An inline table never splits between rows. A table in the text flow is an object of its
+paragraph of such a table also takes its list marker and its top border along, and is drawn like one
+that starts the page (#1001). An inline table never splits between rows. A table in the text flow is an object of its
 paragraph's own text line, whose page keeps the controls, the marker and the top border.
 
 - `pgnp`: the low 8 bits of `props` are the number format and bits 8 to 11 the position. Positions 1

@@ -557,6 +557,27 @@ impl SegmentRecorder {
         }
     }
 
+    /// The page of span `owner`'s paragraph has just been pushed and its one line goes to the page
+    /// that is now being filled: the bookmarks of that line go with it.
+    pub(crate) fn bookmarks_moved(&mut self, owner: Option<usize>) {
+        let Some(owner) = owner.filter(|_| self.enabled) else {
+            return;
+        };
+        // Spans are stored in the order they close, so these are the last ones, and the page that
+        // is now being filled starts with them.
+        let moves = |span: &&mut Span| span.uid > owner && span.kind == kind::BOOKMARK;
+        for span in self.spans.iter_mut().rev().take_while(moves) {
+            (span.start_page, span.end_page) = (self.page, self.page);
+            self.page_starts.0 -= 1;
+        }
+        debug_assert!(
+            self.spans[..self.page_starts.0]
+                .iter()
+                .all(|span| span.uid <= owner),
+            "a span of the moved line was left on the page before"
+        );
+    }
+
     /// The owner of each of several items on the current page, in one sweep of ascending
     /// `indices`. An explicit attachment takes precedence over span intervals. Otherwise the
     /// covering interval with the highest uid owns the item, since a child opens after its
@@ -3733,6 +3754,33 @@ mod tests {
         );
         assert_eq!(map.rows[0].page, 0);
         assert!(map.rows[0].chars.is_some());
+    }
+
+    /// #1001: a bookmark that went to the new page with its line is a span of that page, for the
+    /// lookups of the page too.
+    #[test]
+    fn a_bookmark_that_moved_is_among_the_spans_of_its_new_page() {
+        let mut para = text_like(&prose().sections[0].paragraphs[1], "가나");
+        let control = bookmark_control();
+        para.controls.push(Control::Generic(control.clone()));
+        para.chars.insert(
+            0,
+            HwpChar::ExtCtrl {
+                code: hwp_model::ctrl_char::BOOKMARK,
+                ctrl_id: *b"bokm",
+                payload: vec![0; 12],
+                ctrl_index: Some(para.controls.len() as u32 - 1),
+            },
+        );
+        let mut rec = SegmentRecorder::new();
+        rec.begin_paragraph(0, 0, &para, &page_with(0));
+        let owner = rec.current_owner();
+        rec.bookmark(para.controls.len() - 1, &control, &para);
+        rec.page_pushed();
+        assert_eq!(rec.page_spans_from(), rec.spans.len());
+        rec.bookmarks_moved(owner);
+        assert_eq!(rec.page_spans_from(), rec.spans.len() - 1);
+        assert_eq!(rec.spans[rec.page_spans_from()].kind, kind::BOOKMARK);
     }
 
     /// Recording is opt-in: an ordinary render records nothing at all.
