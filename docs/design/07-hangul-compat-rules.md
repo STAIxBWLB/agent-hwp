@@ -746,26 +746,31 @@ The saved lines of these files and of two re-saved probes in `corpus/hancom-repr
 No file shows the effect of the outer margins on the lines, of a caption, of indents and paragraph
 margins beside a picture, or of a paragraph that crosses the page or moves whole (#1027). The
 renderer widens the picture's box by the outer margins. Synthesized native line caches ignore the
-picture in every case.
+wrapping in every case.
 
-When the renderer lays text around a picture: the wrap is SQUARE or TOP_AND_BOTTOM; the picture is the
-only laid object (picture, table, shape, chart, equation) of its paragraph, comes before the paragraph's text and
-has no caption; its vertical relation is PARA with an offset of 0 or more, and its horizontal relation
-is COLUMN or PARA; the body has one column; and a SQUARE picture touches the left or right edge of the
-column. A picture that misses one of these, or whose paragraph crosses the page or moves whole, keeps
-the older placement of rule B20.
+When the renderer lays text around a picture: the wrap is SQUARE or TOP_AND_BOTTOM; the picture is
+the only laid object (picture, table, shape, chart, equation) of its paragraph, comes before the
+paragraph's text and has neither a caption nor a rotation; its vertical relation is PARA with an
+offset of 0 or more, and its horizontal relation is COLUMN or PARA; the body has one column; and,
+where the renderer breaks the lines itself, a SQUARE picture touches the left or right edge of the
+column. Saved lines beside a SQUARE picture need no such edge. A picture that misses one of these,
+or whose paragraph crosses the page or moves whole, keeps the older placement of rule B20.
 
-Hangul compares a line's box with the picture's box. The renderer also counts the part of the letters
-below their baseline, a quarter of the letter size, so that it never draws a picture over them. A
-picture that starts just below a line's box, by less than that part, therefore narrows or pushes a line
-that Hangul may leave alone.
+Hangul compares a line's box with the picture's box. The renderer also counts the part of the
+letters below their baseline, a quarter of the letter size, so that it never draws a picture over
+them. A picture that starts just below a line's box, by less than that part, therefore narrows or
+pushes a line that Hangul may leave alone. Letters lowered by a character offset count with that
+offset. A line also goes below a SQUARE picture when the room beside it is too narrow for its first
+piece: the list marker and the letters that no break may separate.
 
-Saved lines are drawn where they are saved, and no later paragraph that has them is moved for a
-picture. Only the picture itself can move, above the saved line of its paragraph, when the lines show
-that it pushed them: the first line lies below the end of the previous saved line by the height of
-the picture, plus less than the paragraph spacing and one more line. Without that proof the picture
-starts at its line, as before. This test is the renderer's own reading of saved files, not a rule
-taken from Hangul.
+Saved lines beside or below a picture are drawn where they are saved; when a line above them grew,
+they and the picture move down by the same distance. A later paragraph starts below the picture all
+the same when the picture would cover its saved lines, when it holds a column definition, or when it
+holds an object that takes space in the flow. The picture itself can also move, above the saved line
+of its paragraph, when the lines show that it pushed them: the first line lies below the end of the
+previous saved line by the height of the picture, plus less than the paragraph spacing and one more
+line. Without that proof the picture starts at its line, as before. This test is the renderer's own
+reading of saved files, not a rule taken from Hangul.
 
 Hangul 12.30.0 on macOS (2026-12-28, #880) treats a picture in a header or footer differently:
 

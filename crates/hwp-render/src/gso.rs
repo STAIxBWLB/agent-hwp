@@ -319,6 +319,7 @@ pub(crate) struct TextFloat {
 /// - the picture is the paragraph's only laid object, comes before its text, and has no caption
 ///   (Hangul puts a picture that follows text beside the line it follows);
 /// - its vertical relation is PARA and its horizontal one COLUMN or PARA;
+/// - it is not rotated: its corners would leave the box the lines keep clear of;
 /// - its vertical offset is not negative (the seal files push no line for a negative one).
 pub(crate) fn text_float(para: &hwp_model::Paragraph) -> Option<TextFloat> {
     let mut laid = para
@@ -352,6 +353,7 @@ pub(crate) fn text_float(para: &hwp_model::Paragraph) -> Option<TextFloat> {
         || !matches!(placement.horz_rel_to, 2 | 3)
         || pic.vert_offset < 0
         || pic.caption.is_some()
+        || pic.rotation.is_some_and(|angle| angle != 0.0)
         || pic.width.0 <= 0
         || pic.height.0 <= 0
     {
@@ -722,11 +724,15 @@ pub(crate) fn is_laid_object(control: &hwp_model::Control) -> bool {
     }
 }
 
-/// A laid object that leaves the lines of its paragraph where they are: a picture in front of or
-/// behind the text (#989). One whose data is missing is a placeholder in the flow.
+/// A laid object that leaves the lines of its paragraph where they are: a picture or a drawn object
+/// in front of or behind the text (#989). A picture whose data is missing is a placeholder in the
+/// flow.
 pub(crate) fn beside_flow(doc: &hwp_model::Document, control: &hwp_model::Control) -> bool {
-    matches!(control, hwp_model::Control::Picture(pic) if doc.resolve_bin(&pic.bin_ref).is_some())
-        && object_candidate(control, false, false).is_some()
+    (match control {
+        hwp_model::Control::Picture(pic) => doc.resolve_bin(&pic.bin_ref).is_some(),
+        hwp_model::Control::Generic(_) => true,
+        _ => false,
+    }) && object_candidate(control, false, false).is_some()
 }
 
 /// The one B20 eligibility decision for every kind (rules B20 and B23, #633; design

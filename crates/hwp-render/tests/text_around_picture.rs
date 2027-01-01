@@ -12,6 +12,7 @@
 use hwp_model::{
     BinRef, BinStream, BorderFill, BorderFillId, Control, Document, GenericControl, GsoPlacement,
     HwpChar, HwpUnit, LineSeg, Paragraph, Picture, TabDef, TabItem, TextWrap,
+    control::{ShapeGeom, ShapeKind},
 };
 use hwp_render::display::Item;
 use hwp_render::{FontStore, RenderIssueAccumulator};
@@ -131,6 +132,35 @@ fn anchor(doc: &mut Document, index: usize, pic: Picture) {
     para.controls.push(Control::Picture(pic));
 }
 
+/// A rectangle in the place of `pic`.
+fn rectangle(pic: &Picture) -> Control {
+    Control::Generic(GenericControl {
+        gso_shapes: vec![ShapeGeom {
+            placement: pic.placement.clone(),
+            kind: ShapeKind::Rect,
+            x: pic.horz_offset,
+            y: pic.vert_offset,
+            w: pic.width.0,
+            h: pic.height.0,
+            points: Vec::new(),
+            fill: 0x0000_00FF,
+            fill_gradient: None,
+            border_color: 0xFFFF_FFFF,
+            border_width: 0,
+            round_ratio: 0,
+            border_style: 0,
+            arrow_start: 0,
+            arrow_end: 0,
+            anchored: false,
+            description: None,
+            image_fill_dropped: false,
+            text_margins: None,
+            text_vert_align: None,
+        }],
+        ..generic(*b"rect")
+    })
+}
+
 fn object_char(para: &Paragraph) -> HwpChar {
     HwpChar::ExtCtrl {
         code: hwp_model::ctrl_char::OBJECT,
@@ -140,8 +170,9 @@ fn object_char(para: &Paragraph) -> HwpChar {
     }
 }
 
-fn draw(doc: &Document) -> Drawn {
-    let mut doc = doc.clone();
+/// The one-letter face, and every font of `doc` named after it. The store reads the file when it
+/// first needs the face, so keep the path as long as the store.
+fn fixture_fonts(doc: &mut Document) -> (FontStore, temp_path::TempPath) {
     let family = "HWP Layout Fixture";
     let file = temp_path::TempPath::new(
         "around-picture",
@@ -155,6 +186,12 @@ fn draw(doc: &Document) -> Drawn {
             face.name = family.into();
         }
     }
+    (fonts, file)
+}
+
+fn draw(doc: &Document) -> Drawn {
+    let mut doc = doc.clone();
+    let (mut fonts, _file) = fixture_fonts(&mut doc);
     let page = doc.sections[0].section_def().unwrap().page.unwrap();
     let left = page.margin_left.0;
     let top = page.margin_top.0 + page.margin_header.0;
@@ -244,6 +281,48 @@ fn assert_picture(drawn: &Drawn, want: (usize, i32, i32, i32, i32), what: &str) 
         &[want.1, want.2, want.3, want.4],
         what,
     );
+}
+
+fn generic(ctrl_id: [u8; 4]) -> GenericControl {
+    GenericControl {
+        ctrl_id,
+        data: Vec::new(),
+        paragraph_lists: Vec::new(),
+        extras: Vec::new(),
+        raw_children: Vec::new(),
+        gso_shapes: Vec::new(),
+        equation: None,
+        column_def: None,
+        caption: None,
+        hwpx_raw_xml: None,
+        chart: None,
+        container_box: None,
+    }
+}
+
+/// Puts a tall equation on the line of the first paragraph, which grows past its saved height and
+/// moves everything below it.
+fn grow_first_line(doc: &mut Document) {
+    let mut equation = generic(*b"eqed");
+    equation.equation = Some(Box::new(hwp_model::Equation {
+        script: "matrix{Q & Q # Q & Q # Q & Q}".into(),
+        inline: true,
+        ..hwp_model::Equation::authored()
+    }));
+    let para = &mut doc.sections[0].paragraphs[0];
+    let mut object = object_char(para);
+    if let HwpChar::ExtCtrl { ctrl_id, .. } = &mut object {
+        *ctrl_id = *b"eqed";
+    }
+    para.chars.push(object);
+    para.controls.push(Control::Generic(equation));
+}
+
+/// How far the lines after [`grow_first_line`] moved: the picture's host is saved at 1600.
+fn moved_by(drawn: &Drawn) -> i32 {
+    let moved = drawn.lines[1].top - 1600;
+    assert!(moved > 600, "the first line did not grow: {moved}");
+    moved
 }
 
 fn line_seg(v_pos: i32, col_start: i32, seg_width: i32, text_start: u32) -> LineSeg {
@@ -585,15 +664,22 @@ fn saved_lines_put_a_picture_at_the_top_of_a_new_page() {
 #[test]
 fn a_paragraph_with_a_picture_over_or_behind_it_stays_beside_the_picture() {
     for wrap in [TextWrap::InFrontOfText, TextWrap::BehindText] {
-        let what = format!("{wrap:?}");
-        let mut doc = document(&[3, 18], CORNER);
-        let pic = picture(TextWrap::Square, (18000, 9000), (0, 0));
-        anchor(&mut doc, 0, pic);
-        anchor(&mut doc, 1, picture(wrap, (5670, 5670), (30000, 0)));
-        let drawn = draw(&doc);
-        assert_near(&tops(&drawn), &[0, 1900, 3500], &what);
-        assert_near(&starts(&drawn), &[18000; 3], &what);
-        assert_eq!(drawn.pictures.len(), 2, "{what}");
+        for drawn_shape in [false, true] {
+            let what = format!("{wrap:?}, drawn shape: {drawn_shape}");
+            let mut doc = document(&[3, 18], CORNER);
+            let pic = picture(TextWrap::Square, (18000, 9000), (0, 0));
+            anchor(&mut doc, 0, pic);
+            let pic = picture(wrap, (5670, 5670), (30000, 0));
+            let shape = rectangle(&pic);
+            anchor(&mut doc, 1, pic);
+            if drawn_shape {
+                *doc.sections[0].paragraphs[1].controls.last_mut().unwrap() = shape;
+            }
+            let drawn = draw(&doc);
+            assert_near(&tops(&drawn), &[0, 1900, 3500], &what);
+            assert_near(&starts(&drawn), &[18000; 3], &what);
+            assert_eq!(drawn.pictures.len(), 2 - usize::from(drawn_shape), "{what}");
+        }
     }
 }
 
@@ -647,14 +733,162 @@ fn a_gap_narrower_than_a_widened_letter_holds_no_line() {
     }
 }
 
-/// Text on both sides of a picture, a negative offset and an anchor after the text have no
+/// The first line of `doc` is below a picture that leaves a gap of one letter and a bit.
+fn assert_gap_holds_no_line(mut doc: Document) {
+    let pic = picture(TextWrap::Square, (WIDTH - 1020, 9000), (0, 0));
+    anchor(&mut doc, 0, pic);
+    let drawn = draw(&doc);
+    assert_near(&tops(&drawn)[..1], &[9000], "top");
+    assert_near(&starts(&drawn)[..1], &[0], "start");
+}
+
+/// A gap that one letter fits is too narrow for the list marker and the letter after it.
+#[test]
+fn a_gap_narrower_than_a_marker_and_a_letter_holds_no_line() {
+    let mut doc = document(&[3], CORNER);
+    doc.header.bullet_chars.push('A');
+    let shape = doc.sections[0].paragraphs[0].para_shape.0 as usize;
+    let shape = &mut doc.header.para_shapes[shape];
+    shape.attr1 |= 3 << 23;
+    shape.numbering_id = doc.header.bullet_chars.len() as u16 - 1;
+    assert_gap_holds_no_line(doc);
+}
+
+/// A gap that one letter fits is too narrow for two letters that a no-break space holds together.
+#[test]
+fn a_gap_narrower_than_letters_held_together_holds_no_line() {
+    let mut doc = document(&[3], CORNER);
+    let chars = &mut doc.sections[0].paragraphs[0].chars;
+    let text = chars.iter().position(|c| matches!(c, HwpChar::Text(_)));
+    chars.truncate(text.expect("text"));
+    chars.extend([
+        HwpChar::Text('A'),
+        HwpChar::CharCtrl(hwp_model::ctrl_char::NB_SPACE),
+        HwpChar::Text('A'),
+    ]);
+    assert_gap_holds_no_line(doc);
+}
+
+/// Negative letter spacing takes the advance of a letter below its outline, so the last letter
+/// before a picture at the right edge needs more room than its advance.
+#[test]
+fn a_letter_wider_than_its_advance_stays_clear_of_the_picture() {
+    let mut doc = document(&[3], CORNER);
+    for shape in &mut doc.header.char_shapes {
+        shape.ratios = [200; 7];
+        shape.spacings = [-20; 7];
+    }
+    // Three advances of 864 fit in 2600, but the third outline is 1080 wide.
+    let at = WIDTH - 2600;
+    let pic = picture(TextWrap::Square, (at, 9000), (2600, 0));
+    anchor(&mut doc, 0, pic);
+    let drawn = draw(&doc);
+    assert_near(&tops(&drawn)[..1], &[0], "top");
+    // `Line::end` counts 540 a letter.
+    assert_near(
+        &[drawn.lines[0].end],
+        &[2 * 540],
+        "letters on the first line",
+    );
+}
+
+/// Letters set below their baseline reach a picture that their line box ends above.
+#[test]
+fn lowered_letters_stay_clear_of_a_picture_below_their_line() {
+    for (offset, start) in [(0, 0), (-40, 18000)] {
+        let mut doc = document(&[3], CORNER);
+        for shape in &mut doc.header.char_shapes {
+            shape.offsets = [offset; 7];
+        }
+        let pic = picture(TextWrap::Square, (18000, 9000), (0, 1500));
+        anchor(&mut doc, 0, pic);
+        let drawn = draw(&doc);
+        assert_near(&tops(&drawn), &[0], &format!("{offset}% top"));
+        assert_near(&starts(&drawn), &[start], &format!("{offset}% start"));
+    }
+}
+
+/// An equation that grows its line moves the saved lines below it and the picture among them by the
+/// same distance, so the lines beside the picture stay beside it.
+#[test]
+fn saved_lines_beside_a_picture_stay_beside_it_after_a_line_that_grew() {
+    let mut doc = document(&[1, 3, 48], (0, 0));
+    grow_first_line(&mut doc);
+    let pic = picture(TextWrap::Square, (18000, 9000), (0, 0));
+    anchor(&mut doc, 1, pic);
+    save_lines(
+        &mut doc,
+        &[
+            &[(0, 0, WIDTH, 0)],
+            &[(1600, 18000, 24520, 0)],
+            &[
+                (3200, 18000, 24520, 0),
+                (4800, 18000, 24520, 9),
+                (6400, 18000, 24520, 18),
+                (8000, 18000, 24520, 27),
+                (9600, 18000, 24520, 36),
+                (11200, 0, WIDTH, 45),
+            ],
+        ],
+    );
+    let drawn = draw(&doc);
+    let moved = moved_by(&drawn);
+    let saved = [1600, 3200, 4800, 6400, 8000, 9600, 11200];
+    assert_near(
+        &tops(&drawn)[1..],
+        &saved.map(|top| top + moved),
+        "line tops",
+    );
+    let x = 18000;
+    assert_near(&starts(&drawn)[1..], &[x, x, x, x, x, x, 0], "line starts");
+    let top = 1600 + moved;
+    assert_picture(&drawn, (0, 0, top, 18000, top + 9000), "picture");
+}
+
+/// The same for a line with a part on each side of the picture: both parts stay at one height.
+#[test]
+fn two_parts_of_a_saved_line_stay_at_one_height_after_a_line_that_grew() {
+    let mut doc = document(&[1, 3, 36], (0, 0));
+    grow_first_line(&mut doc);
+    let pic = picture(TextWrap::Square, (5670, 5670), (2000, 2000));
+    anchor(&mut doc, 1, pic);
+    save_lines(
+        &mut doc,
+        &[
+            &[(0, 0, WIDTH, 0)],
+            &[(1600, 0, WIDTH, 0)],
+            &[
+                (3200, 0, 2000, 0),
+                (3200, 7670, 34850, 1),
+                (4800, 7670, 34850, 14),
+            ],
+        ],
+    );
+    let drawn = draw(&doc);
+    let moved = moved_by(&drawn);
+    let saved = [1600, 3200, 4800];
+    assert_near(
+        &tops(&drawn)[1..],
+        &saved.map(|top| top + moved),
+        "two parts",
+    );
+    assert_near(&starts(&drawn)[1..], &[0, 0, 7670], "two parts: starts");
+}
+
+/// Text on both sides of a picture, a negative offset, a rotated picture and an anchor after the text have no
 /// measured rule here, so the lines stay where they were: full lines, with the next paragraph
 /// below the picture.
 #[test]
 fn unmeasured_pictures_leave_the_lines_alone() {
-    for (what, at) in [("both sides", (9000, 0)), ("negative offset", (0, -1000))] {
+    for (what, at, rotation) in [
+        ("both sides", (9000, 0), None),
+        ("negative offset", (0, -1000), None),
+        ("rotated", (0, 0), Some(45.0)),
+    ] {
         let mut doc = document(&[36, 24], CORNER);
-        anchor(&mut doc, 0, picture(TextWrap::Square, (18000, 9000), at));
+        let mut pic = picture(TextWrap::Square, (18000, 9000), at);
+        pic.rotation = rotation;
+        anchor(&mut doc, 0, pic);
         let drawn = draw(&doc);
         assert_near(&starts(&drawn), &[0; 5], what);
         assert_near(&tops(&drawn), &[0, 1600, 3200, 9000, 10600], what);
@@ -745,21 +979,11 @@ fn endnotes_start_below_the_picture() {
         ctrl_index: Some(para.controls.len() as u32),
     });
     para.controls.push(Control::Generic(GenericControl {
-        ctrl_id: *b"en  ",
-        data: Vec::new(),
         paragraph_lists: vec![hwp_model::ParagraphList {
             header_data: Vec::new(),
             paragraphs: vec![note],
         }],
-        extras: Vec::new(),
-        raw_children: Vec::new(),
-        gso_shapes: Vec::new(),
-        equation: None,
-        column_def: None,
-        caption: None,
-        hwpx_raw_xml: None,
-        chart: None,
-        container_box: None,
+        ..generic(*b"en  ")
     }));
     let drawn = draw(&doc);
     assert_near(
@@ -808,29 +1032,32 @@ fn shading_beside_a_picture_does_not_hide_it() {
     );
 }
 
-/// No file shows which lines Hangul stores for every case above, so the lines synthesized for a
-/// file ignore the picture.
+/// The lines that `ahwp` writes into a file stay as they were before text went around pictures,
+/// both with the plain vertical flow and with the layout pass that a keep rule asks for. That pass
+/// starts the next paragraph below the picture, whatever its wrapping.
 #[test]
-fn lines_synthesized_for_a_file_ignore_the_picture() {
+fn lines_synthesized_for_a_file_ignore_the_wrapping() {
     for wrap in [TextWrap::Square, TextWrap::TopAndBottom] {
-        let plain = document(&[8, 30], (0, 0));
-        let mut with_picture = plain.clone();
-        anchor(&mut with_picture, 0, picture(wrap, (18000, 9000), (0, 0)));
-        let lines = |mut doc: Document| {
+        for (keep, second) in [(false, 1600), (true, 9000)] {
+            let mut doc = document(&[8, 30], (0, 0));
+            let shape = doc.sections[0].paragraphs[0].para_shape.0 as usize;
+            doc.header.para_shapes[shape].attr1 |= u32::from(keep) << 17;
+            anchor(&mut doc, 0, picture(wrap, (18000, 9000), (0, 0)));
+            let (mut fonts, _file) = fixture_fonts(&mut doc);
             hwp_render::lineseg::synthesize_linesegs(
                 &mut doc,
-                &mut FontStore::new_isolated(),
+                &mut fonts,
                 &mut RenderIssueAccumulator::new(),
             );
-            doc.sections[0]
+            let lines: Vec<_> = doc.sections[0]
                 .paragraphs
                 .iter()
                 .flat_map(|para| &para.line_segs)
                 .map(|seg| (seg.v_pos, seg.col_start, seg.seg_width))
-                .collect::<Vec<_>>()
-        };
-        let got = lines(with_picture);
-        assert!(got.len() >= 2, "{wrap:?}: {got:?}");
-        assert_eq!(got, lines(plain), "{wrap:?}");
+                .collect();
+            let full = |top| (top, 0, WIDTH);
+            let expected = [full(0), full(second), full(second + 1600)];
+            assert_eq!(lines, expected, "{wrap:?}, keep: {keep}");
+        }
     }
 }
