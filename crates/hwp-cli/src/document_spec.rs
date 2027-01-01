@@ -2846,8 +2846,9 @@ impl Validator<'_> {
         }
         if let Some(width) = *width_mm {
             self.validate_positive_dimension(width, &format!("{path}.width_mm"));
+            // Three decimals can round to a width that passes, so both messages show enough digits to
+            // give the same number back.
             if is_wider(width, body_width_mm) {
-                // Three decimals can round to a width that fits, so this one is shown as it was given.
                 self.overflow(
                     format!("{path}.width_mm"),
                     width,
@@ -2862,7 +2863,7 @@ impl Validator<'_> {
                 self.issue(
                     "inconsistent_width",
                     format!("{path}.width_mm"),
-                    format!("table width {width:.3} mm must equal column sum {column_sum:.3} mm"),
+                    format!("table width {width} mm must equal column sum {column_sum:.3} mm"),
                 );
             }
         }

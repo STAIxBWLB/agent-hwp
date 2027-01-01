@@ -3372,6 +3372,14 @@ fn a_table_is_checked_with_the_width_the_file_stores() {
             file,
             "table width 81.4653 mm (23093 HWPUNIT) exceeds available column width 81.462 mm (at most 23092 HWPUNIT)",
         );
+        // Refused for its column as well, both messages give the same declared width.
+        exact["sections"][0]["blocks"][3]["columns"][0]["width_mm"] = json!(81.455);
+        for expected in [
+            "table width 81.4653 mm (23093 HWPUNIT) exceeds",
+            "table width 81.4653 mm must equal column sum 81.455 mm",
+        ] {
+            refused(&dir, &exact, file, expected);
+        }
         exact["sections"][0]["blocks"][3] = sized(1, 81.465);
         exact["sections"][0]["blocks"][3]["width_mm"] = json!(81.465);
         compose(&dir, &exact, file);

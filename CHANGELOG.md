@@ -92,8 +92,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   messages name the setting and the space available.
 - **Clearer width and location refusals in `ahwp compose` (#1039)**: A table refused for its `width_mm`,
   or for a total that is too wide only before it is rounded for the file, gets a message with the two
-  numbers that differ. Where the total before and after that rounding are both too wide, both are
-  given. A refused `width_mm` is shown as it was written, and when the gap leaves no column, no message
+  numbers that differ. Beside a text column, where the total before and after that rounding
+  are both too wide, both are given. A refused table `width_mm` is shown with enough digits to give the
+  same refusal when it is entered again, and when the gap leaves no column, no message
   gives a negative width for it. A 2.x picture placed on the paper or page beside several columns is pointed to a
   separate one-column `sections[]` entry. A list name keeps the words the author wrote. The hint about
   cell indices appears only for `visuals[].location.cell`, not for a `header`, a `footer` or a list
