@@ -2864,8 +2864,10 @@ impl Validator<'_> {
                 // A dimension is at most 2000 mm, and columns can add up to more than that.
                 let usable = column_sum.min(2000.0);
                 let message = if (usable - column_sum).abs() > 0.01 {
+                    // Without width_mm the columns must still fit, so leaving it out helps only if they do.
+                    let omit = if too_wide { "" } else { " or omit width_mm" };
                     format!(
-                        "table width {width} mm must equal column sum {column_sum} mm, which is more than a width may be (2000 mm); reduce the column widths or omit width_mm"
+                        "table width {width} mm must equal column sum {column_sum} mm, which is more than a width may be (2000 mm); reduce the column widths{omit}"
                     )
                 } else {
                     format!("table width {width} mm must equal column sum {usable} mm")
@@ -6437,6 +6439,35 @@ sections:
                 .iter()
                 .any(|code| code == "inconsistent_width")
         );
+    }
+
+    #[test]
+    fn a_column_sum_over_the_width_cap_offers_to_omit_the_width_only_when_the_columns_fit() {
+        let spec = parse_spec(
+            r#"{
+              "version":"1.0",
+              "sections":[{"id":"s1","blocks":[{
+                "type":"table","width_mm":2000,
+                "columns":[{"width_mm":1000},{"width_mm":1000.01}],
+                "rows":[{"cells":[{"blocks":[]},{"blocks":[]}]}]
+              }]}]
+            }"#,
+            SpecInputFormat::Json,
+        )
+        .expect("well-formed spec");
+        for (body_width_mm, advice) in [
+            (2000.0, "reduce the column widths"),
+            (3000.0, "reduce the column widths or omit width_mm"),
+        ] {
+            let error = validate_spec_in_width(&spec, Path::new("."), Some(body_width_mm))
+                .expect_err("no allowed width matches the columns");
+            let issues = error.issues();
+            let refusal = issues
+                .iter()
+                .find(|issue| issue.code == "inconsistent_width")
+                .expect("width refusal");
+            assert!(refusal.message.ends_with(advice), "{}", refusal.message);
+        }
     }
 
     #[test]

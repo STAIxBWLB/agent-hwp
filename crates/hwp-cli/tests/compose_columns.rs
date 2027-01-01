@@ -3423,7 +3423,7 @@ fn a_table_is_checked_with_the_width_the_file_stores() {
         let table = &mut over["sections"][0]["blocks"][1];
         table["columns"][1]["width_mm"] = json!(1000.01);
         table["width_mm"] = json!(2000);
-        let expected = "table width 2000 mm must equal column sum 2000.01 mm, which is more than a width may be (2000 mm); reduce the column widths or omit width_mm";
+        let expected = "table width 2000 mm must equal column sum 2000.01 mm, which is more than a width may be (2000 mm); reduce the column widths";
         refused(&dir, &over, file, expected);
         // Columns that are too wide in both totals are refused with both: 15 x 5.47 mm is 23258
         // converted and 15 x 1551 = 23265 stored, in a column of 23244.
