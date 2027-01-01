@@ -2747,8 +2747,6 @@ fn execute_with_policy(
         }
         .into());
     }
-    // After the last edit, so that a batch that restores a width keeps the lines of its cells (#1022).
-    hwp_convert::drop_stale_cell_lines(&original_doc, &mut doc);
     // Table styling/placement and named apply_style may legitimately produce zero edits
     // and an unchanged document. Publish these idempotent requests so identical repetition
     // succeeds; other operations still have to change something to earn an output.

@@ -79,10 +79,7 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   whose own-margin flag is clear is measured with the inner margins of its table, whatever it stores,
   and a cell that stores less width than its columns at their width. Its text could wrap differently
   and its row come out too tall or too short in an `.hwp` converted from an `.hwpx` without saved
-  lines. The preview now also gives an inline table with such a cell the height of its rows. A batch
-  of edits that leaves a column with another width, such as deleting its widest row, drops the saved
-  lines of the other cells of that column, in `.hwp` and `.hwpx` output, so they are measured again.
-  In `.hwp` output a cell that a row or column edit only moved keeps its own saved lines.
+  lines. The preview now also gives an inline table with such a cell the height of its rows.
 - `ahwp compose` refuses a column gap that leaves no width in the stored columns, and, in an entry with
   several columns, paragraph margins and indents that leave no text width in the column or the table
   cell (#1002). Both composed before, with lines one unit wide or past the edge of the column. The

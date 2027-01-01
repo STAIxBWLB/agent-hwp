@@ -894,7 +894,9 @@ impl Table {
     /// its cells that span one column.
     pub fn cell_widths(&self) -> Vec<i32> {
         let mut columns: Vec<i32> = Vec::new();
-        for cell in self.cells.iter().filter(|cell| cell.col_span == 1) {
+        // A cell outside the declared grid belongs to no column of the table.
+        let single = |cell: &&Cell| cell.col_span == 1 && cell.col < self.cols;
+        for cell in self.cells.iter().filter(single) {
             let col = usize::from(cell.col);
             if columns.len() <= col {
                 columns.resize(col + 1, 0);
@@ -1891,12 +1893,17 @@ mod tests {
             ),
         ] {
             let mut table = margin_table([0; 4]);
+            table.cols = 5;
             table.cells = cells
                 .iter()
                 .map(|&(col, span, width)| cell(col, span, width))
                 .collect();
             assert_eq!(table.cell_widths(), expected, "{cells:?}");
         }
+        // The table declares one column: the cell at column 1 is no part of the merged cell.
+        let mut table = margin_table([0; 4]);
+        table.cells = vec![cell(0, 1, 4000), cell(1, 1, 6000), cell(0, 2, 4000)];
+        assert_eq!(table.cell_widths(), [4000, 6000, 4000]);
     }
 
     fn margin_table(inner: [u16; 4]) -> Table {

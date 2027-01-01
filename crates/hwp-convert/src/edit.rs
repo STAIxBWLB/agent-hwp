@@ -7,8 +7,6 @@
 //! synthesized writer path (HWP5 WriteOptions.edited=true) for Hangul acceptance. This module
 //! changes only the IR; the writer restores invariants.
 
-use std::collections::HashMap;
-
 use hwp_model::{CharShapeId, Control, Document, HwpChar, Paragraph};
 
 use crate::segment_id::SegmentPath;
@@ -1614,87 +1612,6 @@ pub(crate) fn with_nth_table<R, F: FnOnce(&mut hwp_model::Table) -> R>(
     f: F,
 ) -> Option<R> {
     walk_nth_table_root(doc, index, true, f)
-}
-
-/// Drops the saved lines of the cell paragraphs whose cell got another text width than it has in
-/// `original`, the document before all edits (#1022). A change of rows, columns, merges or styles can
-/// do that to a cell it does not touch, because the widest cell of a column sets its width. Call this
-/// once after the last edit: a later edit can give a cell its first width back, and its lines with it.
-pub fn drop_stale_cell_lines(original: &Document, edited: &mut Document) {
-    let mut before: HashMap<_, Vec<i32>> = HashMap::new();
-    for (lines, width) in cell_lines(original) {
-        before.entry(lines).or_default().push(width);
-    }
-    let after = cell_lines(edited);
-    let mut places: HashMap<_, Vec<usize>> = HashMap::new();
-    for (place, (lines, _)) in after.iter().enumerate() {
-        places.entry(lines).or_default().push(place);
-    }
-    let mut keep = vec![true; after.len()];
-    for (lines, places) in places {
-        let Some(old) = before.get(lines) else {
-            continue;
-        };
-        // Edits keep the order of the cells, so equal paragraphs pair up in order. Once one of them
-        // is gone, only a width they all had is certain.
-        let paired = old.len() == places.len();
-        let common = old.iter().all(|width| *width == old[0]);
-        for (nth, place) in places.into_iter().enumerate() {
-            let width = after[place].1;
-            keep[place] = if paired {
-                old[nth] == width
-            } else {
-                common && old[0] == width
-            };
-        }
-    }
-    let mut keep = keep.into_iter();
-    for section in &mut edited.sections {
-        retain_cell_lines(&mut section.paragraphs, &mut keep);
-    }
-}
-
-/// The saved lines and the text of every cell paragraph that has lines, with the text width of its
-/// cell, in document order.
-fn cell_lines(doc: &Document) -> Vec<((&[hwp_model::LineSeg], String), i32)> {
-    fn walk<'a>(
-        paragraphs: &'a [Paragraph],
-        out: &mut Vec<((&'a [hwp_model::LineSeg], String), i32)>,
-    ) {
-        for control in paragraphs.iter().flat_map(|p| &p.controls) {
-            if let Control::Table(table) = control {
-                for (cell, width) in table.cells.iter().zip(table.cell_text_widths()) {
-                    let saved = cell.paragraphs.iter().filter(|p| !p.line_segs.is_empty());
-                    out.extend(saved.map(|p| ((&p.line_segs[..], p.plain_text()), width)));
-                }
-            }
-            for list in hwp_model::memo::nested_paragraph_lists(control) {
-                walk(list, out);
-            }
-        }
-    }
-    let mut out = Vec::new();
-    for section in &doc.sections {
-        walk(&section.paragraphs, &mut out);
-    }
-    out
-}
-
-/// Clears the lines `keep` says no to. Visits the paragraphs in the order of [`cell_lines`].
-fn retain_cell_lines(paragraphs: &mut [Paragraph], keep: &mut impl Iterator<Item = bool>) {
-    for control in paragraphs.iter_mut().flat_map(|p| &mut p.controls) {
-        if let Control::Table(table) = control {
-            let cells = table.cells.iter_mut().flat_map(|cell| &mut cell.paragraphs);
-            for paragraph in cells.filter(|p| !p.line_segs.is_empty()) {
-                if keep.next() == Some(false) {
-                    paragraph.line_segs.clear();
-                }
-            }
-        }
-        for list in hwp_model::memo::nested_paragraph_lists_mut(control) {
-            retain_cell_lines(list, keep);
-        }
-    }
 }
 
 /// Read-only variant used by table_dims; retain hwpx_raw_xml because content is unchanged.
@@ -5200,102 +5117,6 @@ mod tests {
         let mut doc2 = table_2x2();
         assert!(merge_cells(&mut doc2, 0, 0, 0, 5, 5).is_err(), "범위 밖");
         assert!(merge_cells(&mut doc2, 0, 1, 1, 1, 1).is_err(), "1셀 영역");
-    }
-
-    /// #1022: after every change of rows, columns or merges a cell keeps its saved lines exactly when
-    /// its own text width stayed the same, wherever it moved. The border fill tells the cells apart,
-    /// and a line height of its own tells their saved lines apart.
-    #[test]
-    fn a_table_change_keeps_the_lines_of_the_cells_that_keep_their_width() {
-        /// The name of a change, the cell it merges or splits, and the change itself.
-        type Change = (
-            String,
-            Option<(u16, u16)>,
-            Box<dyn Fn(&mut Document) -> Result<(), String>>,
-        );
-        let mut changes: Vec<Change> = Vec::new();
-        for i in 0..=3u16 {
-            for count in 1..=2u16 {
-                let rows =
-                    move |doc: &mut Document| add_rows_at(doc, 0, Some(i), count.into(), None);
-                changes.push((format!("add {count} rows at {i}"), None, Box::new(rows)));
-                let cols = move |doc: &mut Document| add_table_columns(doc, 0, Some(i), count);
-                changes.push((format!("add {count} columns at {i}"), None, Box::new(cols)));
-            }
-            let row = move |doc: &mut Document| delete_table_row(doc, 0, i);
-            changes.push((format!("delete row {i}"), None, Box::new(row)));
-            let col = move |doc: &mut Document| delete_table_column(doc, 0, i);
-            changes.push((format!("delete column {i}"), None, Box::new(col)));
-            for j in 0..3u16 {
-                let split = move |doc: &mut Document| split_cell(doc, 0, i, j);
-                changes.push((format!("split {i},{j}"), Some((i, j)), Box::new(split)));
-                for (r, c) in (i..3).flat_map(|r| (j..3).map(move |c| (r, c))) {
-                    let merge = move |doc: &mut Document| merge_cells(doc, 0, i, j, r, c);
-                    let name = format!("merge {i},{j} to {r},{c}");
-                    changes.push((name, Some((i, j)), Box::new(merge)));
-                }
-            }
-        }
-        let rows = |doc: &mut Document| add_rows(doc, 0, None, 1);
-        changes.push(("append a row".into(), None, Box::new(rows)));
-        let cols = |doc: &mut Document| add_col(doc, 0);
-        changes.push(("append a column".into(), None, Box::new(cols)));
-
-        let line = hwp_model::LineSeg {
-            text_start: 0,
-            v_pos: 0,
-            line_height: 1000,
-            text_height: 1000,
-            baseline_gap: 850,
-            line_spacing: 600,
-            col_start: 0,
-            seg_width: 6000,
-            flags: 0x60000,
-        };
-        // No merge, a merge across all columns and one that starts in the middle.
-        for merge in [None, Some((0, 0, 0, 2)), Some((1, 1, 2, 2))] {
-            let (mut kept, mut dropped) = (0, 0);
-            for (name, anchor, change) in &changes {
-                let mut doc = width_table(&[&[6000, 4000, 3000], &[4000, 4000, 7000], &[4000; 3]]);
-                if let Some((r1, c1, r2, c2)) = merge {
-                    merge_cells(&mut doc, 0, r1, c1, r2, c2).unwrap();
-                }
-                let table = first_table_mut(&mut doc);
-                for (i, cell) in table.cells.iter_mut().enumerate() {
-                    cell.border_fill = hwp_model::BorderFillId(100 + i as u16);
-                    cell.paragraphs.truncate(1);
-                    cell.paragraphs[0].line_segs = vec![hwp_model::LineSeg {
-                        line_height: 1000 + i as i32,
-                        ..line
-                    }];
-                }
-                let before = table.cell_text_widths();
-                let original = doc.clone();
-                if change(&mut doc).is_err() {
-                    continue;
-                }
-                drop_stale_cell_lines(&original, &mut doc);
-                let table = first_table(&doc);
-                for (cell, width) in table.cells.iter().zip(table.cell_text_widths()) {
-                    let lines = !cell.paragraphs[0].line_segs.is_empty();
-                    let old = before[usize::from(cell.border_fill.0) - 100];
-                    let changed =
-                        *anchor == Some((cell.row, cell.col)) || !has_text(&cell.paragraphs[0]);
-                    let position = (cell.row, cell.col);
-                    assert_eq!(
-                        lines,
-                        !changed && old == width,
-                        "{merge:?} {name} {position:?}"
-                    );
-                    kept += usize::from(lines);
-                    dropped += usize::from(!changed && old != width);
-                }
-            }
-            assert!(
-                kept > 0 && dropped > 0,
-                "{merge:?}: {kept} kept, {dropped} dropped"
-            );
-        }
     }
 
     #[test]

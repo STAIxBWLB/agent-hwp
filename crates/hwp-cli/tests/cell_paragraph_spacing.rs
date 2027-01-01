@@ -2,27 +2,20 @@
 #[path = "common/temp_path.rs"]
 mod temp_path;
 
-use hwp_model::{
-    Cell, CharShapeId, Control, Document, HwpChar, HwpUnit, LineSeg, ParaShapeId, Paragraph, Table,
-};
+use hwp_model::{CharShapeId, Control, Document, HwpChar, HwpUnit, ParaShapeId, Paragraph};
 use hwp_render::{FontStore, RenderIssueAccumulator, lineseg};
-use std::path::{Path, PathBuf};
 use temp_path::TempPath;
 
-fn table_cells(doc: &mut Document) -> &mut Vec<Cell> {
+fn cell(doc: &mut Document) -> &mut Vec<Paragraph> {
     doc.sections[0]
         .paragraphs
         .iter_mut()
         .flat_map(|p| &mut p.controls)
         .find_map(|c| match c {
-            Control::Table(t) => Some(&mut t.cells),
+            Control::Table(t) => Some(&mut t.cells[0].paragraphs),
             _ => None,
         })
         .unwrap()
-}
-
-fn cell(doc: &mut Document) -> &mut Vec<Paragraph> {
-    &mut table_cells(doc)[0].paragraphs
 }
 
 fn sample(width: i32, before: i32, after: i32) -> Document {
@@ -144,175 +137,4 @@ fn complete_native_cell_caches_and_body_lines_stay_intact() {
     for (p, expected) in doc.sections[0].paragraphs.iter().zip(body) {
         assert_eq!(p.line_segs, expected);
     }
-}
-
-fn edit(input: &Path, name: &str, args: &[&str]) -> TempPath {
-    let (output, result) = try_edit(input, name, args);
-    assert!(result.status.success(), "{result:?}");
-    output
-}
-
-fn try_edit(input: &Path, name: &str, args: &[&str]) -> (TempPath, std::process::Output) {
-    let output = TempPath::new("cell-spacing", name);
-    let result = std::process::Command::new(env!("CARGO_BIN_EXE_ahwp"))
-        .arg("edit")
-        .arg(input)
-        .arg("-o")
-        .arg(&*output)
-        .args(args)
-        .output()
-        .unwrap();
-    (output, result)
-}
-
-fn sample_path(name: &str) -> PathBuf {
-    let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/samples");
-    samples.join(name)
-}
-
-/// Every table in document order, a nested one after the table around it, as `ahwp edit` counts them.
-fn tables(doc: &Document) -> Vec<&Table> {
-    fn walk<'a>(paragraphs: &'a [Paragraph], out: &mut Vec<&'a Table>) {
-        for control in paragraphs.iter().flat_map(|p| &p.controls) {
-            if let Control::Table(table) = control {
-                out.push(table);
-            }
-            for list in hwp_model::memo::nested_paragraph_lists(control) {
-                walk(list, out);
-            }
-        }
-    }
-    let mut out = Vec::new();
-    for section in &doc.sections {
-        walk(&section.paragraphs, &mut out);
-    }
-    out
-}
-
-/// The text and the whole saved lines of every cell paragraph.
-fn saved_lines(cells: &[Cell]) -> Vec<(String, &[LineSeg])> {
-    let paragraphs = cells.iter().flat_map(|cell| &cell.paragraphs);
-    paragraphs
-        .map(|p| (p.plain_text(), &p.line_segs[..]))
-        .collect()
-}
-
-/// The widths of the first lines of every cell; an empty list is left for Hangul to measure.
-fn line_widths(mut doc: Document) -> Vec<Vec<i32>> {
-    let cells = table_cells(&mut doc).iter();
-    let lines = cells.map(|cell| &cell.paragraphs[0].line_segs);
-    lines
-        .map(|lines| lines.iter().map(|line| line.seg_width).collect())
-        .collect()
-}
-
-/// #1022: the text width of a cell comes from its column, so deleting the row that made the column
-/// wide measures the cells left in it again, wherever they moved, and leaves no line of the old
-/// width in an HWPX output, which is not measured.
-#[test]
-fn deleting_the_widest_row_measures_the_other_cells_of_its_column_again() {
-    let mut doc = hwp_convert::from_markdown("| H |\n| --- |\n| B |\n");
-    let table = doc.sections[0]
-        .paragraphs
-        .iter_mut()
-        .flat_map(|p| &mut p.controls)
-        .find_map(|c| match c {
-            Control::Table(t) => Some(t),
-            _ => None,
-        })
-        .unwrap();
-    table.inner_margins = [0; 4];
-    for (cell, width) in table.cells.iter_mut().zip([4000, 8000]) {
-        (cell.width, cell.margins) = (HwpUnit(width), [0; 4]);
-    }
-    let line_width = |doc: &mut Document| cell(doc)[0].line_segs[0].seg_width;
-    let mut native = convert("row-deletion", &doc);
-    assert_eq!(line_width(&mut native), 8000, "setup: the column's width");
-
-    let input = TempPath::new("cell-spacing", "row-deletion-native.hwp");
-    let options = hwp5::WriteOptions {
-        preserve_linesegs: true,
-        ..Default::default()
-    };
-    hwp5::write_document(&native, &input, &options).unwrap();
-    let edit = |name: &str, args: &[&str]| edit(&input, name, args);
-    let hwp = |path: &TempPath| line_widths(hwp5::read_document(path).unwrap().document);
-    let hwpx = |path: &TempPath| line_widths(hwpx::read_document(path).unwrap().document);
-
-    let deleted = edit("row-deletion-edited.hwp", &["--delete-row", "0:1"]);
-    assert_eq!(hwp(&deleted), [[4000]], "the width of the cell left");
-    let moved = ["--add-row", "0:0:2:0", "--delete-row", "0:3"];
-    let moved = edit("row-deletion-moved.hwp", &moved);
-    assert_eq!(hwp(&moved), [[4000]; 3], "the cell left moved down");
-
-    let kept = edit("row-deletion-kept.hwpx", &["--add-row", "0:0:2:0"]);
-    let kept = hwpx(&kept);
-    assert_eq!(kept[2..], [[8000]; 2], "the widths did not change");
-    let deleted = edit("row-deletion-edited.hwpx", &["--delete-row", "0:1"]);
-    assert_eq!(hwpx(&deleted), [[0i32; 0]], "no line of the old width");
-}
-
-/// #1022: each cell is compared with its own width before the edit. Another cell that holds the same
-/// text, and saved lines too wide for it, says nothing about the lines of this one.
-#[test]
-fn deleting_a_row_compares_each_cell_with_its_own_width() {
-    let mut doc = hwp_convert::from_markdown("| H | H |\n| --- | --- |\n| B | B |\n");
-    let saved = cell(&mut convert("own-width", &doc))[0].line_segs[0];
-    let line = hwp_model::LineSeg {
-        seg_width: 6000,
-        ..saved
-    };
-    let cells = table_cells(&mut doc);
-    for (cell, width) in cells.iter_mut().zip([6000, 4000, 4000, 4000]) {
-        cell.width = HwpUnit(width);
-        cell.paragraphs[0].line_segs = vec![line];
-    }
-    let [_, _, left, right] = &cells[..] else {
-        panic!("{cells:?}");
-    };
-    assert_eq!(left.paragraphs, right.paragraphs, "setup: the same content");
-    let input = TempPath::new("cell-spacing", "own-width.hwpx");
-    hwpx::write_document(&doc, &input).unwrap();
-    let deleted = edit(&input, "own-width-edited.hwpx", &["--delete-row", "0:0"]);
-    let deleted = line_widths(hwpx::read_document(&deleted).unwrap().document);
-    assert_eq!(deleted, [vec![], vec![6000]], "the left column is narrower");
-}
-
-/// #1022: a column added and deleted again leaves every cell with its first width, so the batch
-/// changes nothing and is refused, and beside another edit the table keeps its saved lines.
-#[test]
-fn a_column_added_and_deleted_again_keeps_the_saved_lines() {
-    let input = sample_path("report-tables.hwpx");
-    let cancelling = ["--add-col", "3", "--delete-col", "3:1"];
-    let (output, result) = try_edit(&input, "cancelled.hwpx", &cancelling);
-    assert!(!result.status.success() && !output.exists(), "{result:?}");
-    let message = String::from_utf8_lossy(&result.stderr);
-    assert!(message.contains("적용 가능한 편집이 없어"), "{message}");
-
-    let with_another = [&cancelling[..], &["--add-row", "0"]].concat();
-    let edited = edit(&input, "cancelled-beside.hwpx", &with_another);
-    let before = hwpx::read_document(&input).unwrap().document;
-    let after = hwpx::read_document(&edited).unwrap().document;
-    let (before, after) = (tables(&before), tables(&after));
-    assert_ne!(before[0].rows, after[0].rows, "setup: the other edit");
-    assert_eq!(before.len(), after.len());
-    let expected = saved_lines(&before[3].cells);
-    assert!(expected.iter().any(|p| !p.1.is_empty()), "setup: lines");
-    assert_eq!(saved_lines(&after[3].cells), expected);
-}
-
-/// #1022: the cells below a deleted row keep the whole of their own saved lines in a native output.
-#[test]
-fn native_cells_below_a_deleted_row_keep_their_saved_lines() {
-    let input = sample_path("journal-template.hwp");
-    let edited = edit(&input, "row-shift.hwp", &["--delete-row", "0:0"]);
-    let before = hwp5::read_document(&input).unwrap().document;
-    let after = hwp5::read_document(&edited).unwrap().document;
-    let (before, after) = (tables(&before)[0], tables(&after)[0]);
-    let widths = before.cell_text_widths();
-    let first = before.cells.iter().filter(|cell| cell.row == 0).count();
-    assert_eq!(widths[first..], after.cell_text_widths(), "setup: widths");
-    let expected = saved_lines(&before.cells[first..]);
-    assert!(expected.iter().any(|p| !p.1.is_empty()), "setup: lines");
-    assert_eq!(saved_lines(&after.cells), expected);
 }
