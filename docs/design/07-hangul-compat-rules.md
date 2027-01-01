@@ -745,6 +745,13 @@ margins beside a picture, or of a paragraph that crosses the page or moves whole
 renderer widens the picture's box by the outer margins and leaves captioned and moved pictures to
 the older placement. Synthesized native line caches ignore the picture in every case.
 
+Saved lines are drawn where they are saved, and no later paragraph that has them is moved for a
+picture. Only the picture itself can move, above the saved line of its paragraph, when the lines show
+that it pushed them: the first line lies below the end of the previous saved line by the height of
+the picture, plus less than the paragraph spacing and one more line. Without that proof the picture
+starts at its line, as before. This test is the renderer's own reading of saved files, not a rule
+taken from Hangul.
+
 Hangul 12.30.0 on macOS (2026-12-28, #880) treats a picture in a header or footer differently:
 
 - Both PAPER and PAGE offsets start at the corner of the header or footer box. With left 15, right 25,

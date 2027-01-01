@@ -24,7 +24,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   cells and the body of a section with several columns take inline visuals only.
 - `ahwp render` lays body text out around a `square` or `top_and_bottom` picture anchored to a
   paragraph (#989). It used to draw the text over the picture, or the picture below its place when the
-  file held saved lines, and it ignored the stated offsets. The picture must come before the text of
+  file held saved lines, and it ignored the stated offsets. Saved lines stay where they are; the picture
+  goes above them only when they show that it pushed them down. The picture must come before the text of
   its paragraph, in a body of one column, and a `square` picture must touch the left or right edge of
   the column. Text on both sides of a picture, a caption, a negative vertical offset and a paragraph
   that crosses the page or moves to the next one whole (#1027) keep the old drawing. The lines that
