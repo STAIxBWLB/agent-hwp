@@ -6099,9 +6099,10 @@ fn row_tops(rows: &[f32], inline: bool) -> Vec<f32> {
         .collect()
 }
 
-/// Whether the paragraph before `index` moves the next line down, by its line spacing, its picture
-/// or chart, or the space between the two. After one that does not (fixed line spacing 0) two lines
-/// share a page at `v_pos` 0 (#987).
+/// Whether the paragraph before `index` moves the next line down, by its line spacing or the space
+/// between the two. After one that does not (fixed line spacing 0, whatever it holds) two lines
+/// share a page at `v_pos` 0 (#987). Flowing columns do not ask: there a picture or chart moves the
+/// next line by its own height.
 fn follows_an_advance(doc: &Document, section: &Section, index: usize) -> bool {
     let Some(before) = index.checked_sub(1).map(|i| &section.paragraphs[i]) else {
         return false;
@@ -6109,7 +6110,6 @@ fn follows_an_advance(doc: &Document, section: &Section, index: usize) -> bool {
     let advance = crate::lineseg::inline_table_line_advance(doc, before)
         .unwrap_or_else(|| crate::lineseg::paragraph_metrics(doc, before).advance);
     advance > 0
-        || crate::lineseg::column_visual(before).is_some()
         || para_geometry(doc, before).spacing_bottom > 0.0
         || para_geometry(doc, &section.paragraphs[index]).spacing_top > 0.0
 }
@@ -9344,7 +9344,13 @@ fn draw_table_rows(
             warnings.push(RenderIssueCode::InvalidTableCellOmitted, format!("{r}:{c}"));
             continue;
         }
-        let ch: f32 = row_h[r..span_end].iter().sum();
+        // The bottom of a cell merged over rows of an inline table is the row boundary its
+        // neighbours use (#987).
+        let ch: f32 = if span_end - r > 1 && is_inline(table) {
+            row_prefix[span_end] - row_prefix[r]
+        } else {
+            row_h[r..span_end].iter().sum()
+        };
 
         rec.begin_cell(ci, cell, page);
 
@@ -17791,6 +17797,40 @@ mod inline_table_anchor_cursor_tests {
         assert!(wrong.is_empty(), "{wrong:?}");
     }
 
+    /// #987: a cell merged over all rows ends where the cell beside it ends.
+    #[test]
+    fn a_cell_merged_over_a_long_inline_table_ends_with_its_neighbour() {
+        let mut wrong = Vec::new();
+        for extra in [1, 3, 5, 8] {
+            let (mut doc, strip) = grown_strip_document(1, 1, [0, 0]);
+            repeat_rows(&mut doc, strip, 340, extra);
+            merge_first_column(&mut doc, strip, 340);
+            doc.header.border_fills.push(BorderFill {
+                fill_type: 1,
+                bg_color: Some(0),
+                ..Default::default()
+            });
+            let fill = hwp_model::BorderFillId(doc.header.border_fills.len() as u16);
+            for cell in &mut strip_table(&mut doc, strip).cells {
+                cell.border_fill = fill;
+            }
+            let mut store = crate::fonts::tests::isolated_layout_font(&mut doc);
+            let mut warnings = crate::RenderIssueAccumulator::new();
+            let (_, map) = layout_document_with_segments(&doc, &mut store, &mut warnings);
+            let bottoms: Vec<f32> = map
+                .rows
+                .iter()
+                .filter(|row| row.kind == crate::segment_map::kind::CELL)
+                .filter_map(|row| row.bbox.as_ref().map(|b| b.y1))
+                .collect();
+            let last = bottoms.iter().copied().fold(0.0, f32::max);
+            if (bottoms[0] - last).abs() > 0.0005 {
+                wrong.push((extra, bottoms[0], last));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:?}");
+    }
+
     /// #987: the paragraph after a long inline table starts where the saved lines put it. An `f32`
     /// sum of the rows would move it by more than three units.
     #[test]
@@ -17817,31 +17857,78 @@ mod inline_table_anchor_cursor_tests {
         assert!(wrong.is_empty(), "{wrong:?}");
     }
 
-    /// #987: after an opening paragraph with fixed line spacing 0 the table is saved at position 0
-    /// as well, on the same page.
+    /// Makes `para` hold one small picture in its line, and nothing else.
+    fn hold_a_picture(para: &mut Paragraph) {
+        let picture = hwp_model::Picture {
+            width: hwp_model::HwpUnit(4000),
+            height: hwp_model::HwpUnit(3000),
+            treat_as_char: true,
+            z_order: 0,
+            vert_offset: 0,
+            horz_offset: 0,
+            instance_id: None,
+            common_data: Vec::new(),
+            description: None,
+            crop: None,
+            flip: 0,
+            rotation: None,
+            brightness: 0,
+            contrast: 0,
+            effect_flags: 0,
+            effects_raw: Vec::new(),
+            placement: None,
+            caption: None,
+            bin_ref: hwp_model::BinRef::ItemRef("image".to_string()),
+            extras: Vec::new(),
+        };
+        para.chars = vec![hwp_model::HwpChar::ExtCtrl {
+            code: hwp_model::ctrl_char::OBJECT,
+            ctrl_id: *b"gso ",
+            payload: vec![0; 12],
+            ctrl_index: Some(0),
+        }];
+        para.controls = vec![Control::Picture(picture)];
+    }
+
+    /// #987: after paragraphs with fixed line spacing 0 the table is saved at position 0 as well, on
+    /// the same page. So it is after a picture in its line with that spacing.
     #[test]
     fn a_saved_table_after_a_line_without_advance_stays_on_its_page() {
-        let (mut doc, strip) = grown_strip_document(1, 1, [0, 0]);
-        for shape in &mut doc.header.para_shapes {
-            shape.spacing_top = 0;
-            shape.spacing_bottom = 0;
+        for picture in [false, true] {
+            let (mut doc, mut strip) = grown_strip_document(1, 1, [0, 0]);
+            for shape in &mut doc.header.para_shapes {
+                shape.spacing_top = 0;
+                shape.spacing_bottom = 0;
+            }
+            let used = doc.sections[0].paragraphs[0].para_shape.0;
+            let mut shape = doc.header.para_shapes[usize::from(used)].clone();
+            shape.line_spacing_type = 1;
+            shape.line_spacing = 0;
+            doc.header.para_shapes.push(shape);
+            doc.sections[0].paragraphs[0].para_shape =
+                hwp_model::ParaShapeId(doc.header.para_shapes.len() as u16 - 1);
+            if picture {
+                // The picture opens a page, so it is saved at position 0 itself.
+                let mut para = doc.sections[0].paragraphs[0].clone();
+                hold_a_picture(&mut para);
+                para.header.break_type = 0x04;
+                doc.sections[0].paragraphs.insert(1, para);
+                strip += 1;
+            }
+            let mut saved = doc.clone();
+            crate::lineseg::synthesize_linesegs(
+                &mut saved,
+                &mut crate::fonts::tests::isolated_layout_font(&mut doc),
+                &mut crate::RenderIssueAccumulator::new(),
+            );
+            let line = &saved.sections[0].paragraphs[strip].line_segs[0];
+            assert_eq!(line.v_pos, 0, "picture {picture}");
+            assert_eq!(
+                table_page(&saved, strip),
+                usize::from(picture),
+                "picture {picture}"
+            );
         }
-        let used = doc.sections[0].paragraphs[0].para_shape.0;
-        let mut shape = doc.header.para_shapes[usize::from(used)].clone();
-        shape.line_spacing_type = 1;
-        shape.line_spacing = 0;
-        doc.header.para_shapes.push(shape);
-        doc.sections[0].paragraphs[0].para_shape =
-            hwp_model::ParaShapeId(doc.header.para_shapes.len() as u16 - 1);
-        let mut saved = doc.clone();
-        crate::lineseg::synthesize_linesegs(
-            &mut saved,
-            &mut crate::fonts::tests::isolated_layout_font(&mut doc),
-            &mut crate::RenderIssueAccumulator::new(),
-        );
-        let line = &saved.sections[0].paragraphs[strip].line_segs[0];
-        assert_eq!((strip, line.v_pos), (1, 0));
-        assert_eq!(table_page(&saved, strip), 0);
     }
 
     /// #987: a saved line at position 0 that is lower than its table says nothing about the page.
@@ -18366,37 +18453,9 @@ mod inline_table_anchor_cursor_tests {
                 cell.paragraphs[0].controls.push(Control::Table(nested));
             }),
             ("a picture that lines measure, in a cell", |doc, strip| {
-                let picture = hwp_model::Picture {
-                    width: hwp_model::HwpUnit(4000),
-                    height: hwp_model::HwpUnit(3000),
-                    treat_as_char: true,
-                    z_order: 0,
-                    vert_offset: 0,
-                    horz_offset: 0,
-                    instance_id: None,
-                    common_data: Vec::new(),
-                    description: None,
-                    crop: None,
-                    flip: 0,
-                    rotation: None,
-                    brightness: 0,
-                    contrast: 0,
-                    effect_flags: 0,
-                    effects_raw: Vec::new(),
-                    placement: None,
-                    caption: None,
-                    bin_ref: hwp_model::BinRef::ItemRef("image".to_string()),
-                    extras: Vec::new(),
-                };
                 let cell = strip_table(doc, strip).cells.last_mut().expect("a cell");
                 let para = &mut cell.paragraphs[0];
-                para.chars = vec![hwp_model::HwpChar::ExtCtrl {
-                    code: hwp_model::ctrl_char::OBJECT,
-                    ctrl_id: *b"gso ",
-                    payload: vec![0; 12],
-                    ctrl_index: Some(0),
-                }];
-                para.controls = vec![Control::Picture(picture)];
+                hold_a_picture(para);
                 assert!(crate::lineseg::inline_picture_line_height(para).is_some());
             }),
             ("a keep rule in the section", keep_rule),
