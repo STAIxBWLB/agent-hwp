@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Hancom verification-set generator.
 #
-# The default Phase 2.2 set creates exactly fourteen private documents: one HWP and one
+# The default Phase 2.2 set creates exactly twelve private documents: one HWP and one
 # HWPX for every canonical official-document profile. It self-rereads, validates, and
 # hash-indexes each artifact, but never creates a Hancom pass receipt. Genuine Hancom
 # observations stay a separate human step; see docs/hancom-verification-checklist.md.
@@ -23,7 +23,7 @@ if [[ "${1:-}" == "--legacy" ]]; then
   shift
 fi
 DEST="${1:-$HOME/Documents/hwp-verification}"
-export HWP_FONT_DIR="$REPO/fonts"   # hwp5 합성 lineseg 계산에 필수(5.1.x)
+export HWP_FONT_DIR="$REPO/fonts"   # required to synthesize line segments for .hwp
 
 # Phase 2.2 verification bundles are private evidence. Resolve both paths
 # before creating the destination so repository paths and symlink aliases are

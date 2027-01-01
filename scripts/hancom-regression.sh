@@ -184,6 +184,10 @@ shopt -u nocasematch nocaseglob failglob
 progress() {
   env printf '%s\n' "$1" || true
 }
+# The same for a warning after which the run goes on.
+warn() {
+  env printf '%s\n' "$@" >&2 || true
+}
 DEST="$DEST_REAL"
 if ! mkdir -p "$DEST" || [[ ! -d "$DEST" ]]; then
   refuse "the destination is not a directory this run can create or use: $DEST" \
@@ -425,9 +429,9 @@ print(json.dumps(manifest, ensure_ascii=False))
 PY
 )" || refuse "HWP_CERT_FONT_DIR could not be pinned; nothing was generated."
 else
-  echo 'WARNING: HWP_CERT_FONT_DIR is not set. The generated policies pin no font' >&2
-  echo 'manifest, so ahwp certify resolves every face as missing and the fonts rule' >&2
-  echo 'fails. The index records "font_manifest": "none".' >&2
+  warn 'WARNING: HWP_CERT_FONT_DIR is not set. The generated policies pin no font' \
+    'manifest, so ahwp certify resolves every face as missing and the fonts rule' \
+    'fails. The index records "font_manifest": "none".'
 fi
 
 FAILED=0
@@ -1232,7 +1236,7 @@ if [[ "$served" -eq 1 ]] || [[ ! -e "$GEN_FINAL" && -d "$GEN" ]]; then
   if [[ "$served" -eq 1 ]]; then
     # Remove it on this proof: a second look in cleanup could fail and leave it behind.
     rm -rf "$GEN_FINAL" \
-      || echo "warning: the unpublished $GEN_FINAL could not be removed; remove it by hand." >&2
+      || warn "warning: the unpublished $GEN_FINAL could not be removed; remove it by hand."
     GEN_FINAL=""
   fi
   echo "$CURRENT could not be switched; nothing was published." >&2
@@ -1247,7 +1251,7 @@ if [[ "$served" -ne 0 || ! -f "$CURRENT/$INDEX_NAME" ]]; then
 fi
 GEN_FINAL=""   # published: no longer an orphan, whatever a later look at `current` says
 [[ "$swap_status" -eq 0 ]] \
-  || echo "warning: the switch reported status $swap_status, but $CURRENT serves the new generation." >&2
+  || warn "warning: the switch reported status $swap_status, but $CURRENT serves the new generation."
 
 # Keep the generation `current` points at plus the one before it: the owner may
 # have written receipts into the previous generation, and losing those to a
@@ -1281,14 +1285,15 @@ done
 # Only now, when every answer is known. The bash 3.2 of macOS takes an empty array for unset.
 for stale in ${prunable[@]+"${prunable[@]}"}; do
   rm -rf "$stale" \
-    || echo "warning: the old generation $stale could not be removed; remove it by hand." >&2
+    || warn "warning: the old generation $stale could not be removed; remove it by hand."
 done
 if [[ "$unknown" -gt 0 ]]; then
-  echo "warning: the type of $unknown gen-* entries in $DEST could not be checked; they were kept." >&2
+  warn "warning: the type of $unknown gen-* entries in $DEST could not be checked; they were kept." \
+    "Check the permissions of $DEST. Look for receipts in the entries before removing any by hand."
 fi
 if [[ "$unpruned" -gt 0 ]]; then
-  echo "warning: $CURRENT served no generation this run could find, so no old generation was removed." >&2
-  echo "Remove the ones you do not need by hand; look for receipts in them first." >&2
+  warn "warning: $CURRENT served no generation this run could find, so no old generation was removed." \
+    "Remove the ones you do not need by hand; look for receipts in them first."
 fi
 
 echo

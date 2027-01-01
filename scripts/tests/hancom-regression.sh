@@ -635,6 +635,18 @@ for refused in "$late" "$ROOT/no-staging.log/below"; do # refused by its staging
     fail "refusal of ${refused##*/} to a closed pipe" "expected exit 2, got $status"
   fi
 done
+
+# Without HWP_CERT_FONT_DIR the run warns about the fonts before it generates anything.
+late="$ROOT/gone-diagnostics"
+mkdir -p "$late"
+status=0
+env -u HWP_CERT_FONT_DIR HWP_BIN="$STUB_HWP" HWP_REGRESSION_GENERATOR="$STUB_GEN" \
+  bash "$GATE" "$late" >"$late.log" 2>&6 || status=$?
+if [[ "$status" == '3' && -f "$late/current/$INDEX_NAME" ]]; then
+  pass 'a warning to a reader that has gone away does not end the run'
+else
+  fail 'warning to a closed pipe' "expected exit 3, got $status"
+fi
 exec 6>&-
 
 mkfifo "$ROOT/pipe-destination"
@@ -676,12 +688,14 @@ else
 fi
 printf '%s\n' 'shopt -s failglob' >"$ROOT/shell-env"
 # Series O comes from the real generator: its own globs match nothing on a first run either.
+# The paths come from the environment: a quote in the checkout path must not break the wrapper.
 printf '%s\n' '#!/usr/bin/env bash' \
-  "case \"\$1\" in --legacy) exec bash '$STUB_GEN' \"\$@\" ;; esac" \
-  "exec bash '$REPO/tools/gen_verification_set.sh' \"\$@\"" >"$ROOT/real-series-o.sh"
+  'case "$1" in --legacy) exec bash "$LEGACY_GEN" "$@" ;; esac' \
+  'exec bash "$SERIES_O_GEN" "$@"' >"$ROOT/real-series-o.sh"
 chmod +x "$ROOT/real-series-o.sh"
 dest="$ROOT/failglob"
-status="$(run_gate "$dest" BASH_ENV="$ROOT/shell-env" HWP_REGRESSION_GENERATOR="$ROOT/real-series-o.sh")"
+status="$(run_gate "$dest" BASH_ENV="$ROOT/shell-env" HWP_REGRESSION_GENERATOR="$ROOT/real-series-o.sh" \
+  LEGACY_GEN="$STUB_GEN" SERIES_O_GEN="$REPO/tools/gen_verification_set.sh")"
 if [[ "$status" == '3' && -L "$dest/current" ]]; then
   pass 'failglob does not stop a first run'
 else
