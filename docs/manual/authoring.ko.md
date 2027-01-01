@@ -197,7 +197,33 @@ ahwp cat typography.hwp --format json
 ahwp compose examples/document-spec-v1/official-reply.json -o reply.hwp
 ahwp compose examples/document-spec-v1/minutes.json -o minutes.hwpx
 ahwp render minutes.hwpx -o minutes.pdf --layout-json minutes-layout.json
+ahwp render minutes.hwpx -o minutes.pdf --layout-json minutes-layout.json \
+  --report minutes-report.json --receipt minutes-receipt.json
 ```
+
+PDF와 레이아웃, 보고서를 함께 전달할 때는 `--receipt`를 더한다. 출력이 PDF여야 하고
+`--layout-json`과 `--report`를 함께 지정해야 한다. 영수증에는 입력과 세 파일의 길이와 SHA-256,
+선택한 쪽, DPI, 렌더러 버전이 들어간다. `font_coverage`는 문서 글꼴에 대한 보고서의 판정을 그대로
+옮기고, `font_outcomes`는 보고서의 글꼴 기록을 결과별로 센다. `font_coverage`에서 빠질 수 있는
+글자 단위 대체 글꼴도 여기에 들어간다. 글자 수가 아니라 기록 수이며, `font_resolution_complete`가
+false이면 일부 기록만 센 값이다.
+
+검증할 때는 각 파일의 해시를 계산해 영수증과 비교한다. 다른 렌더의 레이아웃이 섞이면 쪽수가
+같아도 내용이 다르면 값이 어긋난다. 같은 쪽을 DPI만 바꿔 렌더하면 레이아웃 파일이 똑같으므로 그
+레이아웃은 영수증과 맞는다.
+
+영수증 경로는 비어 있어야 한다. 예전 영수증이든 다른 파일이든, 빈 파일이나 폴더, 링크라도 있으면
+문서를 읽기 전에 거부하고 아무 파일도 바꾸지 않는다. 다시 렌더하려면 영수증에 새 이름을 주거나 예전
+영수증을 직접 지운다. PDF와 레이아웃, 보고서는 다른 렌더와 마찬가지로 덮어쓴다. 예전 영수증은
+파일의 바이트가 바뀐 때에만 맞지 않게 된다. 같은 바이트를 다시 쓴 실행은 예전 영수증과도 맞으므로
+두 실행을 구별할 수 없다.
+
+영수증은 맨 마지막에 쓰며, 다 쓴 뒤에야 지정한 경로에 나타난다. 실패한 실행은 그 경로에 영수증을
+남기지 않는다. 실행마다 출력 경로를 따로 쓰고, 파일을
+사용하는 시점에 검증한다. 다른 프로세스가 나중에 파일을 바꾸는 것까지 영수증이 막지는 못한다.
+영수증은 어떤 파일이 한 묶음인지 알려 줄 뿐, PDF가 한글 화면과 얼마나 같은지는 보증하지 않는다.
+형식은
+[`render-receipt-v1.schema.json`](../../schemas/render-receipt-v1.schema.json)에 있다.
 
 ### 표 서식 지정하기
 

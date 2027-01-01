@@ -2388,10 +2388,17 @@ fn layout_document_pages(
                 })
                 .flatten()
                 .map(|height| height as f32 / 100.);
+            let lone_inline_table = crate::lineseg::inline_table_anchor(para).is_some();
+            // A lone inline table is counted in HWPUNIT, a kept group as it is drawn.
+            let mut exceeds: fn(f32, f32) -> bool = |value, limit| value > limit;
             let needed = if para.line_segs.is_empty()
                 && let Some(height) = region_object
             {
-                needed.max(height + para_geometry(doc, para).spacing_top)
+                let height = height + para_geometry(doc, para).spacing_top;
+                if lone_inline_table && height >= needed {
+                    exceeds = exceeds_in_units;
+                }
+                needed.max(height)
             } else {
                 needed
             };
@@ -2399,12 +2406,15 @@ fn layout_document_pages(
                 && (has_flow_in_current_band || (flowing && content_bottom > body_top))
                 && !explicit_page
                 && needed <= body_bottom - body_top + 0.001
-                && group_top + needed > body_bottom)
-                .then_some(needed);
+                && exceeds(group_top + needed, body_bottom))
+            .then_some(needed);
             let advance_column = (switched_columns || placed_break)
                 && col_band + 1 < col_count
                 && moving_group.is_none_or(|needed| {
-                    needed <= body_bottom - band_origin_on(switch_top, pages.len())
+                    !exceeds(
+                        needed,
+                        body_bottom - band_origin_on(switch_top, pages.len()),
+                    )
                 });
             let body_overflow = moving_group.is_some()
                 || ((switched_columns || placed_break) && column_break && !explicit_page)
@@ -2829,9 +2839,14 @@ fn layout_document_pages(
                         if let Some((_, down)) = push.filter(|&(at, _)| at == i && dy == 0.0) {
                             dy = down;
                         }
-                        if (lines_in_band > 0 || band_has_content)
-                            && line.baseline + dy + line.descent(max_size) > body_bottom
-                        {
+                        let line_end = line.baseline + dy + line.descent(max_size);
+                        // The empty line of an inline table can end where the table does.
+                        let overflows = if lone_inline_table {
+                            exceeds_in_units(line_end, body_bottom)
+                        } else {
+                            line_end > body_bottom
+                        };
+                        if (lines_in_band > 0 || band_has_content) && overflows {
                             if switched_columns
                                 && band + 1 < col_count
                                 && (!flowing
@@ -3272,8 +3287,17 @@ fn layout_document_pages(
                 // page. A second zero then starts a page without a flag. The cache
                 // decided that with the line and paragraph spacing, so do not measure
                 // the fit again. The same holds for a picture or chart that does not fit below
-                // the only line of a page (#994).
-                let return_wrap = (flowing || visual.is_some()) && col_count == 1 && seg.v_pos == 0;
+                // the only line of a page (#994), and for the line of a lone inline table
+                // (#987), unless the paragraph before it advances nothing. A line lower than
+                // the table is not that line: some writers save one text line at 0 for every
+                // paragraph.
+                let return_wrap = (flowing
+                    || visual.is_some()
+                    || (crate::lineseg::inline_table_line_height(para)
+                        .is_some_and(|height| seg.line_height >= height)
+                        && follows_an_advance(doc, section, para_index)))
+                    && col_count == 1
+                    && seg.v_pos == 0;
                 let (saved_boundary, saved_page_break) = if seg.flags & 0x3 != 0 {
                     (true, seg.flags & 0x1 != 0)
                 } else if (seg.v_pos < prev_v_pos
@@ -5938,7 +5962,7 @@ fn measured_table_height(
         notes,
         cell_anchor,
     );
-    row_h.iter().sum()
+    rows_height(&row_h, is_inline(table))
 }
 
 /// The resolved origin of a B23 floating table (design-150 A4), or `None` (main) when its
@@ -6232,7 +6256,66 @@ fn flow_table_cell_anchor<'s>(
         ctx.notes_width,
     );
     let bottom = (ctx.body_bottom - combined_page_note_reserve(earlier, 0.0)).max(ctx.body_top);
-    (y + fit <= bottom).then_some(nested)
+    let fits = if treat_as_char {
+        !exceeds_in_units(y + fit, bottom)
+    } else {
+        y + fit <= bottom
+    };
+    fits.then_some(nested)
+}
+
+/// Whether `value` is greater than `limit`, both in pt, counted in whole HWPUNIT. Cache synthesis
+/// decides in HWPUNIT whether the line of an inline table fits the page, and sums in `f32` can put
+/// a line that ends exactly at the limit just past it (#987).
+fn exceeds_in_units(value: f32, limit: f32) -> bool {
+    (value * 100.0).round() > (limit * 100.0).round()
+}
+
+/// Whether the table sits in its line like a character.
+fn is_inline(table: &Table) -> bool {
+    table.placement.as_ref().is_some_and(|p| p.treat_as_char)
+}
+
+/// The sum of the heights of a table's rows, in pt. For an inline table the sum is made in `f64`:
+/// on a tall page the rounding of many equal rows in `f32` adds up to more than half a HWPUNIT,
+/// which [`exceeds_in_units`] would count (#987). A floating table keeps the `f32` sum its own fit
+/// tests were made with.
+fn rows_height(rows: &[f32], inline: bool) -> f32 {
+    if inline {
+        rows.iter().copied().map(f64::from).sum::<f64>() as f32
+    } else {
+        rows.iter().sum()
+    }
+}
+
+/// The top of every row below the table's top, and the bottom of the last one, summed as
+/// [`rows_height`] sums them.
+fn row_tops(rows: &[f32], inline: bool) -> Vec<f32> {
+    if !inline {
+        return prefix_sums(rows, 0.0);
+    }
+    let mut sum = 0.0_f64;
+    std::iter::once(0.0)
+        .chain(rows.iter().map(|&height| {
+            sum += f64::from(height);
+            sum as f32
+        }))
+        .collect()
+}
+
+/// Whether the paragraph before `index` moves the next line down, by its line spacing or the space
+/// between the two. After one that does not (fixed line spacing 0, whatever it holds) two lines
+/// share a page at `v_pos` 0 (#987). Flowing columns do not ask: there a picture or chart moves the
+/// next line by its own height.
+fn follows_an_advance(doc: &Document, section: &Section, index: usize) -> bool {
+    let Some(before) = index.checked_sub(1).map(|i| &section.paragraphs[i]) else {
+        return false;
+    };
+    let advance = crate::lineseg::inline_table_line_advance(doc, before)
+        .unwrap_or_else(|| crate::lineseg::paragraph_metrics(doc, before).advance);
+    advance > 0
+        || para_geometry(doc, before).spacing_bottom > 0.0
+        || para_geometry(doc, &section.paragraphs[index]).spacing_top > 0.0
 }
 
 /// The page origin (left, top) in pt of a floating text box, shape or equation that takes the
@@ -8173,11 +8256,12 @@ fn layout_table<'s>(
         notes,
         cell_anchor,
     );
-    let original_total: f32 = row_h.iter().sum();
+    let treat_as_char = is_inline(table);
+    let original_total = rows_height(&row_h, treat_as_char);
 
     // Prefixes are table-relative so every page fragment can add its own y.
     let col_x: Vec<f32> = prefix_sums(&col_w, x);
-    let mut row_prefix: Vec<f32> = prefix_sums(&row_h, 0.0);
+    let mut row_prefix: Vec<f32> = row_tops(&row_h, treat_as_char);
 
     // Report out-of-grid cells once rather than once per fragment.
     for cell in &table.cells {
@@ -8286,15 +8370,14 @@ fn layout_table<'s>(
             notes,
             cell_anchor,
         );
-        row_prefix = prefix_sums(&row_h, 0.0);
+        row_prefix = row_tops(&row_h, treat_as_char);
     }
     report_cell_overflow(warnings, overflow);
-    let total_h: f32 = row_h.iter().sum();
+    let total_h = rows_height(&row_h, treat_as_char);
     let equation_row_growth = (total_h - original_total).max(0.0);
     // The keep probe needs the same grown rows and legal boundaries but
     // must not paginate or paint the grid. A floating continuation starts
     // with the header and the first band that can be separated from it.
-    let treat_as_char = table.placement.as_ref().is_some_and(|p| p.treat_as_char);
     let fit_h = inline_line
         .filter(|_| treat_as_char)
         .map_or(total_h, |line| total_h.max(line));
@@ -8352,13 +8435,18 @@ fn layout_table<'s>(
             reserved_notes,
             minimum_fragment_height,
         );
-        if y + fit_h > first_body_bottom {
+        let exceeds = if treat_as_char {
+            exceeds_in_units
+        } else {
+            |value: f32, limit: f32| value > limit
+        };
+        if exceeds(y + fit_h, first_body_bottom) {
             if keeps_whole {
                 // An inline table is one indivisible character (GE-8).
                 // NONE also keeps a page-sized table together.
-                if y > body_top + top_caption_extent && unsplit_h <= page_h {
+                if y > body_top + top_caption_extent && !exceeds(unsplit_h, page_h) {
                     fragments = vec![(0, rows, body_top + top_caption_extent, false, true)];
-                } else if unsplit_h > page_h {
+                } else if exceeds(unsplit_h, page_h) {
                     // An indivisible table taller than a page must surface its overflow.
                     warnings.push(RenderIssueCode::TableRowTooTallClipped, b"treat-as-char");
                 }
@@ -8700,7 +8788,7 @@ fn measure_table_rows(
             .iter()
             .any(|para| !para.line_segs.is_empty());
         if cell_cached && (r..end).all(|i| row_stored.get(i).copied().unwrap_or(false)) {
-            let stored: f32 = row_h[r..end].iter().sum();
+            let stored = rows_height(&row_h[r..end], is_inline(table));
             let projected = equation_caches.get(cell_index).and_then(Option::as_deref);
             let floor = stored.max(cell_cache_total(cell, projected) + mt + mb);
             if needed > floor + CELL_CONTENT_OVERFLOW_EPSILON_PT {
@@ -8728,7 +8816,7 @@ fn measure_table_rows(
     spanned.sort_by_key(|&(r, span, _)| (r + span).min(rows));
     for (r, span, needed) in spanned {
         let end = (r + span).min(rows);
-        let cur: f32 = row_h[r..end].iter().sum();
+        let cur = rows_height(&row_h[r..end], is_inline(table));
         if end > r && needed > cur {
             row_h[end - 1] += needed - cur;
         }
@@ -9630,7 +9718,13 @@ fn draw_table_rows(
             warnings.push(RenderIssueCode::InvalidTableCellOmitted, format!("{r}:{c}"));
             continue;
         }
-        let ch: f32 = row_h[r..span_end].iter().sum();
+        // The bottom of a cell merged over rows of an inline table is the row boundary its
+        // neighbours use (#987).
+        let ch: f32 = if span_end - r > 1 && is_inline(table) {
+            row_prefix[span_end] - row_prefix[r]
+        } else {
+            row_h[r..span_end].iter().sum()
+        };
 
         rec.begin_cell(ci, cell, page);
 
@@ -12166,7 +12260,7 @@ mod cached_equation_flow_tests {
         }
     }
 
-    fn column_control(columns: hwp_model::ColumnDef) -> Control {
+    pub(super) fn column_control(columns: hwp_model::ColumnDef) -> Control {
         Control::Generic(hwp_model::GenericControl {
             ctrl_id: *b"cold",
             column_def: Some(columns),
@@ -18361,6 +18455,561 @@ mod inline_table_anchor_cursor_tests {
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
+    /// `doc` with `space` HWPUNIT before the strip paragraph.
+    fn with_space_before((mut doc, strip): (Document, usize), space: i32) -> (Document, usize) {
+        let para = doc.sections[0].paragraphs[strip].para_shape.0;
+        let mut shape = doc.header.para_shapes[usize::from(para)].clone();
+        shape.spacing_top = space * 2;
+        doc.header.para_shapes.push(shape);
+        doc.sections[0].paragraphs[strip].para_shape =
+            hwp_model::ParaShapeId(doc.header.para_shapes.len() as u16 - 1);
+        (doc, strip)
+    }
+
+    /// A copy of the strip paragraph of `doc` whose table floats.
+    fn floating_copy((doc, strip): &(Document, usize)) -> Paragraph {
+        let mut host = doc.sections[0].paragraphs[*strip].clone();
+        for control in &mut host.controls {
+            if let Control::Table(table) = control {
+                let placement = table.placement.as_mut().expect("placement");
+                placement.treat_as_char = false;
+                placement.text_wrap = hwp_model::TextWrap::InFrontOfText;
+            }
+        }
+        host
+    }
+
+    /// `doc` on a page whose body ends `short` HWPUNIT above the end of the strip's line.
+    fn body_ending_at_the_strip(
+        (mut doc, strip): (Document, usize),
+        short: i32,
+    ) -> (Document, usize) {
+        let (body, cached) = synthesized_lines(&doc);
+        let end = cached[strip].v_pos + cached[strip].line_height;
+        for control in &mut doc.sections[0].paragraphs[0].controls {
+            if let Control::SectionDef(def) = control {
+                def.page.as_mut().expect("page").margin_bottom.0 += body - end + short;
+            }
+        }
+        (doc, strip)
+    }
+
+    /// Whether the preview draws the strip's table at the top of a page or column.
+    fn strip_moved(doc: &Document, strip: usize) -> bool {
+        let mut doc = doc.clone();
+        let mut store = crate::fonts::tests::isolated_layout_font(&mut doc);
+        let mut warnings = crate::RenderIssueAccumulator::new();
+        let (_, map) = layout_document_with_segments(&doc, &mut store, &mut warnings);
+        let paras = &doc.sections[0].paragraphs;
+        let page = doc.sections[0]
+            .section_def()
+            .and_then(|def| def.page.as_ref())
+            .expect("page");
+        let body_top = (page.margin_top.0 + page.margin_header.0) as f32 / 100.0;
+        let columns = paras[0]
+            .controls
+            .iter()
+            .find_map(|control| match control {
+                Control::Generic(g) => g.column_def.as_ref(),
+                _ => None,
+            })
+            .map_or(1, |def| usize::from(def.count));
+        // The columns of all pages counted in reading order.
+        let place = |para: usize| {
+            let path = format!("0.{para}");
+            let row = map
+                .rows
+                .iter()
+                .find(|row| row.id.split_once('.').is_some_and(|(_, at)| at == path))?;
+            let bbox = row.bbox.as_ref()?;
+            let right = columns == 2 && bbox.x0 > page.width.0 as f32 / 200.0;
+            Some((row.page * columns + usize::from(right), bbox.y0))
+        };
+        let (at, top) = place(strip).expect("the row of the table");
+        // A paragraph that prints nothing has no box: it opens the document here.
+        let before = place(strip - 1).map_or(0, |(at, _)| at);
+        assert!(at - before <= 1, "{before} to {at}");
+        let moved = at > before;
+        assert!(
+            !moved || (top - body_top).abs() < 10.0,
+            "{top} in column {at}"
+        );
+        moved
+    }
+
+    /// The combinations of `tables` (lines in the cell, paragraphs above the table) and of the
+    /// space before the table where the table does not stay on a body that ends with its line, or
+    /// stays on one that ends one HWPUNIT higher: in the synthesized cache, in the preview, or in
+    /// the preview of the document with that cache saved in it. `change` takes the document and
+    /// the index of the strip before the body is fitted to it.
+    fn exact_fit_errors(
+        tables: &[(usize, usize)],
+        margins: [u16; 2],
+        change: impl Fn(&mut Document, usize),
+        floating: bool,
+    ) -> Vec<(usize, usize, i32, i32, [bool; 3])> {
+        let mut wrong = Vec::new();
+        for &(lines, filler) in tables {
+            for space in (0..400).step_by(19) {
+                for short in [0, 1] {
+                    let mut probe =
+                        with_space_before(grown_strip_document(filler, lines, margins), space);
+                    change(&mut probe.0, probe.1);
+                    let host = floating_copy(&probe);
+                    let (mut doc, strip) = body_ending_at_the_strip(probe, short);
+                    if floating {
+                        doc.sections[0].paragraphs.push(host);
+                    }
+                    let mut saved = doc.clone();
+                    crate::lineseg::synthesize_linesegs(
+                        &mut saved,
+                        &mut crate::fonts::tests::isolated_layout_font(&mut doc.clone()),
+                        &mut crate::RenderIssueAccumulator::new(),
+                    );
+                    let moved = [
+                        synthesized_lines(&doc).1[strip].v_pos == 0,
+                        strip_moved(&doc, strip),
+                        strip_moved(&saved, strip),
+                    ];
+                    if moved != [short == 1; 3] {
+                        wrong.push((lines, filler, space, short, moved));
+                    }
+                }
+            }
+        }
+        wrong
+    }
+
+    /// Gives the strip's table `rows` rows, each `extra` HWPUNIT higher than it was, on a page
+    /// that is high enough for them.
+    fn repeat_rows(doc: &mut Document, strip: usize, rows: u16, extra: i32) {
+        let table = strip_table(doc, strip);
+        let cells = table.cells.clone();
+        table.row_cell_counts = vec![table.row_cell_counts[0]; usize::from(rows)];
+        table.rows = rows;
+        table.cells = (0..rows)
+            .flat_map(|row| {
+                cells.iter().cloned().map(move |mut cell| {
+                    cell.row = row;
+                    cell.height.0 += extra;
+                    cell
+                })
+            })
+            .collect();
+        for control in &mut doc.sections[0].paragraphs[0].controls {
+            if let Control::SectionDef(def) = control {
+                def.page.as_mut().expect("page").height.0 = 800_000;
+            }
+        }
+    }
+
+    /// The page (0-based) that the first row of the table is on.
+    fn table_page(doc: &Document, strip: usize) -> usize {
+        let mut doc = doc.clone();
+        let mut store = crate::fonts::tests::isolated_layout_font(&mut doc);
+        let mut warnings = crate::RenderIssueAccumulator::new();
+        let (_, map) = layout_document_with_segments(&doc, &mut store, &mut warnings);
+        let path = format!("0.{strip}.");
+        map.rows
+            .iter()
+            .filter(|row| {
+                let (_, at) = row.id.split_once('.').expect("a path");
+                at.starts_with(&path)
+            })
+            .map(|row| row.page)
+            .min()
+            .expect("a table row")
+    }
+
+    /// #987: the exact sum of the rows is for inline tables. A floating table that does not split
+    /// keeps the sum it is placed with, so these tables, which end at the body bottom, stay.
+    #[test]
+    fn a_long_floating_table_that_ends_at_the_body_bottom_stays_on_its_page() {
+        let moved: Vec<_> = [1, 10, 16, 18]
+            .into_iter()
+            .filter(|&extra| {
+                let (mut doc, strip) = grown_strip_document(1, 1, [0, 0]);
+                repeat_rows(&mut doc, strip, 340, extra);
+                let table = strip_table(&mut doc, strip);
+                table.attr &= !3;
+                let placement = table.placement.as_mut().expect("placement");
+                placement.treat_as_char = false;
+                placement.text_wrap = hwp_model::TextWrap::TopAndBottom;
+                let total = 340 * table.cells[0].height.0;
+                let line = synthesized_lines(&doc).1[strip].line_height;
+                let doc = body_ending_at_the_strip((doc, strip), line - total).0;
+                table_page(&doc, strip) != 0
+            })
+            .collect();
+        assert!(moved.is_empty(), "{moved:?}");
+    }
+
+    /// Merges the first column over all rows and leaves the sixth row without a cell of its own.
+    fn merge_first_column(doc: &mut Document, strip: usize, rows: u16) {
+        let table = strip_table(doc, strip);
+        table.cells.retain(|cell| match cell.col {
+            0 => cell.row == 0,
+            _ => cell.row != 5,
+        });
+        for cell in &mut table.cells {
+            if cell.col == 0 {
+                cell.row_span = rows;
+                cell.height.0 *= i32::from(rows);
+            } else if cell.row == 4 {
+                cell.row_span = 2;
+                cell.height.0 *= 2;
+            }
+        }
+        for row in 0..rows {
+            table.row_cell_counts[usize::from(row)] =
+                table.cells.iter().filter(|cell| cell.row == row).count() as u16;
+        }
+    }
+
+    /// #987: a cell merged over many rows is compared with the exact sum of them too. The rounding
+    /// of an `f32` sum made the last row higher.
+    #[test]
+    fn a_long_inline_table_with_a_merged_column_stays_on_its_page() {
+        let mut wrong = Vec::new();
+        for (rows, extras) in [(200, [1, 3, 20, 21]), (340, [1, 3, 5, 8])] {
+            for extra in extras {
+                let (mut doc, strip) = grown_strip_document(1, 1, [0, 0]);
+                repeat_rows(&mut doc, strip, rows, extra);
+                merge_first_column(&mut doc, strip, rows);
+                let moved = [0, 1].map(|short| {
+                    let doc = body_ending_at_the_strip((doc.clone(), strip), short).0;
+                    strip_moved(&doc, strip)
+                });
+                if moved != [false, true] {
+                    wrong.push((rows, extra, moved));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:?}");
+    }
+
+    /// #987: a cell merged over all rows ends where the cell beside it ends.
+    #[test]
+    fn a_cell_merged_over_a_long_inline_table_ends_with_its_neighbour() {
+        let mut wrong = Vec::new();
+        for extra in [1, 3, 5, 8] {
+            let (mut doc, strip) = grown_strip_document(1, 1, [0, 0]);
+            repeat_rows(&mut doc, strip, 340, extra);
+            merge_first_column(&mut doc, strip, 340);
+            doc.header.border_fills.push(BorderFill {
+                fill_type: 1,
+                bg_color: Some(0),
+                ..Default::default()
+            });
+            let fill = hwp_model::BorderFillId(doc.header.border_fills.len() as u16);
+            for cell in &mut strip_table(&mut doc, strip).cells {
+                cell.border_fill = fill;
+            }
+            let mut store = crate::fonts::tests::isolated_layout_font(&mut doc);
+            let mut warnings = crate::RenderIssueAccumulator::new();
+            let (_, map) = layout_document_with_segments(&doc, &mut store, &mut warnings);
+            let bottoms: Vec<f32> = map
+                .rows
+                .iter()
+                .filter(|row| row.kind == crate::segment_map::kind::CELL)
+                .filter_map(|row| row.bbox.as_ref().map(|b| b.y1))
+                .collect();
+            let last = bottoms.iter().copied().fold(0.0, f32::max);
+            if (bottoms[0] - last).abs() > 0.0005 {
+                wrong.push((extra, bottoms[0], last));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:?}");
+    }
+
+    /// #987: the paragraph after a long inline table starts where the saved lines put it. An `f32`
+    /// sum of the rows would move it by more than three units.
+    #[test]
+    fn the_line_after_a_long_inline_table_starts_where_the_saved_one_does() {
+        let mut wrong = Vec::new();
+        for extra in [4, 6, 8, 10] {
+            let (mut doc, strip) = grown_strip_document(1, 1, [0, 0]);
+            let second = doc.sections[0].paragraphs[strip].clone();
+            doc.sections[0].paragraphs.insert(strip + 1, second);
+            repeat_rows(&mut doc, strip, 340, extra);
+            // The table stores the height of its rows, so the preview reads no growth.
+            let table = strip_table(&mut doc, strip);
+            let total = 340 * table.cells[0].height.0;
+            table.placement.as_mut().expect("placement").height = total;
+            let lines = synthesized_lines(&doc).1;
+            let anchors = anchors_of(&doc);
+            for at in [strip + 1, strip + 2] {
+                let preview = anchors.slot(0, at).map(|slot| slot.v_pos);
+                if preview != Some(lines[at].v_pos) {
+                    wrong.push((extra, at, preview, lines[at].v_pos));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:?}");
+    }
+
+    /// Makes `para` hold one small picture in its line, and nothing else.
+    fn hold_a_picture(para: &mut Paragraph) {
+        let picture = hwp_model::Picture {
+            width: hwp_model::HwpUnit(4000),
+            height: hwp_model::HwpUnit(3000),
+            treat_as_char: true,
+            z_order: 0,
+            vert_offset: 0,
+            horz_offset: 0,
+            instance_id: None,
+            common_data: Vec::new(),
+            description: None,
+            crop: None,
+            flip: 0,
+            rotation: None,
+            brightness: 0,
+            contrast: 0,
+            effect_flags: 0,
+            effects_raw: Vec::new(),
+            placement: None,
+            caption: None,
+            bin_ref: hwp_model::BinRef::ItemRef("image".to_string()),
+            extras: Vec::new(),
+        };
+        para.chars = vec![hwp_model::HwpChar::ExtCtrl {
+            code: hwp_model::ctrl_char::OBJECT,
+            ctrl_id: *b"gso ",
+            payload: vec![0; 12],
+            ctrl_index: Some(0),
+        }];
+        para.controls = vec![Control::Picture(picture)];
+    }
+
+    /// #987: after paragraphs with fixed line spacing 0 the table is saved at position 0 as well, on
+    /// the same page. So it is after a picture in its line with that spacing.
+    #[test]
+    fn a_saved_table_after_a_line_without_advance_stays_on_its_page() {
+        for picture in [false, true] {
+            let (mut doc, mut strip) = grown_strip_document(1, 1, [0, 0]);
+            for shape in &mut doc.header.para_shapes {
+                shape.spacing_top = 0;
+                shape.spacing_bottom = 0;
+            }
+            let used = doc.sections[0].paragraphs[0].para_shape.0;
+            let mut shape = doc.header.para_shapes[usize::from(used)].clone();
+            shape.line_spacing_type = 1;
+            shape.line_spacing = 0;
+            doc.header.para_shapes.push(shape);
+            doc.sections[0].paragraphs[0].para_shape =
+                hwp_model::ParaShapeId(doc.header.para_shapes.len() as u16 - 1);
+            if picture {
+                // The picture opens a page, so it is saved at position 0 itself.
+                let mut para = doc.sections[0].paragraphs[0].clone();
+                hold_a_picture(&mut para);
+                para.header.break_type = 0x04;
+                doc.sections[0].paragraphs.insert(1, para);
+                strip += 1;
+            }
+            let mut saved = doc.clone();
+            crate::lineseg::synthesize_linesegs(
+                &mut saved,
+                &mut crate::fonts::tests::isolated_layout_font(&mut doc),
+                &mut crate::RenderIssueAccumulator::new(),
+            );
+            let line = &saved.sections[0].paragraphs[strip].line_segs[0];
+            assert_eq!(line.v_pos, 0, "picture {picture}");
+            assert_eq!(
+                table_page(&saved, strip),
+                usize::from(picture),
+                "picture {picture}"
+            );
+        }
+    }
+
+    /// #987: a saved line at position 0 that is lower than its table says nothing about the page.
+    /// Files exist that hold the same text line at 0 for every paragraph.
+    #[test]
+    fn a_saved_text_line_at_zero_does_not_move_its_table_to_the_next_page() {
+        let (doc, strip) = strip_document(1);
+        let height = crate::lineseg::inline_table_line_height(&doc.sections[0].paragraphs[strip])
+            .expect("a lone inline table");
+        for (line_height, page) in [(height - 1, 0), (height, 1)] {
+            let mut saved = doc.clone();
+            for (index, para) in saved.sections[0].paragraphs.iter_mut().enumerate() {
+                let line_height = if index == strip { line_height } else { 1000 };
+                para.line_segs = vec![hwp_model::LineSeg {
+                    text_start: 0,
+                    v_pos: 0,
+                    line_height,
+                    text_height: line_height,
+                    baseline_gap: line_height * 85 / 100,
+                    line_spacing: 600,
+                    col_start: 0,
+                    seg_width: 42520,
+                    flags: 0x60000,
+                }];
+            }
+            assert_eq!(table_page(&saved, strip), page, "line height {line_height}");
+        }
+    }
+
+    /// #987: the same for a table of many equal rows, whose heights summed in `f32` are off by more
+    /// than half a unit.
+    #[test]
+    fn a_long_inline_table_that_ends_at_the_body_bottom_stays_on_its_page() {
+        let wrong = exact_fit_errors(
+            &[(1, 1)],
+            [0, 0],
+            |doc, strip| repeat_rows(doc, strip, 200, 13),
+            false,
+        );
+        assert!(wrong.is_empty(), "{wrong:?}");
+    }
+
+    /// #987: an inline table right after the empty paragraph that opens the section. Where it moves
+    /// to the next page, both lines are saved at position 0, and the table fits below the height of
+    /// the empty line but not below its advance.
+    #[test]
+    fn a_saved_table_after_the_opening_paragraph_is_on_the_page_it_was_saved_on() {
+        for less in (0..2000).step_by(100) {
+            let (mut doc, strip) = grown_strip_document(1, 3, [0, 0]);
+            let first = &mut doc.sections[0].paragraphs[0];
+            first
+                .chars
+                .retain(|c| !matches!(c, hwp_model::HwpChar::Text(_)));
+            let (doc, strip) = body_ending_at_the_strip((doc, strip), less);
+            let mut saved = doc.clone();
+            crate::lineseg::synthesize_linesegs(
+                &mut saved,
+                &mut crate::fonts::tests::isolated_layout_font(&mut doc.clone()),
+                &mut crate::RenderIssueAccumulator::new(),
+            );
+            let moved = [
+                synthesized_lines(&doc).1[strip].v_pos == 0,
+                strip_moved(&doc, strip),
+                strip_moved(&saved, strip),
+            ];
+            assert_eq!(moved, [less > 0; 3], "{less} units too many");
+        }
+    }
+
+    /// #987: a line that ends exactly at the body bottom stays and one unit more moves the table,
+    /// in the preview and in the synthesized cache alike, whatever the space before the table
+    /// does to the `f32` sum: with and without outer margins, and next to a floating table.
+    #[test]
+    fn an_inline_table_that_ends_at_the_body_bottom_stays_whatever_the_sum_rounds_to() {
+        for floating in [false, true] {
+            for margins in [[0, 0], [283, 283]] {
+                let tables = [(1, 7), (2, 1), (2, 23), (3, 12)];
+                let wrong = exact_fit_errors(&tables, margins, |_, _| {}, floating);
+                assert!(
+                    wrong.is_empty(),
+                    "floating={floating}, margins={margins:?}: {wrong:?}"
+                );
+            }
+        }
+    }
+
+    /// #987: the same in the first and in the last column of a section with two columns.
+    #[test]
+    fn an_inline_table_that_ends_at_the_column_bottom_stays_in_its_column() {
+        for last in [false, true] {
+            let change = |doc: &mut Document, _: usize| {
+                let paras = &mut doc.sections[0].paragraphs;
+                let columns = hwp_model::ColumnDef {
+                    count: 2,
+                    kind: 0,
+                    direction: 0,
+                    same_width: true,
+                    gap: 1000,
+                    widths: Vec::new(),
+                    gaps: Vec::new(),
+                    divider: None,
+                };
+                paras[0]
+                    .controls
+                    .push(super::cached_equation_flow_tests::column_control(columns));
+                if last {
+                    paras[1].header.break_type |= 0x08;
+                }
+            };
+            // In the last column the break would be on the table itself if nothing were above it.
+            let first = if last { (1, 2) } else { (1, 1) };
+            let wrong = exact_fit_errors(&[first, (1, 7), (2, 23), (3, 12)], [0, 0], change, false);
+            assert!(wrong.is_empty(), "last={last}: {wrong:?}");
+        }
+    }
+
+    /// #987: the same for a table whose line is as tall as the empty text line of its paragraph,
+    /// which must not open the page before the table is measured.
+    #[test]
+    fn an_inline_table_as_tall_as_its_text_line_stays_at_the_body_bottom() {
+        let change = |doc: &mut Document, strip: usize| {
+            let table = strip_table(doc, strip);
+            table.placement.as_mut().expect("placement").height = 500;
+            for cell in &mut table.cells {
+                cell.height.0 = 500;
+                cell.margins[2..].copy_from_slice(&[0, 0]);
+            }
+            let line = synthesized_lines(doc).1[strip].line_height;
+            for cell in &mut strip_table(doc, strip).cells {
+                cell.margins[3] = u16::try_from(1600 - line).expect("a line below 16 pt");
+            }
+            assert_eq!(synthesized_lines(doc).1[strip].line_height, 1600);
+        };
+        let wrong = exact_fit_errors(&[(1, 7), (1, 12), (1, 23)], [0, 0], change, false);
+        assert!(wrong.is_empty(), "{wrong:?}");
+    }
+
+    /// #987: the same exact fit decides whether the cells get an anchor, so a floating table in a
+    /// cell is drawn where it is on a page with room to spare.
+    #[test]
+    fn a_floating_table_in_a_cell_stays_when_its_table_ends_at_the_body_bottom() {
+        let draw = |doc: &Document| {
+            let mut doc = doc.clone();
+            let mut store = crate::fonts::tests::isolated_layout_font(&mut doc);
+            let mut warnings = crate::RenderIssueAccumulator::new();
+            let mut pages = layout_document(&doc, &mut store, &mut warnings).pages;
+            pages.swap_remove(0).items
+        };
+        let bounds = |items: &[Item]| items.iter().map(crate::item_bounds).collect::<Vec<_>>();
+        let mut wrong = Vec::new();
+        for (filler, space) in [5, 7, 12, 17, 23]
+            .into_iter()
+            .flat_map(|f| (0..400).step_by(19).map(move |s| (f, s)))
+        {
+            let (mut doc, strip) =
+                with_space_before(grown_strip_document(filler, 2, [0, 0]), space);
+            let before = (doc.clone(), strip);
+            // Lower than the strip table, so the end of the page is the end of the strip.
+            let mut inner = floating_copy(&grown_strip_document(1, 1, [0, 0]));
+            for control in &mut inner.controls {
+                if let Control::Table(table) = control {
+                    let placement = table.placement.as_mut().expect("placement");
+                    (placement.vert_rel_to, placement.vert_align) = (2, 0);
+                    (placement.vert_offset, placement.horz_offset) = (0, 900);
+                }
+            }
+            let cell = strip_table(&mut doc, strip).cells.first_mut();
+            cell.expect("a cell").paragraphs[0] = inner;
+            doc.sections[0].paragraphs.truncate(strip + 1);
+            let host = floating_copy(&before);
+            doc.sections[0].paragraphs.insert(1, host);
+            let roomy = bounds(&draw(&doc));
+            let drawn_end = roomy.iter().flatten().map(|b| b.3).fold(0.0, f32::max);
+            // Half of the last border, 17 units, lies past the end of the table.
+            let end = (drawn_end * 100.0).round() as i32 - 17;
+            for short in [0, 1] {
+                for control in &mut doc.sections[0].paragraphs[0].controls {
+                    if let Control::SectionDef(def) = control {
+                        let page = def.page.as_mut().expect("page");
+                        page.margin_bottom.0 = page.height.0 - page.margin_footer.0 - end + short;
+                    }
+                }
+                if (bounds(&draw(&doc)) == roomy) != (short == 0) {
+                    wrong.push((filler, space, short));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:?}");
+    }
+
     /// #969: no saved file shows a line whose margins do not fit the page body, so there the
     /// margins neither move the table nor push the paragraph after it.
     #[test]
@@ -18695,37 +19344,9 @@ mod inline_table_anchor_cursor_tests {
                 cell.paragraphs[0].controls.push(Control::Table(nested));
             }),
             ("a picture that lines measure, in a cell", |doc, strip| {
-                let picture = hwp_model::Picture {
-                    width: hwp_model::HwpUnit(4000),
-                    height: hwp_model::HwpUnit(3000),
-                    treat_as_char: true,
-                    z_order: 0,
-                    vert_offset: 0,
-                    horz_offset: 0,
-                    instance_id: None,
-                    common_data: Vec::new(),
-                    description: None,
-                    crop: None,
-                    flip: 0,
-                    rotation: None,
-                    brightness: 0,
-                    contrast: 0,
-                    effect_flags: 0,
-                    effects_raw: Vec::new(),
-                    placement: None,
-                    caption: None,
-                    bin_ref: hwp_model::BinRef::ItemRef("image".to_string()),
-                    extras: Vec::new(),
-                };
                 let cell = strip_table(doc, strip).cells.last_mut().expect("a cell");
                 let para = &mut cell.paragraphs[0];
-                para.chars = vec![hwp_model::HwpChar::ExtCtrl {
-                    code: hwp_model::ctrl_char::OBJECT,
-                    ctrl_id: *b"gso ",
-                    payload: vec![0; 12],
-                    ctrl_index: Some(0),
-                }];
-                para.controls = vec![Control::Picture(picture)];
+                hold_a_picture(para);
                 assert!(crate::lineseg::inline_picture_line_height(para).is_some());
             }),
             ("a keep rule in the section", keep_rule),
