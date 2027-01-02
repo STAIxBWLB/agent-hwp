@@ -3142,8 +3142,12 @@ fn a_hwp_header_list_states_the_width_of_the_body() {
         .unwrap();
     let path = dir.join("header.hwp");
     // The header and footer list headers of `doc` as its `.hwp` records keep them.
-    let written = |doc: &Document| -> Vec<Vec<u8>> {
-        hwp5::write_document(doc, &path, &hwp5::WriteOptions::default()).unwrap();
+    let written = |doc: &Document, edited: bool| -> Vec<Vec<u8>> {
+        let options = hwp5::WriteOptions {
+            edited,
+            ..Default::default()
+        };
+        hwp5::write_document(doc, &path, &options).unwrap();
         let doc = hwp5::read_document(&path).unwrap().document;
         doc.sections[0]
             .paragraphs
@@ -3166,7 +3170,7 @@ fn a_hwp_header_list_states_the_width_of_the_body() {
                 "margin_header_mm":10,"margin_footer_mm":15});
             input["sections"][0]["header"] = json!({"default":[para("Header")]});
             input["sections"][0]["footer"] = json!({"default":[para("One"), para("Two")]});
-            let lists = written(&compose(&dir, &input, "header.hwpx"));
+            let lists = written(&compose(&dir, &input, "header.hwpx"), false);
             // Values that came from a `.hwp` stay as they are, also when they do not fit its page.
             let mut native = hwp5::read_document(&path).unwrap().document;
             for control in native.sections[0]
@@ -3178,7 +3182,10 @@ fn a_hwp_header_list_states_the_width_of_the_body() {
                     def.page.as_mut().unwrap().margin_left.0 += 1000;
                 }
             }
-            assert_eq!(written(&native), lists);
+            // An edited document takes the pass that fills the lists.
+            for edited in [false, true] {
+                assert_eq!(written(&native, edited), lists, "edited: {edited}");
+            }
             lists
         });
         assert_eq!(lists[0], lists[1], "{orientation}");

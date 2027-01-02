@@ -9518,6 +9518,40 @@ mod tests {
         }
     }
 
+    /// The writer fills missing character shapes of a converted document only, so a native paragraph
+    /// that lost its run does not look the same as the one that has it (#995).
+    #[test]
+    fn hwp_projection_keeps_a_missing_native_character_shape_different() {
+        let source = hwp_convert::from_markdown("text\n\n| a |\n|---|\n| b |");
+        let output =
+            std::env::temp_dir().join(format!("hwp995-missing-run-{}.hwp", std::process::id()));
+        hwp5::write_document(&source, &output, &hwp5::WriteOptions::default()).unwrap();
+        let native = hwp5::read_document(&output).unwrap().document;
+        std::fs::remove_file(output).unwrap();
+        fn cell(doc: &mut hwp_model::Document) -> &mut hwp_model::Paragraph {
+            (doc.sections[0].paragraphs.iter_mut())
+                .flat_map(|para| &mut para.controls)
+                .find_map(|control| match control {
+                    hwp_model::Control::Table(table) => Some(&mut table.cells[0].paragraphs[0]),
+                    _ => None,
+                })
+                .expect("a table")
+        }
+        fn body(doc: &mut hwp_model::Document) -> &mut hwp_model::Paragraph {
+            &mut doc.sections[0].paragraphs[0]
+        }
+        for paragraph in [body, cell] {
+            let mut full = native.clone();
+            paragraph(&mut full).char_shape_runs = vec![(0, hwp_model::CharShapeId(0))];
+            let mut missing = full.clone();
+            paragraph(&mut missing).char_shape_runs.clear();
+            assert_ne!(
+                semantic_signature_for(&full, Some(SemanticTarget::Hwp)),
+                semantic_signature_for(&missing, Some(SemanticTarget::Hwp)),
+            );
+        }
+    }
+
     #[test]
     fn hwp_control_projection_keeps_content_formatting_and_unknown_records() {
         let source = hwp_convert::from_markdown(

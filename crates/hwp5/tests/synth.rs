@@ -870,6 +870,126 @@ fn an_empty_text_box_is_reported_the_same_with_and_without_a_list() {
     assert!(!with.1.is_lossless(), "the lost box is reported");
 }
 
+/// A blank paragraph is the content of a text box as text is: it moves into the body, and the lost
+/// wrapper is a warning. Only a box without a paragraph is a lost decoration (#995).
+#[test]
+fn a_text_box_with_a_blank_paragraph_is_moved() {
+    use hwp_model::{Control, HwpChar, Paragraph};
+
+    for (paragraphs, moved) in [(Vec::new(), 0), (vec![Paragraph::default()], 1)] {
+        let mut doc = hwp_convert::from_markdown("text");
+        doc.meta.source_format = "hwpx".to_string();
+        let count = doc.sections[0].paragraphs.len();
+        let para = &mut doc.sections[0].paragraphs[0];
+        para.chars.push(HwpChar::ExtCtrl {
+            code: 11,
+            ctrl_id: *b"rect",
+            payload: vec![0; 12],
+            ctrl_index: Some(para.controls.len() as u32),
+        });
+        para.controls.push(Control::Generic(text_box(paragraphs)));
+        let out = tmp(&format!("blank_box_{moved}.hwp"));
+        let options = hwp5::WriteOptions::default();
+        let report = hwp5::write_document_with_report(&doc, &out, &options).unwrap();
+        assert_eq!(report.preservation.is_lossless(), moved == 1, "{moved}");
+        let reread = hwp5::read_document(&out).unwrap().document;
+        assert_eq!(reread.sections[0].paragraphs.len(), count + moved);
+    }
+}
+
+/// A cell, text list or caption that gains the text of a box keeps none of its saved lines: with
+/// those of the other paragraphs only, its height would be that of the last saved line (#995).
+#[test]
+fn a_list_that_gains_the_text_of_a_box_is_laid_out_again() {
+    use hwp_model::{
+        Caption, CaptionDirection, CaptionSide, Control, HwpChar, LineSeg, Paragraph, ParagraphList,
+    };
+
+    let saved = |text: &str| {
+        let mut para = plain_text_paragraph(text);
+        para.line_segs = vec![LineSeg {
+            text_start: 0,
+            v_pos: 0,
+            line_height: 1000,
+            text_height: 1000,
+            baseline_gap: 850,
+            line_spacing: 600,
+            col_start: 0,
+            seg_width: 20000,
+            flags: 0,
+        }];
+        para
+    };
+    let list = |boxed: bool| {
+        let mut first = saved("first");
+        if boxed {
+            first.chars.push(HwpChar::ExtCtrl {
+                code: 11,
+                ctrl_id: *b"rect",
+                payload: vec![0; 12],
+                ctrl_index: Some(0),
+            });
+            let inner = Control::Generic(text_box(vec![saved("boxed")]));
+            first.controls.push(inner);
+        }
+        vec![first, saved("last")]
+    };
+    for boxed in [false, true] {
+        let mut doc = hwp_convert::from_markdown("text\n\n| a |\n|---|\n| b |");
+        doc.meta.source_format = "hwpx".to_string();
+        let caption = Caption {
+            side: CaptionSide::Bottom,
+            direction: CaptionDirection::Horizontal,
+            gap: 0,
+            width: None,
+            last_width: 0,
+            paragraphs: list(boxed),
+        };
+        let mut furniture = text_box(Vec::new());
+        furniture.ctrl_id = *b"foot";
+        furniture.gso_shapes.clear();
+        furniture.paragraph_lists = vec![ParagraphList {
+            header_data: Vec::new(),
+            paragraphs: list(boxed),
+        }];
+        for control in (doc.sections[0].paragraphs.iter_mut()).flat_map(|p| &mut p.controls) {
+            if let Control::Table(table) = control {
+                table.cells[0].paragraphs = list(boxed);
+                table.caption = Some(caption.clone());
+            }
+        }
+        let para = &mut doc.sections[0].paragraphs[0];
+        para.controls.push(Control::Generic(furniture));
+        hwp5::write::hoist_unwritable_text(&mut doc, &mut Default::default());
+        let mut lists: Vec<&[Paragraph]> = Vec::new();
+        for control in doc_controls(&doc) {
+            match control {
+                Control::Table(table) => {
+                    lists.push(&table.cells[0].paragraphs);
+                    lists.push(&table.caption.as_ref().unwrap().paragraphs);
+                }
+                Control::Generic(g) if g.ctrl_id == *b"foot" => {
+                    lists.push(&g.paragraph_lists[0].paragraphs);
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(lists.len(), 3);
+        for paragraphs in lists {
+            assert_eq!(paragraphs.len(), 2 + usize::from(boxed));
+            for para in paragraphs {
+                assert_eq!(para.line_segs.is_empty(), boxed, "{}", para.plain_text());
+            }
+        }
+    }
+}
+
+fn doc_controls(doc: &hwp_model::Document) -> Vec<&hwp_model::Control> {
+    (doc.sections[0].paragraphs.iter())
+        .flat_map(|para| &para.controls)
+        .collect()
+}
+
 /// A text box taken out of a paragraph takes its eight units along, so the later line and the later
 /// style run still start at the same character (#1009).
 #[test]

@@ -2141,21 +2141,29 @@ fn collect_shape(
         _ => {}
     };
 
+    let vert_align = |e: &BytesStart<'_>| match attr(e, "vertAlign").as_deref() {
+        Some("TOP") => Some(0),
+        Some("CENTER") => Some(1),
+        Some("BOTTOM") => Some(2),
+        _ => None,
+    };
     let mut depth = 1u32;
     loop {
         match next_event(reader)? {
+            Event::Empty(e) if e.local_name().as_ref().as_bytes() == b"subList" => {
+                text_vert_align = vert_align(&e);
+                generic.paragraph_lists.push(ParagraphList {
+                    header_data: Vec::new(),
+                    paragraphs: Vec::new(),
+                });
+            }
             Event::Empty(e) => read_attrs(&e),
             Event::Start(e) => {
                 let n = e.local_name().as_ref().as_bytes().to_vec();
                 if n == b"caption" {
                     generic.caption = Some(parse_caption(reader, &e, warnings)?);
                 } else if n == b"subList" {
-                    text_vert_align = match attr(&e, "vertAlign").as_deref() {
-                        Some("TOP") => Some(0),
-                        Some("CENTER") => Some(1),
-                        Some("BOTTOM") => Some(2),
-                        _ => None,
-                    };
+                    text_vert_align = vert_align(&e);
                     let list = read_sub_list(reader, warnings)?;
                     generic.paragraph_lists.push(list);
                 } else if n == b"shapeComment" {
@@ -3166,6 +3174,30 @@ mod image_fill_tests {
         let styles = (single.0[0].paragraphs.iter()).map(|para| para.style.0);
         assert_eq!(styles.collect::<Vec<_>>(), [3, 2]);
         assert_eq!(single, read(r#"<hp:p styleIDRef="3"></hp:p>"#));
+    }
+
+    /// #995: an empty text area keeps its alignment and its list, so it is written again, with one
+    /// tag as with two.
+    #[test]
+    fn a_self_closing_text_area_of_a_shape_is_kept() {
+        let read = |list: &str| {
+            let xml = format!(
+                r#"<hs:sec><hp:p><hp:run><hp:rect id="1"><hp:sz width="6000" height="2400"/><hp:pos treatAsChar="1"/><hp:drawText>{list}<hp:textMargin left="1" right="2" top="3" bottom="4"/></hp:drawText></hp:rect></hp:run></hp:p></hs:sec>"#
+            );
+            let (mut section, _) = parse_section(&xml).unwrap();
+            let Control::Generic(shape) = section.paragraphs[0].controls.remove(0) else {
+                panic!("{xml}")
+            };
+            (shape.paragraph_lists, shape.gso_shapes)
+        };
+        let single = read(r#"<hp:subList vertAlign="BOTTOM"/>"#);
+        assert_eq!(single.0.len(), 1);
+        assert_eq!(single.1[0].text_vert_align, Some(2));
+        assert_eq!(single.1[0].text_margins, Some([1, 2, 3, 4]));
+        assert_eq!(
+            single,
+            read(r#"<hp:subList vertAlign="BOTTOM"></hp:subList>"#)
+        );
     }
 
     /// #672: a note's own `hp:autoNum` keeps its kind, number and format. The expected payloads

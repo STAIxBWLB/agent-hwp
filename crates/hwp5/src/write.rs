@@ -2586,6 +2586,17 @@ pub fn hoist_unwritable_text(doc: &mut Document, report: &mut WriteReport) {
 }
 
 fn degrade_hwpx_gso_list(paras: &mut Vec<Paragraph>, warnings: &mut WriteReport) {
+    /// A list inside a control. Lines of some of its paragraphs only would be measured as if the
+    /// others took no room, so a list that grew keeps none.
+    fn nested(paras: &mut Vec<Paragraph>, warnings: &mut WriteReport) {
+        let before = paras.len();
+        degrade_hwpx_gso_list(paras, warnings);
+        if paras.len() != before {
+            for para in paras {
+                para.line_segs.clear();
+            }
+        }
+    }
     // Process nested emitted content before hoisting this list's unsupported wrappers.
     for p in paras.iter_mut() {
         for c in &mut p.controls {
@@ -2595,13 +2606,13 @@ fn degrade_hwpx_gso_list(paras: &mut Vec<Paragraph>, warnings: &mut WriteReport)
             match c {
                 Control::Table(t) => {
                     for cell in &mut t.cells {
-                        degrade_hwpx_gso_list(&mut cell.paragraphs, warnings);
+                        nested(&mut cell.paragraphs, warnings);
                     }
                 }
                 Control::Generic(g) => {
                     for l in &mut g.paragraph_lists {
                         let before = l.paragraphs.len();
-                        degrade_hwpx_gso_list(&mut l.paragraphs, warnings);
+                        nested(&mut l.paragraphs, warnings);
                         // The list header was filled before the text box added its paragraphs.
                         if l.paragraphs.len() != before
                             && let Some(count) = l.header_data.get_mut(..4)
@@ -2613,7 +2624,7 @@ fn degrade_hwpx_gso_list(paras: &mut Vec<Paragraph>, warnings: &mut WriteReport)
                 _ => {}
             }
             if let Some(caption) = semantic_caption_mut(c) {
-                degrade_hwpx_gso_list(&mut caption.paragraphs, warnings);
+                nested(&mut caption.paragraphs, warnings);
             }
         }
     }
@@ -2628,7 +2639,8 @@ fn degrade_hwpx_gso_list(paras: &mut Vec<Paragraph>, warnings: &mut WriteReport)
             if !g.raw_children.is_empty() || !g.data.is_empty() {
                 continue;
             }
-            // An empty text box is a decoration, whose loss stripping reports.
+            // A box without a paragraph is a decoration, whose loss stripping reports. A blank
+            // paragraph counts as text and moves into the body.
             let text_box = g.ctrl_id != *b"gso "
                 && !g.gso_shapes.is_empty()
                 && (g.paragraph_lists.iter()).any(|list| !list.paragraphs.is_empty());
