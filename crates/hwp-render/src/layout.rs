@@ -1757,7 +1757,7 @@ impl KeepLookahead {
                 band.band = 0;
                 col_count = 2;
                 for (text, ..) in &mut tracks {
-                    *text = TightText::default().at(place);
+                    *text = text.above_columns().at(place);
                 }
             }
             anchors_allowed &= admits_body_anchor(para, band.switched, col_count);
@@ -1801,11 +1801,12 @@ impl KeepLookahead {
                 &mut scratch,
             );
             let size = largest_text_size(doc, para, &leads).map(|_| tight_size);
+            let space_after = para_geometry(doc, para).spacing_bottom;
             for (text, cursor, needed) in &mut tracks {
                 let bottom = *cursor + extent;
                 *needed = f32::max(*needed, bottom - top);
                 let band_end = if advance != extent { bottom } else { 0.0 };
-                text.add(place, band_end, size);
+                text.add(place, band_end, space_after, size);
                 *cursor += advance;
             }
             if !continues {
@@ -2287,8 +2288,15 @@ fn layout_document_pages(
                 col_width = (body_width - col_gap * (col_count - 1) as f32) / col_count as f32;
                 switched_columns = col_count > 1;
                 switch_top = Some((pages.len(), content_bottom));
-                // The new columns start below all text above them.
-                tight_text = TightText::default();
+                tight_text = tight_text.above_columns();
+                content_bottom = tight_text.next_top(
+                    doc,
+                    para,
+                    &[],
+                    (pages.len(), col_band),
+                    content_bottom,
+                    keep_clear,
+                );
                 prev_v_pos = -1;
                 equation_flow = CachedEquationFlow::default();
                 has_flow_in_current_band = false;
@@ -2313,10 +2321,22 @@ fn layout_document_pages(
             // below the last saved line, independent of line and paragraph
             // spacing. Measure the first group from that same origin. A
             // mid-page switch is admitted only after a saved line.
-            let group_top = if switch_here.is_some() && paras_on_page > 0 {
+            let region_top = if switch_here.is_some() && paras_on_page > 0 {
                 origin(last_line_bottom, content_bottom)
             } else {
                 content_bottom
+            };
+            let group_top = if switch_here.is_some() {
+                tight_text.above_columns().next_top(
+                    doc,
+                    para,
+                    &[],
+                    (pages.len(), 0),
+                    region_top,
+                    keep_clear,
+                )
+            } else {
+                region_top
             };
             // A fitting group moves once. If both columns on the switch page
             // are too short, skip the right column and use a full body.
@@ -2545,13 +2565,13 @@ fn layout_document_pages(
                 if paras_on_page > 0 {
                     // #787: both columns open at the same B22 origin. The
                     // saved v_pos reset here does not advance a column.
-                    switch_top = Some((pages.len(), group_top));
+                    switch_top = Some((pages.len(), region_top));
                     content_bottom = group_top;
                     prev_v_pos = -1;
                 } else {
                     switch_top = Some((pages.len(), body_top));
                 }
-                tight_text = TightText::default();
+                tight_text = tight_text.above_columns();
                 switched_columns = true;
                 col_count = 2;
                 col_gap = gap;
@@ -3252,6 +3272,7 @@ fn layout_document_pages(
                 tight_text.add(
                     (pages.len(), col_band),
                     if spaced { content_bottom } else { 0.0 },
+                    geom.spacing_bottom,
                     largest_text_size(doc, para, &leads)
                         .map(|_| if past_band < 0.0 { band_size } else { 0.0 }),
                 );
@@ -10697,6 +10718,12 @@ struct TightText {
     band_end: f32,
     /// The text size of the last paragraph that draws text, 0 when it is not set tight.
     size: f32,
+    /// A page and the lowest end there of a text band in any column, without the space after its
+    /// paragraph.
+    lowest: (usize, f32),
+    /// `lowest` above the column region of the text. It bounds only what paints over those
+    /// letters, in every column.
+    above: (usize, f32),
 }
 
 impl TightText {
@@ -10707,15 +10734,32 @@ impl TightText {
         } else {
             Self {
                 place,
+                lowest: self.lowest,
+                above: self.above,
                 ..Self::default()
             }
         }
     }
 
+    /// The text above a column region that opens here. Text in the region starts where the region
+    /// puts it.
+    fn above_columns(self) -> Self {
+        Self {
+            lowest: self.lowest,
+            above: self.lowest,
+            ..Self::default()
+        }
+    }
+
     /// Adds a paragraph. `size` is `None` when it draws no text.
-    fn add(&mut self, place: (usize, usize), band_end: f32, size: Option<f32>) {
+    /// `space_after` is the part of `band_end` below its letters.
+    fn add(&mut self, place: (usize, usize), band_end: f32, space_after: f32, size: Option<f32>) {
         *self = self.at(place);
         self.band_end = self.band_end.max(band_end);
+        if self.lowest.0 != place.0 {
+            self.lowest = (place.0, 0.0);
+        }
+        self.lowest.1 = self.lowest.1.max(band_end - space_after);
         self.size = size.unwrap_or(self.size);
     }
 
@@ -10737,13 +10781,19 @@ impl TightText {
         keep_clear: bool,
     ) -> f32 {
         let text = self.at(place);
-        if top >= text.band_end {
+        let above = if text.above.0 == place.0 {
+            text.above.1
+        } else {
+            0.0
+        };
+        let band_end = text.band_end.max(above);
+        if top >= band_end {
             return top;
         }
         if needs_text_band(doc, para, keep_clear) {
-            return text.band_end;
+            return band_end;
         }
-        if !keep_clear {
+        if top >= text.band_end || !keep_clear {
             return top;
         }
         match largest_text_size(doc, para, leads) {
@@ -12725,6 +12775,58 @@ mod cached_equation_flow_tests {
         paras[1].controls.push(column_control(keep_columns(2)));
         let at = drawn_baselines(&mut doc);
         assert!((at[2].1 - at[1].1 - 16.0).abs() < 0.1, "{at:?}");
+    }
+
+    /// What a paragraph of a column region paints stays below the tight text above the region, in
+    /// both columns. Its text, and the place where the columns open, do not move (#1005).
+    #[test]
+    fn a_column_region_keeps_its_shading_off_the_tight_text_above() {
+        for (shaded, drawn_shade) in [(None, false), (Some(1), true), (Some(2), true)] {
+            let mut doc = spaced_lines(4, 160, 500);
+            // The heading advances by 60 and its text band ends at 96.
+            reshape(&mut doc, 0..1, |shape| shape.line_spacing = 100);
+            restyle(&mut doc, 0, |shape| shape.base_size = 6000);
+            if let Some(at) = shaded {
+                restyle(&mut doc, at, |shape| shape.shade_color = 0x00CC_CCCC);
+            }
+            let paras = &mut doc.sections[0].paragraphs;
+            paras[0].controls.push(column_control(keep_columns(1)));
+            paras[1].controls.push(column_control(keep_columns(2)));
+            paras[3].header.break_type |= 0x08;
+            let at = drawn_baselines(&mut doc);
+            let mut plain = doc.clone();
+            for shape in &mut plain.header.char_shapes {
+                shape.shade_color = 0xFFFF_FFFF; // none
+            }
+            let plain = drawn_baselines(&mut plain);
+            assert!(
+                plain[1].1 - 12.0 < 96.0,
+                "the region opens in the band: {plain:?}"
+            );
+            // The paragraph in the second column shows where the region opens.
+            assert_eq!(at[3], plain[3], "{shaded:?}");
+            let Some(index) = shaded else { continue };
+            assert!(
+                drawn_shade && at[index].1 - 12.0 >= 95.99,
+                "{shaded:?} {at:?}"
+            );
+            if index == 2 {
+                assert_eq!(at[1], plain[1]);
+            }
+        }
+
+        // The tight text stands in the first of two columns, and one column follows them.
+        let mut doc = spaced_lines(3, 160, 500);
+        reshape(&mut doc, 0..1, |shape| shape.line_spacing = 100);
+        restyle(&mut doc, 0, |shape| shape.base_size = 6000);
+        restyle(&mut doc, 2, |shape| shape.shade_color = 0x00CC_CCCC);
+        let paras = &mut doc.sections[0].paragraphs;
+        paras[0].controls.push(column_control(keep_columns(2)));
+        paras[1].header.break_type |= 0x08;
+        paras[2].controls.push(column_control(keep_columns(1)));
+        let at = drawn_baselines(&mut doc);
+        assert!((at[1].1 - 12.0).abs() < 0.1, "setup: {at:?}");
+        assert!(at[2].1 - 12.0 >= 95.99, "{at:?}");
     }
 
     /// A kept group that opens a column region is measured as it is drawn: the tight
