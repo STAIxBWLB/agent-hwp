@@ -121,8 +121,8 @@ too (#1014). Start the paragraph with its largest text or keep one size.
 The `.hwpx` preview follows the line spacing with three exceptions. Between text below 160 percent and
 a paragraph with shading, a border or an object in the text flow it keeps the distance of 160 percent,
 so that neither covers the text. Shading or a border of letters counts too. Smaller text below such a
-paragraph starts a little lower, so that the lines are as far apart as in the `.hwp` preview. With a
-line spacing below 100 percent the next paragraph can start higher than in the `.hwp` preview, which
+paragraph starts a little lower, so that the lines are as far apart as in the `.hwp` preview,
+but never lower than at 160 percent. With a line spacing below 100 percent the next paragraph can start higher than in the `.hwp` preview, which
 starts no line above the bottom of the one before. The two differ when the line spacing and the space
 between the paragraphs add up to less than the height of the line.
 An empty paragraph right after a `columns` block takes the height that its own style gives, in both

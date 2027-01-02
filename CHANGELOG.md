@@ -97,8 +97,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   The saved line positions of a `.hwp` change only in sections with a keep rule or a floating table,
   where `ahwp` takes them from the same layout. Text set closer than 160 percent keeps the old distance
   next to a paragraph with shading or a border, of its box or its letters, or with an object in the
-  text flow, which would cover it. Smaller text below it is set as far from it as in the `.hwp`, and
-  so are a tab leader and underlined spaces. An empty paragraph right after a `columns` block takes
+  text flow, which would cover it. Smaller text below it is set as far from it as in the `.hwp`, up
+  to the distance of 160 percent, and so are a tab leader and underlined spaces. An empty paragraph right after a `columns` block takes
   the height of its own style instead of 10 pt.
 - **An inline table that ends exactly at the page or column end stays there in the preview** (#987): a
   rounding difference could move the table to the next page or column although the line cache keeps it,

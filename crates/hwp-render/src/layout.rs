@@ -10792,11 +10792,12 @@ fn line_spacing_past_band(lines: &[WrappedLine], line_advance: f32, max_size: f3
     }
 }
 
-/// `past_band` as the preview takes it (`keep_clear`): less than one HWPUNIT is no step, because the
-/// line spacing is cut to whole units and the text band is not. At 160 percent a text size such as
-/// 36.33 points would otherwise count as set tight. Saved positions keep the whole difference.
+/// `past_band` as the preview takes it (`keep_clear`): less than 1.8 HWPUNIT is no step. The line
+/// spacing takes the text size in whole units (half a unit off, times 1.6) and is cut to whole units
+/// itself, and the text band is neither. At 160 percent 36.33 points, also at a relative size of 80
+/// percent, would otherwise count as set tight. Saved positions keep the whole difference.
 fn past_band_or_none(past_band: f32, keep_clear: bool) -> f32 {
-    if keep_clear && past_band.abs() < 0.0102 {
+    if keep_clear && past_band.abs() < 0.0182 {
         0.0
     } else {
         past_band
@@ -13097,16 +13098,27 @@ mod cached_equation_flow_tests {
         }
     }
 
-    /// At 160 percent no text size is set tight, whatever its rounding: a column region below a heading
+    /// At 160 percent no text size is set tight, whatever its rounding and its relative size: a column region below a heading
     /// opens where it does at 200 percent (#1005).
     #[test]
     fn no_text_size_at_160_percent_counts_as_tight() {
         let mut off = Vec::new();
-        for size in (1000..=8000).step_by(100).chain((1001..8000).step_by(97)) {
+        let sizes = (1000..=8000).step_by(100).chain((1001..8000).step_by(97));
+        let sizes = sizes.map(|size| (size, 100));
+        let relative = [33, 80, 95, 130];
+        let relative = relative.into_iter().flat_map(|percent| {
+            (1001..8000)
+                .step_by(211)
+                .chain([3633])
+                .map(move |size| (size, percent))
+        });
+        for (size, relative) in sizes.chain(relative) {
             let at = [160, 200].map(|percent| {
                 let mut doc = spaced_lines(4, 160, 500);
                 reshape(&mut doc, 0..1, |shape| shape.line_spacing = percent);
-                restyle(&mut doc, 0, |shape| shape.base_size = size);
+                restyle(&mut doc, 0, |shape| {
+                    (shape.base_size, shape.rel_sizes) = (size, [relative; 7]);
+                });
                 restyle(&mut doc, 1, |shape| shape.shade_color = 0x00CC_CCCC);
                 let paras = &mut doc.sections[0].paragraphs;
                 paras[0].controls.push(column_control(keep_columns(1)));
@@ -13115,7 +13127,7 @@ mod cached_equation_flow_tests {
                 drawn_baselines(&mut doc)
             });
             if at[0] != at[1] {
-                off.push((size, at[0][1], at[1][1]));
+                off.push((size, relative, at[0][1], at[1][1]));
             }
         }
         assert!(off.is_empty(), "{off:?}");
