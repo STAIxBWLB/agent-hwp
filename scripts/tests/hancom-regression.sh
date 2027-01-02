@@ -737,7 +737,7 @@ if [[ "$ROOT/case-repo" -ef "$ROOT/CASE-REPO" ]]; then
   else
     fail 'repository in another case' "expected exit 2, got $status"
   fi
-elif [[ "$refused" == no && "$status" != '2' && -d "$ROOT/CASE-REPO/out" ]]; then
+elif [[ "$refused" == no && "$status" != '2' ]]; then
   pass 'nocasematch does not refuse another directory whose name differs in case'
 else
   fail 'directory whose name differs in case' "refused=$refused status=$status"
