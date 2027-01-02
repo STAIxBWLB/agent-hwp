@@ -15,6 +15,7 @@
 //!   incomplete files only have overlapping content moved down.
 //! - Paragraphs without linesegs use fallback layout at the body width.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 
 use hwp_model::{
@@ -904,12 +905,94 @@ pub fn layout_document(
     warnings: &mut RenderIssueAccumulator,
 ) -> DisplayList {
     layout_document_inner(
-        doc,
+        &without_undrawn_sizes(doc),
         store,
         warnings,
         &mut SegmentRecorder::disabled(),
         BodyPass::Draw,
     )
+}
+
+/// `doc` with the cells outside the grid of a table, which are not drawn, taking no room in the
+/// tables without saved lines (#1013). They stay in the table with their place and spans, so that they
+/// are reported and every table and cell keeps its segment id. A table with a saved line, in its own paragraph or in a drawn
+/// cell, is laid out as it always was.
+fn without_undrawn_sizes(doc: &Document) -> Cow<'_, Document> {
+    let sections = || doc.sections.iter();
+    if !sections().any(|section| has_undrawn_sizes(&section.paragraphs)) {
+        return Cow::Borrowed(doc);
+    }
+    let mut doc = doc.clone();
+    for section in &mut doc.sections {
+        clear_undrawn_sizes(&mut section.paragraphs);
+    }
+    Cow::Owned(doc)
+}
+
+/// Whether neither the paragraph of `table` nor a drawn cell of it has a saved line.
+fn is_cacheless(anchor: &[hwp_model::LineSeg], table: &Table) -> bool {
+    let mut cells = table.cells.iter().filter(|cell| in_grid(table, cell));
+    anchor.is_empty()
+        && cells.all(|cell| {
+            let mut paragraphs = cell.paragraphs.iter();
+            paragraphs.all(|para| para.line_segs.is_empty())
+        })
+}
+
+fn has_undrawn_sizes(paragraphs: &[Paragraph]) -> bool {
+    let sized = |para: &Paragraph, control: &Control| {
+        let Control::Table(table) = control else {
+            return false;
+        };
+        let size = |cell: &hwp_model::Cell| (cell.width.0, cell.height.0);
+        let mut cells = table.cells.iter();
+        cells.any(|cell| !in_grid(table, cell) && size(cell) != (0, NO_ROOM))
+            && is_cacheless(&para.line_segs, table)
+    };
+    paragraphs.iter().any(|para| {
+        para.controls.iter().any(|control| {
+            sized(para, control)
+                || hwp_model::memo::nested_paragraph_lists(control)
+                    .into_iter()
+                    .any(has_undrawn_sizes)
+        })
+    })
+}
+
+fn clear_undrawn_sizes(paragraphs: &mut [Paragraph]) {
+    for para in paragraphs {
+        for control in &mut para.controls {
+            for list in hwp_model::memo::nested_paragraph_lists_mut(control) {
+                clear_undrawn_sizes(list);
+            }
+            let Control::Table(table) = control else {
+                continue;
+            };
+            if !is_cacheless(&para.line_segs, table) {
+                continue;
+            }
+            let (rows, cols) = (table.rows.max(1), table.cols.max(1));
+            let cells = table.cells.iter_mut();
+            for cell in cells.filter(|cell| cell.col >= cols || cell.row >= rows) {
+                (cell.width.0, cell.height.0) = (0, NO_ROOM);
+            }
+        }
+    }
+}
+
+/// Whether `cell` starts inside the grid of `table`. The renderer draws no other cell.
+fn in_grid(table: &Table, cell: &hwp_model::Cell) -> bool {
+    cell.col < table.cols.max(1) && cell.row < table.rows.max(1)
+}
+
+/// The height of a cell that [`without_undrawn_sizes`] left without a size. A cell of a file can
+/// have a height of 0, and has to count as before in a table with saved lines. No row takes its
+/// height from a negative one.
+const NO_ROOM: i32 = i32::MIN;
+
+/// Whether `cell` is one that [`without_undrawn_sizes`] left without a size.
+pub(crate) fn takes_no_room(table: &Table, cell: &hwp_model::Cell) -> bool {
+    cell.height.0 == NO_ROOM && !in_grid(table, cell)
 }
 
 /// Lays the document out **and** records where each source segment landed, as the
@@ -925,7 +1008,13 @@ pub fn layout_document_with_segments(
     warnings: &mut RenderIssueAccumulator,
 ) -> (DisplayList, SegmentMap) {
     let mut rec = SegmentRecorder::new();
-    let list = layout_document_inner(doc, store, warnings, &mut rec, BodyPass::Draw);
+    let list = layout_document_inner(
+        &without_undrawn_sizes(doc),
+        store,
+        warnings,
+        &mut rec,
+        BodyPass::Draw,
+    );
     (list, rec.finish())
 }
 
@@ -5984,12 +6073,16 @@ fn inline_table_in_text<'a>(
                 _ => None,
             });
     let (index, table) = tables.next()?;
+    let cells = || {
+        let cells = table.cells.iter();
+        cells.filter(|cell| !takes_no_room(table, cell))
+    };
     if tables.next().is_some()
         || table.caption.is_some()
         || crate::shape::has_unsized_inline_equation(para)
         || table.rows != 1
-        || table.cells.is_empty()
-        || table.cells.iter().any(|cell| {
+        || cells().next().is_none()
+        || cells().any(|cell| {
             cell.row_span != 1
                 || cell.row != 0
                 || cell.col >= table.cols.max(1)
@@ -10974,7 +11067,8 @@ fn agreed_col_widths(table: &Table, cols: usize) -> Option<Vec<f32>> {
     /// Saved widths are whole HWPUNITs, so the sums of two rows may miss each other by a few.
     const ROUNDING: i64 = 4;
     let mut links: Vec<Vec<(usize, i64)>> = vec![Vec::new(); cols + 1];
-    for cell in &table.cells {
+    let cells = table.cells.iter();
+    for cell in cells.filter(|cell| !takes_no_room(table, cell)) {
         let left = cell.col as usize;
         let right = left + (cell.col_span as usize).max(1);
         let width = i64::from(cell.width.0);
@@ -16796,6 +16890,13 @@ mod table_width_tests {
         for (border, at) in [(0, 0.0), (2, 40.0), (3, 90.0), (4, 100.0), (6, 140.0)] {
             assert!((drawn[border] - at).abs() < 0.01, "{border}: {drawn:?}");
         }
+        // A cell outside the grid breaks it, unless it was left without a size (#1013).
+        for (height, third) in [(0, 70.0), (NO_ROOM, 90.0)] {
+            let mut omitted = rows(9000);
+            omitted.cells.push(cell(6, 1, 1, 0));
+            omitted.cells[5].height = HwpUnit(height);
+            assert!((borders(&omitted)[3] - third).abs() < 0.01, "{height}");
+        }
         // Rounding of a saved width does not break the agreement.
         let mut rounded = rows(9000);
         rounded.cells[4].width = HwpUnit(5002);
@@ -21145,8 +21246,89 @@ mod inline_table_anchor_cursor_tests {
         (below.row, below.width.0) = (1, 2200);
         table.cells[0].width.0 = 4000;
         table.cells.push(below);
-        let para = &doc.sections[0].paragraphs[strip];
-        assert!(crate::lineseg::is_plain_inline_table(&doc, para));
+        let line = |doc: &Document| {
+            let para = &doc.sections[0].paragraphs[strip];
+            let (store, warnings) = (
+                &mut FontStore::new_isolated(),
+                &mut RenderIssueAccumulator::new(),
+            );
+            assert!(crate::lineseg::is_plain_inline_table(doc, para));
+            crate::lineseg::known_inline_table_line(doc, para, 42520, 70000, store, warnings)
+        };
+        let plain = line(&doc);
+        assert!(plain.is_some());
+        // Cells that are not drawn change neither answer (#1013).
+        for (col, row) in [(1, 0), (0, 2)] {
+            let mut doc = doc.clone();
+            let table = strip_table(&mut doc, strip);
+            table.cells.push(omitted_cell(table, col, row));
+            assert_eq!(line(&without_undrawn_sizes(&doc)), plain, "{col} {row}");
+        }
+    }
+
+    /// A wide and high cell at a place outside the grid of `table`.
+    fn omitted_cell(table: &Table, col: u16, row: u16) -> hwp_model::Cell {
+        let mut cell = table.cells[0].clone();
+        (cell.col, cell.row, cell.col_span, cell.row_span) = (col, row, 2, 2);
+        (cell.width.0, cell.height.0) = (9000, 20000);
+        cell
+    }
+
+    /// #1013: an omitted cell takes no room in a table without saved lines, and stays as it is in
+    /// one with a saved line in its own paragraph or in a drawn cell.
+    #[test]
+    fn only_a_table_without_saved_lines_drops_the_sizes_of_omitted_cells() {
+        let (mut doc, strip) = short_table_document(1);
+        doc.sections[0].paragraphs[strip].line_segs.clear();
+        let table = strip_table(&mut doc, strip);
+        for para in &mut table.cells[0].paragraphs {
+            para.line_segs.clear();
+        }
+        let whole = |doc: &Document| matches!(without_undrawn_sizes(doc), Cow::Borrowed(_));
+        assert!(whole(&doc), "no omitted cell");
+        let table = strip_table(&mut doc, strip);
+        table.cells.push(omitted_cell(table, 1, 0));
+        table.cells.push(omitted_cell(table, 0, 1));
+        let mut small = without_undrawn_sizes(&doc).into_owned();
+        let cells = &strip_table(&mut small, strip).cells;
+        let drawn = strip_table(&mut doc, strip).cells[0].width;
+        assert_eq!((cells[0].width, cells.len()), (drawn, 3));
+        for cell in &cells[1..] {
+            assert_eq!((cell.width.0, cell.height.0), (0, NO_ROOM));
+            assert_eq!((cell.col_span, cell.row_span), (2, 2), "part of its id");
+        }
+        assert!(whole(&small), "nothing is left to change");
+
+        let line = vec![hwp_model::LineSeg {
+            text_start: 0,
+            v_pos: 0,
+            line_height: 1000,
+            text_height: 1000,
+            baseline_gap: 850,
+            line_spacing: 0,
+            col_start: 0,
+            seg_width: 2000,
+            flags: 0,
+        }];
+        for at in ["paragraph", "drawn cell", "omitted cell"] {
+            let mut saved = doc.clone();
+            let cells = &mut strip_table(&mut saved, strip).cells;
+            match at {
+                "paragraph" => saved.sections[0].paragraphs[strip].line_segs = line.clone(),
+                "drawn cell" => cells[0].paragraphs[0].line_segs = line.clone(),
+                _ => cells[1].paragraphs[0].line_segs = line.clone(),
+            }
+            assert_eq!(whole(&saved), at != "omitted cell", "{at}");
+            // Without a size in the file, the cell counts as before too.
+            let cells = &mut strip_table(&mut saved, strip).cells;
+            for cell in &mut cells[1..] {
+                (cell.width.0, cell.height.0, cell.col_span, cell.row_span) = (0, 0, 1, 1);
+            }
+            let laid_out = without_undrawn_sizes(&saved);
+            let para = &laid_out.sections[0].paragraphs[strip];
+            let plain = crate::lineseg::is_plain_inline_table(&laid_out, para);
+            assert_eq!(plain, at == "omitted cell", "{at}");
+        }
     }
 
     /// Two lines of 7 pt text set 4.2 pt apart. They are drawn 7 pt apart, so the cell is 14 pt tall

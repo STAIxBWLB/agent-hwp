@@ -250,6 +250,7 @@ pub(crate) fn is_plain_inline_table(doc: &Document, para: &Paragraph) -> bool {
     para.chars.iter().all(silent)
         && rows.iter().all(|row| *row > 0)
         && (table.cells.iter().zip(table.cell_text_widths()))
+            .filter(|(cell, _)| !crate::layout::takes_no_room(table, cell))
             .all(|(cell, width)| stated(cell) && roomy(cell, width))
         && table
             .placement
@@ -266,7 +267,8 @@ pub(crate) fn is_plain_inline_table(doc: &Document, para: &Paragraph) -> bool {
 fn paints_what_it_measures(table: &Table) -> bool {
     let painted = crate::layout::table_col_widths(table, table.cols.max(1).into(), 0.0);
     let cells = table.cells.iter().zip(table.cell_widths());
-    let mut cells = cells.filter(|(cell, _)| in_columns(table, cell));
+    let mut cells = cells
+        .filter(|(cell, _)| in_columns(table, cell) && !crate::layout::takes_no_room(table, cell));
     cells.all(|(cell, measured)| {
         let columns = painted.iter().skip(cell.col.into());
         let width: f32 = columns.take(cell.col_span.into()).sum();

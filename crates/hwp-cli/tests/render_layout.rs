@@ -989,6 +989,33 @@ fn hwpx_memo_annotations_do_not_create_orphan_layout_rows() {
     );
 }
 
+/// A cell outside the grid of a table without saved lines is laid out without a size (#1013). The
+/// table and its cells keep the ids that the envelope derives from the document.
+#[test]
+fn an_omitted_cell_keeps_the_ids_of_its_table() {
+    let mut doc = hwp_convert::from_markdown("|A|B|\n|-|-|\n|C|D|\n");
+    let paragraphs = &mut doc.sections[0].paragraphs;
+    let mut controls = paragraphs.iter_mut().flat_map(|para| &mut para.controls);
+    let table = controls.find_map(|control| match control {
+        hwp_model::Control::Table(table) => Some(table),
+        _ => None,
+    });
+    let table = table.expect("the table of the Markdown");
+    let mut omitted = table.cells[0].clone();
+    (omitted.col, omitted.col_span, omitted.row_span) = (table.cols, 2, 2);
+    table.cells.insert(1, omitted);
+    let (markdown, segments) =
+        hwp_convert::to_markdown_with_segments_v2(&doc, &Default::default()).unwrap();
+    let envelope = hwp_cli::segment_envelope::envelope_v2(&markdown, &segments);
+    let mut store = hwp_render::FontStore::new_isolated();
+    let mut warnings = hwp_render::RenderIssueAccumulator::new();
+    let (list, map) =
+        hwp_render::layout::layout_document_with_segments(&doc, &mut store, &mut warnings);
+    let selected: Vec<usize> = (1..=list.pages.len()).collect();
+    let layout = hwp_cli::render_layout::layout_json(&list, &map, &selected);
+    assert_eq!(join_orphans(&layout, &envelope), (vec![], vec![]));
+}
+
 /// The cross-artifact join is total, in both directions, on every document this checkout has.
 ///
 /// This is the only check that reads the two PUBLISHED artifacts. `hwp-convert` and
