@@ -1010,7 +1010,7 @@ refused_destination 'a name that is too long in a new directory' "$inside" \
   "$ROOT/new/set/$(printf '%0300d' 0)" 'not a directory this run can create or use'
 # The directory fits the limit of the system and the names this script adds to it do not. Where the
 # limit is another, the path is refused before.
-deep="$ROOT/deep"
+deep="$(cd "$ROOT" && pwd -P)/deep"
 limit="$(getconf PATH_MAX "$ROOT")"
 while [[ $((limit - ${#deep})) -gt 110 ]]; do deep="$deep/$(printf '%099d' 0)"; done
 deep="$deep/$(printf "%0$((limit - ${#deep} - 6))d" 0)"
