@@ -713,7 +713,7 @@ fn shape_range_dynamic(
     out
 }
 
-fn page_auto_control(
+pub(crate) fn page_auto_control(
     para: &Paragraph,
     control_index: usize,
 ) -> Option<crate::page_number::AutoNumber> {

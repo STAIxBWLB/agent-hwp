@@ -15,6 +15,7 @@
 //!   incomplete files only have overlapping content moved down.
 //! - Paragraphs without linesegs use fallback layout at the body width.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 
 use hwp_model::{
@@ -1762,6 +1763,7 @@ impl KeepLookahead {
             }
             anchors_allowed &= admits_body_anchor(para, band.switched, col_count);
             numbers.apply_controls(para, &mut scratch);
+            let seen = without_hidden_number(para, &numbers);
             // The body pass has already put `top` clear of the text above the group.
             let leads = tab_leads(
                 doc,
@@ -1780,7 +1782,7 @@ impl KeepLookahead {
             );
             if index != start {
                 for (text, top, _) in &mut tracks {
-                    *top = text.next_top(doc, para, &leads, place, *top, keep_clear);
+                    *top = text.next_top(doc, &seen, &leads, place, *top, keep_clear);
                 }
             }
             let (extent, advance, tight_size) = kept_extent(
@@ -1800,8 +1802,8 @@ impl KeepLookahead {
                 keep_clear,
                 &mut scratch,
             );
-            let size = largest_text_size(doc, para, &leads).map(|_| tight_size);
-            let shown = size.is_some() || needs_text_band(doc, para, keep_clear);
+            let size = largest_text_size(doc, &seen, &leads).map(|_| tight_size);
+            let shown = size.is_some() || needs_text_band(doc, &seen, keep_clear);
             let space_after = para_geometry(doc, para).spacing_bottom;
             for (text, cursor, needed) in &mut tracks {
                 let bottom = *cursor + extent;
@@ -1952,7 +1954,8 @@ fn kept_extent(
         bottom = bottom.max(top + line);
     }
     let past_band = past_band_or_none(past_band, keep_clear);
-    let next = next_paragraph_top(doc, para, text_end, bottom, past_band, keep_clear);
+    let seen = without_hidden_number(para, numbers);
+    let next = next_paragraph_top(doc, &seen, text_end, bottom, past_band, keep_clear);
     (bottom - start, next - start, tight_size)
 }
 
@@ -2206,6 +2209,17 @@ fn layout_document_pages(
         for (para_index, para) in section.paragraphs.iter().enumerate() {
             text_end = None;
             let place = (pages.len(), col_band);
+            let seen = if para
+                .chars
+                .iter()
+                .any(|ch| matches!(ch, HwpChar::ExtCtrl { code: 18, .. }))
+            {
+                let mut numbers = page_numbers.clone();
+                numbers.apply_controls(para, &mut warnings.scratch());
+                without_hidden_number(para, &numbers)
+            } else {
+                Cow::Borrowed(para)
+            };
             let marker = body_marker(&mut list_state, doc, para);
             // Where the tabs go matters only below tight text.
             let leads = if content_bottom < tight_text.at(place).band_end {
@@ -2224,7 +2238,7 @@ fn layout_document_pages(
                 Vec::new()
             };
             content_bottom =
-                tight_text.next_top(doc, para, &leads, place, content_bottom, keep_clear);
+                tight_text.next_top(doc, &seen, &leads, place, content_bottom, keep_clear);
             skipped_controls += para
                 .controls
                 .iter()
@@ -2291,7 +2305,7 @@ fn layout_document_pages(
                 tight_text = tight_text.above_columns();
                 content_bottom = tight_text.next_top(
                     doc,
-                    para,
+                    &seen,
                     &[],
                     (pages.len(), col_band),
                     content_bottom,
@@ -2329,7 +2343,7 @@ fn layout_document_pages(
             let group_top = if switch_here.is_some() {
                 tight_text.above_columns().next_top(
                     doc,
-                    para,
+                    &seen,
                     &[],
                     (pages.len(), 0),
                     region_top,
@@ -2470,7 +2484,7 @@ fn layout_document_pages(
             .then_some(needed_alone);
             let next_column_top = tight_text.next_top(
                 doc,
-                para,
+                &seen,
                 &leads,
                 (pages.len(), col_band + 1),
                 band_origin_on(switch_top, pages.len()),
@@ -2858,7 +2872,7 @@ fn layout_document_pages(
                                 if plan.iter().all(|&(_, _, _, opens)| opens.is_none()) {
                                     tight_text.next_top(
                                         doc,
-                                        para,
+                                        &seen,
                                         &leads,
                                         (pages.len(), band + 1),
                                         region_top,
@@ -3252,6 +3266,7 @@ fn layout_document_pages(
                     para_top
                 };
                 let mut line_floor = f32::MIN;
+                let mut table_line = false;
                 if flowing && let (Some(top), Some((_, height))) = (line_top, visual) {
                     let metrics = crate::lineseg::paragraph_metrics(doc, para);
                     let bottom = top + height.max(metrics.height) as f32 / 100.;
@@ -3280,6 +3295,7 @@ fn layout_document_pages(
                     // That line decides where the next paragraph starts even when the text band is
                     // lower.
                     past_band = line_end + geom.spacing_bottom - band_end;
+                    table_line = true;
                     // The anchor's one line is the table (B11): when the table moved whole, the
                     // line moved with it, so the prepass slot records the new page top too.
                     if objects_split
@@ -3337,16 +3353,18 @@ fn layout_document_pages(
                 // The objects and the shading above keep the text band; only the next paragraph
                 // moves (#1005).
                 let past_band = past_band_or_none(past_band, keep_clear);
+                let seen = without_hidden_number(para, &page_numbers);
                 let spaced = (past_band != 0.0 || !keep_clear) && (!objects_split || line_moved);
                 let next_top = if spaced {
-                    next_paragraph_top(doc, para, band_end, content_bottom, past_band, keep_clear)
+                    next_paragraph_top(doc, &seen, band_end, content_bottom, past_band, keep_clear)
                         .max(line_floor)
                 } else {
                     content_bottom
                 };
                 // Text that the next paragraph can run into, also through a change of columns. A
                 // loose line spacing leaves its text band alone, as 160 percent does.
-                let tight = spaced && (past_band < 0.0 || next_top < content_bottom);
+                // The line of a table is never tight: its spacing starts below the table.
+                let tight = spaced && !table_line && (past_band < 0.0 || next_top < content_bottom);
                 // Nothing in the section asks for the text size of its last paragraph, nor for that
                 // of one that is not set tight after others that are not.
                 let leads = if para_index + 1 < section.paragraphs.len()
@@ -3366,9 +3384,9 @@ fn layout_document_pages(
                 } else {
                     Vec::new()
                 };
-                let size = largest_text_size(doc, para, &leads);
+                let size = largest_text_size(doc, &seen, &leads);
                 // A blank line covers nothing and hides nothing.
-                let shown = size.is_some() || needs_text_band(doc, para, keep_clear);
+                let shown = size.is_some() || needs_text_band(doc, &seen, keep_clear);
                 tight_text.add(
                     (pages.len(), col_band),
                     if tight && shown { content_bottom } else { 0.0 },
@@ -11093,6 +11111,27 @@ fn drawn_text<'a>(
     })
 }
 
+/// `para` as the page shows it: a PAGE field that the page hides draws nothing (#1005).
+fn without_hidden_number<'a>(para: &'a Paragraph, numbers: &PageNumberState) -> Cow<'a, Paragraph> {
+    let mut seen = Cow::Borrowed(para);
+    if numbers.visible_number().is_none() {
+        for (at, ch) in para.chars.iter().enumerate() {
+            if let HwpChar::ExtCtrl {
+                code: 18,
+                ctrl_index: Some(index),
+                ..
+            } = ch
+                && crate::shape::page_auto_control(para, *index as usize).is_some()
+                && let HwpChar::ExtCtrl { code, .. } = &mut seen.to_mut().chars[at]
+            {
+                // The code of a control that draws nothing in the text, just as wide.
+                *code = 21;
+            }
+        }
+    }
+    seen
+}
+
 /// Whether letters of a paragraph have a background or a border of their own.
 fn shades_letters(doc: &Document, para: &Paragraph) -> bool {
     drawn_text(doc, para, &[])
@@ -13095,6 +13134,87 @@ mod cached_equation_flow_tests {
             assert!(at[0][1].1 - 12.0 < 48.0, "setup: {at:?}");
             assert_eq!(at[0], at[1], "{shaded:?}");
             assert_eq!(at[0], at[2], "{shaded:?}");
+        }
+    }
+
+    /// The line of an inline table is not tight, also where the paragraph's own text size needs more
+    /// room than the table: shaded text in the columns below starts where plain text does (#1005).
+    #[test]
+    fn a_short_table_above_a_column_region_moves_nothing_in_it() {
+        for percent in [100, 160, 200] {
+            let at = [false, true].map(|shaded| {
+                let mut doc = spaced_lines(4, 160, 500);
+                reshape(&mut doc, 0..1, |shape| shape.line_spacing = percent);
+                restyle(&mut doc, 0, |shape| shape.base_size = 4000);
+                if shaded {
+                    restyle(&mut doc, 1, |shape| shape.shade_color = 0x00CC_CCCC);
+                }
+                let paras = &mut doc.sections[0].paragraphs;
+                paras[0].controls.push(column_control(keep_columns(1)));
+                let table = low_inline_table();
+                let index = paras[0].controls.len() as u16;
+                paras[0].controls.push(table);
+                paras[0].chars.retain(|ch| !matches!(ch, HwpChar::Text(_)));
+                paras[0].chars.push(HwpChar::ExtCtrl {
+                    code: 11,
+                    ctrl_id: *b"tbl ",
+                    payload: vec![0; 12],
+                    ctrl_index: Some(index.into()),
+                });
+                paras[1].controls.push(column_control(keep_columns(2)));
+                paras[3].header.break_type |= 0x08;
+                drawn_baselines(&mut doc)
+            });
+            assert!(at[0][0].1 - 12.0 < 64.0, "setup: {at:?}");
+            assert_eq!(at[0], at[1], "{percent}");
+        }
+    }
+
+    /// A page number that its page hides draws no text, so a line that holds only one is a blank
+    /// line, and shading behind it covers nothing (#1005).
+    #[test]
+    fn a_hidden_page_number_is_not_tight_text() {
+        let control = |id: &[u8; 4], data: Vec<u8>| {
+            let Control::Generic(mut control) = column_control(keep_columns(1)) else {
+                unreachable!()
+            };
+            (control.ctrl_id, control.column_def, control.data) = (*id, None, data);
+            Control::Generic(control)
+        };
+        for kept in [false, true] {
+            let at = [(false, false), (true, false), (true, true)].map(|(field, hidden)| {
+                let mut doc = spaced_lines(5, 160, 500);
+                reshape(&mut doc, 1..2, |shape| shape.line_spacing = 100);
+                if kept {
+                    reshape(&mut doc, 1..2, |shape| shape.attr1 |= 1 << 17);
+                }
+                restyle(&mut doc, 1, |shape| shape.base_size = 2400);
+                restyle(&mut doc, 2, |shape| shape.shade_color = 0x00CC_CCCC);
+                let paras = &mut doc.sections[0].paragraphs;
+                if hidden {
+                    paras[0]
+                        .controls
+                        .push(control(b"pghd", (1u32 << 5).to_le_bytes().to_vec()));
+                }
+                paras[1].chars.clear();
+                if field {
+                    paras[1].chars.push(HwpChar::ExtCtrl {
+                        code: 18,
+                        ctrl_id: *b"atno",
+                        payload: vec![0; 12],
+                        ctrl_index: Some(0),
+                    });
+                    paras[1].controls =
+                        vec![control(b"atno", vec![0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0])];
+                }
+                let at = drawn_baselines(&mut doc);
+                at[1].1 - at[0].1
+            });
+            assert!(
+                (at[1] - at[0] - 14.4).abs() < 0.1,
+                "setup: a shown number is tight text: {at:?}"
+            );
+            assert!((at[2] - at[0]).abs() < 0.01, "kept {kept}: {at:?}");
         }
     }
 
