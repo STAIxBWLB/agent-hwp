@@ -914,8 +914,8 @@ pub fn layout_document(
 }
 
 /// `doc` with the cells outside the grid of a table, which are not drawn, taking no room in the
-/// tables without saved lines (#1013). They stay in the table, so that they are reported and the
-/// other cells keep their indices. A table with a saved line, in its own paragraph or in a drawn
+/// tables without saved lines (#1013). They stay in the table with their place and spans, so that they
+/// are reported and every table and cell keeps its segment id. A table with a saved line, in its own paragraph or in a drawn
 /// cell, is laid out as it always was.
 fn without_undrawn_sizes(doc: &Document) -> Cow<'_, Document> {
     let sections = || doc.sections.iter();
@@ -941,9 +941,13 @@ fn is_cacheless(anchor: &[hwp_model::LineSeg], table: &Table) -> bool {
 
 fn has_undrawn_sizes(paragraphs: &[Paragraph]) -> bool {
     let sized = |para: &Paragraph, control: &Control| {
-        matches!(control, Control::Table(table)
-            if is_cacheless(&para.line_segs, table)
-                && table.cells.iter().any(|cell| !in_grid(table, cell) && !takes_no_room(table, cell)))
+        let Control::Table(table) = control else {
+            return false;
+        };
+        let size = |cell: &hwp_model::Cell| (cell.width.0, cell.height.0);
+        let mut cells = table.cells.iter();
+        cells.any(|cell| !in_grid(table, cell) && size(cell) != (0, NO_ROOM))
+            && is_cacheless(&para.line_segs, table)
     };
     paragraphs.iter().any(|para| {
         para.controls.iter().any(|control| {
@@ -971,7 +975,6 @@ fn clear_undrawn_sizes(paragraphs: &mut [Paragraph]) {
             let cells = table.cells.iter_mut();
             for cell in cells.filter(|cell| cell.col >= cols || cell.row >= rows) {
                 (cell.width.0, cell.height.0) = (0, NO_ROOM);
-                (cell.col_span, cell.row_span) = (1, 1);
             }
         }
     }
@@ -21292,7 +21295,7 @@ mod inline_table_anchor_cursor_tests {
         assert_eq!((cells[0].width, cells.len()), (drawn, 3));
         for cell in &cells[1..] {
             assert_eq!((cell.width.0, cell.height.0), (0, NO_ROOM));
-            assert_eq!((cell.col_span, cell.row_span), (1, 1));
+            assert_eq!((cell.col_span, cell.row_span), (2, 2), "part of its id");
         }
         assert!(whole(&small), "nothing is left to change");
 

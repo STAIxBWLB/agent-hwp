@@ -44,7 +44,7 @@ fn omit(table: &mut Table, below: bool) {
     } else {
         (table.cols, 0)
     };
-    (cell.col_span, cell.row_span) = (1, 1);
+    (cell.col_span, cell.row_span) = (2, 2);
     (cell.width, cell.height) = (HwpUnit(30000), HwpUnit(20000));
     cell.paragraphs = vec![Paragraph::default()];
     table.cells.push(cell);
