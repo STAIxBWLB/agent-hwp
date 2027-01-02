@@ -250,14 +250,19 @@ fn first_table_head(path: &Path) -> String {
 }
 
 /// The two-column variant: header, separator and one data row. With `single_column` the
-// template's cold control is rewritten to one column, so the column width equals the full
-// body width and an imported table fits without narrowing.
-fn paper_build_wrap_two(prefix: &str, header: &str, single_column: bool) -> PathBuf {
+// template's cold control is rewritten to one column and its page is made `room` wider, so an
+// imported table fits without narrowing.
+fn paper_build_wrap_two(prefix: &str, header: &str, room: Option<i32>) -> PathBuf {
     let (template, map) =
         paper_template::paper_build_reference_template(prefix, 1, false, true, move |document| {
-            if single_column {
+            if let Some(room) = room {
                 for paragraph in document.sections.iter_mut().flat_map(|s| &mut s.paragraphs) {
                     for control in &mut paragraph.controls {
+                        if let hwp_model::Control::SectionDef(def) = control
+                            && let Some(page) = &mut def.page
+                        {
+                            page.width.0 += room;
+                        }
                         if let hwp_model::Control::Generic(generic) = control
                             && &generic.ctrl_id == b"cold"
                             && let Some(column_def) = &mut generic.column_def
@@ -403,12 +408,12 @@ fn paper_build_hwpx_keeps_top_and_bottom_on_narrowed_generated_table() {
 
 #[test]
 fn paper_build_hwpx_keeps_top_and_bottom_on_unnarrowed_generated_table() {
-    // The control: a one-column template makes the column width the full body width
-    // (42520), which equals the table's import width, so fit_table_to_width does not
-    // narrow and fit_generated_table returns before adding a placement; the writer
-    // synthesizes the wrap. Its own start tag must still carry TOP_AND_BOTTOM, with
-    // the synthesized 283 outer margins rather than the narrowed branch's zeroing.
-    let output = paper_build_wrap_two("wrap-fit", "| Item | Value |", true);
+    // The control: a one-column template with a body 566 wider than the import width of the table
+    // (42520) holds the table with the margins the writer gives it, so fit_generated_table returns
+    // before adding a placement and the writer synthesizes the wrap. Its own start tag must still
+    // carry TOP_AND_BOTTOM, with those 283 outer margins. One HWPUNIT less, and the table takes the
+    // place of its side margins (#996).
+    let output = paper_build_wrap_two("wrap-fit", "| Item | Value |", Some(566));
     let head = first_table_head(&output);
     assert!(
         head.contains(r#"textWrap="TOP_AND_BOTTOM""#),
@@ -425,6 +430,15 @@ fn paper_build_hwpx_keeps_top_and_bottom_on_unnarrowed_generated_table() {
     assert!(
         om_head.contains(r#"left="283" right="283""#),
         "unnarrowed table keeps the writer's 283 outer margins, not the narrowed zeroing; outMargin: {om_head}"
+    );
+    let output = paper_build_wrap_two("wrap-full", "| Item | Value |", Some(565));
+    let section = hwpx_section(&output);
+    let tail = &section[section.find("<hp:tbl").unwrap()..];
+    let om_start = tail.find("<hp:outMargin").unwrap();
+    let om_head = &tail[om_start..om_start + tail[om_start..].find('>').unwrap()];
+    assert!(
+        om_head.contains(r#"left="0" right="0""#),
+        "the margins do not fit beside the table; outMargin: {om_head}"
     );
 }
 
