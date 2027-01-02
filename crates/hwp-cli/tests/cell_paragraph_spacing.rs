@@ -301,27 +301,28 @@ fn a_column_added_and_deleted_again_keeps_the_saved_lines() {
     assert_eq!(saved_lines(&after[3].cells), expected);
 }
 
-/// #1069: the columns of a wider table come back some units off, and a cell split into rows keeps
-/// its width. Their lines stay.
+/// #1069: a column added and deleted again leaves the others no unit off, also in a table where merged
+/// cells hide the width of a column, and a cell split into rows keeps its width. Their lines stay.
 #[test]
-fn a_change_within_rounding_keeps_the_saved_lines() {
+fn a_change_that_comes_back_keeps_the_saved_lines() {
     let input = sample_path("report-tables.hwpx");
     let before = hwpx::read_document(&input).unwrap().document;
-    let lines = |doc: &Document| -> Vec<(String, usize)> {
-        let lines = saved_lines(&tables(doc)[0].cells).into_iter();
+    let lines = |doc: &Document, at: usize| -> Vec<(String, usize)> {
+        let lines = saved_lines(&tables(doc)[at].cells).into_iter();
         let lines = lines.map(|(text, lines)| (text, lines.len()));
         lines.filter(|(text, _)| !text.is_empty()).collect()
     };
-    let expected = lines(&before);
-    assert!(expected.iter().map(|p| p.1).sum::<usize>() > 40, "setup");
-    for (name, args) in [
-        ("added", &["--add-col", "0", "--delete-col", "0:4"][..]),
-        ("split", &["--split-cell", "0:1:0"]),
+    for (name, table, args) in [
+        ("four", 0, &["--add-col", "0", "--delete-col", "0:4"][..]),
+        ("ten", 2, &["--add-col", "2", "--delete-col", "2:10"]),
+        ("split", 0, &["--split-cell", "0:1:0"]),
     ] {
-        let edited = edit(&input, &format!("rounding-{name}.hwpx"), args);
+        let expected = lines(&before, table);
+        assert!(expected.iter().map(|p| p.1).sum::<usize>() > 40, "setup");
+        let args = [args, &["--set-cell", "1:0:0=X"]].concat();
+        let edited = edit(&input, &format!("back-{name}.hwpx"), &args);
         let after = hwpx::read_document(&edited).unwrap().document;
-        assert_ne!(before, after, "{name}: setup: an edit");
-        assert_eq!(lines(&after), expected, "{name}");
+        assert_eq!(lines(&after, table), expected, "{name}");
     }
 }
 

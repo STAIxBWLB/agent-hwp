@@ -238,6 +238,7 @@ pub fn style_table(
     }
 
     let widths = column_widths(&weights, total_width, cols);
+    table.forget_widths_before_column();
     for cell in &mut table.cells {
         // A horizontally merged cell owns every column it spans, so its width is the SUM over
         // `col..col + col_span`. Assigning only `widths[col]` shrank a spanning header to its
@@ -410,12 +411,12 @@ fn style_tables_in_para(
                     if processed {
                         styled += 1;
                         for (cell, before_cell) in t.cells.iter_mut().zip(before.iter()) {
-                            // `drop_stale_cell_lines` compares the widths after the whole batch: a
+                            let mut styled = CellStyleSnapshot::of(cell);
+                            // In a batch `drop_stale_cell_lines` compares the widths at the end: a
                             // later or an earlier edit can undo the change of one (#1069).
-                            let styled = CellStyleSnapshot {
-                                width: before_cell.width,
-                                ..CellStyleSnapshot::of(cell)
-                            };
+                            if cell.origin.is_marked() {
+                                styled.width = before_cell.width;
+                            }
                             if styled != *before_cell {
                                 for p in &mut cell.paragraphs {
                                     p.line_segs.clear();

@@ -950,8 +950,8 @@ stored width. Raw IR margins and widths remain unchanged for identity serializat
 
 An edit can therefore change the text width of cells it does not touch. After the last edit of a
 batch, `drop_stale_cell_lines` drops the saved lines of each cell whose text width differs from the
-one before the batch by more than half a point: columns share the table width in whole units, so one
-added and deleted again leaves the others some units off. `Cell::origin` carries the source cell through the edit, so a cell that only moved
+one before the batch. Columns share the table width in whole units, so deleting a column that the same
+batch added gives each cell its stored width back. `Cell::origin` carries the source cell through the edit, so a cell that only moved
 keeps its lines (#1069).
 
 **Evidence (#1022, aggregates only).** Width of the first saved line of each cell in 485 `.hwpx`
