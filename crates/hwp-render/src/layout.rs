@@ -1901,7 +1901,7 @@ fn kept_extent(
             } else {
                 saved_end(doc, store, para, &[], top, band.column.1, warnings) - bottom
             };
-            past_band = past_band_or_none(past_band);
+            past_band = past_band_or_none(past_band, keep_clear);
             if past_band < 0.0 {
                 tight_size = wrap.max_size;
             }
@@ -1951,7 +1951,7 @@ fn kept_extent(
         };
         bottom = bottom.max(top + line);
     }
-    let past_band = past_band_or_none(past_band);
+    let past_band = past_band_or_none(past_band, keep_clear);
     let next = next_paragraph_top(doc, para, text_end, bottom, past_band, keep_clear);
     (bottom - start, next - start, tight_size)
 }
@@ -3275,7 +3275,7 @@ fn layout_document_pages(
                 }
                 // The objects and the shading above keep the text band; only the next paragraph
                 // moves (#1005).
-                let past_band = past_band_or_none(past_band);
+                let past_band = past_band_or_none(past_band, keep_clear);
                 let spaced = (past_band != 0.0 || !keep_clear) && !objects_split;
                 let next_top = if spaced {
                     next_paragraph_top(doc, para, band_end, content_bottom, past_band, keep_clear)
@@ -10687,10 +10687,11 @@ fn line_spacing_past_band(lines: &[WrappedLine], line_advance: f32, max_size: f3
     }
 }
 
-/// `past_band` without the rounding of its two sides: less than half a HWPUNIT is no step. At 160
-/// percent a text size such as 36 points would otherwise count as set tight.
-fn past_band_or_none(past_band: f32) -> f32 {
-    if past_band.abs() < 0.005 {
+/// `past_band` as the preview takes it (`keep_clear`): less than one HWPUNIT is no step, because the
+/// line spacing is cut to whole units and the text band is not. At 160 percent a text size such as
+/// 36.33 points would otherwise count as set tight. Saved positions keep the whole difference.
+fn past_band_or_none(past_band: f32, keep_clear: bool) -> f32 {
+    if keep_clear && past_band.abs() < 0.0102 {
         0.0
     } else {
         past_band
@@ -12996,7 +12997,7 @@ mod cached_equation_flow_tests {
     #[test]
     fn no_text_size_at_160_percent_counts_as_tight() {
         let mut off = Vec::new();
-        for size in (1000..=8000).step_by(100) {
+        for size in (1000..=8000).step_by(100).chain((1001..8000).step_by(97)) {
             let at = [160, 200].map(|percent| {
                 let mut doc = spaced_lines(4, 160, 500);
                 reshape(&mut doc, 0..1, |shape| shape.line_spacing = percent);
@@ -13013,6 +13014,35 @@ mod cached_equation_flow_tests {
             }
         }
         assert!(off.is_empty(), "{off:?}");
+    }
+
+    /// The line spacing is cut to whole HWPUNIT and the text band is not. The saved lines below count the
+    /// cut spacing also in a section with a keep rule, whose positions come from the prepass.
+    #[test]
+    fn a_keep_rule_that_moves_nothing_keeps_the_saved_lines() {
+        let mut off = Vec::new();
+        for size in (1000..3000).step_by(7) {
+            let saved = [false, true].map(|kept| {
+                let mut doc = spaced_lines(5, 160, 500);
+                for at in 0..5 {
+                    restyle(&mut doc, at, |shape| shape.base_size = size);
+                }
+                if kept {
+                    reshape(&mut doc, 4..5, |shape| shape.attr1 |= 1 << 18);
+                }
+                let mut store = crate::fonts::tests::isolated_layout_font(&mut doc);
+                let mut warnings = crate::RenderIssueAccumulator::new();
+                crate::lineseg::synthesize_linesegs(&mut doc, &mut store, &mut warnings);
+                let paras = doc.sections[0].paragraphs.iter();
+                paras
+                    .map(|para| para.line_segs[0].v_pos)
+                    .collect::<Vec<_>>()
+            });
+            if saved[0] != saved[1] {
+                off.push((size, saved));
+            }
+        }
+        assert!(off.is_empty(), "{} {:?}", off.len(), off.first());
     }
 
     /// A kept group that opens a column region is measured as it is drawn: the tight
@@ -13124,13 +13154,23 @@ mod cached_equation_flow_tests {
     /// region starts where the saved lines put it (#1000).
     #[test]
     fn an_empty_paragraph_between_column_regions_counts_its_own_size() {
-        for size in [600, 1000, 2400] {
+        // The column definition of the paragraph is in its text or not.
+        for (size, in_text) in [600, 1000, 2400]
+            .map(|size| [(size, false), (size, true)])
+            .concat()
+        {
             let mut doc = spaced_lines(3, 160, 500);
             restyle(&mut doc, 1, |shape| shape.base_size = size);
             let paras = &mut doc.sections[0].paragraphs;
             paras[1].chars.clear();
-            for (para, count) in paras.iter_mut().zip([2, 1, 2]) {
-                para.controls.push(column_control(keep_columns(count)));
+            for at in [0, 2] {
+                paras[at].controls.push(column_control(keep_columns(2)));
+            }
+            let one = column_control(keep_columns(1));
+            if in_text {
+                keep_anchor(&mut doc, hwp_model::ctrl_char::SECTION_COLUMN_DEF, one);
+            } else {
+                paras[1].controls.push(one);
             }
             let preview = drawn_baselines(&mut doc)[1].1;
             let mut store = crate::fonts::tests::isolated_layout_font(&mut doc);
@@ -13140,7 +13180,7 @@ mod cached_equation_flow_tests {
             // The first baseline of 10 point text is 12 points down here and 8.5 when saved.
             assert!(
                 (preview - saved - 3.5).abs() < 0.1,
-                "{size}: preview {preview}, saved {saved}"
+                "{size} {in_text}: preview {preview}, saved {saved}"
             );
         }
     }
