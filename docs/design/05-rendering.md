@@ -89,6 +89,12 @@ Per paragraph, prepare `footnote::para_marks`/`para_notes` (collecting footnote 
   paragraph therefore keeps its 16 pt step ([#422](https://github.com/STAIxBWLB/agent-hwp/issues/422)).
   A paragraph without a list marker that holds only floating pictures placed by the B20 rules
   advances the same way, so such a picture moves no text (#880).
+  A paragraph-anchored SQUARE or TOP_AND_BOTTOM picture in a one-column body does move text:
+  `gso::text_float` selects it, `WrapBox` holds the room it takes on its page, and `wrap_body` narrows
+  or pushes the lines of its paragraph and of the ones after it (#989, measured rows in doc 07).
+  Where less than one text size of room is left beside the picture, the line goes below it, also when
+  a narrow letter would fit.
+  Synthesis into a native line cache ignores the picture.
   Its space-after and the raw-vs-half spacing unit stay out of that advance (#415).
   Otherwise the whole paragraph is shaped with `shape_range_notes` and broken greedily against
   `body_width` by `place_wrapped`. `baseline_y = content_bottom + spacing_top + max_size*1.2`, and
@@ -595,8 +601,10 @@ the standard flag value of a genuine body line.
 
 ### 2.4 Table height (`table_height`, `fill_nested`, `para_line_block`)
 
-`fill_nested` first fills the line layout of paragraphs inside cells and text boxes (cell width is
-`cell.width - margins[0] - margins[1]`, v_pos resets per cell, and `content_h=i32::MAX` disables page
+`fill_nested` first fills the line layout of paragraphs inside cells and text boxes (a cell's
+text width is the width of its columns, or its own stored width where that is larger, less the left
+and right margins that apply to it, as [07-hangul-compat-rules.md](07-hangul-compat-rules.md)
+defines both (#1022); v_pos resets per cell, and `content_h=i32::MAX` disables page
 splitting; an HWPX shape that states its text margins
 uses the width between them, each child of a group its own, and any other text box uses
 `gso_shapes[0].w - 566`). A wholly cache-less list is drawn through

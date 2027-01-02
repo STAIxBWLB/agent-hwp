@@ -19,8 +19,8 @@ synthesized or converted bytes without corruption or alteration**.
 Run `scripts/hancom-regression.sh /private/directory` to regenerate every artifact this checklist
 still verifies, from the release binary, in one command. Per-series manual commands are no longer
 the procedure. The destination must be outside this repository: the script refuses the repository
-root and any path under it, including a symlink or relative alias of it, and the run writes nothing
-into the working tree.
+root and any path under it, including a symlink or relative alias of it, and the run writes nothing into
+the working tree.
 
 Every artifact is gated on self-reread (`ahwp cat` with no warning) and structural validation
 (`ahwp validate --json` reporting valid with no warnings) before it is published, and the run writes
@@ -50,7 +50,9 @@ removed, so a rerun never leaves a stale index, a mixed generation or an orphan 
 the script looks at `current` itself to decide what was published, and it removes a generation only
 when `current` demonstrably serves another one. The previous generation is kept (the owner may have
 written receipts into it); anything older is removed, unless `current` pointed at no generation
-when the run published. A run says so when it removes nothing for that reason.
+when the run published. A run says so when it removes nothing for that reason. Names of
+the form `gen-YYYYMMDDTHHMMSSZ` are reserved for the script: a directory with such a name can be
+removed whoever made it. A link, or a folder with any other name, stays.
 
 One run at a time can use a destination; a second one is refused. The lock leaves no file behind, so
 there is nothing to clean up after an interrupted run.

@@ -185,9 +185,9 @@ pub(crate) fn region_table_height(
 /// in the preview. `None` for a table taller than the body.
 ///
 /// ponytail: these keep the line they had, listed in #997: a table with a caption, with spacing
-/// taken from its line, with any object in a cell, or with a cell painted with other margins or
-/// another width than it stores ([`paints_what_it_stores`]). So does every table of a document with
-/// a keep rule and of a section with notes, which the caller leaves out.
+/// taken from its line, with any object in a cell, or with a cell painted at another width than it is
+/// measured with ([`paints_what_it_measures`]). So does every table of a document with a keep rule
+/// and of a section with notes, which the caller leaves out.
 pub(crate) fn known_inline_table_line(
     doc: &Document,
     para: &Paragraph,
@@ -202,7 +202,7 @@ pub(crate) fn known_inline_table_line(
     if placement.affect_line_spacing
         || table.caption.is_some()
         || holds_object(table)
-        || !paints_what_it_stores(table)
+        || !paints_what_it_measures(table)
     {
         return None;
     }
@@ -258,19 +258,20 @@ pub(crate) fn is_plain_inline_table(doc: &Document, para: &Paragraph) -> bool {
             .is_some_and(|placement| i64::from(placement.height) == rows.iter().sum::<i64>())
 }
 
-/// Whether every cell is painted with the margins and the width it stores. Cache synthesis measures
-/// with the stored ones and the preview paints [`hwp_model::Cell::resolved_margins`] and
-/// [`crate::layout::table_col_widths`], so the two can break the text of any other cell differently
-/// (#1022).
-fn paints_what_it_stores(table: &Table) -> bool {
-    let defaults = table.default_cell_margins();
-    let columns = crate::layout::table_col_widths(table, table.cols.max(1).into(), 0.0);
-    let mut cells = table.cells.iter().filter(|cell| in_columns(table, cell));
-    cells.all(|cell| {
-        let columns = columns.iter().skip(cell.col.into());
+/// Whether every cell is painted at the width its text is measured with, [`Table::cell_widths`].
+///
+/// ponytail: the preview scales the columns to the widest row
+/// ([`crate::layout::table_col_widths`]), which files saved by Hangul do not show, so a table whose
+/// rows have different widths can break its text differently from its measured height. Remove this
+/// check once the preview takes the columns unscaled.
+fn paints_what_it_measures(table: &Table) -> bool {
+    let painted = crate::layout::table_col_widths(table, table.cols.max(1).into(), 0.0);
+    let cells = table.cells.iter().zip(table.cell_widths());
+    let mut cells = cells.filter(|(cell, _)| in_columns(table, cell));
+    cells.all(|(cell, measured)| {
+        let columns = painted.iter().skip(cell.col.into());
         let width: f32 = columns.take(cell.col_span.into()).sum();
-        cell.margins == cell.resolved_margins(defaults)
-            && cell.width.0 == (width * 100.0).round() as i32
+        measured == (width * 100.0).round() as i32
     })
 }
 
@@ -844,6 +845,40 @@ fn native_body_suffix_fits(
     source_boundary || synthesized_bottom <= i64::from(first.v_pos)
 }
 
+/// [`saved_body_cursor`] in columns. The rows decide how tall an inline table is, also where the
+/// edit that deleted a row left the height of its object (#985).
+fn column_body_cursor(paragraph: &Paragraph, space_after: i32, body_height: i32) -> Option<i32> {
+    let (Some(height), [line]) = (
+        uncached_inline_table_line_height(paragraph, body_height),
+        paragraph.line_segs.as_slice(),
+    ) else {
+        return saved_body_cursor(paragraph, space_after);
+    };
+    Some(
+        line.v_pos
+            .saturating_add(line.line_height.max(height))
+            .saturating_add(line.line_spacing)
+            .saturating_add(space_after),
+    )
+}
+
+/// Whether the lines stand where they were and are as tall, with the same space before and after.
+/// Columns that open below count the height without the line spacing. Edits only add paragraph
+/// shapes, so both ids are read from the edited header.
+fn same_place(header: &hwp_model::DocHeader, original: &Paragraph, current: &Paragraph) -> bool {
+    let spacing = |para: &Paragraph| {
+        let shape = header.para_shapes.get(usize::from(para.para_shape.0));
+        shape.map(|shape| (shape.spacing_top, shape.spacing_bottom))
+    };
+    let places = |para: &Paragraph| {
+        para.line_segs
+            .iter()
+            .map(|line| (line.v_pos, line.line_height, line.line_spacing))
+            .collect::<Vec<_>>()
+    };
+    spacing(original) == spacing(current) && places(original) == places(current)
+}
+
 fn native_body_height_neutral(original: &Paragraph, current: &Paragraph) -> bool {
     !original.line_segs.is_empty()
         && (original.header.break_type & 0x0c) == (current.header.break_type & 0x0c)
@@ -941,7 +976,7 @@ impl ColumnPage {
         }
     }
 
-    // The B11 line keeps its stored object height after a cell grows.
+    // In one column the B11 line keeps its stored object height after a cell grows.
     // Both retained and rewritten anchors must clear the measured grid and
     // caption (#954), excluding line spacing, paragraph spacing and flow padding.
     fn record_line(&mut self, line: &LineSeg, table_height: Option<i32>) {
@@ -1105,9 +1140,14 @@ fn synthesize_linesegs_inner(
         // With 49324 HU available and a 2268 HU gap, both columns store seg_width
         // 23528 and col_start 0. The one-column return restores 49324. The journal
         // resave starts its switch at 150 HU, the new paragraph's space-before.
-        let mut region =
-            crate::layout::flowing_columns(&snap.sections[si], body_width as f32 / 100.0)
-                .then(ColumnPage::default);
+        let width = body_width as f32 / 100.0;
+        // An edit drops the lines after it, so there a partly missing cache says nothing (#985).
+        let flowing = if native.is_some() {
+            crate::layout::supported_columns(&snap.sections[si], width)
+        } else {
+            crate::layout::flowing_columns(&snap.sections[si], width)
+        };
+        let mut region = flowing.then(ColumnPage::default);
         let mut column_width = None;
         let mut v_pos = 0i32;
         let native_mode = native.is_some() && !use_fragment_flow;
@@ -1169,6 +1209,13 @@ fn synthesize_linesegs_inner(
             } else {
                 None
             };
+            let saved_cursor_here = |para: &Paragraph, columns: bool| {
+                if columns {
+                    column_body_cursor(para, sp_bottom, content_h)
+                } else {
+                    saved_body_cursor(para, sp_bottom)
+                }
+            };
             let mut replay = |page: &mut ColumnPage, current: &Paragraph| {
                 let height =
                     region_table_height(&snap, current, body_width, content_h, store, warnings);
@@ -1180,7 +1227,7 @@ fn synthesize_linesegs_inner(
                     .expect("matched source body paragraph");
                 if !original.line_segs.is_empty() {
                     doc.sections[si].paragraphs[pi].line_segs = original.line_segs.clone();
-                    v_pos = saved_body_cursor(&doc.sections[si].paragraphs[pi], sp_bottom)
+                    v_pos = saved_cursor_here(&doc.sections[si].paragraphs[pi], region.is_some())
                         .expect("nonempty source cache");
                     if let Some(page) = &mut region {
                         replay(page, &doc.sections[si].paragraphs[pi]);
@@ -1214,7 +1261,8 @@ fn synthesize_linesegs_inner(
                     v_pos = if native_floating_host(source).is_some() {
                         native_floating_cursor(source, delta, next_top, line_cursor, sp_bottom)
                     } else {
-                        saved_body_cursor(current, sp_bottom).expect("nonempty translated cache")
+                        saved_cursor_here(current, region.is_some())
+                            .expect("nonempty translated cache")
                     };
                     floating_delta = Some((
                         delta,
@@ -1231,9 +1279,11 @@ fn synthesize_linesegs_inner(
             // of at a section-top cursor that contradicts the kept caches. An explicit page
             // break still wins: it restarts the page regardless of the seed. The seed comes from
             // a saved record, so the arithmetic saturates: an out-of-page cursor must degrade to
-            // a page start, never to a panic or a release-mode wrap (#509).
+            // a page start, never to a panic or a release-mode wrap (#509). In columns this loop has
+            // already followed the kept lines by the rows of their tables (#985).
             if let Some(seed) = seeds
                 .iter()
+                .filter(|_| region.is_none() || !native_mode)
                 .find(|seed| seed.section == si && seed.paragraph == pi)
                 && (0..=content_h).contains(&seed.v_pos_hu)
             {
@@ -1279,12 +1329,23 @@ fn synthesize_linesegs_inner(
             // Rule B11 (#644): a table-only inline anchor's saved line is the object block, which
             // can be taller than the measured grid (fixed rows, a stored object height). Rule A
             // fits that line height at the body bottom, so test the larger of the two.
-            // Without a native source no line was saved, so the rows decide the height (#954).
+            // Without a native source no line was saved, so the rows decide the height (#954). In
+            // columns they also do for a table that an edit changed. One that only moved keeps the
+            // height of its saved line, unless its rows need more or the body has become lower
+            // (#985).
             let current = &doc.sections[si].paragraphs[pi];
-            let uncached_block = native
-                .is_none()
+            let saved_block = source
+                .filter(|source| region.is_some() && source.unchanged)
+                .and_then(|source| source.original)
+                .filter(|original| inline_table_anchor(original).is_some())
+                .and_then(|original| original.line_segs.first())
+                .map(|line| line.line_height)
+                .filter(|&height| height <= content_h);
+            let measured_block = (native.is_none() || region.is_some())
                 .then(|| uncached_inline_table_line_height(current, content_h))
                 .flatten();
+            // A table taller than the body has no measured height, with or without a saved line.
+            let uncached_block = measured_block.map(|height| height.max(saved_block.unwrap_or(0)));
             let inline_fit = uncached_block.or_else(|| {
                 floating_source
                     .is_none()
@@ -1396,9 +1457,9 @@ fn synthesize_linesegs_inner(
                 // The line advance replaces the measured block (whose 566 padding the anchor line
                 // does not carry), except when the cell grid itself outgrew the object (an edited
                 // cell): then the flow still clears the grown table, as `saved_body_cursor` does.
-                // An uncached block already is the grid (#954).
+                // A block measured from the rows already is the grid (#954).
                 let grid = table_total.saturating_sub(TABLE_BLOCK_PADDING);
-                table_total = if uncached_block.is_none() && grid > block {
+                table_total = if measured_block.is_none() && grid > block {
                     table_total.max(line_cursor.saturating_sub(anchor_v))
                 } else {
                     0
@@ -1430,10 +1491,8 @@ fn synthesize_linesegs_inner(
             if let Some(page) = &mut region
                 && let Some(line) = segs.last()
             {
-                let height = uncached_block.or_else(|| {
-                    uncached_inline_table_line_height(&doc.sections[si].paragraphs[pi], content_h)
-                });
-                page.record_line(line, height);
+                let current = &doc.sections[si].paragraphs[pi];
+                page.record_line(line, uncached_inline_table_line_height(current, content_h));
             }
             doc.sections[si].paragraphs[pi].line_segs = segs;
             if keep_body_suffix {
@@ -1460,7 +1519,10 @@ fn synthesize_linesegs_inner(
                         0,
                     )));
                     keep_body_suffix = source.and_then(|s| s.original).is_some_and(|original| {
-                        native_body_height_neutral(original, current)
+                        // ponytail: one column keeps the lines after a changed spacing where they
+                        // were; drop the region test to move them there too (#985 AC3).
+                        (region.is_none() || same_place(&snap.header, original, current))
+                            && native_body_height_neutral(original, current)
                             && native_body_suffix_fits(original, next, bottom)
                     });
                 }
@@ -1523,19 +1585,6 @@ impl ListCaches {
             self
         }
     }
-}
-
-/// Native-cache rule (#540 G2, #576): only 0xffff inherits the same table margin side.
-/// Explicit zero stays zero. Horizontal inheritance is observed; vertical inheritance is
-/// inferred. Work on copied arrays so raw IR margins remain available for identity writes.
-fn native_cache_cell_margins(margins: [u16; 4], inner_margins: [u16; 4]) -> [u16; 4] {
-    std::array::from_fn(|side| {
-        if margins[side] == u16::MAX {
-            inner_margins[side]
-        } else {
-            margins[side]
-        }
-    })
 }
 
 /// Native list widths measured from the hwp-swift Hancom fixtures. The text-box
@@ -1714,14 +1763,8 @@ fn fill_nested(
                         warnings,
                     );
                 }
-                for cell in &mut t.cells {
-                    let margins = native_cache_cell_margins(cell.margins, t.inner_margins);
-                    // Saturating: a file can state any i32 as the width.
-                    let w = cell
-                        .width
-                        .0
-                        .saturating_sub(i32::from(margins[0]) + i32::from(margins[1]))
-                        .max(1);
+                let widths = t.cell_text_widths();
+                for (cell, w) in t.cells.iter_mut().zip(widths) {
                     fill_list(
                         &mut cell.paragraphs,
                         w,
@@ -2207,7 +2250,7 @@ fn table_rows_height(table: &Table, stored_floor: bool) -> i32 {
         // v_pos + line_height is already the whole cell height. Summing paragraph heights
         // would count earlier paragraphs twice because their heights are included in later v_pos.
         let block = cell.paragraphs.last().map_or(0, para_line_block);
-        let margins = native_cache_cell_margins(cell.margins, table.inner_margins);
+        let margins = table.cell_margins(cell);
         let cell_h = i32::from(margins[2])
             .saturating_add(block)
             .saturating_add(i32::from(margins[3]));
@@ -3448,7 +3491,7 @@ mod tests {
             rows: 1,
             cols: 1,
             cell_spacing: 0,
-            inner_margins: [0; 4],
+            inner_margins: [141; 4],
             row_cell_counts: vec![1],
             border_fill: BorderFillId::default(),
             table_tail: Vec::new(),
@@ -3460,18 +3503,31 @@ mod tests {
 
     // Exercise the existing native-cache entry point so the pre-fix test compiles and
     // fails on geometry, not on a missing resolver API. No fonts or fixture files are used.
+    // The cell states its own margins.
     fn native_test_width(margins: [u16; 4]) -> i32 {
         native_test_width_in(5000, margins)
     }
 
     fn native_test_width_in(width: i32, margins: [u16; 4]) -> i32 {
-        let snap = hwp_convert::from_markdown("Cell\n");
         let mut cell = cell_with(&[0]);
         cell.width = HwpUnit(width);
         cell.margins = margins;
+        cell.list_attr = Cell::OWN_MARGIN;
         cell.paragraphs[0].line_segs.clear();
         let mut table = table_with(cell);
         table.inner_margins = [510, 510, 141, 141];
+        native_test_widths(table)[0]
+    }
+
+    /// The width of the first line synthesis gives every cell of `table`, whose stored margins and
+    /// widths must come back unchanged.
+    fn native_test_widths(table: Table) -> Vec<i32> {
+        let snap = hwp_convert::from_markdown("Cell\n");
+        let stored = |table: &Table| -> Vec<_> {
+            let cells = table.cells.iter();
+            cells.map(|c| (c.margins, c.width, c.list_attr)).collect()
+        };
+        let (cells, inner_margins) = (stored(&table), table.inner_margins);
         let mut parent = Paragraph {
             controls: vec![Control::Table(table)],
             ..Default::default()
@@ -3492,12 +3548,17 @@ mod tests {
         let Control::Table(table) = &parent.controls[0] else {
             unreachable!()
         };
-        table.cells[0].paragraphs[0].line_segs[0].seg_width
+        assert_eq!((stored(table), table.inner_margins), (cells, inner_margins));
+        let cells = table.cells.iter();
+        cells
+            .map(|cell| cell.paragraphs[0].line_segs[0].seg_width)
+            .collect()
     }
 
     fn native_test_height(margins: [u16; 4]) -> i32 {
         let mut cell = cell_with(&[0]);
         cell.margins = margins;
+        cell.list_attr = Cell::OWN_MARGIN;
         let mut table = table_with(cell);
         table.inner_margins = [510, 510, 141, 141];
         table_height(&table)
@@ -3553,6 +3614,74 @@ mod tests {
                 i32::from(margins[2]) + 1000 + i32::from(margins[3]) + TABLE_BLOCK_PADDING
             );
         }
+    }
+
+    /// #1022: a cell without the own-margin flag has the margins of its table, whatever it stores.
+    #[test]
+    fn a_cell_without_its_own_margins_is_measured_with_those_of_the_table() {
+        let (small, large) = ([100, 100, 50, 50], [1200, 1200, 700, 700]);
+        for (name, flag, inner_margins, stored, applied) in [
+            ("clear, larger in the cell", 0, small, large, small),
+            ("clear, smaller in the cell", 0, large, small, large),
+            ("clear, zero in the cell", 0, large, [0; 4], large),
+            ("set, larger", Cell::OWN_MARGIN, small, large, large),
+            ("set, smaller", Cell::OWN_MARGIN, large, small, small),
+            ("set, zero", Cell::OWN_MARGIN, large, [0; 4], [0; 4]),
+        ] {
+            let mut cell = cell_with(&[0]);
+            (cell.list_attr, cell.margins) = (flag, stored);
+            let mut table = table_with(cell);
+            table.inner_margins = inner_margins;
+            let [left, right, top, bottom] = applied.map(i32::from);
+            let height = top + 1000 + bottom + TABLE_BLOCK_PADDING;
+            assert_eq!(table_height(&table), height, "{name}: height");
+            table.cells[0].paragraphs[0].line_segs.clear();
+            assert_eq!(
+                native_test_widths(table),
+                [5000 - left - right],
+                "{name}: width"
+            );
+        }
+    }
+
+    /// #1022: a cell that stores less than its columns is laid out at their width. A merged cell
+    /// that stores more keeps its own, as does one over a column no single cell gives a width.
+    #[test]
+    fn a_cell_narrower_than_its_columns_is_measured_at_their_width() {
+        let widths = |cells: &[(u16, u16, u16, i32)]| {
+            let cell = |&(row, col, col_span, width): &(u16, u16, u16, i32)| {
+                let mut cell = cell_with(&[0]);
+                (cell.row, cell.col, cell.col_span) = (row, col, col_span);
+                cell.width = HwpUnit(width);
+                cell.paragraphs[0].line_segs.clear();
+                cell
+            };
+            let mut table = table_with(cell(&cells[0]));
+            (table.rows, table.cols) = (3, 2);
+            table.inner_margins = [0; 4];
+            table.cells = cells.iter().map(cell).collect();
+            native_test_widths(table)
+        };
+        let columns = [(0, 0, 1, 4000), (0, 1, 1, 6000)];
+        let with = |cell| widths(&[columns[0], columns[1], cell])[2];
+        assert_eq!(with((1, 0, 1, 2000)), 4000, "narrower than its column");
+        assert_eq!(with((1, 0, 2, 2000)), 10000, "narrower than its columns");
+        assert_eq!(with((1, 0, 2, 12000)), 12000, "wider than its columns");
+        assert_eq!(
+            widths(&[columns[0], (1, 0, 2, 5000)]),
+            [4000, 5000],
+            "a column without a width"
+        );
+        assert_eq!(
+            widths(&[columns[0], columns[1], (1, 0, 0, 9000)]),
+            [4000, 6000, 9000],
+            "a cell that spans no column sets no width"
+        );
+        assert_eq!(
+            widths(&[(0, 0, 1, i32::MAX), (0, 1, 1, i32::MAX), (1, 0, 2, 1)])[2],
+            i32::MAX / 4 * 4,
+            "corrupt widths"
+        );
     }
 
     #[test]

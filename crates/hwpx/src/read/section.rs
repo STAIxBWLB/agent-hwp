@@ -1400,8 +1400,8 @@ fn parse_table(
         }
     }
     table.placement = Some(placement);
-    // Hangul lays an unflagged cell out with the table's margins (rule 07, #914), and line caches
-    // use a cell's stored numbers. So a cell that stores none gets the table's.
+    // Hangul and line caches lay an unflagged cell out with the table's margins (rule 07, #914,
+    // #1022). A cell that stores none gets the same numbers, for readers that ignore the flag.
     let defaults = table.default_cell_margins();
     for index in inheriting {
         table.cells[index].margins = defaults;

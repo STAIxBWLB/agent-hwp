@@ -363,7 +363,9 @@ jobs:
     # #645, #979: green macOS jobs took 32 to 40 minutes in 2026-12, against 9 to 15 minutes of
     # test time on the other systems, and two runs were cancelled at the old 40-minute limit
     # with tests still to run. 60 leaves headroom for runner variance and suite growth.
-    timeout-minutes: ${{ matrix.os == 'macos-latest' && 60 || 30 }}
+    # Green Windows jobs took 18 to 29 minutes on 2027-01-02, and one was cancelled at the old
+    # 30-minute limit with tests still to run.
+    timeout-minutes: ${{ matrix.os == 'macos-latest' && 60 || matrix.os == 'windows-latest' && 45 || 30 }}
     strategy:
       fail-fast: false
       matrix:
