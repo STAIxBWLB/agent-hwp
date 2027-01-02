@@ -1453,19 +1453,21 @@ pub fn infer_input_format(path: &Path) -> Result<SpecInputFormat, ComposeError> 
 }
 
 pub fn validate_spec(spec: &DocumentSpec, base_dir: &Path) -> Result<(), ComposeError> {
-    validate_spec_in_width(spec, base_dir, None)
+    validate_spec_in_width(spec, base_dir, None, false)
 }
 
 /// [`validate_spec`] for blocks that will be spliced into an existing document: when
 /// `body_width_mm` is set it replaces every section's writable page width, so a table or image
 /// is measured against the text column (or table cell) it will land in rather than the page the
-/// spec itself declares.
+/// spec itself declares. `beside_a_column` says that this text column is one of several, or a table
+/// cell: the width the file stores must fit it too.
 pub(crate) fn validate_spec_in_width(
     spec: &DocumentSpec,
     _base_dir: &Path,
     body_width_mm: Option<f32>,
+    beside_a_column: bool,
 ) -> Result<(), ComposeError> {
-    validate_with(spec, body_width_mm, false)
+    validate_with(spec, body_width_mm, beside_a_column, false)
 }
 
 /// [`validate_spec_in_width`] for a document whose style table was checked elsewhere: the text of
@@ -1474,12 +1476,13 @@ pub(crate) fn validate_blocks_in_width(
     spec: &DocumentSpec,
     body_width_mm: f32,
 ) -> Result<(), ComposeError> {
-    validate_with(spec, Some(body_width_mm), true)
+    validate_with(spec, Some(body_width_mm), false, true)
 }
 
 fn validate_with(
     spec: &DocumentSpec,
     body_width_mm: Option<f32>,
+    beside_a_column: bool,
     styles_checked: bool,
 ) -> Result<(), ComposeError> {
     let mut validator = Validator {
@@ -1491,7 +1494,8 @@ fn validate_with(
         text_chars: 0,
         body_width_override: body_width_mm,
         in_columns: false,
-        beside_a_column: false,
+        starts_beside_a_column: beside_a_column,
+        beside_a_column,
         stored_body_width: 0,
         styles_checked,
     };
@@ -1515,8 +1519,10 @@ struct Validator<'a> {
     body_width_override: Option<f32>,
     /// The blocks belong to the body of a section with several columns anywhere.
     in_columns: bool,
+    /// The blocks go into one of several text columns, or a table cell, of an existing document.
+    starts_beside_a_column: bool,
     /// The block being checked stands where the body runs in two or more columns, also inside a
-    /// table cell there.
+    /// table cell there, or goes into a table cell of an existing document.
     beside_a_column: bool,
     /// The body width the file stores for the section being checked, in HWPUNIT.
     stored_body_width: i32,
@@ -2130,8 +2136,8 @@ impl Validator<'_> {
                 });
         let mut body_width_mm = initial_width;
         // A cell keeps the columns of the body block that holds it.
-        let initial_beside =
-            section.is_some_and(|s| s.columns.as_ref().is_some_and(|columns| columns.count > 1));
+        let initial_beside = self.starts_beside_a_column
+            || section.is_some_and(|s| s.columns.as_ref().is_some_and(|columns| columns.count > 1));
         if section.is_some() {
             self.beside_a_column = initial_beside;
         }
@@ -2796,7 +2802,8 @@ impl Validator<'_> {
             column_sum += column.width_mm;
         }
         // The file stores each column rounded by itself, so a table of many columns can be stored
-        // wider than its lengths add up to. In a text column it would reach into the next one.
+        // wider than its lengths add up to. In a text column it would reach into the next one, and in
+        // a table cell past its margin.
         // Across the full body the difference stays in the page margin, and an exact fit is common.
         let stored_sum = columns_width(columns);
         let beside_a_column = self.beside_a_column;
@@ -2979,21 +2986,20 @@ impl Validator<'_> {
                             (cell_path.clone(), "inherited default")
                         }
                     })
-                } else if self.in_columns {
-                    // A wider object would reach the text of the next column (#881). Unlike a
-                    // formatted cell, one without any writable width is not refused by itself.
+                } else if self.in_columns || self.body_width_override.is_some() {
+                    // A wider object would reach the text of the next column (#881) or out of the
+                    // place it is inserted into (#996). Unlike a formatted cell, one without any
+                    // writable width is not refused by itself. The branch below is for a body of one
+                    // column: a plain table there holds an image up to the body width, unlike a 2.1
+                    // visual in the same cell.
                     let [left, right, ..] = cell.margins(row, cell_defaults.as_deref());
                     hwpunit_to_mm_f32(writable_cell_width(span, left, right).max(0))
-                } else if self.body_width_override.is_some() {
-                    // Preserve the original insertion threshold for specs without formatting. The
-                    // branch below does so in a body of one column: a plain table there holds an
-                    // image up to the body width, unlike a 2.1 visual in the same cell.
-                    let span_mm: f32 = span.iter().map(|c| c.width_mm).sum();
-                    let margin = i32::from(hwp_model::control::DEFAULT_CELL_MARGINS[0]);
-                    (span_mm - 2.0 * hwpunit_to_mm_f32(margin)).max(0.0)
                 } else {
                     body_width_mm
                 };
+                // In inserted blocks a cell ends at its margin as a text column ends at the next one,
+                // as where the blocks go into a cell of the document (#996).
+                self.beside_a_column |= self.body_width_override.is_some();
                 self.validate_blocks(
                     &cell.blocks,
                     &format!("{cell_path}.blocks"),
@@ -3001,6 +3007,7 @@ impl Validator<'_> {
                     None,
                     content_width_mm,
                 );
+                self.beside_a_column = beside_a_column;
                 cursor = col_end;
             }
             if occupied[row_index].iter().any(|occupied| !occupied) {

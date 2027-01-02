@@ -45,6 +45,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   The compose report counts the tables and paragraphs of the strips and of
   the contents, also with `toc`, and the paragraphs inside native shapes of any DocumentSpec 2.x
   document. A dry run counts them too and warns when `toc` finds no heading to list.
+- Use `report_blocks.section_strips` in a DocumentSpec section with several columns (#984). A strip is
+  as wide as a line of the column it stands in, and a column with no room for a strip or for the longest
+  unbreakable part of its title is refused.
+  `toc` and `body_toc` still cannot be combined with such a section.
 - `ahwp render --receipt <path>` binds one PDF to its `--layout-json` and `--report` files (#971).
   The receipt records the length and SHA-256 of the input and the three files, with the page
   selection, DPI, renderer version, font coverage and font outcomes. A layout from another render is
@@ -209,6 +213,21 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   embedded `photo.png`. The same check covers the paths that `certify` and `corpus` manifests name.
 - `ahwp compose` names an unknown `section`, `paragraph`, `row` or `column` field and the fields allowed
   in its place (#983). It asked for an integer, even when the value was one.
+- An `.hwp` converted from an `.hwpx` marks every body paragraph that defines columns, as Hangul and
+  `ahwp compose` do. Before, only the first paragraph of a section had the mark
+  ([#1007](https://github.com/STAIxBWLB/agent-hwp/issues/1007)).
+- The `insert_blocks` edit and `ahwp paper build` size tables and pictures to the text width the
+  preview uses when the page has a gutter with facing pages or top binding. Before, they took the
+  gutter off the width as well. A page area with one column always takes the whole text width.
+  `paper build` refuses a template whose columns have no usable width, or less than one unit for each
+  column of a table; before, it left the tables there unfitted without a message. A generated table
+  that fills the body no longer reaches past its right edge, and every column keeps a width. One with a
+  row of cells that all span rows keeps a height in `.hwp`, and a nested table that is too wide for its
+  cell states its whole width.
+  `insert_blocks` refuses a table beside another column or in a table cell when the widths the file
+  stores add up to more than the room there, and a picture beside another column when it is wider than the stored width of its cell. In a
+  merged cell it checks that width in one column too, which can be a few units less than before
+  ([#996](https://github.com/STAIxBWLB/agent-hwp/issues/996)).
 - `ahwp render` of a file without saved lines moves the whole paragraph when its only content is
   an inline table that does not fit the page (#1001). The list marker and the page number controls
   (a restart, a hidden number) of the paragraph stayed on the page before, and the paragraph's

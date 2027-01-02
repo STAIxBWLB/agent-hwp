@@ -23,7 +23,8 @@ application stamp nor the source format establishes layout geometry.
 Retained native paragraphs replay their column definitions, breaks and saved line positions
 before an edited suffix is measured. Hyperlinks and click-here fields flow with their display
 text. Compose checks the controls again after inserting v2 visuals. It refuses a table of
-contents or section strips together with a multi-column section (#984). It also refuses line
+contents together with a multi-column section (#984). A section strip there is as wide as a line of
+its column, and a column too narrow for a strip is refused. Compose also refuses line
 spacing below 100 percent there, because the start of the next region does not count it (#881), and
 table and image captions, because their width and lines are not measured (#1004), and tab
 characters in the text, because the place a tab reaches is not measured and the leader of a stop past
