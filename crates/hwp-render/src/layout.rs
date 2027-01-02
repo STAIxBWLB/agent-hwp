@@ -2342,17 +2342,24 @@ fn layout_document_pages(
             } else {
                 needed
             };
+            // Rule B11: a table that moves by itself starts at the top of its column,
+            // without the space before its paragraph (#1001).
+            let dropped = if lone_inline_table && para.line_segs.is_empty() && !column_break {
+                para_geometry(doc, para).spacing_top
+            } else {
+                0.0
+            };
             let moving_group = (needed > 0.0
                 && (has_flow_in_current_band || (flowing && content_bottom > body_top))
                 && !explicit_page
-                && needed <= body_bottom - body_top + 0.001
+                && needed - dropped <= body_bottom - body_top + 0.001
                 && exceeds(group_top + needed, body_bottom))
             .then_some(needed);
             let advance_column = (switched_columns || placed_break)
                 && col_band + 1 < col_count
                 && moving_group.is_none_or(|needed| {
                     !exceeds(
-                        needed,
+                        needed - dropped,
                         body_bottom - band_origin_on(switch_top, pages.len()),
                     )
                 });
@@ -2530,9 +2537,7 @@ fn layout_document_pages(
                 // Table-relative host-line placement and wrap mode are outside #570.
                 geom.spacing_top = 0.0;
             }
-            if moving_group.is_some() && region_object.is_some() {
-                // Rule B11: a table that leaves its column starts at the top of the next one
-                // (#1001).
+            if moving_group.is_some() && dropped > 0.0 {
                 geom.spacing_top = 0.0;
             }
             let marker = body_marker(&mut list_state, doc, para);
@@ -19187,6 +19192,50 @@ mod inline_table_anchor_cursor_tests {
         assert!(moves > 0, "no filler count moved the table");
     }
 
+    /// `doc` with 6 pt more space before the paragraph at `index`.
+    fn with_six_points_before(doc: &Document, index: usize) -> Document {
+        let mut doc = doc.clone();
+        let para = &mut doc.sections[0].paragraphs[index];
+        let mut shape = doc.header.para_shapes[para.para_shape.0 as usize].clone();
+        shape.spacing_top += 1200;
+        para.para_shape.0 = doc.header.para_shapes.len() as u16;
+        doc.header.para_shapes.push(shape);
+        doc
+    }
+
+    /// (page, left, top) of the first row of a kind that the paragraph at `index` has.
+    fn place_of(doc: &Document, kind: &str, index: usize) -> (usize, f32, f32) {
+        let (_, map) = laid_out(doc);
+        let end = format!(".0.{index}");
+        let row = map
+            .rows
+            .iter()
+            .find(|row| row.kind == kind && row.id.contains(&end))
+            .expect("row");
+        let area = row.bbox.expect("box");
+        (row.page, area.x0, area.y0)
+    }
+
+    /// The places of the paragraph before the table at `strip`, of the table and of the
+    /// paragraph after it.
+    fn places_around(doc: &Document, strip: usize) -> [(usize, f32, f32); 3] {
+        use crate::segment_map::kind::{PARA, TABLE};
+        [
+            place_of(doc, PARA, strip - 1),
+            place_of(doc, TABLE, strip),
+            place_of(doc, PARA, strip + 1),
+        ]
+    }
+
+    fn set_table_height(doc: &mut Document, strip: usize, height: i32) {
+        let table = strip_table(doc, strip);
+        table.placement.as_mut().expect("placement").height = height;
+        table
+            .cells
+            .iter_mut()
+            .for_each(|cell| cell.height.0 = height);
+    }
+
     /// #1001: a table that leaves its column starts at the top of the next one, without the space
     /// before its paragraph, as in the saved lines. So does the paragraph after it.
     #[test]
@@ -19194,40 +19243,13 @@ mod inline_table_anchor_cursor_tests {
         let (mut next_column, mut next_page, mut saved) = (0, 0, 0);
         for filler in 20..90 {
             let (mut plain, strip) = strip_document(filler);
-            let table = strip_table(&mut plain, strip);
-            table.placement.as_mut().expect("placement").height = 9000;
-            table.cells.iter_mut().for_each(|cell| cell.height.0 = 9000);
+            set_table_height(&mut plain, strip, 9000);
             put_in_two_columns(&mut plain);
-            let mut spaced = plain.clone();
-            let para = &mut spaced.sections[0].paragraphs[strip];
-            let mut shape = spaced.header.para_shapes[para.para_shape.0 as usize].clone();
-            shape.spacing_top += 1200;
-            para.para_shape.0 = spaced.header.para_shapes.len() as u16;
-            spaced.header.para_shapes.push(shape);
+            let mut spaced = with_six_points_before(&plain, strip);
             assert!(flowing_columns(&spaced.sections[0], 10_000.0), "setup");
 
-            // (page, left, top) of a paragraph.
-            let place = |map: &crate::segment_map::SegmentMap, kind, index: usize| {
-                let end = format!(".0.{index}");
-                let row = map
-                    .rows
-                    .iter()
-                    .find(|row| row.kind == kind && row.id.contains(&end))
-                    .expect("row");
-                let area = row.bbox.expect("box");
-                (row.page, area.x0, area.y0)
-            };
-            let drawn = |doc: &Document| {
-                let (_, map) = laid_out(doc);
-                let para = crate::segment_map::kind::PARA;
-                (
-                    place(&map, para, strip - 1),
-                    place(&map, crate::segment_map::kind::TABLE, strip),
-                    place(&map, para, strip + 1),
-                )
-            };
-            let (before, table, after) = drawn(&spaced);
-            let (_, plain_table, plain_after) = drawn(&plain);
+            let [before, table, after] = places_around(&spaced, strip);
+            let [_, plain_table, plain_after] = places_around(&plain, strip);
             if table.2 >= before.2 || (table.0, table.1) != (plain_table.0, plain_table.1) {
                 continue;
             }
@@ -19259,6 +19281,103 @@ mod inline_table_anchor_cursor_tests {
             next_column > 0 && next_page > 0 && saved > 0,
             "{next_column} {next_page} {saved}"
         );
+    }
+
+    /// #1001: only the table drops that space. A picture after a column break keeps it, also when it
+    /// does not fit in the column before.
+    #[test]
+    fn a_picture_after_a_column_break_keeps_its_space_before() {
+        for filler in 1..60 {
+            let (mut plain, strip) = strip_document(filler);
+            let para = &mut plain.sections[0].paragraphs[strip];
+            hold_a_picture(para);
+            let Control::Picture(picture) = &mut para.controls[0] else {
+                unreachable!()
+            };
+            picture.height.0 = 9000;
+            para.header.break_type |= 0x08;
+            put_in_two_columns(&mut plain);
+            let spaced = with_six_points_before(&plain, strip);
+            assert!(flowing_columns(&spaced.sections[0], 10_000.0), "setup");
+
+            let after = |doc: &Document| place_of(doc, crate::segment_map::kind::PARA, strip + 1);
+            let (plain, spaced) = (after(&plain), after(&spaced));
+            assert_eq!((spaced.0, spaced.1), (plain.0, plain.1), "{filler}");
+            assert!(
+                (spaced.2 - plain.2 - 6.0).abs() < 0.01,
+                "{filler}: {spaced:?} {plain:?}"
+            );
+        }
+    }
+
+    /// #1001: a table that fits in the next column without its space before goes there, and does
+    /// not skip the column.
+    #[test]
+    fn a_table_that_fits_the_next_column_without_its_space_goes_there() {
+        let mut next_column = 0;
+        for filler in 1..40 {
+            let (mut plain, strip) = strip_document(filler);
+            let Control::SectionDef(def) = &mut plain.sections[0].paragraphs[0].controls[0] else {
+                unreachable!()
+            };
+            let page = def.page.as_mut().expect("page definition");
+            let margins = page.margin_top.0
+                + page.margin_bottom.0
+                + page.margin_header.0
+                + page.margin_footer.0;
+            page.height.0 = margins + 50_000;
+            set_table_height(&mut plain, strip, 49_500);
+            put_in_two_columns(&mut plain);
+            let spaced = with_six_points_before(&plain, strip);
+            assert!(flowing_columns(&spaced.sections[0], 10_000.0), "setup");
+
+            let [before, table, _] = places_around(&spaced, strip);
+            let [_, expected, _] = places_around(&plain, strip);
+            assert_eq!((table.0, table.1), (expected.0, expected.1), "{filler}");
+            assert!((table.2 - expected.2).abs() < 0.01, "{filler}");
+            next_column += usize::from(table.0 == before.0 && table.1 > before.1);
+        }
+        assert!(next_column > 0);
+    }
+
+    /// #1001: a table in a paragraph that keeps its lines together drops that space too, in one
+    /// column, and its saved line is at the top of the page.
+    #[test]
+    fn a_kept_table_that_leaves_its_page_drops_its_space_before() {
+        let mut moves = 0;
+        for filler in 20..50 {
+            let (mut plain, strip) = strip_document(filler);
+            set_table_height(&mut plain, strip, 9000);
+            let mut spaced = with_six_points_before(&plain, strip);
+            for doc in [&mut plain, &mut spaced] {
+                let para = &mut doc.sections[0].paragraphs[strip];
+                let mut shape = doc.header.para_shapes[para.para_shape.0 as usize].clone();
+                shape.attr1 |= 1 << 18;
+                para.para_shape.0 = doc.header.para_shapes.len() as u16;
+                doc.header.para_shapes.push(shape);
+            }
+            let [before, table, after] = places_around(&spaced, strip);
+            let [_, plain_table, plain_after] = places_around(&plain, strip);
+            if table.0 == before.0 || table.0 != plain_table.0 {
+                continue;
+            }
+            moves += 1;
+            assert!(
+                (table.2 - plain_table.2).abs() < 0.01,
+                "{filler}: {table:?} {plain_table:?}"
+            );
+            assert!(
+                (after.2 - plain_after.2).abs() < 0.01,
+                "{filler}: {after:?} {plain_after:?}"
+            );
+
+            let mut fonts = crate::fonts::tests::isolated_layout_font(&mut spaced);
+            let mut warnings = crate::RenderIssueAccumulator::new();
+            crate::lineseg::synthesize_linesegs(&mut spaced, &mut fonts, &mut warnings);
+            let at = |index: usize| spaced.sections[0].paragraphs[index].line_segs[0].v_pos;
+            assert_eq!(at(strip), 0, "{filler}");
+        }
+        assert!(moves > 0);
     }
 
     /// #1001: a table of the second column that moves to the next page is drawn in that column,
