@@ -62,8 +62,8 @@ pub struct DocumentSpecV2 {
     pub report_blocks: ReportBlocksSpec,
 }
 
-/// `report_blocks` (#620). Both keys default to `false`, which leaves the output unchanged.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// `report_blocks` (#620). Every key is off by default, which leaves the output unchanged.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReportBlocksSpec {
     /// Front table of contents over the `개요 2`/`개요 3` headings, with page numbers from a
@@ -71,9 +71,28 @@ pub struct ReportBlocksSpec {
     /// section 0, heading or not: a floating visual goes to the first text paragraph instead.
     #[serde(default)]
     pub toc: bool,
+    /// Table of contents after the front matter, for the body sections only (2.1, #885).
+    #[serde(
+        default,
+        deserialize_with = "stated",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub body_toc: Option<BodyTocSpec>,
     /// Each `개요 3` heading of the form `N. Title` becomes a 1x3 section strip.
     #[serde(default)]
     pub section_strips: bool,
+}
+
+/// `report_blocks.body_toc` (#885): the numbered body, as the first and last of its
+/// `document.sections` ids. The contents stand on a page of their own at the end of the section
+/// before it, list the `개요 2`/`개요 3` headings of the body, and the body counts from page 1
+/// through all of its sections. Unlike `toc`, nothing here is best effort: a body without a
+/// heading, or contents that do not fit one page, fail the compose.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BodyTocSpec {
+    pub first_section: String,
+    pub last_section: String,
 }
 
 /// Document-level table defaults (#296). Every key is optional; omitted keys keep the
@@ -371,6 +390,8 @@ pub struct CompiledSpecV2 {
     pub document: hwp_model::Document,
     pub report: ComposeReportV2,
     pub body_sources: document_spec::BodySources,
+    /// The contents `report_blocks.body_toc` inserted, with placeholder page numbers.
+    pub body_toc: Option<hwp_convert::report_blocks::TocPlan>,
 }
 
 pub fn parse_spec_v2(input: &str, format: SpecInputFormat) -> Result<DocumentSpecV2, ComposeError> {
@@ -397,19 +418,24 @@ pub fn compile_spec_v2_with_fonts(
     font_files: Option<&[PathBuf]>,
 ) -> Result<CompiledSpecV2, ComposeError> {
     let target = TargetFormat::from_output(output)?;
+    // `validate_v2` reports what is wrong with the range, once the base document compiles.
+    let body = body_toc_range(spec, &mut Vec::new());
     let CompiledSpec {
         mut document,
         report: base_report,
         mut body_tables,
         body_sources,
-    } = document_spec::compile_spec_with_placement(
+    } = document_spec::compile_spec_with_options(
         &spec.document,
         base_dir,
         output,
         dry_run,
         false,
         roots,
-        spec.tables.placement,
+        document_spec::CompileOptions {
+            placement: spec.tables.placement,
+            continued_numbers: body.clone().unwrap_or_default(),
+        },
         "$.document",
     )
     .map_err(under_document)?;
@@ -470,9 +496,50 @@ pub fn compile_spec_v2_with_fonts(
             }
         }
     }
-    if spec.report_blocks.section_strips {
-        hwp_convert::report_blocks::apply_section_strips(&mut document);
-    }
+    let strips = if !spec.report_blocks.section_strips {
+        0
+    } else if spec.report_blocks.toc {
+        // The output of `toc` stays as it was, also on a narrow page.
+        hwp_convert::report_blocks::apply_section_strips(&mut document)
+    } else {
+        // A strip stays inside a page narrower than the one it is made for.
+        let width = |section: usize, paragraph: usize| {
+            let line = body_sources.line_width(section, paragraph);
+            line.min(hwp_convert::report_blocks::STRIP_WIDTH)
+        };
+        refuse_strips_without_room(&document, &body_sources, &width).map_err(under_document)?;
+        hwp_convert::report_blocks::apply_section_strips_with(&mut document, width)
+    };
+    let body_toc = match body {
+        Some(body) => {
+            // A section break in a block gives one entry several sections.
+            let mut compiled = (0..document.sections.len()).filter(|&section| {
+                body_sources
+                    .spec_section(section, 0)
+                    .is_some_and(|from| body.contains(&from))
+            });
+            let first = compiled.next().unwrap_or_default();
+            let last = compiled.next_back().unwrap_or(first);
+            let plan = hwp_convert::report_blocks::insert_body_toc(&mut document, first..last + 1)
+                .map_err(|reason| match reason {
+                    hwp_convert::report_blocks::BodyTocError::MissingLabel {
+                        section,
+                        paragraph,
+                    } => under_document(compile_error(
+                        body_sources.path(section, paragraph),
+                        reason.to_string(),
+                    )),
+                    hwp_convert::report_blocks::BodyTocError::Invalid(message) => {
+                        compile_error("$.report_blocks.body_toc", message)
+                    }
+                })?;
+            Some(plan)
+        }
+        None => None,
+    };
+    // Counted here, so the report has the strips, the contents and the text of native shapes too.
+    let paragraphs = document_spec::count_document_paragraphs(&document);
+    let toc_tables = usize::from(body_toc.is_some());
     document.meta.source_format = "document-spec-v2".to_string();
     document.meta.source_version = match spec.version {
         SpecVersionV2::V2 => "2.0",
@@ -482,6 +549,7 @@ pub fn compile_spec_v2_with_fonts(
     Ok(CompiledSpecV2 {
         document,
         body_sources,
+        body_toc,
         report: ComposeReportV2 {
             schema_version: spec.version,
             base_schema_version: document_spec::SpecVersion::V1,
@@ -489,8 +557,8 @@ pub fn compile_spec_v2_with_fonts(
             deterministic: true,
             target_format: target.name().to_string(),
             sections: base_report.sections,
-            paragraphs: base_report.paragraphs,
-            tables: base_report.tables,
+            paragraphs,
+            tables: base_report.tables + strips + toc_tables,
             images: base_report.images
                 + reports
                     .iter()
@@ -724,6 +792,7 @@ fn refuse_report_blocks_in_columns(
     }
     for (on, name) in [
         (blocks.toc, "toc"),
+        (blocks.body_toc.is_some(), "body_toc"),
         (blocks.section_strips, "section_strips"),
     ] {
         if on {
@@ -738,8 +807,36 @@ fn refuse_report_blocks_in_columns(
     Ok(())
 }
 
+/// A strip has a number cell of a fixed width, so a narrow page leaves its title no room.
+fn refuse_strips_without_room(
+    document: &hwp_model::Document,
+    sources: &document_spec::BodySources,
+    width: &impl Fn(usize, usize) -> i32,
+) -> Result<(), ComposeError> {
+    let least = hwp_convert::report_blocks::min_strip_width(document);
+    for (at, section) in document.sections.iter().enumerate() {
+        for (index, paragraph) in section.paragraphs.iter().enumerate() {
+            let width = width(at, index);
+            if width < least
+                && hwp_convert::report_blocks::section_strip_heading(document, paragraph).is_some()
+            {
+                let mm = |unit: i32| f64::from(unit) * 25.4 / 7200.;
+                return Err(compile_error(
+                    sources.path(at, index),
+                    format!(
+                        "a section strip needs a line of at least {:.3} mm, and this page gives {:.3} mm. Use a wider page or smaller side margins, or turn section_strips off",
+                        mm(least),
+                        mm(width)
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The path of a 1.0 compiler error starts at the root of its own document, which a 2.x spec holds
-/// under `document`. Its messages are right already (`root` of `compile_spec_with_placement`).
+/// under `document`. Its messages are right already (`root` of `compile_spec_with_options`).
 fn under_document(mut error: ComposeError) -> ComposeError {
     let place = |path: &mut String| {
         if path.starts_with('$') {
@@ -823,6 +920,81 @@ fn refuse_visual_in_columns(
     ))
 }
 
+/// The `document.sections` entries `report_blocks.body_toc` numbers, or `None` without the option
+/// or with ids that name no such range. Everything the option refuses goes to `issues`.
+fn body_toc_range(
+    spec: &DocumentSpecV2,
+    issues: &mut Vec<SpecIssue>,
+) -> Option<std::ops::Range<usize>> {
+    const PATH: &str = "$.report_blocks.body_toc";
+    let toc = spec.report_blocks.body_toc.as_ref()?;
+    if spec.version == SpecVersionV2::V2 {
+        issues.push(issue(
+            "body_toc_requires_v2_1",
+            PATH,
+            "body_toc requires version 2.1",
+        ));
+    }
+    if spec.report_blocks.toc {
+        issues.push(issue(
+            "invalid_value",
+            "$.report_blocks.toc",
+            "toc cannot be combined with body_toc: a document has one table of contents",
+        ));
+    }
+    let sections = &spec.document.sections;
+    let mut find = |key: &str, id: &str| {
+        let found = sections.iter().position(|s| s.id.as_deref() == Some(id));
+        if found.is_none() {
+            issues.push(issue(
+                "unknown_reference",
+                format!("{PATH}.{key}"),
+                "no entry of $.document.sections has this id",
+            ));
+        }
+        found
+    };
+    let first = find("first_section", &toc.first_section);
+    let last = find("last_section", &toc.last_section);
+    let (first, last) = (first?, last?);
+    if first == 0 {
+        issues.push(issue(
+            "invalid_value",
+            format!("{PATH}.first_section"),
+            "the contents stand in the section before the body, so the body cannot start with the first section. Use report_blocks.toc for a document without front matter",
+        ));
+        return None;
+    }
+    if last < first {
+        issues.push(issue(
+            "invalid_value",
+            format!("{PATH}.last_section"),
+            "last_section must not come before first_section",
+        ));
+        return None;
+    }
+    for (index, section) in sections.iter().enumerate().take(last + 1) {
+        let Some(number) = &section.page_number else {
+            continue;
+        };
+        let path = format!("$.document.sections[{index}].page_number");
+        if index < first {
+            issues.push(issue(
+                "invalid_value",
+                path,
+                "a section before the body carries no page number with body_toc",
+            ));
+        } else if number.start != 1 {
+            issues.push(issue(
+                "invalid_value",
+                format!("{path}.start"),
+                "body_toc numbers the body from page 1 through all of its sections, so start must be left out or 1",
+            ));
+        }
+    }
+    Some(first..last + 1)
+}
+
 fn validate_v2(
     spec: &DocumentSpecV2,
     base_dir: &Path,
@@ -831,6 +1003,7 @@ fn validate_v2(
     in_columned_entry: &dyn Fn(usize) -> bool,
 ) -> Result<Vec<ResolvedLocation>, ComposeError> {
     let mut issues = Vec::new();
+    body_toc_range(spec, &mut issues);
     let mut locations = Vec::with_capacity(spec.visuals.len());
     if spec.visuals.len() > MAX_VISUALS {
         // Nothing below runs on a list of unlimited length.
@@ -2621,7 +2794,7 @@ mod tests {
             ),
             (
                 include_bytes!("../../../schemas/document-spec-v2.schema.json").as_slice(),
-                "b16ba721956e878c7be748b6e15a6a69042c28d2a4173695c894eca8a2b20597",
+                "15cd3519acad6fc7294eee28c5fb03c7090d0fe870a5ec1a0800ab73db17888a",
             ),
             (
                 include_bytes!("../../../schemas/document-report-v2.schema.json").as_slice(),

@@ -888,6 +888,11 @@ impl BodySources {
         }
     }
 
+    /// The width a line has at a body paragraph, in HWPUNIT.
+    pub(crate) fn line_width(&self, section: usize, paragraph: usize) -> i32 {
+        self.0[section][paragraph].line_width
+    }
+
     /// The spec section a compiled paragraph comes from.
     pub(crate) fn spec_section(&self, section: usize, paragraph: usize) -> Option<usize> {
         Some(self.0.get(section)?.get(paragraph)?.section)
@@ -3228,29 +3233,39 @@ pub fn compile_spec(
     allow_visual_fallback: bool,
     roots: &[PathBuf],
 ) -> Result<CompiledSpec, ComposeError> {
-    compile_spec_with_placement(
+    compile_spec_with_options(
         spec,
         base_dir,
         output,
         dry_run,
         allow_visual_fallback,
         roots,
-        None,
+        CompileOptions::default(),
         "$",
     )
+}
+
+/// What a 2.x spec asks of the compilation of the 1.0 document it holds.
+#[derive(Default)]
+pub(crate) struct CompileOptions {
+    /// The placement of a table that states none.
+    pub placement: Option<TablePlacementSpec>,
+    /// `sections[]` entries whose page number keeps its position but starts nothing: whoever asks
+    /// for this numbers the range.
+    pub continued_numbers: std::ops::Range<usize>,
 }
 
 /// `root` is where the spec holds the body: `$` in 1.0 and `$.document` in 2.x. Messages use it; the
 /// paths of the errors start at `$`.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn compile_spec_with_placement(
+pub(crate) fn compile_spec_with_options(
     spec: &DocumentSpec,
     base_dir: &Path,
     output: &Path,
     dry_run: bool,
     allow_visual_fallback: bool,
     roots: &[PathBuf],
-    placement: Option<TablePlacementSpec>,
+    options: CompileOptions,
     root: &'static str,
 ) -> Result<CompiledSpec, ComposeError> {
     validate_spec(spec, base_dir)?;
@@ -3287,8 +3302,9 @@ pub(crate) fn compile_spec_with_placement(
         roots,
     )?;
     compiler.blocks.hwp_target = hwp_target;
-    compiler.blocks.table_default = placement;
+    compiler.blocks.table_default = options.placement;
     compiler.blocks.root = root;
+    compiler.continued_numbers = options.continued_numbers;
     compiler.compile()
 }
 
@@ -4705,6 +4721,7 @@ struct Compiler<'a> {
     report: ComposeReport,
     body_tables: Vec<BodyTable>,
     body_sources: BodySources,
+    continued_numbers: std::ops::Range<usize>,
 }
 
 impl<'a> Compiler<'a> {
@@ -4748,6 +4765,7 @@ impl<'a> Compiler<'a> {
             },
             body_tables: Vec::new(),
             body_sources: BodySources::default(),
+            continued_numbers: 0..0,
         };
         compiler.blocks.compile_styles(&spec.styles)?;
         compiler.blocks.compile_lists(&spec.lists)?;
@@ -5009,18 +5027,20 @@ impl<'a> Compiler<'a> {
                 self.blocks.document.header.properties.start_numbers[0] =
                     u16::try_from(page_number.start).expect("validated page number");
             }
-            let mut new_number = Vec::with_capacity(6);
-            new_number.extend_from_slice(&0_u32.to_le_bytes());
-            new_number.extend_from_slice(
-                &u16::try_from(page_number.start)
-                    .expect("validated page number")
-                    .to_le_bytes(),
-            );
-            append_control(
-                &mut paragraph,
-                hwp_model::ctrl_char::PAGE_CONTROL,
-                generic_control(*b"nwno", new_number),
-            )?;
+            if !self.continued_numbers.contains(&section_index) {
+                let mut new_number = Vec::with_capacity(6);
+                new_number.extend_from_slice(&0_u32.to_le_bytes());
+                new_number.extend_from_slice(
+                    &u16::try_from(page_number.start)
+                        .expect("validated page number")
+                        .to_le_bytes(),
+                );
+                append_control(
+                    &mut paragraph,
+                    hwp_model::ctrl_char::PAGE_CONTROL,
+                    generic_control(*b"nwno", new_number),
+                )?;
+            }
 
             let side = page_number
                 .suffix
@@ -5671,7 +5691,8 @@ fn pt_to_hwp(value: f32) -> i32 {
     (f64::from(value) * f64::from(hwp_model::HwpUnit::PER_PT)).round() as i32
 }
 
-fn count_document_paragraphs(document: &hwp_model::Document) -> usize {
+/// Paragraphs of the body, the tables and the nested lists of `document`.
+pub fn count_document_paragraphs(document: &hwp_model::Document) -> usize {
     fn count(paragraph: &hwp_model::Paragraph) -> usize {
         1 + paragraph
             .controls
