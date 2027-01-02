@@ -95,8 +95,9 @@ Per paragraph, prepare `footnote::para_marks`/`para_notes` (collecting footnote 
   band, which shading and a border cover, ends at `last_y + max_size*0.4 + spacing_bottom`. The next
   paragraph starts where the line spacing puts it instead, as the synthesized lines do
   (`line_spacing_past_band`), except that tight text keeps the whole band next to shading, a border or
-  an object in the flow (`next_paragraph_top`, #1005). A new column region opens where the line spacing
-  puts it, which can be inside that band. Plain text starts there; shading, a border or an object in
+  an object in the flow (`next_paragraph_top`, #1005). A new column region opens 1136 HWPUNIT below
+  the lowest line above it, without the line spacing and the space after (rule B22), which can be
+  inside that band. Plain text starts there; shading, a border or an object in
   the flow starts below the band in every column of the region (`TightText::above`). The pass that
   decides saved positions takes the end of a paragraph from its synthesized lines (`saved_end`), so a
   keep rule changes no saved position. Center and right alignment are corrected
