@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Hancom verification-set generator.
 #
-# The default Phase 2.2 set creates exactly fourteen private documents: one HWP and one
+# The default Phase 2.2 set creates exactly twelve private documents: one HWP and one
 # HWPX for every canonical official-document profile. It self-rereads, validates, and
 # hash-indexes each artifact, but never creates a Hancom pass receipt. Genuine Hancom
 # observations stay a separate human step; see docs/hancom-verification-checklist.md.
@@ -21,7 +21,7 @@ if [[ "${1:-}" == "--legacy" ]]; then
   shift
 fi
 DEST="${1:-$HOME/Documents/hwp-verification}"
-export HWP_FONT_DIR="$REPO/fonts"   # hwp5 합성 lineseg 계산에 필수(5.1.x)
+export HWP_FONT_DIR="$REPO/fonts"   # required to synthesize line segments for .hwp
 
 # Phase 2.2 verification bundles are private evidence. Resolve both paths
 # before creating the destination so repository paths and symlink aliases are
@@ -48,13 +48,23 @@ if [[ ! -x "$HWP" ]]; then
 fi
 [[ -x "$HWP" ]] || { echo "ahwp 바이너리 없음"; exit 1; }
 
+# Both modes remove what they made here, also when the command that made it reports a failure.
+WORK="" STAGE=""
+trap 'rm -rf ${WORK:+"$WORK"} ${STAGE:+"$STAGE"}' EXIT
+# Without a directory the files below would go to the root of the file system.
+WORK="$(mktemp -d)" && [[ -n "$WORK" ]] || {
+  echo "임시 디렉터리를 만들 수 없음. 남은 공간과 폴더 권한을 확인하세요(Linux에서는 TMPDIR로 위치를 바꿀 수 있음)." >&2
+  exit 1
+}
+
 if [[ "$MODE" == "phase-02.2" ]]; then
   # Legacy mode reports individual failures. The Phase 2.2 bundle must stop
   # on the first one and preserve the previously published index.
   set -e
-  WORK="$(mktemp -d)"
-  STAGE="$(mktemp -d "$DEST/.phase-02.2-stage.XXXXXX")"
-  trap 'rm -rf "$WORK" "$STAGE"' EXIT
+  STAGE="$(mktemp -d "$DEST/.phase-02.2-stage.XXXXXX")" && [[ -n "$STAGE" ]] || {
+    echo "대상 폴더에 임시 디렉터리를 만들 수 없음: $DEST. 남은 공간과 폴더 권한을 확인하세요." >&2
+    exit 1
+  }
   INDEX="$DEST/phase-02.2-index.tsv"
   STAGED_INDEX="$STAGE/phase-02.2-index.tsv"
   MARKS='1. | 가. | 1) | 가) | (1) | (가) | ① | ㉮'
@@ -160,7 +170,10 @@ if not result.get("valid") or result.get("warnings"):
   # published fourteen artifacts) would keep its retired files alongside the new
   # ones while the index and the count below claim twelve. Clear the whole
   # generation before publishing so glob-based consumers see exactly the indexed set.
-  rm -f "$DEST"/phase-02.2-*.hwp "$DEST"/phase-02.2-*.hwpx
+  # By name: a copy that someone keeps under a name of their own stays.
+  for profile in official report plan notice minutes press gaejosik; do
+    rm -f "$DEST/phase-02.2-$profile.hwp" "$DEST/phase-02.2-$profile.hwpx"
+  done
 
   # The index is the completion receipt. Publish it only after every staged
   # artifact passed self-reread and structure validation.
@@ -177,9 +190,6 @@ if not result.get("valid") or result.get("warnings"):
   echo 'No Hancom observation or pass receipt has been created.'
   exit 0
 fi
-
-WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
 
 FIX="$REPO/fixtures/hwp5"
 # Representative approval document with %fmu formula, table and page number; skip A5/A6 if absent.
