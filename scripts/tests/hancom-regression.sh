@@ -12,9 +12,13 @@
 # The hwp binary and the delegated generator are stubbed (scripts/tests/stub-*),
 # so this runs in about a minute and needs no release build. What is under test
 # is the gate's own control flow, which does not depend on real HWP bytes. The
-# one exception is the font-manifest end-to-end check, which runs the debug
-# binary's certify on an emitted policy (HWP_REGRESSION_CERTIFY_BIN overrides).
+# two exceptions are the font-manifest end-to-end check, which runs the debug
+# binary's certify on an emitted policy (HWP_REGRESSION_CERTIFY_BIN overrides),
+# and the cases that run the real tools/gen_verification_set.sh with the stub
+# binary: Series O under failglob, its cleanup, and a directory it cannot make.
 set -uo pipefail
+# A caller's POSIX mode would keep bash from reading BASH_ENV in the cases that set it.
+unset POSIXLY_CORRECT
 
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 GATE="$REPO/scripts/hancom-regression.sh"
@@ -22,8 +26,17 @@ STUB_HWP="$REPO/scripts/tests/stub-hwp.sh"
 STUB_GEN="$REPO/scripts/tests/stub-generator.sh"
 INDEX_NAME='hancom-regression-index.json'
 
-ROOT="$(mktemp -d)"
-trap 'rm -rf "$ROOT"' EXIT
+# Without it every path below would start at the root of the file system.
+ROOT="$(mktemp -d)" && [ -n "$ROOT" ] || { echo 'no temporary directory' >&2; exit 1; }
+trap 'rm -rf "$ROOT" ${STUBS:+"$STUBS"}' EXIT
+# The stubs go first in PATH, which a colon in the path of the temporary directory would split.
+case "$ROOT" in
+  *:*) STUBS="$(mktemp -d /tmp/hancom-regression-stubs.XXXXXX)" ;;
+  *) STUBS="$ROOT/stubs" && mkdir "$STUBS" ;;
+esac && [ -n "$STUBS" ] || { echo 'no directory for the stubs' >&2; exit 1; }
+
+# Bash expands the value of BASH_ENV, so the path goes in a variable of its own.
+shell_env=('BASH_ENV=$SHELL_ENV_FILE' "SHELL_ENV_FILE=$ROOT/shell-env")
 
 failures=0
 pass() { printf 'ok   %s\n' "$1"; }
@@ -39,6 +52,9 @@ run_gate() {
   printf '%s' "$status"
 }
 
+# Whether a staging directory is left. From inside: the path can hold characters of a pattern.
+staging_in() { (cd "$1" && compgen -G '.staging-*') >/dev/null 2>&1; }
+
 # Exercise the same path forms users commonly pass from the repository root.
 # The gate must resolve both executables before its P3 directory change.
 run_gate_relative_paths() {
@@ -50,6 +66,14 @@ run_gate_relative_paths() {
       HWP_REGRESSION_GENERATOR='scripts/tests/stub-generator.sh' "$@" \
       bash "$GATE" "$dest") >"$dest.log" 2>&1 || status=$?
   printf '%s' "$status"
+}
+
+# The path and hash of every file that `current` in destination $1 serves.
+served_files() { (cd -P "$1/current/" && find . -type f -exec shasum -a 256 {} + | sort); }
+# Does destination $1 still serve exactly the files listed in $2? A failed listing is no yes.
+serves_same_files() {
+  local now
+  now="$(served_files "$1")" && [[ "$2" == *"$INDEX_NAME"* && "$now" == "$2" ]]
 }
 
 # The expected-case manifest as the gate itself declares it, so the coverage
@@ -84,7 +108,7 @@ if [[ ! -e "$dest/current" ]]; then
 else
   fail 'delegated early exit' "current exists at $dest/current"
 fi
-if compgen -G "$dest/.staging-*" >/dev/null; then
+if staging_in "$dest"; then
   fail 'delegated early exit' 'the staging directory survived the trap'
 else
   pass 'delegated early exit removes the staging directory'
@@ -178,19 +202,32 @@ fi
 
 # --- 3. a failed rerun leaves the previous generation untouched --------------
 before_target="$(readlink "$dest/current")"
-before_hash="$(shasum -a 256 "$index" | awk '{print $1}')"
-before_count="$(find "$dest/current" -type f | wc -l | tr -d ' ')"
+before_files="$(served_files "$dest")" || before_files=''
 status="$(run_gate "$dest" STUB_EARLY_EXIT=3)"
 after_target="$(readlink "$dest/current")"
-after_hash="$(shasum -a 256 "$index" | awk '{print $1}')"
-after_count="$(find "$dest/current" -type f | wc -l | tr -d ' ')"
-if [[ "$status" == '1' && "$before_target" == "$after_target" \
-  && "$before_hash" == "$after_hash" && "$before_count" == "$after_count" ]]; then
+if [[ "$status" == '1' && "$before_target" == "$after_target" ]] \
+  && serves_same_files "$dest" "$before_files"; then
   pass 'a failed rerun leaves the previous generation byte-identical'
 else
-  fail 'failed rerun' "status=$status target $before_target -> $after_target, index $before_hash -> $after_hash, files $before_count -> $after_count"
+  fail 'failed rerun' "status=$status target $before_target -> $after_target, files: $(diff <(echo "$before_files") <(served_files "$dest") | head -4)"
 fi
-if compgen -G "$dest/.staging-*" >/dev/null; then
+# The comparison itself has to see one changed and one missing file that is not the index.
+cp -RP "$dest" "$ROOT/mutated"
+victim="$ROOT/mutated/current/$(cd "$dest/current/" \
+  && find . -type f ! -name "$INDEX_NAME" | sort | sed -n 1p)"
+seen=''
+serves_same_files "$ROOT/mutated" "$before_files" || seen='unchanged '
+echo 'changed' >>"$victim"
+serves_same_files "$ROOT/mutated" "$before_files" || seen+='changed '
+cp "$dest/${victim#"$ROOT/mutated/"}" "$victim" && serves_same_files "$ROOT/mutated" "$before_files" \
+  && rm "$victim" && [[ ! -e "$victim" ]] \
+  && { serves_same_files "$ROOT/mutated" "$before_files" || seen+='removed'; }
+if [[ "$seen" == 'changed removed' ]]; then
+  pass 'the served file comparison sees a changed and a removed file'
+else
+  fail 'served file comparison' "differences seen for: $seen"
+fi
+if staging_in "$dest"; then
   fail 'failed rerun' 'a staging directory was left behind'
 else
   pass 'a failed rerun leaves no staging directory'
@@ -208,7 +245,8 @@ echo 'observed' >"$dest/current/receipts/kept.txt"
 sleep 1 # a generation is named by the second
 status="$(run_gate "$dest")"
 after_target="$(readlink "$dest/current")"
-stray="$(find "$dest" -type l ! -path "$dest/current" | wc -l | tr -d ' ')"
+# From inside: `-path` takes a pattern, and the path of the temporary directory can hold a bracket.
+stray="$(cd "$dest" && find . -type l ! -path ./current | wc -l | tr -d ' ')"
 if [[ "$status" == '3' && "$before_target" != "$after_target" \
   && -f "$dest/current/$INDEX_NAME" && "$stray" == '0' \
   && -f "$dest/${before_target%/}/receipts/kept.txt" ]]; then
@@ -222,17 +260,22 @@ fi
 # $real is the replaced command, $calls the number of this call.
 stubs=0
 stub_command() { # name, shell code that runs before the real command
-  STUB_DIR="$ROOT/stub-$1-$((stubs += 1))"
+  STUB_DIR="$STUBS/$1-$((stubs += 1))"
   mkdir -p "$STUB_DIR"
   cat >"$STUB_DIR/$1" <<STUB
 #!/usr/bin/env bash
-real="$(command -v "$1")"
-calls=\$((\$(cat "$STUB_DIR/calls" 2>/dev/null || echo 0) + 1))
-echo "\$calls" >"$STUB_DIR/calls"
+real=$(printf '%q' "$(command -v "$1")")
+calls=\$((\$(cat "\${0%/*}/calls" 2>/dev/null || echo 0) + 1))
+echo "\$calls" >"\${0%/*}/calls"
 $2
 exec "\$real" "\$@"
 STUB
   chmod +x "$STUB_DIR/$1"
+}
+# Stub code that runs when the name of an operand matches. Only the last path component counts: the
+# temporary directory can have any name.
+on_entry() { # pattern, shell code
+  printf 'for entry; do case "${entry##*/}" in %s) %s ;; esac; done' "$1" "$2"
 }
 # A destination with one published generation and a receipt in it.
 published_destination() { # name
@@ -242,6 +285,7 @@ published_destination() { # name
   first="$(readlink "$late/current")"
   first="${first%/}"
   echo 'observed' >"$late/current/receipts/kept.txt"
+  first_files="$(served_files "$late")" || first_files=''
   sleep 1
 }
 generations_in() { find "$1" -mindepth 1 -maxdepth 1 -name 'gen-*' | wc -l | tr -d ' '; }
@@ -250,7 +294,8 @@ nothing_published() { # title, status
   local extra
   extra="$(find "$late" -mindepth 1 -maxdepth 1 ! -name current ! -name "$first" | wc -l | tr -d ' ')"
   if [[ "$2" == '1' && "$(readlink "$late/current")" == "$first" \
-    && -f "$late/current/receipts/kept.txt" && "$extra" == '0' ]] \
+    && "$first_files" == *receipts/kept.txt* && "$extra" == '0' ]] \
+    && serves_same_files "$late" "$first_files" \
     && grep -F 'could not be switched; nothing was published' "$late.log" >/dev/null; then
     pass "$1"
   else
@@ -272,7 +317,39 @@ fi'
 nothing_published 'a switch that fails half way leaves no generation and no link' \
   "$(run_gate "$late" PATH="$STUB_DIR:$PATH")"
 
+# The same half way failure, with `current` readable only once: that look decides both the
+# status and the removal.
+patched="$ROOT/one-look-gate.sh"
+sed 's/^serves() {$/&\
+  LOOKUPS=$((${LOOKUPS:-0} + 1)); [[ "$LOOKUPS" -lt 2 ]] || return 2/' "$GATE" >"$patched"
 sleep 1
+status=0
+env PATH="$STUB_DIR:$PATH" HWP_BIN="$STUB_HWP" HWP_REGRESSION_GENERATOR="$STUB_GEN" HWP_REGRESSION_REPO="$REPO" \
+  bash "$patched" "$late" >"$late.log" 2>&1 || status=$?
+if cmp -s "$GATE" "$patched"; then
+  fail 'one look at current' 'the line this check changes is not in the script'
+else
+  nothing_published 'a failed switch leaves no generation when a later look fails' "$status"
+fi
+
+# `Current` on a volume that ignores case: the listing alone does not prove an absence.
+patched="$ROOT/spelling-gate.sh"
+sed 's/^  \[\[ "$CURRENT" -ef "$1" \]\] && return 0$/  false \&\& return 0/
+s/os\.listdir(sys\.argv\[1\])/["Current"]/' "$GATE" >"$patched"
+published_destination spelling
+status=0
+env HWP_BIN="$STUB_HWP" HWP_REGRESSION_GENERATOR="$STUB_GEN" HWP_REGRESSION_REPO="$REPO" \
+  bash "$patched" "$late" >"$late.log" 2>&1 || status=$?
+if [[ "$(diff "$GATE" "$patched" | grep -c '^>')" != '2' ]]; then
+  fail 'spelling of current' 'a line this check changes is not in the script'
+elif [[ "$status" == '4' && -f "$late/current/$INDEX_NAME" \
+  && -f "$late/$first/receipts/kept.txt" ]]; then
+  pass 'a current listed in another case is not taken for absent'
+else
+  fail 'spelling of current' "status=$status current=$(readlink "$late/current")"
+fi
+
+published_destination swap-reported
 stub_command python3 'if [[ "${!#}" == */current ]]; then "$real" "$@"; exit 1; fi'
 status="$(run_gate "$late" PATH="$STUB_DIR:$PATH")"
 second="$(readlink "$late/current")"
@@ -337,6 +414,26 @@ else
   fail 'failed lookup' "status=$status current=$(readlink "$late/current")"
 fi
 
+# Every look at `current` failing at once is not the same as `current` being absent.
+published_destination unreadable
+patched="$ROOT/unreadable-gate.sh"
+# The name is longer than any file system takes, so -ef, -L and -e all fail.
+sed 's/^serves() {$/&\
+  local CURRENT="$DEST\/$(printf "%0300d" 0)\/current"/' "$GATE" >"$patched"
+status=0
+# An `ls` that colors or quotes every name must not make the link look absent either.
+stub_command ls '"$real" "$@" | sed "s/.*/\"&\"/"; exit'
+env PATH="$STUB_DIR:$PATH" HWP_BIN="$STUB_HWP" HWP_REGRESSION_GENERATOR="$STUB_GEN" HWP_REGRESSION_REPO="$REPO" \
+  bash "$patched" "$late" >"$late.log" 2>&1 || status=$?
+if cmp -s "$GATE" "$patched"; then
+  fail 'unreadable current' 'the line this check changes is not in the script'
+elif [[ "$status" == '4' && "$(readlink "$late/current")" != "$first" \
+  && -f "$late/current/$INDEX_NAME" && -f "$late/$first/receipts/kept.txt" ]]; then
+  pass 'a current that cannot be looked up exits 4 and removes no generation'
+else
+  fail 'unreadable current' "status=$status current=$(readlink "$late/current")"
+fi
+
 # The status is about `current`, not about whoever reads the output.
 late="$ROOT/reader"
 mkdir -p "$late"
@@ -347,6 +444,18 @@ if [[ "$status" == '3' && -f "$late/current/$INDEX_NAME" ]]; then
   pass 'a reader that stops early does not change the status'
 else
   fail 'early reader' "expected exit 3, got $status"
+fi
+
+# Every progress line is refused, from the first one on.
+late="$ROOT/closed-output"
+mkdir -p "$late"
+status=0
+env HWP_BIN="$STUB_HWP" HWP_REGRESSION_GENERATOR="$STUB_GEN" \
+  bash "$GATE" "$late" >&- 2>"$late.log" || status=$?
+if [[ "$status" == '3' && -f "$late/current/$INDEX_NAME" ]]; then
+  pass 'progress that nobody can read does not end the run'
+else
+  fail 'closed output' "expected exit 3, got $status"
 fi
 
 late="$ROOT/no-reader"
@@ -373,7 +482,7 @@ fi
 # Names from a failed command must not decide what is deleted, first publication included.
 for tool in basename readlink; do
   if [[ "$tool" == basename ]]; then
-    stub_command basename 'case "$*" in */gen-*) exit 1 ;; esac'
+    stub_command basename "$(on_entry 'gen-*' 'exit 1')"
   else
     stub_command readlink 'if ((calls >= 2)); then exit 1; fi'
   fi
@@ -400,7 +509,7 @@ done
 
 published_destination prune
 mkdir "$late/gen-00000000T000000Z"
-stub_command rm 'case "$*" in *gen-00000000T000000Z*) exit 1 ;; esac'
+stub_command rm "$(on_entry 'gen-00000000T000000Z' 'exit 1')"
 status="$(run_gate "$late" PATH="$STUB_DIR:$PATH")"
 if [[ "$status" == '3' && "$(readlink "$late/current")" != "$first" \
   && -f "$late/current/$INDEX_NAME" && -f "$late/$first/receipts/kept.txt" ]] \
@@ -417,7 +526,175 @@ else
   fail 'prune' "status=$status generations $(generations_in "$late")"
 fi
 
+# A lookup that first fails while pruning, after one old generation was cleared for removal.
+published_destination late-unreadable
+mkdir "$late/gen-00000000T000000Z" "$late/gen-00000000T000001Z"
+patched="$ROOT/late-unreadable-gate.sh"
+sed 's/^serves() {$/&\
+  LOOKUPS=$((${LOOKUPS:-0} + 1)); [[ "$LOOKUPS" -lt 3 ]] || return 2/' "$GATE" >"$patched"
+status=0
+env HWP_BIN="$STUB_HWP" HWP_REGRESSION_GENERATOR="$STUB_GEN" HWP_REGRESSION_REPO="$REPO" \
+  bash "$patched" "$late" >"$late.log" 2>&1 || status=$?
+if cmp -s "$GATE" "$patched"; then
+  fail 'late unreadable current' 'the line this check changes is not in the script'
+elif [[ "$status" == '4' && "$(generations_in "$late")" == '4' ]]; then
+  pass 'a lookup that fails while pruning exits 4 and removes no generation'
+else
+  fail 'late unreadable current' "status=$status generations $(generations_in "$late")"
+fi
+
+# A type lookup that fails makes no generation, so nothing is chosen as the previous one or removed.
+published_destination no-type
+mkdir "$late/gen-00000000T000000Z"
+stub_command find "$(on_entry 'gen-*' 'exit 1')"
+status="$(run_gate "$late" PATH="$STUB_DIR:$PATH")"
+if [[ "$status" == '3' && "$(generations_in "$late")" == '3' \
+  && -f "$late/$first/receipts/kept.txt" ]] \
+  && grep -F 'could not be checked; they were kept' "$late.log" >/dev/null; then
+  pass 'a failed type lookup removes no generation and says so'
+else
+  fail 'failed type lookup' "status=$status generations $(generations_in "$late")"
+fi
+
+# Only what the script published is a generation: not a link beside it, not a folder of the owner.
+published_destination foreign
+ln -s current "$late/gen-latest"
+# This one has a generation's name and sorts after the real one.
+ln -s current "$late/gen-99990101T000000Z"
+mkdir "$late/gen-drafts" "$late/gen-00000000T000000Z"
+echo 'mine' >"$late/gen-drafts/note.txt"
+ln -s gen-drafts "$late/gen-00000000T000001Z"
+mkdir "$late/gen-20250101t120000z"
+printf '%s\n' 'shopt -s nocasematch nocaseglob' 'find() { command find -L "$@"; }' >"$ROOT/shell-env"
+status="$(run_gate "$late" "${shell_env[@]}")"
+if [[ "$status" == '3' && "$(readlink "$late/current")" != "$first" \
+  && -f "$late/$first/receipts/kept.txt" ]]; then
+  pass 'a link to current does not hide the previous generation'
+else
+  fail 'alias of current' "status=$status previous generation $first: $(ls "$late" | tr '\n' ' ')"
+fi
+if [[ -f "$late/gen-drafts/note.txt" && -L "$late/gen-latest" \
+  && -L "$late/gen-99990101T000000Z" \
+  && -L "$late/gen-00000000T000001Z" && -d "$late/gen-20250101t120000z" \
+  && ! -e "$late/gen-00000000T000000Z" ]]; then
+  pass 'a prune leaves gen-* entries the script did not create'
+else
+  fail 'foreign gen-* entry' "left: $(ls "$late" | tr '\n' ' ')"
+fi
+
+# A folder of the owner that `current` serves is no generation before the new one.
+published_destination owner-current
+mkdir "$late/gen-00000000T000000Z"
+mv "$late/$first" "$late/gen-drafts"
+rm "$late/current"
+ln -s gen-drafts "$late/current"
+status="$(run_gate "$late")"
+if [[ "$status" == '3' && -d "$late/gen-00000000T000000Z" \
+  && -f "$late/gen-drafts/receipts/kept.txt" ]] \
+  && grep -F 'no old generation was removed' "$late.log" >/dev/null; then
+  pass 'a run after a current that serves another folder removes nothing'
+else
+  fail 'current on a foreign folder' "status=$status left: $(ls "$late" | tr '\n' ' ')"
+fi
+
 # --- 3d. a destination this script cannot use ----------------------------------
+# A refusal leaves no temporary directory either. The stub lists what `mktemp` made, because
+# the one of macOS ignores TMPDIR.
+stub_command mktemp 'made="$("$real" "$@")" || exit
+echo "$made" >>"${0%/*}/made"; echo "$made"; exit'
+MKTEMP_DIR="$STUB_DIR"
+no_temporary_left() { # title
+  local made left=0
+  while IFS= read -r made; do
+    [[ ! -e "$made" ]] || { left=1; rmdir "$made"; }
+  done < <(cat "$MKTEMP_DIR/made" 2>/dev/null)
+  if [[ "$left" -eq 0 ]]; then
+    pass "$1 leaves no temporary directory"
+  else
+    fail "$1" 'a temporary directory was left behind'
+  fi
+}
+# The generator stops before it writes when a directory of its own cannot be made: the only one of the
+# legacy mode, and the second one of the other mode.
+for broken in '1 --legacy' '1' '2'; do
+  # Nothing is made, with a failure or without one, or the directory is made and a failure reported.
+  for code in 1 0 made; do
+    late="$ROOT/generator-${broken// /}-$code"
+    refused="exit $code"
+    [[ "$code" != made ]] || refused='made="$("$real" "$@")"; echo "$made" >>"${0%/*}/made"; echo "$made"; exit 1'
+    stub_command mktemp "[ \"\$calls\" -lt ${broken%% *} ] || { $refused; }
+made=\"\$(\"\$real\" \"\$@\")\" || exit
+echo \"\$made\" >>\"\${0%/*}/made\"; echo \"\$made\"; exit"
+    status=0
+    env PATH="$STUB_DIR:$PATH" HWP_BIN="$STUB_HWP" bash "$REPO/tools/gen_verification_set.sh" \
+      ${broken#"${broken%% *}"} "$late" >"$late.log" 2>&1 || status=$?
+    left="$(while IFS= read -r made; do ls -d "$made" 2>/dev/null; done \
+      < <(cat "$STUB_DIR/made" 2>/dev/null))"
+    if [[ "$status" == '1' && -z "$(ls -A "$late")" && -z "$left" ]] \
+      && grep -F '남은 공간과 폴더 권한을 확인하세요' "$late.log" >/dev/null; then
+      pass "the generator stops without directory $broken (mktemp: $code)"
+    else
+      fail "generator without directory $broken ($code)" "status=$status left: $left"
+    fi
+  done
+done
+late="$ROOT/no-staging"
+mkdir -p "$late"
+stub_command mkdir "$(on_entry '.staging-*' 'exit 1')"
+status="$(run_gate "$late" PATH="$STUB_DIR:$MKTEMP_DIR:$PATH")"
+if [[ "$status" == '2' && -z "$(ls -A "$late")" ]] \
+  && grep -F 'choose a directory you can write to' "$late.log" >/dev/null; then
+  pass 'a destination that takes no new directory is refused with exit 2'
+else
+  fail 'no staging' "expected exit 2, got $status"
+fi
+no_temporary_left 'a destination that takes no new directory'
+stub_command mkdir "$(on_entry '.staging-*' '"$real" "$@"; exit 1')"
+status="$(run_gate "$late" PATH="$STUB_DIR:$PATH")"
+if [[ "$status" == '2' && -z "$(ls -A "$late")" ]]; then
+  pass 'a mkdir that fails after it made the directory leaves nothing behind'
+else
+  fail 'late mkdir failure' "status=$status left: $(ls -A "$late" | tr '\n' ' ')"
+fi
+
+# The refusal cannot be written here: stderr is open for reading only.
+status=0
+env HWP_BIN="$STUB_HWP" HWP_REGRESSION_GENERATOR="$STUB_GEN" PATH="$STUB_DIR:$PATH" \
+  bash "$GATE" "$late" >/dev/null 2</dev/null || status=$?
+if [[ "$status" == '2' && -z "$(ls -A "$late")" ]]; then
+  pass 'a refusal that cannot be written still exits 2'
+else
+  fail 'unwritable refusal' "expected exit 2, got $status"
+fi
+
+# A pipe whose reader has gone away: descriptor 6 writes to it, and nothing reads.
+mkfifo "$ROOT/gone-reader"
+exec 7<>"$ROOT/gone-reader"
+exec 6>"$ROOT/gone-reader" 7>&-
+for refused in "$late" "$ROOT/no-staging.log/below"; do # refused by its staging and by its mkdir
+  status=0
+  env HWP_BIN="$STUB_HWP" HWP_REGRESSION_GENERATOR="$STUB_GEN" PATH="$STUB_DIR:$PATH" \
+    bash "$GATE" "$refused" >/dev/null 2>&6 || status=$?
+  if [[ "$status" == '2' && -z "$(ls -A "$late")" ]]; then
+    pass "a refusal of ${refused##*/} to a reader that has gone away still exits 2"
+  else
+    fail "refusal of ${refused##*/} to a closed pipe" "expected exit 2, got $status"
+  fi
+done
+
+# Without HWP_CERT_FONT_DIR the run warns about the fonts before it generates anything.
+late="$ROOT/gone-diagnostics"
+mkdir -p "$late"
+status=0
+env -u HWP_CERT_FONT_DIR HWP_BIN="$STUB_HWP" HWP_REGRESSION_GENERATOR="$STUB_GEN" \
+  bash "$GATE" "$late" >"$late.log" 2>&6 || status=$?
+if [[ "$status" == '3' && -f "$late/current/$INDEX_NAME" ]]; then
+  pass 'a warning to a reader that has gone away does not end the run'
+else
+  fail 'warning to a closed pipe' "expected exit 3, got $status"
+fi
+exec 6>&-
+
 mkfifo "$ROOT/pipe-destination"
 exec 8<>"$ROOT/pipe-destination" # an open for reading would wait for a writer
 echo 'mine' >"$ROOT/file-destination"
@@ -431,19 +708,89 @@ for kind in pipe file; do
 done
 exec 8>&-
 
+# The open of the lock is where this one fails. In POSIX mode a failed `exec` ends the shell.
+dest="$ROOT/gone-before-lock"
+stub_command shasum 'rmdir "$LOCK_TEST_DEST" 2>/dev/null'
+status="$(run_gate "$dest" PATH="$STUB_DIR:$PATH" LOCK_TEST_DEST="$dest" POSIXLY_CORRECT=1)"
+if [[ "$status" == '2' ]] && grep -F 'the destination cannot be read' "$dest.log" >/dev/null; then
+  pass 'a destination that cannot be opened is refused with exit 2 in POSIX mode'
+else
+  fail 'unopened destination' "expected exit 2, got $status"
+fi
+
+# Options a caller's BASH_ENV turns on.
+printf '%s\n' 'shopt -s nocasematch' >"$ROOT/shell-env"
+mkdir "$ROOT/case-repo"
+mkdir "$ROOT/CASE-REPO" 2>/dev/null || true # the same directory where case does not count
+status=0
+env HWP_BIN="$STUB_HWP" HWP_REGRESSION_GENERATOR="$STUB_GEN" "${shell_env[@]}" \
+  HWP_REGRESSION_REPO="$ROOT/case-repo" bash "$GATE" "$ROOT/CASE-REPO/out" \
+  >"$ROOT/case-repo.log" 2>&1 || status=$?
+if [[ "$status" == '2' && ! -e "$ROOT/CASE-REPO/out" ]] \
+  && grep -F 'outside the repository' "$ROOT/case-repo.log" >/dev/null; then
+  pass 'nocasematch still refuses the repository in another case'
+else
+  fail 'repository in another case' "expected exit 2, got $status"
+fi
+printf '%s\n' 'shopt -s failglob' >"$ROOT/shell-env"
+# Series O comes from the real generator: its own globs match nothing on a first run either.
+# The paths come from the environment: a quote in the checkout path must not break the wrapper.
+printf '%s\n' '#!/usr/bin/env bash' \
+  'case "$1" in --legacy) exec bash "$LEGACY_GEN" "$@" ;; esac' \
+  'exec bash "$SERIES_O_GEN" "$@"' >"$ROOT/real-series-o.sh"
+chmod +x "$ROOT/real-series-o.sh"
+dest="$ROOT/failglob"
+status="$(run_gate "$dest" "${shell_env[@]}" HWP_REGRESSION_GENERATOR="$ROOT/real-series-o.sh" \
+  LEGACY_GEN="$STUB_GEN" SERIES_O_GEN="$REPO/tools/gen_verification_set.sh")"
+if [[ "$status" == '3' && -L "$dest/current" ]]; then
+  pass 'failglob does not stop a first run'
+else
+  fail 'failglob on a first run' "expected exit 3, got $status"
+fi
+
+# The generator clears the files of its own sets, the retired profile included, and no other.
+late="$ROOT/kept-copy"
+mkdir "$late"
+for name in gaejosik.hwp gaejosik.hwpx report-copy.hwpx; do
+  echo 'old' >"$late/phase-02.2-$name"
+done
+status=0
+env "${shell_env[@]}" HWP_BIN="$STUB_HWP" bash "$REPO/tools/gen_verification_set.sh" "$late" \
+  >"$late.log" 2>&1 || status=$?
+if [[ "$status" == '0' && -f "$late/phase-02.2-report-copy.hwpx" && -f "$late/phase-02.2-report.hwpx" ]] \
+  && ! compgen -G "$late/phase-02.2-gaejosik.*" >/dev/null; then
+  pass 'the generator keeps a copy with a name of its own and removes a retired profile'
+else
+  fail 'generator cleanup' "status=$status left: $(ls "$late" | tr '\n' ' ')"
+fi
+
 dest="$ROOT/through"
 mkdir -p "$dest/gen-run/receipts" "$dest/elsewhere"
 for target in gen-run/receipts gen-run/../elsewhere; do
   ln -s "$target" "$dest/current"
-  status="$(run_gate "$dest")"
+  status="$(run_gate "$dest" PATH="$MKTEMP_DIR:$PATH")"
   if [[ "$status" == '2' && "$(readlink "$dest/current")" == "$target" ]] \
     && grep -F 'does not manage' "$dest.log" >/dev/null; then
     pass "a current link to $target is refused"
   else
     fail "link to $target" "status=$status current=$(readlink "$dest/current")"
   fi
+  no_temporary_left "a refused link to $target"
   rm "$dest/current"
 done
+
+# A lookup that fails is no proof that `current` is absent: a file of the owner is there.
+dest="$ROOT/unproven"
+mkdir -p "$dest"
+echo 'mine' >"$dest/current"
+stub_command python3 'case "$*" in *S_ISLNK*) exit 1 ;; esac'
+status="$(run_gate "$dest" PATH="$STUB_DIR:$PATH")"
+if [[ "$status" == '2' && "$(cat "$dest/current")" == 'mine' ]] \
+  && grep -F 'could not be checked' "$dest.log" >/dev/null; then
+  pass 'a current that cannot be looked up is refused with exit 2'
+else
+  fail 'failed lookup of current' "status=$status"
+fi
 
 # --- 3e. one run at a time per destination -------------------------------------
 dest="$ROOT/locked"
@@ -479,7 +826,7 @@ env HWP_BIN="$STUB_HWP" HWP_REGRESSION_GENERATOR="$STUB_GEN" \
   bash "$GATE" "$dest" >"$dest.log" 2>&1 &
 gate_pid=$!
 for _ in $(seq 1 400); do
-  compgen -G "$dest/.staging-*" >/dev/null && break
+  staging_in "$dest" && break
   sleep 0.01
 done
 kill -9 "$gate_pid" 2>/dev/null || true
@@ -618,7 +965,7 @@ import sys
 gen, index_name = sys.argv[1:3]
 assert json.load(open(os.path.join(gen, index_name)))["font_manifest"] == "none"
 assert not os.path.exists(os.path.join(gen, "fonts"))
-for policy in glob.glob(os.path.join(gen, "*.policy.json")):
+for policy in glob.glob(os.path.join(glob.escape(gen), "*.policy.json")):
     assert "manifest" not in json.load(open(policy))["document"]["fonts"]
 PY
 then
@@ -656,7 +1003,7 @@ for pin in expected:
     assert os.path.isfile(copied) and not os.path.islink(copied)
     assert hashlib.sha256(open(copied, "rb").read()).hexdigest() == pin["sha256"]
 assert sorted(os.listdir(os.path.join(gen, "fonts"))) == ["a-Regular.otf", "b-Regular.ttf", "c[wght].ttc"]
-policies = glob.glob(os.path.join(gen, "*.policy.json"))
+policies = glob.glob(os.path.join(glob.escape(gen), "*.policy.json"))
 assert policies
 for policy in policies:
     fonts = json.load(open(policy))["document"]["fonts"]

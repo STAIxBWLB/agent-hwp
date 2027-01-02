@@ -1,10 +1,10 @@
-//! 렌더 전용 gso(그리기 개체) 공통 속성 파서.
+//! Render-only parser for the common properties of a gso (drawing object).
 //!
-//! `crates/hwp5/src/body_text.rs`의 `parse_picture_gso`와 **동일 바이트 레이아웃**
-//! (단일 출처): 속성(4) 세로offset(4) 가로offset(4) 폭(4) 높이(4). 글상자·도형의
-//! 위치/크기를 렌더 시 읽어 배치한다(IR을 바꾸지 않는 소비단 전용).
+//! The byte layout is the one `parse_picture_gso` in `crates/hwp5/src/body_text.rs` reads (single
+//! source): attributes(4), vertical offset(4), horizontal offset(4), width(4), height(4). It gives
+//! the place and size of text boxes and shapes at render time, without changing the IR.
 
-/// gso 개체 공통 속성에서 읽은 위치/크기 (HWPUNIT).
+/// Position and size from the common properties of a gso object (HWPUNIT).
 #[derive(Debug, Clone, Copy)]
 pub struct GsoBox {
     pub attr: u32,
@@ -15,21 +15,21 @@ pub struct GsoBox {
 }
 
 impl GsoBox {
-    /// 글자처럼 취급(인라인) 여부. false면 떠 있는(floating) 개체.
+    /// Whether the object is treated as a character (inline). If false, it floats.
     pub fn treat_as_char(&self) -> bool {
         self.attr & 1 != 0
     }
-    /// 세로 위치 기준: 0=PAPER, 1=PAGE, 2=PARA (attr bits3-4).
+    /// Vertical reference: 0=PAPER, 1=PAGE, 2=PARA (attr bits 3-4).
     pub fn vert_rel_to(&self) -> u8 {
         ((self.attr >> 3) & 0x3) as u8
     }
-    /// 가로 위치 기준: 0=PAPER, 1=PAGE, 2=COLUMN, 3=PARA (attr bits8-9).
+    /// Horizontal reference: 0=PAPER, 1=PAGE, 2=COLUMN, 3=PARA (attr bits 8-9).
     pub fn horz_rel_to(&self) -> u8 {
         ((self.attr >> 8) & 0x3) as u8
     }
 }
 
-/// gso CTRL_HEADER 페이로드(ctrl_id 이후)에서 공통 속성을 읽는다.
+/// Reads the common properties from a gso CTRL_HEADER payload (after ctrl_id).
 pub fn parse_gso_box(data: &[u8]) -> Option<GsoBox> {
     if data.len() < 20 {
         return None;
@@ -171,6 +171,9 @@ pub(crate) struct AnchorCtx {
     /// A paragraph of a measured switched body (#713, #730), where a floating table that fails
     /// the body-bottom fit makes the whole section keep the fallback.
     pub switched_body: bool,
+    /// The control index of the paragraph's [`TextFloat`] when the layout keeps the body text
+    /// clear of it (#989). `None` leaves a SQUARE or TOP_AND_BOTTOM picture in the text flow.
+    pub text_float: Option<usize>,
 }
 
 impl AnchorCtx {
@@ -178,6 +181,7 @@ impl AnchorCtx {
     pub(crate) fn nested(self) -> Self {
         Self {
             nested: true,
+            text_float: None,
             ..self
         }
     }
@@ -226,6 +230,10 @@ pub(crate) enum Layer {
     /// where a continued BEHIND_TEXT table or the caption of a behind picture draws, after those
     /// fills and before the first body item.
     Behind,
+    /// SQUARE or TOP_AND_BOTTOM with the text laid clear of the picture ([`text_float`]): after
+    /// every body item, so that the shading of a later paragraph does not cover the picture, and
+    /// before every `Front` object of the page.
+    Flow,
 }
 
 /// A floating object that takes the B20 placement: where it resolves from and where it paints.
@@ -247,7 +255,8 @@ struct Candidate {
 }
 
 /// The wrap's paint layer: only IN_FRONT_OF_TEXT and BEHIND_TEXT are placed (design rows P10,
-/// P12; Q3 for the other kinds: their text flow around SQUARE and TOP_AND_BOTTOM is not modelled).
+/// P12; Q3 for the other kinds). SQUARE and TOP_AND_BOTTOM have no layer: [`text_float`] tells
+/// which of them the text flows around.
 fn wrap_layer(wrap: hwp_model::TextWrap) -> Option<Layer> {
     match wrap {
         hwp_model::TextWrap::InFrontOfText => Some(Layer::Front),
@@ -293,6 +302,84 @@ fn candidate(
         pos,
         size,
         layer: wrap_layer(placement.text_wrap)?,
+    })
+}
+
+/// The one paragraph-anchored SQUARE or TOP_AND_BOTTOM picture of a paragraph, whose room the
+/// body text keeps clear (#989).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct TextFloat {
+    pub control_index: usize,
+    pub pos: FloatPos,
+    /// Width and height in pt.
+    pub size: (f32, f32),
+    /// Outer margins (left, right, top, bottom) in pt.
+    pub margins: [f32; 4],
+    /// TOP_AND_BOTTOM: no text beside the picture.
+    pub pushes: bool,
+}
+
+/// The paragraph's [`TextFloat`], for the configurations Hangul's saved lines were read for:
+/// - the picture is the paragraph's only laid object, comes before its text, and has no caption
+///   (Hangul puts a picture that follows text beside the line it follows);
+/// - its vertical relation is PARA and its horizontal one COLUMN or PARA;
+/// - it is not rotated: its corners would leave the box the lines keep clear of;
+/// - its vertical offset is not negative (the seal files push no line for a negative one).
+pub(crate) fn text_float(para: &hwp_model::Paragraph) -> Option<TextFloat> {
+    let mut laid = para
+        .controls
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| is_laid_object(c));
+    let (control_index, hwp_model::Control::Picture(pic)) = laid.next()? else {
+        return None;
+    };
+    let placement = pic.placement.as_ref()?;
+    let pushes = match placement.text_wrap {
+        hwp_model::TextWrap::Square => false,
+        hwp_model::TextWrap::TopAndBottom => true,
+        _ => return None,
+    };
+    let before_text = para
+        .chars
+        .iter()
+        .map_while(|c| match c {
+            hwp_model::HwpChar::ExtCtrl { ctrl_index, .. } => Some(*ctrl_index),
+            _ => None,
+        })
+        .any(|index| index == Some(control_index as u32));
+    if laid.next().is_some()
+        || !before_text
+        || pic.treat_as_char
+        || placement.treat_as_char
+        || !hwp_model::control::picture_relations_named(placement)
+        || placement.vert_rel_to != 2
+        || !matches!(placement.horz_rel_to, 2 | 3)
+        || pic.vert_offset < 0
+        || pic.caption.is_some()
+        || pic.rotation.is_some_and(|angle| angle != 0.0)
+        || pic.width.0 <= 0
+        || pic.height.0 <= 0
+    {
+        return None;
+    }
+    let margins = placement
+        .picture_settings
+        .as_ref()
+        .map_or(placement.out_margins, |s| s.out_margins);
+    Some(TextFloat {
+        control_index,
+        pos: FloatPos {
+            vert_rel_to: placement.vert_rel_to,
+            horz_rel_to: placement.horz_rel_to,
+            vert_align: placement.vert_align,
+            horz_align: placement.horz_align,
+            vert_offset: pic.vert_offset,
+            horz_offset: pic.horz_offset,
+        },
+        size: (pic.width.to_pt() as f32, pic.height.to_pt() as f32),
+        margins: margins.map(|m| f32::from(m) / 100.0),
+        pushes,
     })
 }
 
@@ -641,6 +728,16 @@ pub(crate) fn is_laid_object(control: &hwp_model::Control) -> bool {
     }
 }
 
+/// A laid object that leaves the lines of its paragraph where they are: a picture or a drawn object
+/// in front of or behind the text (#989). That holds for a picture whose data is missing too:
+/// nothing is drawn for it.
+pub(crate) fn beside_flow(control: &hwp_model::Control) -> bool {
+    matches!(
+        control,
+        hwp_model::Control::Picture(_) | hwp_model::Control::Generic(_)
+    ) && object_candidate(control, false, false).is_some()
+}
+
 /// The one B20 eligibility decision for every kind (rules B20 and B23, #633; design
 /// `design-152.md` section 1 and `design-150.md` section 3). Each object arm of
 /// `layout_para_objects` asks it for its control; `None` keeps main's placement, flow and paint
@@ -663,6 +760,18 @@ pub(crate) fn b20_plan(
     anchor: Option<&AnchorCtx>,
 ) -> Option<B20Plan> {
     let anchor = anchor?;
+    if anchor.text_float == Some(control_index) {
+        let float = text_float(para)?;
+        return Some(B20Plan {
+            pos: float.pos,
+            size: (
+                (float.size.0 * 100.0).round() as i32,
+                (float.size.1 * 100.0).round() as i32,
+            ),
+            frames: anchor.frames,
+            layer: Layer::Flow,
+        });
+    }
     let c = scoped_candidate(para.controls.get(control_index)?, anchor.scope())?;
     Some(B20Plan {
         pos: c.pos,
@@ -741,8 +850,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn annual_report_표본_디코드() {
-        // 실측: 00406a04 d4120000 c1260000 b4b60000 9d1e0000
+    fn decodes_a_box_from_an_annual_report() {
+        // Measured: 00406a04 d4120000 c1260000 b4b60000 9d1e0000
         let data = [
             0x00, 0x40, 0x6a, 0x04, 0xd4, 0x12, 0x00, 0x00, 0xc1, 0x26, 0x00, 0x00, 0xb4, 0xb6,
             0x00, 0x00, 0x9d, 0x1e, 0x00, 0x00, 0x18, 0x00, 0x00, 0x00,
@@ -759,7 +868,7 @@ mod tests {
     }
 
     #[test]
-    fn 너무_짧으면_none() {
+    fn a_short_payload_gives_no_box() {
         assert!(parse_gso_box(&[0u8; 10]).is_none());
     }
 }

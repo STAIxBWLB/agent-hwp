@@ -21,8 +21,21 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   table, an inline object or a visual anchored to the paragraph. No visual floats at or after a column
   break, at a heading that `section_strips` replaces, or, whenever `toc` is on, at the empty first
   paragraph it reserves. Table
-  cells and the body of a section with several columns take inline visuals only, and `ahwp render`
-  does not lay text out around a `square` or `top_and_bottom` picture yet.
+  cells and the body of a section with several columns take inline visuals only.
+- `ahwp render` lays body text out around a `square` or `top_and_bottom` picture anchored to a
+  paragraph (#989). It used to draw the text over the picture, or the picture below its place when the
+  file held saved lines, and it ignored the stated offsets. Saved lines beside or below the picture
+  stay where they are, and a later paragraph starts below the picture only when the picture would
+  cover its saved lines or when it holds a column definition or an object that takes space. The
+  picture goes above saved lines only when they show that it pushed them down. Two saved parts of one
+  line, left and right of an object, are drawn side by side instead of one below the other. The
+  picture must be the only object laid out in its paragraph and come before its text, in a body of one
+  column. In a file without saved lines a `square` picture must also touch the left or right edge of
+  the column. Text on both sides of a picture in such a file, a caption, a rotation, a negative
+  vertical offset and a paragraph that crosses the page or moves to the next one whole (#1027) keep
+  the old drawing. The lines that `ahwp` saves in a file do not change, so text can still be drawn
+  over the picture in a `.hwp` that `ahwp compose` or `ahwp convert` wrote: it holds lines that ignore
+  the picture. Render the `.hwpx` from `ahwp compose` instead, which holds none.
 - Put a DocumentSpec 2.1 picture in a section's header or footer with `location.header` or
   `location.footer` (#880), for example a chapter tab that repeats on every page of its chapter.
   Supported are the paper and the page with `behind_text`. `ahwp render` now draws such pictures at
@@ -100,6 +113,12 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   cache, with or without a saved line, also for a table with hundreds of rows. A table whose own
   line is saved at the top of a page starts that page also when the paragraph before it is saved at the
   top of a page. It was drawn below that paragraph, for two full-page tables in a row outside the page.
+- `ahwp render` counts the stored height of a vertically merged cell that is taller than the rows it
+  covers, in an inline table whose cells hold no saved lines (#987). The rows kept their own heights,
+  so the next paragraph started higher in the preview than in the `.hwp` that `ahwp` writes. The
+  cell spacing of a table that outgrew its stored height was missing in the same way in a file with a
+  keep rule, also where the table is fitted to the page, and a heading kept with a table that ends
+  exactly at the page end moved to the next page.
 - The layout report (`ahwp render --layout-json`) lists up to 100,000 parts of paragraphs, tables
   and cells. A part that draws nothing and is not listed no longer takes one of those places
   (#1070). In a two-column body a paragraph that holds only a picture took two or three, so the
@@ -131,6 +150,11 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - `ahwp compose` starts the document at the page number of its first section (#880). A `page_number` in
   a later section replaced the document's start number, so an earlier section could show the header or
   footer of the wrong odd or even pages.
+- **Line caches written for table cells use the margins and width Hangul applies** (#1022): a cell
+  whose own-margin flag is clear is measured with the inner margins of its table, whatever it stores,
+  and a cell that stores less width than its columns at their width. Its text could wrap differently
+  and its row come out too tall or too short in an `.hwp` converted from an `.hwpx` without saved
+  lines. The preview now also gives an inline table with such a cell the height of its rows.
 - `ahwp compose` refuses a column gap that leaves no width in the stored columns, and, in an entry with
   several columns, paragraph margins and indents that leave no text width in the column or the table
   cell (#1002). Both composed before, with lines one unit wide or past the edge of the column. The
@@ -167,7 +191,7 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   paragraph used to start too high, so the preview could break pages in other places than the
   `.hwp` ahwp writes. This covers tables whose cells hold only text, in documents without notes or
   keep rules. #997 lists the tables that still have the old line, such as captioned ones and those
-  with a cell that stores other margins or another width than the preview paints.
+  whose columns the preview paints at another width than their text is measured with.
 - A table column without a single-column cell is drawn where the merged cells around it place its
   border (#978). The renderer used to split such cells evenly, so a border that only two rows of
   merged cells determine together was drawn in the wrong place, and an image as wide as its merged
@@ -199,7 +223,11 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   generation on every run; a second run used to leave it on the old one. It removes a generation only
   when `current` demonstrably serves another, refuses a destination another run is using, exits 4
   when it cannot confirm what `current` serves, and parses under the bash 3.2 of macOS
-  ([#1040](https://github.com/STAIxBWLB/agent-hwp/issues/1040)).
+  ([#1040](https://github.com/STAIxBWLB/agent-hwp/issues/1040)). A prune removes only directories
+  named `gen-YYYYMMDDTHHMMSSZ`, never a link or another `gen-*` folder beside them, and removes
+  nothing when it cannot tell what `current` serves; a destination that takes no new directory is
+  refused with exit 2, and so is a `current` that cannot be looked up
+  ([#1042](https://github.com/STAIxBWLB/agent-hwp/issues/1042)).
 - Reading `.hwpx` skips elements inside a table's `hp:inMargin`, and keeps an empty paragraph that a
   table cell writes as a self-closing `hp:p`
   ([#991](https://github.com/STAIxBWLB/agent-hwp/issues/991)).
@@ -236,6 +264,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   table on its new page also when it paints nothing. A table that moves to the next column starts
   at its top, without the space before its paragraph. A text paragraph whose first line opens the next page restarts the number on
   that page too.
+- `ahwp edit` keeps the column width and position of the lines it breaks again in a `.hwp` with equal
+  columns. It stored them as wide as the page body. The text below a changed paragraph space or a
+  grown table moves with it there
+  ([#985](https://github.com/STAIxBWLB/agent-hwp/issues/985)).
 
 ## [2.9.0]
 

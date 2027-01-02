@@ -5157,6 +5157,44 @@ fn region_origin_uses_the_lowest_line_across_column_counts() {
     }
 }
 
+/// #1022: the rows of an inline table are measured with the table's vertical margins when a cell's
+/// own-margin flag is clear, for a fully cached column change too. The saved line of the anchor is
+/// 1700 high and so is the row, so the next region starts below 1700, not below the 2400 that the
+/// 700 + 700 stored in the cell would give.
+#[test]
+fn region_origin_ignores_cell_margins_that_are_not_applied() {
+    let mut doc = mid_page_switch(&[0, 1600, 0, 0, 1600]);
+    let paras = &mut doc.sections[0].paragraphs;
+    let mut inline = table(1700);
+    inline.inner_margins = [0; 4];
+    inline.cells[0].margins = [0, 0, 700, 700];
+    inline.cells[0].paragraphs[0].line_segs = vec![saved_line(0, 10000)];
+    paras[4].chars.clear();
+    paras[4].char_shape_runs.truncate(1);
+    push_ctrl(&mut paras[4], 11, *b"tbl ", Control::Table(inline));
+    paras[4].line_segs[0].line_height = 1700;
+    paras[4].line_segs[0].text_height = 1700;
+    paras[5].header.break_type = 8;
+    let mut next = paras[3].controls[0].clone();
+    let Control::Generic(g) = &mut next else {
+        unreachable!()
+    };
+    g.column_def.as_mut().unwrap().count = 3;
+    paras[6].controls.push(next);
+
+    let f = frames(&doc);
+    let x = f.left + (f.width + 22.68) / 3. - 11.34;
+    let lines = vertical_lines_at(&layout(&doc), x);
+    let expected = 53.36 + 16. + 17. + 11.36;
+    assert!(
+        lines
+            .iter()
+            .any(|&(_, y, _)| (y - f.top - expected).abs() < 0.02),
+        "the third region starts {expected} below the body top, got {lines:?} from {}",
+        f.top
+    );
+}
+
 /// #881 H: only the first two columns have lines before the return to
 /// full width. F: a final page with content on the left still has a divider.
 #[test]

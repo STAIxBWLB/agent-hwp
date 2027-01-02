@@ -826,8 +826,8 @@ fn grid_cells(entries: &[u8], content: Vec<Vec<Paragraph>>) -> Result<Vec<Cell>>
             width: HwpUnit(width as i32 * 4),
             height: HwpUnit(height as i32 * 4),
             // The values the table states above. This reader's choice, not a measured HWP 3.0
-            // value (#683): line caches use a cell's stored numbers, so zeros here would lay the
-            // text out over the full cell width.
+            // value (#683). The own-margin flag is clear, so Hangul and line caches use those of the
+            // table (#1022); the cell states the same ones.
             margins: hwp_model::control::DEFAULT_CELL_MARGINS,
             border_fill: BorderFillId(0),
             header_tail: Vec::new(),
