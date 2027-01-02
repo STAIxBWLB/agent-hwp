@@ -1478,6 +1478,7 @@ fn switched_body_is_measured_mid_page(body: &[Paragraph]) -> bool {
             && !crate::shape::has_unsized_inline_equation(para)
             && para.controls.iter().all(|c| match c {
                 Control::Generic(g) if g.column_def.is_some() => true,
+                _ if is_bookmark(c) => true,
                 Control::Picture(pic) if pic.treat_as_char => stays,
                 // Owner ruling 2026-12-09 (#789, narrow): footnotes and B20 objects only in a
                 // paragraph with a saved line cache that crosses no page or column boundary.
@@ -1564,9 +1565,13 @@ fn is_bookmark(control: &Control) -> bool {
     control.ctrl_id() == *b"bokm"
 }
 
-/// Whether a paragraph holds nothing, or only bookmarks, which draw nothing (#1038).
+/// Whether a paragraph holds nothing, or only bookmarks, which draw nothing (#1038). One read from
+/// HWP5 ends with its break.
 fn is_blank(para: &Paragraph) -> bool {
-    (para.chars.iter()).all(|c| matches!(c, HwpChar::ExtCtrl { ctrl_id, .. } if ctrl_id == b"bokm"))
+    para.chars.iter().all(|c| match c {
+        HwpChar::ExtCtrl { ctrl_id, .. } => ctrl_id == b"bokm",
+        c => *c == HwpChar::CharCtrl(hwp_model::ctrl_char::PARA_BREAK),
+    })
 }
 
 /// Whether a control's own text, at any depth (text-box paragraphs, table cells), holds an
@@ -12231,7 +12236,7 @@ mod cached_equation_flow_tests {
     /// that is drawn: in one column, in two, in two that start below a title or on a new page, and in a cell.
     #[test]
     fn a_bookmark_draws_nothing_in_any_column_layout() {
-        let drawn = |columns: &str, blank: usize, marked: &[usize], cached: bool| {
+        let drawn = |columns: &str, blank: usize, marked: &[usize], saved: &str| {
             let mut doc = hwp_convert::from_markdown("Title\n\n1. A\n2. B\n3. C\n\nText\n\nLast");
             // Paragraphs with a background show how far each one reaches.
             doc.header.border_fills.push(hwp_model::BorderFill {
@@ -12289,9 +12294,28 @@ mod cached_equation_flow_tests {
                 doc.sections = host.sections;
             }
             let mut fonts = crate::fonts::tests::isolated_layout_font(&mut doc);
-            if cached {
+            if saved != "no lines" {
                 let mut warnings = RenderIssueAccumulator::new();
                 crate::lineseg::synthesize_linesegs(&mut doc, &mut fonts, &mut warnings);
+            }
+            if saved == "read from hwp" {
+                let cell = columns == "cell";
+                let paras = &mut doc.sections[0].paragraphs;
+                let tables = paras.iter_mut().flat_map(|para| &mut para.controls);
+                let cells = tables.filter_map(|control| match control {
+                    Control::Table(table) if cell => Some(&mut table.cells[0].paragraphs),
+                    _ => None,
+                });
+                let cells: Vec<_> = cells.flatten().collect();
+                let paras = if cell {
+                    cells
+                } else {
+                    paras.iter_mut().collect()
+                };
+                for para in paras.into_iter().filter(|para| !para.chars.is_empty()) {
+                    para.chars
+                        .push(HwpChar::CharCtrl(hwp_model::ctrl_char::PARA_BREAK));
+                }
             }
             let laid_out = layout_document(&doc, &mut fonts, &mut RenderIssueAccumulator::new());
             let pages = laid_out.pages.iter().enumerate();
@@ -12308,12 +12332,12 @@ mod cached_equation_flow_tests {
         };
         let mut wrong = vec![];
         for columns in ["one", "two", "below", "page", "cell"] {
-            for cached in [false, true] {
+            for saved in ["no lines", "lines", "read from hwp"] {
                 for blank in 1..6 {
-                    let plain = drawn(columns, blank, &[], cached);
+                    let plain = drawn(columns, blank, &[], saved);
                     for marked in [&[1][..], &[2], &[3], &[4], &[5], &[0, 1, 2, 3, 4, 5]] {
-                        if drawn(columns, blank, marked, cached) != plain {
-                            wrong.push((columns, cached, blank, marked));
+                        if drawn(columns, blank, marked, saved) != plain {
+                            wrong.push((columns, saved, blank, marked));
                         }
                     }
                 }

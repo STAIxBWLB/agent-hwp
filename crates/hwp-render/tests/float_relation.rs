@@ -4675,6 +4675,34 @@ fn journal_template() -> Document {
         .document
 }
 
+/// #1038: a bookmark in any paragraph of the switched body, which holds a footnote, an inline table,
+/// a picture and an equation, leaves the switch, the divider and the text as they are.
+#[test]
+fn b22_journal_template_keeps_its_switch_with_a_bookmark() {
+    let drawn = |doc: &Document| {
+        let list = layout(doc);
+        let lines = vertical_lines_at(&list, 297.64);
+        let pages = list.pages.iter().enumerate();
+        let glyphs = pages.flat_map(|(page, drawn)| {
+            drawn.items.iter().filter_map(move |item| match item {
+                Item::Glyphs { x, y, run } => Some((page, *x, *y, run.text.clone())),
+                _ => None,
+            })
+        });
+        (format!("{lines:?}"), glyphs.collect::<Vec<_>>())
+    };
+    let plain = drawn(&journal_template());
+    for at in 1..journal_template().sections[0].paragraphs.len() {
+        let mut doc = journal_template();
+        let para = &mut doc.sections[0].paragraphs[at];
+        let end = para.chars.pop();
+        let mark = Control::Generic(list_control(*b"bokm", vec![]));
+        push_ctrl(para, 22, *b"bokm", mark);
+        para.chars.extend(end);
+        assert!(drawn(&doc) == plain, "paragraph {at}");
+    }
+}
+
 /// #789 AC2 (B22): the journal template's mid-page switched body holds an inline captioned
 /// table, an inline equation, an inline picture and a left-column footnote, all measured, so the
 /// measured switch takes it and the divider starts at the region top (Hancom 487.56): the last

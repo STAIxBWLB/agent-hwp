@@ -4536,6 +4536,25 @@ mod inline_picture_line_tests {
         with_equation.controls.push(equation());
         assert_eq!(inline_picture_line_height(&with_equation), None);
     }
+
+    /// #1038: the line of the picture is as tall with a bookmark beside it.
+    #[test]
+    fn a_bookmark_leaves_the_line_of_the_picture() {
+        let Control::Generic(mut mark) = equation() else {
+            unreachable!()
+        };
+        mark.ctrl_id = *b"bokm";
+        mark.equation = None;
+        let mut marked = para_with(picture());
+        marked.chars.push(HwpChar::ExtCtrl {
+            code: 22,
+            ctrl_id: *b"bokm",
+            payload: vec![0; 12],
+            ctrl_index: Some(marked.controls.len() as u32),
+        });
+        marked.controls.push(Control::Generic(mark));
+        assert_eq!(inline_picture_line_height(&marked), Some(HEIGHT));
+    }
 }
 
 #[test]
