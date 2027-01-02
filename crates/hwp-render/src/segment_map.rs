@@ -75,7 +75,7 @@
 //! and no range - would join to nothing: `hwp-convert` emits no envelope segment for the
 //! completely empty paragraph, nor for the unanchored `bokm` control (no anchor character, no
 //! segment). ONE RULE, NOT TWO COINCIDENCES: it is applied once in
-//! [`SegmentRecorder::finish`] rather than case by case.
+//! `SegmentRecorder::keep_rows` rather than case by case.
 //!
 //! "Nothing measured" is judged **only on the evidence the kind can carry**, which is why
 //! `table` and `cell` are exempt. Their [`SegmentRow::chars`] is `None` BY DESIGN - they span
@@ -135,9 +135,10 @@ use hwp_model::paragraph::{HwpChar, Paragraph};
 pub const MAX_SEGMENT_ROWS: usize = 100_000;
 
 /// Upper bound on the spans held for the section being laid out.
-// ponytail: a paragraph that only holds a picture takes up to three spans for its one row. A section
-// with more empty spans than this leaves is cut before the row cap; to be exact, drop them as they
-// close, once nothing can be attached to them any more.
+// ponytail: a blank paragraph holds no span, and one that only holds a picture up to three for its
+// one row, so four times the rows reach the row cap first. A paragraph of a table cell that is split
+// over more pages than that and draws on few of them can still be cut early; to be exact, drop its
+// empty spans when its page is pushed.
 const MAX_PENDING_SPANS: usize = 4 * MAX_SEGMENT_ROWS;
 
 /// `kind` values, matching the segment envelope's own kind strings.
@@ -367,7 +368,7 @@ pub(crate) struct SegmentRecorder {
     /// different source paragraph.
     content_end: std::collections::HashMap<usize, usize>,
     /// Ids of paragraphs the envelope always has a segment for (see [`always_has_para_segment`]),
-    /// which `finish` keeps one row for even when nothing was measured.
+    /// which `keep_rows` keeps one row for even when nothing was measured.
     segmented: std::collections::HashSet<String>,
     /// Item ranges placed away from their span's contiguous range, in page order. Rule B20 (#633) queues a floating
     /// picture in a paint layer and places it when the page's body content ends, after later
@@ -965,7 +966,7 @@ impl SegmentRecorder {
     /// Records the text of a drawing object that layout skips entirely - a `gso ` whose
     /// geometry header is too short to place, or an object kind no arm draws - so every
     /// envelope id under it still has a row. Nothing is drawn, so every row is unmeasured and
-    /// `finish` keeps it exactly when the envelope has a segment for it. Headers, footers,
+    /// `keep_rows` keeps it exactly when the envelope has a segment for it. Headers, footers,
     /// notes, hidden comments and memo annotations follow the default envelope exclusion.
     pub(crate) fn unlaid(
         &mut self,
@@ -1022,7 +1023,7 @@ impl SegmentRecorder {
 
     fn begin_para(&mut self, path: SegmentPath, para: &Paragraph, page: &PageList) {
         let id = segment_id::paragraph_id(&path, para);
-        if always_has_para_segment(para) {
+        if !self.full() && always_has_para_segment(para) {
             self.segmented.insert(id.clone());
         }
         self.begin(kind::PARA, id, path, page);
@@ -1197,6 +1198,14 @@ impl SegmentRecorder {
             return;
         };
         if open.dropped {
+            return;
+        }
+        // A blank paragraph without a segment of its own is in no row (`keep_rows`), and takes no
+        // room here. What is placed after a paragraph closes belongs to one with an object.
+        if open.kind == kind::PARA
+            && (open.start_page, open.start_item) == (self.page, page.items.len())
+            && !self.segmented.contains(&open.id)
+        {
             return;
         }
         debug_assert!(self.spans.last().is_none_or(|s| s.end_page <= self.page));
@@ -1433,13 +1442,14 @@ impl SegmentRecorder {
             .collect();
         let mut kept = std::collections::HashSet::new();
         let mut listed = Vec::new();
-        // The place of an empty row goes to the next row of its segment on the page and column.
+        // The place of an empty row, and its turn under the cap, go to the next row of its segment
+        // on the page and column.
         let mut places = std::collections::HashMap::new();
         for ((uid, row), part) in opened.into_iter().zip(rows).zip(parts) {
             let key = (row.page, part.column, row.id.clone());
             if measured(&row) {
                 match places.remove(&key) {
-                    Some(at) => listed[at] = Some((uid, row, part)),
+                    Some((at, first)) => listed[at] = Some((first, row, part)),
                     None => listed.push(Some((uid, row, part))),
                 }
             } else if self.segmented.contains(&row.id)
@@ -1448,7 +1458,7 @@ impl SegmentRecorder {
             {
                 listed.push(Some((uid, row, part)));
             } else {
-                places.entry(key).or_insert(listed.len());
+                places.entry(key).or_insert((listed.len(), uid));
                 listed.push(None);
             }
         }
@@ -2939,6 +2949,60 @@ mod tests {
         }
     }
 
+    /// A blank paragraph holds no span, so any number of them leaves the picture after them its row,
+    /// and a shaded one keeps its own (#1070).
+    #[test]
+    fn blank_paragraphs_do_not_fill_the_recorder() {
+        let picture = para_with_an_object();
+        let mut rec = nearly_full(2);
+        rec.begin_paragraph(0, 0, &Paragraph::default(), &page_with(0));
+        rec.end_segment(&page_with(1));
+        for index in 1..=MAX_PENDING_SPANS {
+            rec.begin_paragraph(0, index, &Paragraph::default(), &page_with(1));
+            rec.end_segment(&page_with(1));
+        }
+        rec.begin_paragraph(0, MAX_PENDING_SPANS + 1, &picture, &page_with(1));
+        rec.objects_in_columns(&picture, &page_with(1), two_columns());
+        rec.end_segment(&page_with(2));
+        rec.resolve(&[page_with(2)]);
+        let map = rec.finish();
+        let last = format!("0.{}", MAX_PENDING_SPANS + 1);
+        assert_eq!(added(&map), [("0.0".to_string(), 0, 1), (last, 0, 1)]);
+        assert!(!map.truncated);
+    }
+
+    /// A picture that returns to the column its paragraph started in is listed first and is the
+    /// last to be cut (#1070).
+    #[test]
+    fn the_cap_keeps_the_part_that_is_listed_first() {
+        let picture = para_with_an_object();
+        let boxes = [1, 2].map(|free| {
+            let mut rec = nearly_full(free);
+            rec.begin_paragraph(0, 0, &picture, &page_with(0));
+            rec.next_column(&page_with(0));
+            rec.objects_in_columns(&picture, &page_with(1), two_columns());
+            rec.end_segment(&page_with(2));
+            rec.resolve(&[page_with(2)]);
+            let map = rec.finish();
+            let rows = map.rows.iter().filter(|row| row.id != "x");
+            rows.map(|row| row.bbox.map(|b| (b.x0, b.y0)))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!((boxes[0].len(), boxes[1].len()), (1, 2));
+        assert_ne!(boxes[1][0], boxes[1][1], "setup");
+        assert_eq!(boxes[0][0], boxes[1][0]);
+    }
+
+    /// A section entered after a dropped part collects nothing more (#1070).
+    #[test]
+    fn a_truncated_recorder_collects_no_paragraph_ids() {
+        let mut rec = SegmentRecorder::new();
+        rec.map.truncated = true;
+        rec.begin_paragraph(0, 0, &para_with_an_object(), &page_with(0));
+        rec.end_segment(&page_with(1));
+        assert!(rec.segmented.is_empty());
+    }
+
     /// Every picture up to the cap has its row, also when the paragraphs hold more parts than the
     /// cap has places, and the one that reaches it changes column (#1070).
     #[test]
@@ -3974,7 +4038,7 @@ mod tests {
         );
     }
 
-    /// `finish` keeps an unmeasured row for a segmented paragraph only when the paragraph has
+    /// `keep_rows` keeps an unmeasured row for a segmented paragraph only when the paragraph has
     /// no measured row anywhere: a cell paragraph drawn in one fragment and replayed as nothing
     /// in the next - every continuation line clipped - publishes the fragment it drew, alone.
     #[test]
