@@ -346,7 +346,12 @@ uses object-height fitting. Exact Hancom layout comparison remains open.
 Document page numbering starts from `DocHeader.properties.start_numbers[0]` (1 when 0), and every page
 completion path passes through `PageNumberState::finish` before incrementing by one. A paragraph's
 page number controls are applied after the page break decision, so a control on the first paragraph of
-a new page cannot pollute the previous page.
+a new page cannot pollute the previous page. The page of a paragraph without saved lines may be known
+only when its first line is placed, or when the inline table that is its one line moves whole. The page
+that is left then closes with its own number and the controls are applied again on the new page. The
+paragraph of such a table also takes its list marker and its top border along, and is drawn like one
+that starts the page (#1001). An inline table never splits between rows. A table in the text flow is an object of its
+paragraph's own text line, whose page keeps the controls, the marker and the top border.
 
 - `pgnp`: the low 8 bits of `props` are the number format and bits 8 to 11 the position. Positions 1
   to 6 are top and bottom, left, center and right; 7 to 10 are outside and inside, mirroring by odd
