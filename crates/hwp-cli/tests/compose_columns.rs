@@ -4498,19 +4498,23 @@ fn an_edit_moves_the_lines_below_a_changed_space_or_table() {
 #[test]
 fn an_edit_moves_what_stands_below_it_to_the_right_place() {
     let dir = workspace("edit-below");
-    let edit = |original: &Value, args: &[&str], fresh: &Value| {
-        let original = compose(&dir, original, "original.hwp");
-        let args = [&["edit", "original.hwp"], args, &["-o", "edited.hwp"]].concat();
-        success(run(&dir, &args));
+    let edits = |original: &Value, edits: &[&[&str]], fresh: &Value| {
+        let original = compose(&dir, original, "edited.hwp");
+        for args in edits {
+            std::fs::rename(dir.join("edited.hwp"), dir.join("original.hwp")).unwrap();
+            let args = [&["edit", "original.hwp"], *args, &["-o", "edited.hwp"]].concat();
+            success(run(&dir, &args));
+        }
         let edited = hwp5::read_document(&dir.join("edited.hwp")).unwrap();
         let fresh = compose(&dir, fresh, "fresh.hwp");
         assert_eq!(
             saved_lines(&edited.document),
             saved_lines(&fresh),
-            "{args:?}"
+            "{edits:?}"
         );
         [original, fresh].map(|doc| saved_lines(&doc))
     };
+    let edit = |original: &Value, args: &[&str], fresh: &Value| edits(original, &[args], fresh);
     let end = || json!({"type":"break","kind":"column"});
 
     let blocks = |spaced: bool, last: &str| {
@@ -4573,4 +4577,57 @@ fn an_edit_moves_what_stands_below_it_to_the_right_place() {
     });
     let expected = [vec![66500, 0, 1900], vec![0, 1900, 3800]];
     assert_eq!(tops, expected, "setup");
+
+    // X takes the same advance with a taller line, so the columns below it begin lower.
+    let blocks = |large: bool, last: &str| {
+        let mut x = para("X");
+        if large {
+            x["style"] = json!("large");
+        }
+        let mut blocks = vec![x, change(), para("Left"), end()];
+        blocks.extend((0..34).map(|_| para("R")));
+        blocks.push(para(last));
+        let mut spec = spec(Value::Array(blocks));
+        spec["page"] = json!({"width_mm":210,"height_mm":297,"margin_top_mm":18});
+        spec["styles"] = json!({"large": {"font_size_pt": 16, "line_height_percent": 100}});
+        spec
+    };
+    let lines = edit(&blocks(false, "Z"), &args, &blocks(true, "W"));
+    let tops = lines.map(|lines| [2, 1].map(|back| lines[lines.len() - back][0].0));
+    assert_eq!(tops, [[62700, 0], [0, 1900]], "setup");
+
+    // The first edit keeps the height of the object of the table.
+    let blocks = |rows: usize, last: &str| {
+        let mut grid = table(1, 40, 10);
+        grid["rows"] = json!(vec![grid["rows"][0].clone(); rows]);
+        spec(json!([change(), para("Left"), end(), grid, para(last)]))
+    };
+    let steps: [&[&str]; 2] = [&["--delete-row", "0:1"], &["--replace", "Last=>End"]];
+    edits(&blocks(2, "Last"), &steps, &blocks(1, "End"));
+
+    // On the landscape page the table is taller than the body, and its line as low as its row
+    // height.
+    let blocks = |orientation: &str, last: &str| {
+        let letters = (0..28).flat_map(|at| {
+            let text = json!({"type":"text","text":"a"});
+            [json!({"type":"line_break"}), text]
+                .into_iter()
+                .skip(usize::from(at == 0))
+        });
+        let mut grid = table(1, 40, 10);
+        grid["outer_margin_mm"] = json!(2);
+        let runs = letters.collect::<Vec<_>>();
+        grid["rows"][0]["cells"][0] = json!({"blocks":[{"type":"paragraph","runs":runs}]});
+        let mut blocks = vec![change(), para("Left"), end()];
+        blocks.extend((0..12).map(|_| para("R")));
+        blocks.extend([grid, para(last)]);
+        let mut spec = spec(Value::Array(blocks));
+        spec["page"] = json!({"width_mm":210,"height_mm":297,"orientation":orientation});
+        spec
+    };
+    for (from, to) in [("landscape", "portrait"), ("portrait", "landscape")] {
+        let to_arg = format!("orientation:{to}");
+        let args = ["--set-page", &to_arg, "--replace", "Last=>End"];
+        edit(&blocks(from, "Last"), &args, &blocks(to, "End"));
+    }
 }

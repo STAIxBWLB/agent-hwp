@@ -555,8 +555,8 @@ the rule (`lineseg::uncached_inline_table_line_height`), also where the layout p
 positions. The 566 of C2 is the sum of the default outer margins, 283 + 283. ahwp still adds it for
 tables that share their paragraph with other content, and in edits of `.hwp` files with saved
 lines, which keep reading the stored object height. In a section with equal columns such an edit
-measures a table it changed from the rows, and one that only moved keeps the height of its saved line
-(#985). There an edit also keeps the columns when only a part of the paragraphs has saved lines; the
+measures a table it changed from the rows. One that only moved keeps the height of its saved line,
+unless its rows need more or the body is now lower than that line (#985). There an edit also keeps the columns when only a part of the paragraphs has saved lines; the
 all-or-none rule of B22 is for the preview.
 
 One part is ahwp's fallback, not a measured Hangul rule: the lines ahwp writes in a cell do not
