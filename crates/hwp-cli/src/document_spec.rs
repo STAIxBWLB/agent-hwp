@@ -2979,7 +2979,7 @@ impl Validator<'_> {
                             (cell_path.clone(), "inherited default")
                         }
                     })
-                } else if self.in_columns {
+                } else if self.in_columns || self.beside_a_column {
                     // A wider object would reach the text of the next column (#881). Unlike a
                     // formatted cell, one without any writable width is not refused by itself.
                     let [left, right, ..] = cell.margins(row, cell_defaults.as_deref());

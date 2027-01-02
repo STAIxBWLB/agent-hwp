@@ -298,10 +298,17 @@ fn paper_build_leaves_the_template_tables_alone() {
 }
 
 /// A column at least as wide as the generated tables (42520 HWPUNIT) changes nothing: the
-/// two-column part of `journal-template.hwp` is made single-column (49324 HWPUNIT), and every
-/// generated table keeps the cell widths the Markdown import gave it.
+/// two-column part of `journal-template.hwp` is made single-column, and every generated table keeps
+/// the cell widths the Markdown import gave it, also where only the grid itself fits.
 #[test]
 fn paper_build_keeps_tables_that_fit_a_wide_column() {
+    for body in [49324, 42520] {
+        check_kept_tables(body);
+    }
+}
+
+/// `journal-template.hwp` with one column of `body` HWPUNIT on every page.
+fn one_column_template(prefix: &str, body: i32) -> temp_path::TempPath {
     let mut document = read(&repo("fixtures/samples/journal-template.hwp"));
     let mut columns_changed = 0;
     for paragraph in &mut document.sections[0].paragraphs {
@@ -317,11 +324,22 @@ fn paper_build_keeps_tables_that_fit_a_wide_column() {
                 generic.column_def = None;
                 columns_changed += 1;
             }
+            if let Control::SectionDef(def) = control
+                && let Some(page) = &mut def.page
+            {
+                page.margin_right.0 += page.body_width() - body;
+                assert_eq!(page.body_width(), body);
+            }
         }
     }
     assert!(columns_changed > 0, "the template has a column definition");
-    let template = temp_path::TempPath::new("ahwp-867-wide", "template.hwp");
+    let template = temp_path::TempPath::new(prefix, "template.hwp");
     hwp5::write::write_document(&document, &template, &Default::default()).unwrap();
+    template
+}
+
+fn check_kept_tables(body: i32) {
+    let template = one_column_template("ahwp-867-wide", body);
     let inputs = inputs("ahwp-867-wide", &template);
 
     let imported = hwp_convert::from_markdown(MANUSCRIPT);
@@ -353,7 +371,7 @@ fn paper_build_keeps_tables_that_fit_a_wide_column() {
         assert_eq!(
             nested_widths(&tables, "NESTED_A"),
             nested_widths(&imported_tables, "NESTED_A"),
-            "{extension}: the nested table changed in a wide column"
+            "{extension}: the nested table changed in a column of {body}"
         );
     }
 }
@@ -535,6 +553,26 @@ fn paper_build_writes_a_positive_height_for_a_fitted_row_spanning_table() {
     let manuscript = format!(
         "{FRONT}<table>\n<tr><td rowspan=\"2\" colspan=\"2\">SPANA</td><td rowspan=\"2\">SPANB</td></tr>\n<tr></tr>\n</table>\n"
     );
+    // One that fits with room to spare, whose columns have cells of their own, is not resized (#996).
+    let fitting = format!(
+        "{FRONT}<table>\n<tr><td rowspan=\"2\">SPANA</td><td rowspan=\"2\">SPANB</td></tr>\n<tr></tr>\n</table>\n"
+    );
+    let template = one_column_template("ahwp-867-row-span", 45354);
+    let inputs = inputs_with("ahwp-867-row-span", &template, &fitting);
+    for extension in ["hwp", "hwpx"] {
+        let output = temp_path::TempPath::new("ahwp-867-row-span", &format!("fits.{extension}"));
+        build(&template, &inputs, &output);
+        let written = read(&output);
+        let tables = top_level_tables(&written);
+        let table = table_with(&tables, "SPANA");
+        let geometry = (object_geometry(table).1, object_height(table) > 0);
+        assert_eq!(
+            geometry,
+            (42520, true),
+            "{extension}: {}",
+            object_height(table)
+        );
+    }
     for extension in ["hwp", "hwpx"] {
         let written = build_two_column("ahwp-867-row-span", &manuscript, extension);
         let tables = top_level_tables(&written);

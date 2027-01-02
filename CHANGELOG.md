@@ -191,9 +191,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   gutter off the width as well. A page area with one column always takes the whole text width.
   `paper build` refuses a template whose columns have no usable width, or less than one unit for each
   column of a table; before, it left the tables there unfitted without a message. A generated table
-  that fills the body no longer reaches past its right edge, and every column keeps a width.
+  that fills the body no longer reaches past its right edge, and every column keeps a width. One with a
+  row of cells that all span rows keeps a height in `.hwp`.
   `insert_blocks` refuses a table beside another column when the widths the file stores add up to more
-  than the column
+  than the column, and a picture there when it is wider than the stored width of its cell
   ([#996](https://github.com/STAIxBWLB/agent-hwp/issues/996)).
 
 ## [2.9.0]

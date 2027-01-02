@@ -155,6 +155,12 @@ fn hwpunit_to_mm(units: i64) -> f32 {
     (units as f64 * 25.4 / f64::from(hwp_model::HwpUnit::PER_INCH)) as f32
 }
 
+/// Whether the blocks go in front of the body paragraph that `target` starts with. In a cell of a
+/// table there, they stand behind its column definition on either side of the cell's paragraph.
+fn before_the_body_paragraph(target: &SegmentPath, before: bool) -> bool {
+    before && target.indices.len() == 1
+}
+
 /// The column definition in effect at the insertion position: the last one at or before paragraph
 /// `at`, or before it only when the blocks go in front of it.
 fn column_def_at(
@@ -247,6 +253,7 @@ fn check_target(doc: &Document, target: &SegmentPath, before: bool) -> Result<f3
         None => DEFAULT_CONTAINER_MM,
         Some(page) => {
             let body = page_body_width(&page).ok_or_else(unknown)?;
+            let before = before_the_body_paragraph(target, before);
             let column = column_width_hwp(section, first, before, body).ok_or_else(unknown)?;
             hwpunit_to_mm(column)
         }
@@ -444,7 +451,10 @@ pub fn apply_classified(
         .sections
         .get(target.section)
         .zip(target.indices.first())
-        .and_then(|(section, &at)| column_def_at(section, at, request.before()))
+        .and_then(|(section, &at)| {
+            let before = before_the_body_paragraph(target, request.before());
+            column_def_at(section, at, before)
+        })
         .is_some_and(|def| def.count > 1);
     if request.styles.len() > 256 || request.lists.len() > 256 {
         return Err(
@@ -1306,6 +1316,55 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A table opens two columns. Its cell is beside the other column on both sides of the cell's
+    /// own paragraph, so eighteen columns of 4.5 mm do not fit there, and a picture in a merged cell
+    /// is measured against the width the file stores for it (#996).
+    #[test]
+    fn a_cell_of_the_table_that_opens_the_columns_is_beside_a_column() {
+        let dir = scratch("beside");
+        let assets = AssetContext {
+            base_dir: Some(&dir),
+            roots: &[],
+        };
+        let (mut doc, at) = doc_with_cell(22_961, [0; 4], [0; 4]);
+        let host = at.indices[0];
+        doc.sections[0].paragraphs[host]
+            .controls
+            .push(column_control(2));
+        for position in ["before", "after"] {
+            let request = serde_json::from_value(serde_json::json!({
+                "position": position,
+                "blocks": [{"type": "table",
+                    "columns": vec![serde_json::json!({"width_mm": 4.5}); 18],
+                    "rows": [{"cells": vec![serde_json::json!({"blocks": []}); 18]}]}]
+            }))
+            .expect("request");
+            let error = apply(&mut doc.clone(), &at, &request, false, &assets)
+                .expect_err("the table reaches out of the cell");
+            assert!(
+                error.contains("stores the total as 22968"),
+                "{position}: {error}"
+            );
+        }
+        // Sixteen columns of 5 mm are stored as 16 * 1417 units, less than 80 mm; 1020 is padding.
+        let merged = |width: i32| -> InsertBlocks {
+            let mm = f64::from(width) * 25.4 / 7200.0;
+            let image = serde_json::json!({"type": "image", "path": "assets/logo.png",
+                "width_mm": mm, "height_mm": 5});
+            serde_json::from_value(serde_json::json!({
+                "position": "after",
+                "blocks": [{"type": "table",
+                    "columns": vec![serde_json::json!({"width_mm": 5}); 16],
+                    "rows": [{"cells": [{"col_span": 16, "blocks": [image]}]}]}]
+            }))
+            .expect("request")
+        };
+        apply(&mut doc.clone(), &at, &merged(21_652), false, &assets).expect("it fits");
+        let error = apply(&mut doc, &at, &merged(21_657), false, &assets)
+            .expect_err("the picture is wider than the cell");
+        assert!(error.contains("layout_overflow"), "{error}");
     }
 
     /// A document whose first table has one cell of the given width and margins, and whose table
