@@ -2979,18 +2979,14 @@ impl Validator<'_> {
                             (cell_path.clone(), "inherited default")
                         }
                     })
-                } else if self.in_columns || self.beside_a_column {
-                    // A wider object would reach the text of the next column (#881). Unlike a
-                    // formatted cell, one without any writable width is not refused by itself.
+                } else if self.in_columns || self.body_width_override.is_some() {
+                    // A wider object would reach the text of the next column (#881) or out of the
+                    // place it is inserted into (#996). Unlike a formatted cell, one without any
+                    // writable width is not refused by itself. The branch below is for a body of one
+                    // column: a plain table there holds an image up to the body width, unlike a 2.1
+                    // visual in the same cell.
                     let [left, right, ..] = cell.margins(row, cell_defaults.as_deref());
                     hwpunit_to_mm_f32(writable_cell_width(span, left, right).max(0))
-                } else if self.body_width_override.is_some() {
-                    // Preserve the original insertion threshold for specs without formatting. The
-                    // branch below does so in a body of one column: a plain table there holds an
-                    // image up to the body width, unlike a 2.1 visual in the same cell.
-                    let span_mm: f32 = span.iter().map(|c| c.width_mm).sum();
-                    let margin = i32::from(hwp_model::control::DEFAULT_CELL_MARGINS[0]);
-                    (span_mm - 2.0 * hwpunit_to_mm_f32(margin)).max(0.0)
                 } else {
                     body_width_mm
                 };

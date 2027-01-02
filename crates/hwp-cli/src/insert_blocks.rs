@@ -1361,10 +1361,16 @@ mod tests {
             }))
             .expect("request")
         };
-        apply(&mut doc.clone(), &at, &merged(21_652), false, &assets).expect("it fits");
-        let error = apply(&mut doc, &at, &merged(21_657), false, &assets)
-            .expect_err("the picture is wider than the cell");
-        assert!(error.contains("layout_overflow"), "{error}");
+        for columns in [2, 1] {
+            doc.sections[0].paragraphs[host].controls.pop();
+            doc.sections[0].paragraphs[host]
+                .controls
+                .push(column_control(columns));
+            apply(&mut doc.clone(), &at, &merged(21_652), false, &assets).expect("it fits");
+            let error = apply(&mut doc.clone(), &at, &merged(21_657), false, &assets)
+                .expect_err("the picture is wider than the cell");
+            assert!(error.contains("layout_overflow"), "{columns}: {error}");
+        }
     }
 
     /// A document whose first table has one cell of the given width and margins, and whose table
