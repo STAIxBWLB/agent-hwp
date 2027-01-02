@@ -471,6 +471,41 @@ fn a_range_the_contents_cannot_serve_is_refused_with_its_path() {
     }
 }
 
+/// A valid entry must not hide a second heading that has no text for its label.
+#[test]
+fn a_required_toc_rejects_an_object_only_heading() {
+    let dir = workspace("object-heading");
+    let mut spec = report();
+    let object = json!({"type": "equation", "script": "x + y"});
+    let mut errors = Vec::new();
+    for style in ["개요 2", "개요 3"] {
+        spec["document"]["sections"][1]["blocks"] = json!([
+            para("개요 2", "Overview"),
+            {"type": "paragraph", "style": style, "runs": [object]}
+        ]);
+        fs::write(dir.join("spec.json"), spec.to_string()).unwrap();
+        for target in FORMATS {
+            for dry in [true, false] {
+                let mut args = vec!["compose", "spec.json", "-o", target];
+                if dry {
+                    args.push("--dry-run");
+                }
+                fs::write(dir.join(target), b"keep").unwrap();
+                let output = run(&dir, &args);
+                let error = String::from_utf8_lossy(&output.stderr);
+                if output.status.success()
+                    || !error.contains("$.document.sections[1].blocks[1]")
+                    || !error.contains("text label")
+                    || fs::read(dir.join(target)).unwrap() != b"keep"
+                {
+                    errors.push(format!("{style} {args:?}: {} {error}", output.status));
+                }
+            }
+        }
+    }
+    assert!(errors.is_empty(), "missing heading refusal: {errors:?}");
+}
+
 /// Contents longer than one page would be cut off in Hangul, so nothing is published.
 #[test]
 fn contents_longer_than_a_page_are_refused() {
@@ -720,6 +755,76 @@ fn a_final_column_break_leaves_no_blank_page_before_the_contents() {
             "{target}, keep_lines {keep}"
         );
     }
+}
+
+/// Put the divider half a point on either side of the same unbreakable label.
+#[test]
+fn a_label_just_across_the_divider_is_refused() {
+    use hwp_cli::toc::{TocFonts, TocLayout, backfill};
+    use hwp_render::shape::{InlineItem, shape_range};
+
+    let dir = workspace("divider");
+    let face = dir.join("fixture.ttf");
+    fs::write(&face, font::weight_font(FAMILY, 400)).unwrap();
+    let mut store = hwp_render::FontStore::new_isolated();
+    store.load_file(&face).unwrap();
+    let layout = TocLayout {
+        fonts: TocFonts::Isolated(&[face]),
+        switch: "report_blocks.body_toc",
+    };
+    let mut spec = after_a_preface(1, 200.0);
+    let title = ["A"; 12].join("\u{a0}");
+    spec["document"]["sections"][2]["blocks"] = json!([para("개요 2", &title)]);
+    spec["report_blocks"]["body_toc"]["last_section"] = json!("one");
+    let compile = |spec: &Value| {
+        let parsed = parse_spec_v2(&spec.to_string(), SpecInputFormat::Json).unwrap();
+        let mut compiled =
+            compile_spec_v2(&parsed, &dir, &dir.join("out.hwpx"), false, &[]).unwrap();
+        for name in compiled.document.header.fonts.iter_mut().flatten() {
+            name.name = FAMILY.into();
+        }
+        compiled
+    };
+    let wide = compile(&spec);
+    let preface = &wide.document.sections[1];
+    let toc = table(preface.paragraphs.last().unwrap()).unwrap();
+    let cell = &toc.cells[0];
+    let label = &cell.paragraphs[0];
+    let items = shape_range(
+        &mut store,
+        &wide.document,
+        label,
+        (0, label.wchar_len()),
+        &mut hwp_render::RenderIssueAccumulator::new(),
+    );
+    let width: f32 = items
+        .iter()
+        .map(|item| match item {
+            InlineItem::Run(run) => run.width_pt,
+            _ => panic!("expected a text label"),
+        })
+        .sum();
+    assert!(width > 50.0, "fixture label width {width}");
+    let edge = width + f32::from(toc.cell_margins(cell)[0]) / 100.0;
+    let check = |gap: f32| {
+        let mut narrow = spec.clone();
+        let adjust = cell.width.0 as f32 / 100.0 - edge - gap;
+        narrow["document"]["sections"][1]["page"]["margin_right_mm"] =
+            json!(40.0 + adjust * 25.4 / 72.0);
+        let mut doc = compile(&narrow);
+        let grid = table(doc.document.sections[1].paragraphs.last().unwrap()).unwrap();
+        let divider = grid.cells[0].width.0 as f32 / 100.0;
+        assert!(
+            (divider - edge - gap).abs() < 0.05,
+            "divider {divider}, label {edge}"
+        );
+        backfill(&mut doc.document, &doc.body_toc.unwrap(), &layout, |d| {
+            Ok(d.clone())
+        })
+    };
+    check(0.5).expect("label inside the divider");
+    let error = check(-0.5).expect_err("the label crosses the divider by half a point");
+    assert!(error.to_string().contains("목차 칸"), "{error}");
 }
 
 /// A line may break between two letters but not beside a nonbreaking space, so a label of single
