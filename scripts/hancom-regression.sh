@@ -362,6 +362,8 @@ print("listed" if sys.argv[2].casefold() in names else "absent")
 # shellcheck disable=SC2329  # invoked by the EXIT trap below
 cleanup() {
   # A failure in here must not replace the status the run already has.
+  # With the staging directory still here, the directory of the final name is another run's.
+  [[ ! -e "$GEN" ]] || GEN_FINAL=""
   rm -rf "$WORK" "$GEN" || true
   # A generation renamed into place but never linked from `current` is an
   # orphan. Remove it so the destination only ever holds published sets.
@@ -1235,7 +1237,8 @@ serves "$GEN_FINAL" || served=$?
 if [[ "$served" -eq 1 ]] || [[ ! -e "$GEN_FINAL" && -d "$GEN" ]]; then
   if [[ "$served" -eq 1 ]]; then
     # Remove it on this proof: a second look in cleanup could fail and leave it behind.
-    rm -rf "$GEN_FINAL" \
+    # While the staging directory is here the rename did not happen: the other one is not ours.
+    [[ -e "$GEN" ]] || rm -rf "$GEN_FINAL" \
       || warn "warning: the unpublished $GEN_FINAL could not be removed; remove it by hand."
     GEN_FINAL=""
   fi

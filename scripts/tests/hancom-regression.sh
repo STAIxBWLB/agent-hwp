@@ -28,7 +28,11 @@ INDEX_NAME='hancom-regression-index.json'
 
 # Without it every path below would start at the root of the file system.
 ROOT="$(mktemp -d)" && [ -n "$ROOT" ] || { echo 'no temporary directory' >&2; exit 1; }
-trap 'rm -rf "$ROOT"' EXIT
+trap 'rm -rf "$ROOT" ${STUBS:+"$STUBS"}' EXIT
+# A colon in the path of the temporary directory would split PATH, so the stubs have a directory of
+# their own.
+STUBS="$(mktemp -d /tmp/hancom-regression-stubs.XXXXXX)" && [ -n "$STUBS" ] \
+  || { echo 'no directory for the stubs' >&2; exit 1; }
 
 # Bash expands the value of BASH_ENV, so the path goes in a variable of its own.
 shell_env=('BASH_ENV=$SHELL_ENV_FILE' "SHELL_ENV_FILE=$ROOT/shell-env")
@@ -46,6 +50,9 @@ run_gate() {
     bash "$GATE" "$dest" >"$dest.log" 2>&1 || status=$?
   printf '%s' "$status"
 }
+
+# Whether a staging directory is left. From inside: the path can hold characters of a pattern.
+staging_in() { (cd "$1" && compgen -G '.staging-*') >/dev/null 2>&1; }
 
 # Exercise the same path forms users commonly pass from the repository root.
 # The gate must resolve both executables before its P3 directory change.
@@ -100,7 +107,7 @@ if [[ ! -e "$dest/current" ]]; then
 else
   fail 'delegated early exit' "current exists at $dest/current"
 fi
-if compgen -G "$dest/.staging-*" >/dev/null; then
+if staging_in "$dest"; then
   fail 'delegated early exit' 'the staging directory survived the trap'
 else
   pass 'delegated early exit removes the staging directory'
@@ -219,7 +226,7 @@ if [[ "$seen" == 'changed removed' ]]; then
 else
   fail 'served file comparison' "differences seen for: $seen"
 fi
-if compgen -G "$dest/.staging-*" >/dev/null; then
+if staging_in "$dest"; then
   fail 'failed rerun' 'a staging directory was left behind'
 else
   pass 'a failed rerun leaves no staging directory'
@@ -252,7 +259,7 @@ fi
 # $real is the replaced command, $calls the number of this call.
 stubs=0
 stub_command() { # name, shell code that runs before the real command
-  STUB_DIR="$ROOT/stub-$1-$((stubs += 1))"
+  STUB_DIR="$STUBS/$1-$((stubs += 1))"
   mkdir -p "$STUB_DIR"
   cat >"$STUB_DIR/$1" <<STUB
 #!/usr/bin/env bash
@@ -778,7 +785,7 @@ env HWP_BIN="$STUB_HWP" HWP_REGRESSION_GENERATOR="$STUB_GEN" \
   bash "$GATE" "$dest" >"$dest.log" 2>&1 &
 gate_pid=$!
 for _ in $(seq 1 400); do
-  compgen -G "$dest/.staging-*" >/dev/null && break
+  staging_in "$dest" && break
   sleep 0.01
 done
 kill -9 "$gate_pid" 2>/dev/null || true

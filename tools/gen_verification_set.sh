@@ -54,9 +54,11 @@ if [[ "$MODE" == "phase-02.2" ]]; then
   # Legacy mode reports individual failures. The Phase 2.2 bundle must stop
   # on the first one and preserve the previously published index.
   set -e
+  WORK="" STAGE=""
+  trap 'rm -rf ${WORK:+"$WORK"} ${STAGE:+"$STAGE"}' EXIT
   WORK="$(mktemp -d)"
   STAGE="$(mktemp -d "$DEST/.phase-02.2-stage.XXXXXX")"
-  trap 'rm -rf "$WORK" "$STAGE"' EXIT
+  [[ -n "$WORK" && -n "$STAGE" ]]
   INDEX="$DEST/phase-02.2-index.tsv"
   STAGED_INDEX="$STAGE/phase-02.2-index.tsv"
   MARKS='1. | 가. | 1) | 가) | (1) | (가) | ① | ㉮'
@@ -180,7 +182,8 @@ if not result.get("valid") or result.get("warnings"):
   exit 0
 fi
 
-WORK="$(mktemp -d)"
+# This mode goes on after a failure, and without the directory its files would go to the root.
+WORK="$(mktemp -d)" && [[ -n "$WORK" ]] || { echo "임시 디렉터리를 만들 수 없음" >&2; exit 1; }
 trap 'rm -rf "$WORK"' EXIT
 
 FIX="$REPO/fixtures/hwp5"
