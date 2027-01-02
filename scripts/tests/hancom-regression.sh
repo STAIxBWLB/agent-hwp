@@ -29,10 +29,11 @@ INDEX_NAME='hancom-regression-index.json'
 # Without it every path below would start at the root of the file system.
 ROOT="$(mktemp -d)" && [ -n "$ROOT" ] || { echo 'no temporary directory' >&2; exit 1; }
 trap 'rm -rf "$ROOT" ${STUBS:+"$STUBS"}' EXIT
-# A colon in the path of the temporary directory would split PATH, so the stubs have a directory of
-# their own.
-STUBS="$(mktemp -d /tmp/hancom-regression-stubs.XXXXXX)" && [ -n "$STUBS" ] \
-  || { echo 'no directory for the stubs' >&2; exit 1; }
+# The stubs go first in PATH, which a colon in the path of the temporary directory would split.
+case "$ROOT" in
+  *:*) STUBS="$(mktemp -d /tmp/hancom-regression-stubs.XXXXXX)" ;;
+  *) STUBS="$ROOT/stubs" && mkdir "$STUBS" ;;
+esac && [ -n "$STUBS" ] || { echo 'no directory for the stubs' >&2; exit 1; }
 
 # Bash expands the value of BASH_ENV, so the path goes in a variable of its own.
 shell_env=('BASH_ENV=$SHELL_ENV_FILE' "SHELL_ENV_FILE=$ROOT/shell-env")
@@ -613,6 +614,26 @@ no_temporary_left() { # title
     fail "$1" 'a temporary directory was left behind'
   fi
 }
+# The generator stops before it writes when a directory of its own cannot be made: the only one of the
+# legacy mode, and the second one of the other mode.
+for broken in '1 --legacy' '2'; do
+  for code in 1 0; do
+    late="$ROOT/generator-${broken%% *}-$code"
+    stub_command mktemp "[ \"\$calls\" -lt ${broken%% *} ] || exit $code
+made=\"\$(\"\$real\" \"\$@\")\" || exit
+echo \"\$made\" >>\"\${0%/*}/made\"; echo \"\$made\"; exit"
+    status=0
+    env PATH="$STUB_DIR:$PATH" HWP_BIN="$STUB_HWP" bash "$REPO/tools/gen_verification_set.sh" \
+      ${broken#"${broken%% *}"} "$late" >"$late.log" 2>&1 || status=$?
+    left="$(while IFS= read -r made; do ls -d "$made" 2>/dev/null; done \
+      < <(cat "$STUB_DIR/made" 2>/dev/null))"
+    if [[ "$status" -ne 0 && -z "$(ls -A "$late")" && -z "$left" ]]; then
+      pass "the generator stops without directory ${broken%% *} (mktemp status $code)"
+    else
+      fail "generator without directory ${broken%% *}" "status=$status left: $left"
+    fi
+  done
+done
 late="$ROOT/no-staging"
 mkdir -p "$late"
 stub_command mkdir "$(on_entry '.staging-*' 'exit 1')"

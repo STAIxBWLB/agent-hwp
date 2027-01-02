@@ -375,7 +375,7 @@ cleanup() {
 }
 trap cleanup EXIT
 # After the trap, so that no exit leaves it behind.
-WORK="$(mktemp -d)" || {
+WORK="$(mktemp -d)" && [[ -n "$WORK" ]] || {
   refuse "no temporary directory can be created." \
     "Check the free space and the permissions at the path mktemp names above; TMPDIR moves it on Linux."
 }

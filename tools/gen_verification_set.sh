@@ -183,7 +183,10 @@ if not result.get("valid") or result.get("warnings"):
 fi
 
 # This mode goes on after a failure, and without the directory its files would go to the root.
-WORK="$(mktemp -d)" && [[ -n "$WORK" ]] || { echo "임시 디렉터리를 만들 수 없음" >&2; exit 1; }
+WORK="$(mktemp -d)" && [[ -n "$WORK" ]] || {
+  echo "임시 디렉터리를 만들 수 없음. 남은 공간과 폴더 권한을 확인하세요(Linux에서는 TMPDIR로 위치를 바꿀 수 있음)." >&2
+  exit 1
+}
 trap 'rm -rf "$WORK"' EXIT
 
 FIX="$REPO/fixtures/hwp5"
