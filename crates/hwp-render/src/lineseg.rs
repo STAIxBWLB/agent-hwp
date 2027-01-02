@@ -224,17 +224,26 @@ pub(crate) fn is_plain_inline_table(doc: &Document, para: &Paragraph) -> bool {
             *row = i64::from(cell.height.0).max(*row);
         }
     }
+    // Saved lines that start again at the top of the cell are drawn below the ones before them.
+    let restarts = |cell: &hwp_model::Cell| {
+        let block = cell.paragraphs.last().map_or(0, para_line_block);
+        cell.paragraphs
+            .iter()
+            .any(|para| !para.line_segs.is_empty())
+            && crate::layout::cell_cache_total(cell, None) * 100.0 > block as f32 + 0.5
+    };
     // The text of a narrower cell is drawn on more lines than the height of the table counts, and
     // lines set closer than their letters are drawn further apart.
     let roomy = |cell: &hwp_model::Cell| {
         let [left, right, ..] = table.cell_margins(cell).map(i32::from);
         let width = cell.width.0 - left - right;
         let mut paragraphs = cell.paragraphs.iter();
-        paragraphs.all(|para| {
-            let metrics = paragraph_metrics(doc, para);
-            list_line_width(doc, para, width) >= NARROW_LIST_LINE
-                && metrics.advance >= metrics.height
-        })
+        !restarts(cell)
+            && paragraphs.all(|para| {
+                let metrics = paragraph_metrics(doc, para);
+                list_line_width(doc, para, width) >= NARROW_LIST_LINE
+                    && metrics.advance >= metrics.height
+            })
     };
     let stated = |cell: &hwp_model::Cell| {
         let covered = rows.iter().skip(cell.row.into()).take(cell.row_span.into());

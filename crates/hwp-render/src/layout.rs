@@ -2153,7 +2153,13 @@ fn layout_document_pages(
         let kept = section_has_keeps(doc, section);
         let mut lookahead = KeepLookahead::default();
 
+        // Whether only blank paragraphs stand between the last table that is the line of its
+        // paragraph (`table_line`) and this one.
+        let mut below_table_line = false;
         for (para_index, para) in section.paragraphs.iter().enumerate() {
+            let blank_below_table =
+                below_table_line && para.chars.is_empty() && para.line_segs.is_empty();
+            below_table_line = blank_below_table;
             skipped_controls += para
                 .controls
                 .iter()
@@ -2421,9 +2427,16 @@ fn layout_document_pages(
                         body_bottom - band_origin_on(switch_top, pages.len()),
                     )
                 });
+            // A blank line that does not fit below a short table opens the next page, as its
+            // synthesized line does. The text line that such a table no longer has moved it before.
+            let blank_moves = blank_below_table && {
+                let height = crate::lineseg::paragraph_metrics(doc, para).height as f32 / 100.0;
+                let space_before = para_geometry(doc, para).spacing_top;
+                exceeds_in_units(content_bottom + space_before + height, body_bottom)
+            };
             let body_overflow = moving_group.is_some()
                 || ((switched_columns || placed_break) && column_break && !explicit_page)
-                || (content_bottom > body_bottom
+                || ((content_bottom > body_bottom || blank_moves)
                     && paras_on_page > 0
                     && (!switched_columns || (para.line_segs.is_empty() && !explicit_page)));
             let keep_starts_page = moving_group.is_some() && !advance_column;
@@ -2604,6 +2617,7 @@ fn layout_document_pages(
             // text.
             let table_line = plain_line
                 .filter(|_| crate::lineseg::inline_table_line_advance(doc, para).is_some());
+            below_table_line |= table_line.is_some();
 
             // Top of this paragraph's first line, used as its table anchor.
             let mut para_top: Option<f32> = None;
@@ -7527,7 +7541,10 @@ fn cell_margins(table: &Table, cell: &hwp_model::Cell) -> (f32, f32, f32, f32) {
 /// keeps the declared minimum height while the cache runs past it, and an edit
 /// that re-synthesizes a cell keeps the pre-edit height under a taller cache
 /// (#245); in both cases the row was taller than stored.
-fn cell_cache_total(cell: &hwp_model::Cell, adjusted: Option<&[Vec<hwp_model::LineSeg>]>) -> f32 {
+pub(crate) fn cell_cache_total(
+    cell: &hwp_model::Cell,
+    adjusted: Option<&[Vec<hwp_model::LineSeg>]>,
+) -> f32 {
     let mut previous_v: Option<i32> = None;
     let mut run_start = 0i32;
     let mut run_end = 0i32;
@@ -19216,12 +19233,96 @@ mod inline_table_anchor_cursor_tests {
                 change(doc, strip);
             })[0][0]
         };
+        let taller: [fn(&mut Document, usize); 3] = [
+            tight_cell,
+            // The two letters stand side by side in the cell the lines are made for, and below each
+            // other in the painted one.
+            |doc, strip| {
+                let table = strip_table(doc, strip);
+                (
+                    table.cells[0].width.0,
+                    table.placement.as_mut().unwrap().width,
+                ) = (1200, 1200);
+                let chars = &mut table.cells[0].paragraphs[0].chars;
+                chars.insert(0, HwpChar::Text('A'));
+            },
+            // Two saved lines that both start at the top of the cell are drawn below each other.
+            restarting_cell,
+        ];
         for room in [1150, 1200, 1300] {
             let (page, left, _) = place(room, |_, _| {});
-            let (tight_page, x, _) = place(room, tight_cell);
-            assert_eq!((page, tight_page), (0, 0), "{room}");
-            assert!(x > left + 100.0, "{room}: {x}, plain {left}");
+            for (at, change) in taller.into_iter().enumerate() {
+                let (taller_page, x, _) = place(room, change);
+                assert_eq!((page, taller_page), (0, 0), "{at} {room}");
+                assert!(x > left + 100.0, "{at} {room}: {x}, plain {left}");
+            }
         }
+    }
+
+    /// Two paragraphs of 7 pt text, each with a saved line at the top of the cell.
+    fn restarting_cell(doc: &mut Document, strip: usize) {
+        let cell = &mut strip_table(doc, strip).cells[0];
+        cell.paragraphs[0].line_segs = vec![hwp_model::LineSeg {
+            line_height: 700,
+            text_height: 700,
+            baseline_gap: 595,
+            seg_width: 20000,
+            text_start: 0,
+            v_pos: 0,
+            line_spacing: 0,
+            col_start: 0,
+            flags: 0,
+        }];
+        cell.paragraphs.push(cell.paragraphs[0].clone());
+    }
+
+    /// #987: blank paragraphs after a short table go to the next page where their synthesized lines
+    /// do, so the text after them has the same place in both. No room here leaves that text its own
+    /// height and not 1.6 times as much, where text as such still differs.
+    #[test]
+    fn blank_lines_below_a_short_inline_table_stand_where_their_synthesized_lines_do() {
+        let (mut wrong, mut pages) = (Vec::new(), std::collections::BTreeSet::new());
+        for (blanks, room) in
+            (1..=3).flat_map(|blanks| (100..7000).step_by(200).map(move |room| (blanks, room)))
+        {
+            let (mut doc, strip) = short_table_document(5);
+            // The preview leaves out the space after a blank paragraph (#422).
+            for shape in &mut doc.header.para_shapes {
+                (shape.spacing_top, shape.spacing_bottom) = (0, 0);
+            }
+            let (mut doc, strip) = body_ending_at_the_strip((doc, strip), -room - 500);
+            let mut letters = doc.header.char_shapes[0].clone();
+            letters.base_size = 100;
+            doc.header.char_shapes.push(letters);
+            let small = hwp_model::CharShapeId(doc.header.char_shapes.len() as u16 - 1);
+            let paras = &mut doc.sections[0].paragraphs;
+            let mut blank = paras[strip + 1].clone();
+            blank.chars.clear();
+            paras[strip + 1].char_shape_runs = vec![(0, small)];
+            paras.splice(strip + 1..strip + 1, vec![blank; blanks]);
+            let text = strip + 1 + blanks;
+            let mut saved = doc.clone();
+            let mut store = crate::fonts::tests::isolated_layout_font(&mut doc);
+            crate::fonts::tests::isolated_layout_font(&mut saved);
+            let mut warnings = crate::RenderIssueAccumulator::new();
+            crate::lineseg::synthesize_linesegs(&mut saved, &mut store, &mut warnings);
+            let [drawn, saved] = [doc, saved].map(|doc| {
+                let (_, map) = layout_document_with_segments(&doc, &mut store, &mut warnings);
+                let id = format!(".0.{text}");
+                let row = map
+                    .rows
+                    .iter()
+                    .find(|row| row.id.ends_with(&id))
+                    .expect("a row");
+                (row.page, row.bbox.expect("a box").y0)
+            });
+            pages.insert(drawn.0);
+            if drawn.0 != saved.0 || (drawn.1 - saved.1).abs() > 0.5 {
+                wrong.push(format!("{blanks} {room}: {drawn:?}, saved {saved:?}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{}\n{}", wrong.len(), wrong.join("\n"));
+        assert_eq!(pages.len(), 2, "{pages:?}");
     }
 
     /// #987: a short table alone in a region of one column, between two regions of two: where the
@@ -19262,7 +19363,8 @@ mod inline_table_anchor_cursor_tests {
 
     /// #1079: a table beside a list number, after a column break, with a cell without a height, in an
     /// object taller than its rows, beside a visible control character or with a cell narrower than the
-    /// shortest line of its text or with text closer than its letters keeps the text line: the next
+    /// shortest line of its text or with text closer than its letters or with saved
+    /// lines that start again at the top keeps the text line: the next
     /// paragraph starts below it. A plain table does not.
     #[test]
     fn a_table_that_is_not_plain_keeps_its_text_line() {
@@ -19270,7 +19372,7 @@ mod inline_table_anchor_cursor_tests {
             short_table_places((false, 1000, 0, 4500), change)[0].map(|(_, _, top)| top)
         };
         let plain = place(|_, _| {});
-        let others: [fn(&mut Document, usize); 6] = [
+        let others: [fn(&mut Document, usize); 7] = [
             |doc, strip| {
                 let id = doc.sections[0].paragraphs[strip].para_shape.0;
                 doc.header.para_shapes[usize::from(id)].attr1 |= 2 << 23;
@@ -19287,6 +19389,7 @@ mod inline_table_anchor_cursor_tests {
                 table.placement.as_mut().unwrap().width = 1400;
             },
             tight_cell,
+            restarting_cell,
         ];
         for (at, change) in others.into_iter().enumerate() {
             let lower = place(change)[1] - plain[1];
