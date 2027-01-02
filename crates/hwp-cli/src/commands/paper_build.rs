@@ -1303,16 +1303,17 @@ impl TableFitter<'_> {
                         }
                         TableFit::To(target) => {
                             let fitted = fit_generated_table(table, target, self.format);
+                            if !fitted && !nested && target < i32::from(table.cols) {
+                                anyhow::bail!(
+                                    "템플릿의 단 폭이 너무 좁아 {}열 표를 맞출 수 없습니다. 표의 열 수나 템플릿의 단 개수와 단 간격을 확인하세요",
+                                    table.cols
+                                );
+                            }
                             if !fitted
+                                && nested
                                 && grid_width(table).is_some_and(|total| total > i64::from(target))
                             {
-                                if !nested && target < i32::from(table.cols) {
-                                    anyhow::bail!(
-                                        "템플릿의 단 폭이 너무 좁아 {}열 표를 맞출 수 없습니다. 템플릿의 단 개수와 단 간격을 확인하세요",
-                                        table.cols
-                                    );
-                                }
-                                self.unfitted_nested += usize::from(nested);
+                                self.unfitted_nested += 1;
                             }
                             fitted
                         }
@@ -1360,9 +1361,9 @@ impl TableFitter<'_> {
     }
 }
 
-/// Fits `table` to `width` and returns whether it was narrowed. A table whose placement the
-/// writers synthesize (no placement, no object common data) gets an explicit placement when
-/// it is narrowed: the writers size a synthesized table's object from its single-span columns,
+/// Fits `table` to `width` and returns whether it was narrowed or fills `width`. A table whose
+/// placement the writers synthesize (no placement, no object common data) gets an explicit placement
+/// then: the writers size a synthesized table's object from its single-span columns,
 /// which misses a column every cell of which is merged, and give it a 283-unit outer margin on
 /// every side, which pushes a full-width grid past the column edge. The placement carries the
 /// fitted width, zero left and right outer margins, and otherwise the values the writer for
@@ -1376,9 +1377,17 @@ fn fit_generated_table(
     format: PaperOutputFormat,
 ) -> bool {
     let synthesized = table.placement.is_none() && table.common_data.is_empty();
-    if !fit_table_to_width(table, width) {
+    // The margins the writers give a synthesized table do not fit beside one that fills `width`.
+    let fills = synthesized
+        && grid_width(table).is_some_and(|total| {
+            (i64::from(width) - 2 * 283 + 1..=i64::from(width)).contains(&total)
+        });
+    if !fit_table_to_width(table, width) && !fills {
         return false;
     }
+    let width = grid_width(table)
+        .and_then(|total| i32::try_from(total).ok())
+        .unwrap_or(width);
     if synthesized {
         let height = table_height(table);
         let inline = format == PaperOutputFormat::Hwpx;
@@ -1492,8 +1501,9 @@ fn grid_width(table: &hwp_model::Table) -> Option<i64> {
 /// exactly and a merged cell keeps the sum of the columns it spans. Every column keeps a
 /// positive width: a boundary that rounds onto its neighbour is moved one unit, so the rows
 /// still add up exactly. A width narrower than one unit per column is refused before any
-/// change. A table that already fits is left alone. Row heights are minimums and
-/// stay as they are. An explicit object width (placement or common data) follows the new total.
+/// change. A table that already fits is left alone, unless two of its boundaries coincide: then its
+/// columns are set apart within its own width. Row heights are minimums and stay as they are. An
+/// explicit object width (placement or common data) follows the new total.
 fn fit_table_to_width(table: &mut hwp_model::Table, width: i32) -> bool {
     let columns = usize::from(table.cols);
     // A merge can hide a boundary in every row. Each logical column still needs one unit.
@@ -1506,10 +1516,13 @@ fn fit_table_to_width(table: &mut hwp_model::Table, width: i32) -> bool {
     let Some(total) = edges[columns].filter(|total| *total > 0) else {
         return false;
     };
-    let target = i64::from(width);
-    if total <= target {
+    // A table that fits can still have columns the import rounded to nothing.
+    let separate = edges.iter().flatten().is_sorted_by(|a, b| a < b);
+    if total <= i64::from(width) && separate {
         return false;
     }
+    let target = i64::from(width).min(total.max(i64::from(table.cols)));
+    let width = target as i32;
     let mut scaled: Vec<Option<i64>> = edges
         .iter()
         .map(|edge| edge.map(|x| x * target / total))
@@ -2464,6 +2477,56 @@ mod tests {
         .unwrap();
     }
 
+    /// The writers put 283 units beside a table without a placement. One that fills the width needs
+    /// its own placement, or its right edge leaves the body; a narrower one keeps the default.
+    #[test]
+    fn a_table_that_fills_the_width_gets_its_own_placement() {
+        let document = hwp_convert::from_markdown("| A | B |\n| --- | --- |\n| 1 | 2 |\n");
+        let table = (document.sections[0].paragraphs.iter())
+            .flat_map(|paragraph| &paragraph.controls)
+            .find_map(|control| match control {
+                hwp_model::Control::Table(table) => Some(table),
+                _ => None,
+            })
+            .expect("a table");
+        let total = super::grid_width(table).expect("a grid") as i32;
+        for (room, placed) in [(0, true), (565, true), (566, false)] {
+            let mut fitted = table.clone();
+            let done =
+                super::fit_generated_table(&mut fitted, total + room, PaperOutputFormat::Hwpx);
+            assert_eq!(done, placed, "{room} units of room");
+            assert_eq!(
+                fitted
+                    .placement
+                    .as_ref()
+                    .map(|placement| (placement.width, placement.out_margins)),
+                placed.then_some((total, [0, 0, 283, 283])),
+                "{room} units of room"
+            );
+            assert_eq!(super::grid_width(&fitted), Some(i64::from(total)));
+        }
+    }
+
+    /// The import can round a column to nothing. It is set apart also when the table already fits.
+    #[test]
+    fn a_table_that_fits_keeps_every_column_positive() {
+        let mut document = hwp_convert::from_markdown("| A | B | C |\n| --- | --- | --- |\n");
+        let table = (document.sections[0].paragraphs.iter_mut())
+            .flat_map(|paragraph| &mut paragraph.controls)
+            .find_map(|control| match control {
+                hwp_model::Control::Table(table) => Some(table),
+                _ => None,
+            })
+            .expect("a table");
+        for (cell, width) in table.cells.iter_mut().zip([20_000, 10_000, 0]) {
+            cell.width.0 = width;
+        }
+        assert!(fit_table_to_width(table, 45_000));
+        let widths: Vec<_> = table.cells.iter().map(|cell| cell.width.0).collect();
+        assert_eq!(widths, [20_000, 9_999, 1]);
+        assert!(!fit_table_to_width(table, 45_000), "it is left alone now");
+    }
+
     /// A column narrower than one unit per table column cannot hold the table, so the build stops
     /// instead of leaving the table as wide as it was.
     #[test]
@@ -2485,6 +2548,23 @@ mod tests {
         let error = fit(1).unwrap_err();
         assert!(error.to_string().contains("2열 표"), "{error}");
         fit(2).unwrap();
+        // A cell that spans more columns than its table has units is imported without a width.
+        let document = hwp_convert::from_markdown(
+            "<table>\n<tr><td colspan=\"42521\">A</td></tr>\n</table>\n",
+        );
+        let mut paragraph = document.sections[0]
+            .paragraphs
+            .iter()
+            .find(|paragraph| !paragraph.controls.is_empty() && super::is_table_only(paragraph))
+            .expect("the table")
+            .clone();
+        let mut fitter = super::TableFitter {
+            format: PaperOutputFormat::Hwpx,
+            para_shapes: &mut shapes,
+            unfitted_nested: 0,
+        };
+        let error = fitter.paragraph(&mut paragraph, 23_528, true).unwrap_err();
+        assert!(error.to_string().contains("42521열 표"), "{error}");
     }
 
     /// An explicit cell margin other than the 510 default: the nested table fits the inside of

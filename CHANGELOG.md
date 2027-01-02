@@ -190,7 +190,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   preview uses when the page has a gutter with facing pages or top binding. Before, they took the
   gutter off the width as well. A page area with one column always takes the whole text width.
   `paper build` refuses a template whose columns have no usable width, or less than one unit for each
-  column of a table; before, it left the tables there unfitted without a message
+  column of a table; before, it left the tables there unfitted without a message. A generated table
+  that fills the body no longer reaches past its right edge, and every column keeps a width.
+  `insert_blocks` refuses a table beside another column when the widths the file stores add up to more
+  than the column
   ([#996](https://github.com/STAIxBWLB/agent-hwp/issues/996)).
 
 ## [2.9.0]

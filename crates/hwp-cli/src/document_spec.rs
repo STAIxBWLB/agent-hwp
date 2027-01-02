@@ -1448,19 +1448,20 @@ pub fn infer_input_format(path: &Path) -> Result<SpecInputFormat, ComposeError> 
 }
 
 pub fn validate_spec(spec: &DocumentSpec, base_dir: &Path) -> Result<(), ComposeError> {
-    validate_spec_in_width(spec, base_dir, None)
+    validate_spec_in_width(spec, base_dir, None, false)
 }
 
 /// [`validate_spec`] for blocks that will be spliced into an existing document: when
 /// `body_width_mm` is set it replaces every section's writable page width, so a table or image
 /// is measured against the text column (or table cell) it will land in rather than the page the
-/// spec itself declares.
+/// spec itself declares. `beside_a_column` says that this text column is one of several.
 pub(crate) fn validate_spec_in_width(
     spec: &DocumentSpec,
     _base_dir: &Path,
     body_width_mm: Option<f32>,
+    beside_a_column: bool,
 ) -> Result<(), ComposeError> {
-    validate_with(spec, body_width_mm, false)
+    validate_with(spec, body_width_mm, beside_a_column, false)
 }
 
 /// [`validate_spec_in_width`] for a document whose style table was checked elsewhere: the text of
@@ -1469,12 +1470,13 @@ pub(crate) fn validate_blocks_in_width(
     spec: &DocumentSpec,
     body_width_mm: f32,
 ) -> Result<(), ComposeError> {
-    validate_with(spec, Some(body_width_mm), true)
+    validate_with(spec, Some(body_width_mm), false, true)
 }
 
 fn validate_with(
     spec: &DocumentSpec,
     body_width_mm: Option<f32>,
+    beside_a_column: bool,
     styles_checked: bool,
 ) -> Result<(), ComposeError> {
     let mut validator = Validator {
@@ -1486,7 +1488,8 @@ fn validate_with(
         text_chars: 0,
         body_width_override: body_width_mm,
         in_columns: false,
-        beside_a_column: false,
+        starts_beside_a_column: beside_a_column,
+        beside_a_column,
         stored_body_width: 0,
         styles_checked,
     };
@@ -1510,6 +1513,8 @@ struct Validator<'a> {
     body_width_override: Option<f32>,
     /// The blocks belong to the body of a section with several columns anywhere.
     in_columns: bool,
+    /// The blocks go into one of several text columns of an existing document.
+    starts_beside_a_column: bool,
     /// The block being checked stands where the body runs in two or more columns, also inside a
     /// table cell there.
     beside_a_column: bool,
@@ -2125,8 +2130,8 @@ impl Validator<'_> {
                 });
         let mut body_width_mm = initial_width;
         // A cell keeps the columns of the body block that holds it.
-        let initial_beside =
-            section.is_some_and(|s| s.columns.as_ref().is_some_and(|columns| columns.count > 1));
+        let initial_beside = self.starts_beside_a_column
+            || section.is_some_and(|s| s.columns.as_ref().is_some_and(|columns| columns.count > 1));
         if section.is_some() {
             self.beside_a_column = initial_beside;
         }

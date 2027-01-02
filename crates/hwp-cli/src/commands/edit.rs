@@ -6807,8 +6807,10 @@ fn canonical_document(
                 .iter()
                 .any(|control| matches!(control, hwp_model::Control::SectionDef(_)))
         {
-            // write_document materializes section/column marker bits only on this paragraph
-            // (genuine-save compatibility rule A13); page/column breaks and unknown bits remain.
+            // write_document always materializes both the section and the column marker bit on this
+            // paragraph (genuine-save compatibility rule A13). The column bit of a later definition
+            // is compared, see `state_column_definition_bits`; page/column breaks and unknown bits
+            // remain.
             first.header.break_type |= 0x03;
         }
         let page = hwp5::write::section_page_def(section);
@@ -7676,7 +7678,8 @@ fn match_authored_groups(expected: &[hwp_model::Paragraph], actual: &mut [hwp_mo
 /// definition, also one merged into an HWP5 document, is written by this program and always has the
 /// bit. This changes the expected document alone: a bit that the expected document or the writer
 /// states and the reopened file lacks stays a difference. The first paragraph of a section is the
-/// exception: [`canonical_document`] sets its section and column bits on both sides of the comparison.
+/// exception when it holds the section definition: [`canonical_document`] sets its section and column
+/// bits on both sides of the comparison.
 fn state_column_definition_bits(
     expected: &mut std::borrow::Cow<'_, hwp_model::Document>,
     written: &hwp_model::Document,

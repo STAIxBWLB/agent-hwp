@@ -155,6 +155,25 @@ fn hwpunit_to_mm(units: i64) -> f32 {
     (units as f64 * 25.4 / f64::from(hwp_model::HwpUnit::PER_INCH)) as f32
 }
 
+/// The column definition in effect at the insertion position: the last one at or before paragraph
+/// `at`, or before it only when the blocks go in front of it.
+fn column_def_at(
+    section: &hwp_model::Section,
+    at: usize,
+    before: bool,
+) -> Option<&hwp_model::ColumnDef> {
+    section
+        .paragraphs
+        .iter()
+        .take(if before { at } else { at.saturating_add(1) })
+        .flat_map(|paragraph| &paragraph.controls)
+        .filter_map(|control| match control {
+            Control::Generic(generic) => generic.column_def.as_ref(),
+            _ => None,
+        })
+        .next_back()
+}
+
 /// Width in HWPUNIT of one text column of `section` at its top-level paragraph `at`, given the
 /// full body width: the column definition in effect there, which is the last one at or before
 /// that paragraph (a section may change its layout partway). A `before` insertion lands ahead
@@ -175,17 +194,9 @@ fn column_width_hwp(
     before: bool,
     body: i64,
 ) -> Option<i64> {
-    let def = section
-        .paragraphs
-        .iter()
-        .take(if before { at } else { at.saturating_add(1) })
-        .flat_map(|paragraph| &paragraph.controls)
-        .filter_map(|control| match control {
-            Control::Generic(generic) => generic.column_def.as_ref(),
-            _ => None,
-        })
-        .next_back();
-    let Some(def) = def else { return Some(body) };
+    let Some(def) = column_def_at(section, at, before) else {
+        return Some(body);
+    };
     let count = i64::from(def.count.max(1));
     if count == 1 {
         return Some(body);
@@ -429,6 +440,12 @@ pub fn apply_classified(
     assets: &AssetContext,
 ) -> Result<usize, Refusal> {
     let container_mm = check_target(doc, target, request.before())?;
+    let beside_a_column = doc
+        .sections
+        .get(target.section)
+        .zip(target.indices.first())
+        .and_then(|(section, &at)| column_def_at(section, at, request.before()))
+        .is_some_and(|def| def.count > 1);
     if request.styles.len() > 256 || request.lists.len() > 256 {
         return Err(
             "insert_blocks의 styles/lists 정의가 상한 256개를 넘습니다. 정의를 나누어 요청하세요"
@@ -514,7 +531,7 @@ pub fn apply_classified(
             blocks: request.blocks.clone(),
         }],
     };
-    validate_spec_in_width(&validation, base_dir, Some(container_mm)).map_err(|error| {
+    validate_spec_in_width(&validation, base_dir, Some(container_mm), beside_a_column).map_err(|error| {
         let message = format!("insert_blocks 블록/스타일/목록 정의가 유효하지 않습니다: {error}. DocumentSpec v1 정의를 수정한 뒤 다시 시도하세요 (삽입 위치의 폭은 {container_mm:.1}mm입니다)");
         spec_refusal(&error.issues(), &validation, container_mm, message)
     })?;
@@ -1248,6 +1265,47 @@ mod tests {
         .expect_err("120 mm exceeds an 80 mm column");
         assert!(error.contains("layout_overflow"), "{error}");
         assert_eq!(doc, before);
+    }
+
+    /// The file stores each column of a table rounded by itself. Eighteen columns of 4.5 mm are 81 mm,
+    /// and 22968 HWPUNIT in the file: too wide for a text column of 22961 beside another one. The
+    /// full body takes them, since the seven units stay in the page margin.
+    #[test]
+    fn a_table_stored_wider_than_its_text_column_is_refused_beside_another_column() {
+        let request: InsertBlocks = serde_json::from_value(serde_json::json!({
+            "position": "after",
+            "blocks": [{"type": "table",
+                "columns": vec![serde_json::json!({"width_mm": 4.5}); 18],
+                "rows": [{"cells": vec![serde_json::json!({"blocks": []}); 18]}]}]
+        }))
+        .expect("request");
+        let none = AssetContext {
+            base_dir: None,
+            roots: &[],
+        };
+        let at = SegmentPath {
+            section: 0,
+            indices: vec![1],
+        };
+        for (count, body) in [(2, 45_922), (1, 22_961)] {
+            let mut doc = hwp_convert::from_markdown("first\n\nsecond\n");
+            let mut page = a4_page(59528, 84189, 0);
+            (page.margin_left.0, page.margin_right.0) = (6803, 59528 - 6803 - body);
+            set_page(&mut doc, page);
+            let mut columns = column_control(count);
+            if let Control::Generic(generic) = &mut columns {
+                generic.column_def.as_mut().expect("columns").gap = 0;
+            }
+            doc.sections[0].paragraphs[0].controls.push(columns);
+            let result = apply(&mut doc, &at, &request, false, &none);
+            match count {
+                1 => assert_eq!(result.map(|_| ()), Ok(())),
+                _ => {
+                    let error = result.expect_err("the table reaches the next column");
+                    assert!(error.contains("stores the total as 22968"), "{error}");
+                }
+            }
+        }
     }
 
     /// A document whose first table has one cell of the given width and margins, and whose table
