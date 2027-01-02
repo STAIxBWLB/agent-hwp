@@ -224,7 +224,32 @@ remaining space is too small.
 ahwp compose examples/document-spec-v1/official-reply.json -o reply.hwp
 ahwp compose examples/document-spec-v1/minutes.json -o minutes.hwpx
 ahwp render minutes.hwpx -o minutes.pdf --layout-json minutes-layout.json
+ahwp render minutes.hwpx -o minutes.pdf --layout-json minutes-layout.json \
+  --report minutes-report.json --receipt minutes-receipt.json
 ```
+
+Add `--receipt` when the PDF, its layout and its report travel together. It needs a PDF output,
+`--layout-json` and `--report`. The receipt records the length and SHA-256 of the input and of all
+three files, the selected pages, the DPI and the renderer version. `font_coverage` repeats the
+report's verdict on the document's fonts; `font_outcomes` counts the font records of the report by
+outcome, including fallbacks for single characters that `font_coverage` can leave out. It counts
+records, not characters, and covers only part of them when `font_resolution_complete` is false.
+
+To check a set, hash each file and compare it with the receipt. A layout from another render fails
+when its bytes differ, even if the page count is the same. The same pages rendered at another DPI
+have the same layout bytes, so that layout still matches.
+
+The receipt path must be free. An earlier receipt, any other file, an empty file, a directory or a
+link there is refused before the document is read, and the run changes no file. To render again,
+give the receipt a new name or delete the old one yourself. The PDF, layout and report are replaced
+as in any other render. An earlier receipt stops matching them only when their bytes change: a run
+that writes the same bytes again still matches it, and the two runs cannot be told apart.
+
+The receipt is written last, and appears at its path only when it is complete. A run that fails
+leaves none there. Give each run its own output paths, and check the files when you use them: the receipt cannot stop another process from replacing
+a file later. It says which files belong together, not how closely the PDF matches Hangul. The
+format is
+[`render-receipt-v1.schema.json`](../../schemas/render-receipt-v1.schema.json).
 
 ### Native table formatting
 
