@@ -970,7 +970,7 @@ fn clear_undrawn_sizes(paragraphs: &mut [Paragraph]) {
             let (rows, cols) = (table.rows.max(1), table.cols.max(1));
             let cells = table.cells.iter_mut();
             for cell in cells.filter(|cell| cell.col >= cols || cell.row >= rows) {
-                (cell.width.0, cell.height.0) = (0, 0);
+                (cell.width.0, cell.height.0) = (0, NO_ROOM);
                 (cell.col_span, cell.row_span) = (1, 1);
             }
         }
@@ -982,10 +982,14 @@ fn in_grid(table: &Table, cell: &hwp_model::Cell) -> bool {
     cell.col < table.cols.max(1) && cell.row < table.rows.max(1)
 }
 
+/// The height of a cell that [`without_undrawn_sizes`] left without a size. A cell of a file can
+/// have a height of 0, and has to count as before in a table with saved lines. No row takes its
+/// height from a negative one.
+const NO_ROOM: i32 = i32::MIN;
+
 /// Whether `cell` is one that [`without_undrawn_sizes`] left without a size.
 pub(crate) fn takes_no_room(table: &Table, cell: &hwp_model::Cell) -> bool {
-    !in_grid(table, cell)
-        && (cell.width.0, cell.height.0, cell.col_span, cell.row_span) == (0, 0, 1, 1)
+    cell.height.0 == NO_ROOM && !in_grid(table, cell)
 }
 
 /// Lays the document out **and** records where each source segment landed, as the
@@ -6066,16 +6070,16 @@ fn inline_table_in_text<'a>(
                 _ => None,
             });
     let (index, table) = tables.next()?;
-    let mut cells = table
-        .cells
-        .iter()
-        .filter(|cell| !takes_no_room(table, cell));
+    let cells = || {
+        let cells = table.cells.iter();
+        cells.filter(|cell| !takes_no_room(table, cell))
+    };
     if tables.next().is_some()
         || table.caption.is_some()
         || crate::shape::has_unsized_inline_equation(para)
         || table.rows != 1
-        || table.cells.is_empty()
-        || cells.any(|cell| {
+        || cells().next().is_none()
+        || cells().any(|cell| {
             cell.row_span != 1
                 || cell.row != 0
                 || cell.col >= table.cols.max(1)
@@ -16883,6 +16887,13 @@ mod table_width_tests {
         for (border, at) in [(0, 0.0), (2, 40.0), (3, 90.0), (4, 100.0), (6, 140.0)] {
             assert!((drawn[border] - at).abs() < 0.01, "{border}: {drawn:?}");
         }
+        // A cell outside the grid breaks it, unless it was left without a size (#1013).
+        for (height, third) in [(0, 70.0), (NO_ROOM, 90.0)] {
+            let mut omitted = rows(9000);
+            omitted.cells.push(cell(6, 1, 1, 0));
+            omitted.cells[5].height = HwpUnit(height);
+            assert!((borders(&omitted)[3] - third).abs() < 0.01, "{height}");
+        }
         // Rounding of a saved width does not break the agreement.
         let mut rounded = rows(9000);
         rounded.cells[4].width = HwpUnit(5002);
@@ -21280,7 +21291,7 @@ mod inline_table_anchor_cursor_tests {
         let drawn = strip_table(&mut doc, strip).cells[0].width;
         assert_eq!((cells[0].width, cells.len()), (drawn, 3));
         for cell in &cells[1..] {
-            assert_eq!((cell.width.0, cell.height.0), (0, 0));
+            assert_eq!((cell.width.0, cell.height.0), (0, NO_ROOM));
             assert_eq!((cell.col_span, cell.row_span), (1, 1));
         }
         assert!(whole(&small), "nothing is left to change");
@@ -21305,6 +21316,15 @@ mod inline_table_anchor_cursor_tests {
                 _ => cells[1].paragraphs[0].line_segs = line.clone(),
             }
             assert_eq!(whole(&saved), at != "omitted cell", "{at}");
+            // Without a size in the file, the cell counts as before too.
+            let cells = &mut strip_table(&mut saved, strip).cells;
+            for cell in &mut cells[1..] {
+                (cell.width.0, cell.height.0, cell.col_span, cell.row_span) = (0, 0, 1, 1);
+            }
+            let laid_out = without_undrawn_sizes(&saved);
+            let para = &laid_out.sections[0].paragraphs[strip];
+            let plain = crate::lineseg::is_plain_inline_table(&laid_out, para);
+            assert_eq!(plain, at == "omitted cell", "{at}");
         }
     }
 

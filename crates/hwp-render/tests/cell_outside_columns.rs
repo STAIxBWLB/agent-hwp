@@ -221,3 +221,24 @@ fn an_omitted_cell_moves_no_border_of_merged_cells() {
     prepare(&mut doc);
     assert!(changes(&doc).is_empty(), "{:?}", changes(&doc));
 }
+
+/// A table that draws no cell takes no room between two words, as one without any cell.
+#[test]
+fn a_table_of_omitted_cells_takes_no_room_in_the_line() {
+    let between_words = |omitted: bool| {
+        let mut table = inline_table(1000, &[(2000, "", false)]);
+        table.placement.as_mut().unwrap().height = 1000;
+        if omitted {
+            table.cells[0].col = table.cols;
+        } else {
+            table.cells.clear();
+        }
+        let mut doc = hwp_convert::from_markdown("A\n\nA\n");
+        let para = &mut doc.sections[0].paragraphs[0];
+        para.chars = "AAAA".chars().map(HwpChar::Text).collect();
+        anchor(para, 2, table);
+        prepare(&mut doc);
+        drawn(&doc)
+    };
+    assert_eq!(between_words(true), between_words(false));
+}
