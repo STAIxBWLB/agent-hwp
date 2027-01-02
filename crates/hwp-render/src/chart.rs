@@ -173,6 +173,36 @@ fn has_visible_labels(data: &ChartData) -> bool {
     })
 }
 
+/// Whether a line of text in `cell`, broken at the width of the cell, is still wider than it. False
+/// where the fonts of `scope` cannot be read: then nothing is known about the text.
+pub fn cell_text_too_wide(
+    doc: &Document,
+    table: &hwp_model::control::Table,
+    cell: &hwp_model::control::Cell,
+    scope: &mut ChartFonts<'_>,
+) -> bool {
+    let Ok(fonts) = scope.store(doc) else {
+        return false;
+    };
+    let [left, right, ..] = table.cell_margins(cell);
+    let width = cell.width.0 - i32::from(left) - i32::from(right);
+    let mut issues = crate::RenderIssueAccumulator::new();
+    let mut v = 0;
+    cell.paragraphs.iter().any(|para| {
+        let mut para = para.clone();
+        para.line_segs = crate::lineseg::compute_box_linesegs(
+            fonts,
+            doc,
+            &para,
+            width,
+            true,
+            &mut v,
+            &mut issues,
+        );
+        crate::layout::text_leaves_list_sideways(fonts, doc, &para, width, &mut issues)
+    })
+}
+
 /// Check native labels with the same point geometry and font selection as the PNG.
 pub fn chart_labels_fit(
     doc: &Document,
