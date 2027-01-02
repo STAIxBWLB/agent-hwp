@@ -2610,6 +2610,7 @@ fn layout_document_pages(
                 let mut equation_extra = 0.0;
                 let mut reflow_shift = None;
                 let metrics = crate::lineseg::paragraph_metrics(doc, para);
+                let mut bottom_at_page_top = body_top + metrics.advance as f32 / 100.0;
                 let line_top = content_bottom + geom.spacing_top;
                 let fits = single_column && line_top + metrics.height as f32 / 100.0 <= body_bottom;
                 let scope = band_at(col_band, switched_columns, col_width, col_gap)
@@ -2950,6 +2951,13 @@ fn layout_document_pages(
                         last_line_bottom = Some((box_bottom + last_dy).max(grid_bottom));
                     }
                     content_bottom = text_bottom + geom.spacing_bottom;
+                    // The same sum from the top of a page, for the line of a table that moves there:
+                    // the difference of two positions on the page before is rounded.
+                    let ascent = lines.last().map_or(0.0, |line| line.ascent(max_size));
+                    bottom_at_page_top = body_top + ascent + descent + extra + geom.spacing_bottom;
+                    if para_split && crate::lineseg::is_inline_table_line(para) {
+                        content_bottom = bottom_at_page_top;
+                    }
                     equation_extra = extra;
                     if equation_wraps {
                         let saved = para.line_segs.last().expect("reflow has saved lines");
@@ -3017,7 +3025,6 @@ fn layout_document_pages(
                     .then(|| rec.objects_in_columns(para, &page))
                     .flatten();
                 let mut grid_growth = 0.0;
-                let text_height = content_bottom - para_top.unwrap_or(content_bottom);
                 let (objects_bottom, objects_split, objects_moved_whole, row_growth) =
                     layout_para_objects(
                         doc,
@@ -3063,7 +3070,7 @@ fn layout_document_pages(
                 }
                 // On the new page the line still takes the height of its empty text line.
                 content_bottom = if line_moved {
-                    objects_bottom.max(body_top + text_height)
+                    objects_bottom.max(bottom_at_page_top)
                 } else {
                     objects_bottom
                 };
@@ -19141,6 +19148,49 @@ mod inline_table_anchor_cursor_tests {
             assert!(moved.iter().all(|&count| count > 0), "{name}: {moved:?}");
         }
         assert!(errors.is_empty(), "{}", errors.join("\n"));
+    }
+
+    /// #1001: the paragraph after a table that moved starts exactly where it does when the table
+    /// starts the page, so a line that just fits the page stays on it. The line of the table is
+    /// taller than the table here.
+    #[test]
+    fn the_text_after_a_moved_table_starts_exactly_where_it_does_on_a_fresh_page() {
+        let mut moved = [0, 0];
+        for filler in 24..34 {
+            for space in (0..2000).step_by(14) {
+                let (mut doc, strip) = strip_document(filler);
+                enlarge_line(&mut doc, strip);
+                set_table_height(&mut doc, strip, 3600);
+                put_before_the_table(&mut doc, strip, control(*b"bokm", Vec::new()));
+                // Other fractions of a point in the start and in the height of the line.
+                let first = &mut doc.sections[0].paragraphs[1];
+                let mut shape = doc.header.para_shapes[first.para_shape.0 as usize].clone();
+                shape.spacing_bottom += space;
+                first.para_shape.0 = doc.header.para_shapes.len() as u16;
+                doc.header.para_shapes.push(shape);
+                let line = doc.sections[0].paragraphs[strip].para_shape.0;
+                doc.header.para_shapes[line as usize].spacing_bottom += space;
+                let text = |doc: &Document| page_glyphs(&laid_out(doc).0);
+                let got = text(&doc);
+                if got.len() < 2 || strip_page(&doc, strip) != 1 {
+                    continue;
+                }
+                let mut line_only = doc.clone();
+                set_table_height(&mut line_only, strip, 100);
+                let line_moves = strip_page(&line_only, strip) == 1;
+                let para = &mut doc.sections[0].paragraphs[strip];
+                para.header.break_type |= 0x04;
+                doc.header.para_shapes[para.para_shape.0 as usize].spacing_top = 0;
+                assert_eq!(got[1], text(&doc)[1], "filler {filler}, space {space}");
+                moved[usize::from(line_moves)] += 1;
+            }
+        }
+        // The table moved alone, and its text line by itself.
+        assert!(moved.iter().all(|&count| count > 0), "{moved:?}");
+    }
+
+    fn strip_page(doc: &Document, strip: usize) -> usize {
+        place_of(doc, crate::segment_map::kind::TABLE, strip).0
     }
 
     fn put_in_two_columns(doc: &mut Document) {
