@@ -1891,7 +1891,7 @@ fn open_private_new(path: &Path) -> std::io::Result<File> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    options.open(path)
+    (options.open(path)).map_err(|error| crate::long_name::explain(error, path))
 }
 
 #[cfg(unix)]

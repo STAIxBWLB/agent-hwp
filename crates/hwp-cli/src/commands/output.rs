@@ -44,6 +44,33 @@ impl std::error::Error for PathOutputFailure {
     }
 }
 
+/// Whether a path was too long for the file system. `runtime::report_failure` gives the advice for
+/// every command; a command that knows the option that took the name can add it.
+pub(crate) fn staging_name_too_long(error: &anyhow::Error) -> bool {
+    let error = error
+        .downcast_ref::<PathOutputFailure>()
+        .map_or(error, |failure| &failure.0);
+    hwp_cli::path_length::caused(error)
+}
+
+pub(super) fn workspace_failure(error: std::io::Error, workspace: PathBuf) -> anyhow::Error {
+    // Windows reports some paths that are too long as missing.
+    let missing = cfg!(windows)
+        && error.kind() == std::io::ErrorKind::NotFound
+        && workspace.parent().is_some_and(Path::is_dir);
+    let error = if missing {
+        hwpx::long_name::mark(error)
+    } else {
+        hwpx::long_name::explain(error, &workspace)
+    };
+    let what = if hwp_cli::path_length::is_length_error(&error) {
+        "출력 파일 옆에 만들 임시 작업공간의 이름이나 경로가 너무 깁니다"
+    } else {
+        "출력 파일 옆에 임시 작업공간을 만들 수 없습니다"
+    };
+    anyhow::Error::new(error).context(format!("{what}: {}", workspace.display()))
+}
+
 /// Writes a temporary file beside `destination`, retaining its extension, verifies it, then publishes.
 ///
 /// `input` is used only to check safe in-place input/output use and aliases.
@@ -482,6 +509,19 @@ pub(crate) fn reject_report_aliases(
     others: &[(&str, &Path)],
 ) -> anyhow::Result<()> {
     reject_same_name(flag, report_path, others)?;
+    // A path that is too long to look up fails below for any pair it is in, so name it here.
+    for (name, path) in [(flag, report_path)].iter().chain(others) {
+        if let Err(error) =
+            fs::symlink_metadata(path).map_err(|error| hwpx::long_name::explain(error, path))
+            && hwp_cli::path_length::is_length_error(&error)
+        {
+            return Err(error).with_context(|| {
+                format!(
+                    "{name} 경로가 너무 깁니다. {name}에 더 짧은 파일 이름이나 디렉터리를 쓰세요"
+                )
+            });
+        }
+    }
     let refused = |names: &str| {
         format!("{flag} 경로를 {names} 경로와 함께 쓸 수 없습니다. {flag}에 다른 경로를 지정하세요")
     };
@@ -703,13 +743,25 @@ pub(crate) fn write_validated_files_avoiding(
     let mut staged = outputs
         .iter()
         .enumerate()
-        .map(|(index, (destination, _))| StagedOutput::new(emitted(index), destination, input))
+        .map(|(index, (destination, _))| {
+            StagedOutput::new(emitted(index), destination, input).map_err(|error| {
+                // The message names the private directory; the caller knows the file by its path.
+                if staging_name_too_long(&error) {
+                    return error.context(format!(
+                        "출력 파일을 쓰지 못했습니다: {}",
+                        destination.display()
+                    ));
+                }
+                error
+            })
+        })
         .collect::<anyhow::Result<Vec<_>>>()?;
-    for ((_, bytes), output) in outputs.iter().zip(&staged) {
+    for ((destination, bytes), output) in outputs.iter().zip(&staged) {
         fs::write(output.path(), bytes).with_context(|| {
             format!(
-                "임시 렌더 출력을 쓸 수 없습니다: {}",
-                output.path().display()
+                "임시 렌더 출력을 쓸 수 없습니다: {} (대상: {})",
+                output.path().display(),
+                destination.display()
             )
         })?;
         output.sync_file()?;
@@ -1317,14 +1369,7 @@ impl StagedOutput {
                     });
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(e) => {
-                    return Err(e).with_context(|| {
-                        format!(
-                            "출력 파일 옆에 임시 작업공간을 만들 수 없습니다: {}",
-                            workspace.display()
-                        )
-                    });
-                }
+                Err(e) => return Err(workspace_failure(e, workspace)),
             }
         }
         anyhow::bail!(
@@ -1570,23 +1615,25 @@ impl StagedDirectory {
             .unwrap_or("media");
         let workspace = create_unique_workspace(parent, display_name, "hwp-media")?;
         let staged = workspace.join("tree");
-        if matches!(snapshot, DirectorySnapshot::Directory { .. }) {
-            copy_directory_tree(destination, &staged).with_context(|| {
-                format!(
-                    "기존 미디어 디렉터리를 임시 작업공간으로 복제하지 못했습니다: {}",
-                    destination.display()
-                )
-            })?;
-            recheck_directory_destination(destination, &snapshot)?;
-        }
-        Ok(Self {
+        // Owns the workspace from here, so that a failed copy removes it.
+        let directory = Self {
             destination: destination.to_path_buf(),
             workspace,
             staged,
             snapshot,
             changed: false,
             preserve_workspace: false,
-        })
+        };
+        if matches!(directory.snapshot, DirectorySnapshot::Directory { .. }) {
+            copy_directory_tree(destination, &directory.staged).with_context(|| {
+                format!(
+                    "기존 미디어 디렉터리를 임시 작업공간으로 복제하지 못했습니다: {}",
+                    destination.display()
+                )
+            })?;
+            recheck_directory_destination(destination, &directory.snapshot)?;
+        }
+        Ok(directory)
     }
 
     fn path(&self) -> &Path {
@@ -1629,9 +1676,30 @@ impl StagedDirectory {
 impl Drop for StagedDirectory {
     fn drop(&mut self) {
         if !self.preserve_workspace {
-            let _ = fs::remove_dir_all(&self.workspace);
+            remove_copied_tree(&self.workspace);
         }
     }
+}
+
+/// Removes a private copy, also where it took over directories that nobody may write to (#1072).
+fn remove_copied_tree(directory: &Path) {
+    if fs::remove_dir_all(directory).is_ok() {
+        return;
+    }
+    fn make_writable(directory: &Path) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let _ = fs::set_permissions(directory, fs::Permissions::from_mode(0o700));
+        }
+        for entry in fs::read_dir(directory).into_iter().flatten().flatten() {
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                make_writable(&entry.path());
+            }
+        }
+    }
+    make_writable(directory);
+    let _ = fs::remove_dir_all(directory);
 }
 
 struct StagedOutputPair {
@@ -2154,14 +2222,7 @@ fn create_unique_workspace(
         match create_private_workspace(&workspace) {
             Ok(()) => return Ok(workspace),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(error) => {
-                return Err(error).with_context(|| {
-                    format!(
-                        "출력 파일 옆에 임시 작업공간을 만들 수 없습니다: {}",
-                        workspace.display()
-                    )
-                });
-            }
+            Err(error) => return Err(workspace_failure(error, workspace)),
         }
     }
     anyhow::bail!(
@@ -2204,7 +2265,9 @@ impl DestinationSnapshot {
 fn inspect_destination_metadata(
     destination: &Path,
 ) -> anyhow::Result<Option<(fs::Metadata, FileIdentity)>> {
-    match fs::symlink_metadata(destination) {
+    match fs::symlink_metadata(destination)
+        .map_err(|error| hwpx::long_name::explain(error, destination))
+    {
         Ok(metadata) => {
             let file_type = metadata.file_type();
             if file_type.is_symlink() {
@@ -3388,6 +3451,93 @@ mod tests {
         let result = refuse_covered_rows(&broken);
         assert!(result.is_err(), "an unreadable staged .hwpx fails the scan");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// #1072: the two codes Windows gives for a working name that is too long count as such, and the
+    /// message keeps the text of the system.
+    #[cfg(windows)]
+    #[test]
+    fn a_working_name_too_long_for_windows_keeps_the_error_of_the_system() {
+        let root = test_dir("windows-length");
+        for (code, length, want) in [
+            (123, 256, true),
+            (123, 255, false),
+            (2, 20, true),
+            (5, 256, false),
+        ] {
+            let of = || std::io::Error::from_raw_os_error(code);
+            let error = workspace_failure(of(), root.join("n".repeat(length)));
+            assert_eq!(
+                staging_name_too_long(&error),
+                want,
+                "{code} {length}: {error:#}"
+            );
+            assert!(
+                format!("{error:#}").contains(&of().to_string()),
+                "{error:#}"
+            );
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// #1072: a path too long for the system, in the directory itself, in a file in it, and in a tree
+    /// that is copied to it. Nothing is left behind.
+    #[cfg(unix)]
+    #[test]
+    fn a_path_too_long_to_stage_is_told_and_leaves_nothing() {
+        let root = test_dir("deep").canonicalize().unwrap();
+        // PATH_MAX, with the final NUL.
+        let limit = if cfg!(target_os = "macos") {
+            1024
+        } else {
+            4096
+        };
+        let length = |path: &Path| path.as_os_str().len();
+        let mut seen = std::collections::BTreeSet::new();
+        for room in (30..300).step_by(6) {
+            let mut parent = root.join(room.to_string());
+            while length(&parent) + 1 < limit - room {
+                let left = limit - room - length(&parent) - 1;
+                parent.push("d".repeat(left.min(200)));
+            }
+            fs::create_dir_all(&parent).unwrap();
+            let media = parent.join("m");
+            fs::create_dir_all(&media).unwrap();
+            fs::write(media.join("i".repeat(20)), b"x").unwrap();
+            // Copied before or after the long name, they must not keep a failed copy in place.
+            let locked = ["a", "b", "y", "z"].map(|name| media.join(name));
+            for directory in &locked {
+                fs::create_dir(directory).unwrap();
+                fs::write(directory.join("f"), b"x").unwrap();
+                let mut permissions = fs::metadata(directory).unwrap().permissions();
+                permissions.set_readonly(true);
+                fs::set_permissions(directory, permissions).unwrap();
+            }
+            let results = [
+                StagedOutput::new(Emitted::Other, &parent.join("o"), None).map(drop),
+                NewFile::stage(&parent.join("r")).map(drop),
+                StagedDirectory::new(&media).map(drop),
+            ];
+            seen.insert(results.each_ref().map(Result::is_ok));
+            for error in results.into_iter().filter_map(Result::err) {
+                assert!(staging_name_too_long(&error), "{room}: {error:#}");
+            }
+            assert_eq!(fs::read_dir(&parent).unwrap().count(), 1, "{room}");
+            for directory in locked {
+                use std::os::unix::fs::PermissionsExt as _;
+                let mode = fs::metadata(&directory).unwrap().permissions().mode();
+                assert_eq!(mode & 0o222, 0, "the source keeps its permissions");
+                fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            fs::remove_dir_all(&media).unwrap();
+        }
+        // The copy fails where the directory of the tree still fits.
+        assert!(seen.contains(&[true, true, false]), "{seen:?}");
+        assert!(
+            seen.contains(&[true; 3]) && seen.contains(&[false; 3]),
+            "{seen:?}"
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 
     fn test_dir(name: &str) -> PathBuf {

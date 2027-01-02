@@ -1483,7 +1483,8 @@ pub fn run(
         Err(err) => {
             // A refused run still emits its machine-readable refusal artifact.
             if let Err(write_error) = emit_refused_report(plan, output, &err, ("--report", "-o")) {
-                policy.warning(Label::EditReport, &format!("{write_error:#}"));
+                let advice = hwp_cli::path_length::advice(&write_error);
+                policy.warning(Label::EditReport, &format!("{write_error:#}{advice}"));
             }
             Err(err)
         }
