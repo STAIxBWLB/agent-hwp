@@ -3006,6 +3006,7 @@ fn layout_document_pages(
                             } else {
                                 0
                             }),
+                            !switched_columns,
                         )
                     })
                     .flatten();
@@ -3125,7 +3126,7 @@ fn layout_document_pages(
                         warnings,
                     );
                     let owner = if objects_split {
-                        rec.current_owner()
+                        rec.owner_at(body_left + slice_col_x, &page)
                     } else {
                         text_owner
                     };
@@ -3554,7 +3555,7 @@ fn layout_document_pages(
             page_notes.extend(para_foot_notes.drain(..).map(|(_, note)| note));
             store.switched_top_para = switched_columns.then_some(std::ptr::from_ref(para) as usize);
             let text_owner = (col_count > 1)
-                .then(|| rec.objects_in_columns(para, &page, body_columns(col_band)))
+                .then(|| rec.objects_in_columns(para, &page, body_columns(col_band), false))
                 .flatten();
             let (objects_bottom, objects_split, _, row_growth) = layout_para_objects(
                 doc,
@@ -3631,7 +3632,7 @@ fn layout_document_pages(
                     warnings,
                 );
                 let owner = if objects_split {
-                    rec.current_owner()
+                    rec.owner_at(body_left + bg_slice_col_x, &page)
                 } else {
                     text_owner
                 };
@@ -5918,6 +5919,7 @@ fn place_b23_crossing<'s>(
     ctx: &mut TableSplitCtx<'_, 's>,
     warnings: &mut RenderIssueAccumulator,
     rec: &mut SegmentRecorder,
+    part: Option<crate::segment_map::Span>,
     notes: &'s [Note<'s>],
 ) -> bool {
     let mut scratch = PageList {
@@ -6027,7 +6029,8 @@ fn place_b23_crossing<'s>(
     let offset = page.items.len();
     let placed = first.as_ref().map(|items| (offset, items.len()));
     let rest_page = usize::from(placed.is_some());
-    let carried = rec.absorb(fork, placed, (rest_page, rest.len()));
+    let mut carried = rec.absorb(fork, placed, (rest_page, rest.len()));
+    carried.add_part(part, rest.len());
     if let Some(items) = first {
         page.items.extend(items);
     }
@@ -6185,7 +6188,7 @@ fn place_b20_picture(
     // has none: it is drawn where its cell or text box draws, in document order.
     layers: Option<&mut PageLayers>,
     warnings: &mut RenderIssueAccumulator,
-    rec: &SegmentRecorder,
+    rec: &mut SegmentRecorder,
 ) -> Option<bool> {
     let (w, h) = (pic.width.to_pt() as f32, pic.height.to_pt() as f32);
     // The picture's own items come before its bottom caption's, as in main's picture arm, so
@@ -6254,7 +6257,7 @@ fn place_b20_picture(
     // A picture that drew nothing (an empty WMF) queues nothing, so it cannot reorder the page.
     if !scratch.items.is_empty() {
         match layers {
-            Some(layers) => layers.push(plan.layer, scratch.items, rec.current_owner(), captioned),
+            Some(layers) => layers.push(plan.layer, scratch.items, rec.claim(), captioned),
             None => page.items.extend(scratch.items),
         }
     }
@@ -6424,7 +6427,15 @@ fn layout_para_objects<'s>(
             rec.object_column(
                 || {
                     crate::gso::b20_plan(para, control_index, anchor)
-                        .map(|plan| plan.left())
+                        .map(|plan| match control {
+                            // An HWPX shape is drawn at whole HWPUNIT.
+                            Control::Generic(g)
+                                if g.ctrl_id != *b"gso " && !g.gso_shapes.is_empty() =>
+                            {
+                                (plan.left() * 100.0).round() / 100.0
+                            }
+                            _ => plan.left(),
+                        })
                         .or_else(|| paper_left(control))
                 },
                 page,
@@ -6531,6 +6542,7 @@ fn layout_para_objects<'s>(
                     && let Some(ctx) = split.as_deref_mut()
                 {
                     rec.object_column(|| Some(cross.origin.0), page);
+                    let part = rec.part_to_come(cross.rest.0);
                     rec.begin_table(control_index, table, page);
                     if !ctx.layers.carry.is_empty()
                         || !place_b23_crossing(
@@ -6543,6 +6555,7 @@ fn layout_para_objects<'s>(
                             ctx,
                             warnings,
                             rec,
+                            part,
                             notes,
                         )
                     {
@@ -12421,6 +12434,150 @@ mod cached_equation_flow_tests {
                 .collect();
             assert_eq!(rows.len(), rows_expected, "{horz_offset}: {rows:?}");
         }
+    }
+
+    /// `doc` with no gap between its two columns, the right one from 29764 HWPUNIT on, and `control`
+    /// at the start of the second paragraph.
+    fn side_by_side(mut doc: Document, control: Control) -> Document {
+        let controls = doc.sections[0].paragraphs.iter_mut().take(2);
+        for control in controls.flat_map(|para| &mut para.controls) {
+            match control {
+                Control::SectionDef(def) => {
+                    let page = def.page.as_mut().expect("a page");
+                    page.width = HwpUnit(59528);
+                    (page.margin_left, page.margin_right) = (HwpUnit(8504), HwpUnit(8504));
+                    page.gutter = HwpUnit(0);
+                }
+                Control::Generic(g) => {
+                    if let Some(columns) = &mut g.column_def {
+                        columns.gap = 0;
+                    }
+                }
+                _ => {}
+            }
+        }
+        anchor_at_the_start(&mut doc, hwp_model::ctrl_char::OBJECT, control);
+        doc
+    }
+
+    /// The page and the box of every row of the second paragraph.
+    fn second_paragraph_rows(doc: &mut Document) -> Vec<(usize, crate::segment_map::BoxPt)> {
+        let mut fonts = crate::fonts::tests::isolated_layout_font(doc);
+        let mut warnings = RenderIssueAccumulator::new();
+        let (_, map) = layout_document_with_segments(doc, &mut fonts, &mut warnings);
+        (map.rows.iter())
+            .filter(|row| row.kind == crate::segment_map::kind::PARA && row.id.ends_with(".0.1"))
+            .map(|row| (row.page, row.bbox.expect("a drawn part")))
+            .collect()
+    }
+
+    /// Text without saved lines runs over the whole body here. A word that the alignment puts in
+    /// the right column shares a row with a chart there, and one on the left does not (#1071).
+    #[test]
+    fn a_word_over_the_whole_body_is_in_the_column_it_is_drawn_in() {
+        for (align, horz_offset, count) in
+            [(2, 35000, 1), (1, 35000, 2), (2, 10000, 2), (1, 10000, 1)]
+        {
+            let mut control = chart_control("chart");
+            if let Control::Generic(generic) = &mut control {
+                let placement = &mut generic.chart.as_mut().expect("a chart").placement;
+                placement.treat_as_char = false;
+                placement.horz_offset = horz_offset;
+            }
+            let mut doc = side_by_side(two_columns_from_the_start(), control);
+            let mut shape = doc.header.para_shapes[0].clone();
+            shape.attr1 = (shape.attr1 & !(7 << 2)) | (align << 2);
+            doc.header.para_shapes.push(shape);
+            let para = &mut doc.sections[0].paragraphs[1];
+            para.para_shape = hwp_model::ParaShapeId(doc.header.para_shapes.len() as u16 - 1);
+            para.chars.truncate(2);
+            para.line_segs.clear();
+            let rows = second_paragraph_rows(&mut doc);
+            assert_eq!(rows.len(), count, "{align} {horz_offset}: {rows:?}");
+        }
+    }
+
+    /// A centered rectangle of an HWPX file is drawn at whole HWPUNIT, here at the first unit of the
+    /// right column: 29763.5 is drawn at 29764. The text is in the left one (#1071).
+    #[test]
+    fn a_shape_is_in_the_column_of_the_unit_it_is_drawn_at() {
+        for (offset, count) in [(13464, 2), (13462, 1)] {
+            let Control::Generic(mut control) = column_control(keep_columns(1)) else {
+                unreachable!()
+            };
+            control.ctrl_id = *b"rect";
+            control.column_def = None;
+            control.gso_shapes = vec![hwp_model::ShapeGeom {
+                placement: Some(hwp_model::GsoPlacement {
+                    width: 5669,
+                    height: 3000,
+                    vert_rel_to: 2,
+                    horz_rel_to: 2,
+                    horz_align: 1,
+                    horz_offset: offset,
+                    text_wrap: hwp_model::TextWrap::InFrontOfText,
+                    ..Default::default()
+                }),
+                kind: hwp_model::ShapeKind::Rect,
+                x: offset,
+                y: 0,
+                w: 5669,
+                h: 3000,
+                points: Vec::new(),
+                fill: 0x00CC_CCCC,
+                fill_gradient: None,
+                border_color: 0,
+                border_width: 0,
+                round_ratio: 0,
+                border_style: 0,
+                arrow_start: 0,
+                arrow_end: 0,
+                anchored: false,
+                description: None,
+                image_fill_dropped: false,
+                text_margins: None,
+                text_vert_align: None,
+            }];
+            let mut doc = side_by_side(measured_switch(), Control::Generic(control));
+            doc.sections[0].paragraphs[1].chars.truncate(2);
+            let rows = second_paragraph_rows(&mut doc);
+            assert_eq!(rows.len(), count, "{offset}: {rows:?}");
+        }
+    }
+
+    /// The table of a shaded paragraph goes to the next page, into the right column, and the shading
+    /// starts at the top of the left one there. Each has a row of its own (#1071).
+    #[test]
+    fn a_shading_that_follows_a_moved_table_has_its_own_row() {
+        let mut table = doc_table();
+        (table.cells.iter_mut()).for_each(|cell| (cell.width.0, cell.height.0) = (10000, 6000));
+        table.attr &= !3; // the table does not split
+        table.placement = Some(hwp_model::GsoPlacement {
+            width: 10000,
+            height: 6000,
+            horz_rel_to: 2,
+            vert_rel_to: 2,
+            horz_offset: 25000,
+            text_wrap: hwp_model::TextWrap::TopAndBottom,
+            ..Default::default()
+        });
+        let mut doc = side_by_side(two_columns_from_the_start(), Control::Table(table));
+        let fill = BorderFill {
+            fill_type: 1,
+            bg_color: Some(0x00FF_00FF),
+            ..BorderFill::default()
+        };
+        surround_the_second_paragraph(&mut doc, fill);
+        let page = (doc.sections[0].section_def()).and_then(|def| def.page.as_ref());
+        let body =
+            crate::lineseg::body_box(page.expect("a page"), page.unwrap().height.0).height_hu;
+        let paras = &mut doc.sections[0].paragraphs;
+        paras[1].chars.truncate(2);
+        paras[0].line_segs = vec![keep_saved_line(0, 20000, 0)];
+        paras[1].line_segs = vec![keep_saved_line(body - 3000, 20000, 0)];
+        let rows = second_paragraph_rows(&mut doc);
+        let next: Vec<_> = rows.iter().filter(|row| row.0 == 1).collect();
+        assert_eq!(next.len(), 2, "{rows:?}");
     }
 
     /// The only line of a paragraph goes to the next page and its chart cannot be drawn: the row

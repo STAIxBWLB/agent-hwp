@@ -232,6 +232,8 @@ struct OpenSpan {
     /// The cap was already reached when this span opened, so closing it records nothing.
     /// It still occupies the stack, because `end_segment` pops by position.
     dropped: bool,
+    /// Items set aside now are placed for this span later ([`SegmentRecorder::claim`]).
+    claimed: bool,
 }
 
 /// Which part of a body paragraph a span was recorded in. A paragraph that continues in the next
@@ -246,7 +248,7 @@ struct Part {
 }
 
 /// One closed span: an item-index range, possibly crossing pages.
-struct Span {
+pub(crate) struct Span {
     part: Part,
     kind: &'static str,
     id: String,
@@ -302,6 +304,19 @@ pub(crate) struct CarriedSegments {
     attached: Vec<AttachedItems>,
 }
 
+impl CarriedSegments {
+    /// Adds `part` ([`SegmentRecorder::part_to_come`]), which holds all `count` items of the piece.
+    pub(crate) fn add_part(&mut self, part: Option<Span>, count: usize) {
+        if count > 0 {
+            let whole = |part| Span {
+                end_item: count,
+                ..part
+            };
+            self.spans.extend(part.map(whole));
+        }
+    }
+}
+
 /// The equal columns of a page, in points: `count` of them, each `width` wide and `gap` apart, the
 /// first one at `left`. The text of the open paragraph has ended in the one with index `band`.
 /// Unequal columns are placed only when the section holds no object.
@@ -316,11 +331,11 @@ pub(crate) struct BodyColumns {
 
 impl BodyColumns {
     /// The index of the column an object drawn at `x` belongs to: the last one that begins at or
-    /// before it, the gap before a column included. Compared in half HWPUNIT, the finest step of a
-    /// centered object or a column of an odd width: in points the two sums for one place can differ
+    /// before it, the gap before a column included. Compared in quarter HWPUNIT, the finest step of an
+    /// object centered in a column of an odd width: in points the two sums for one place can differ
     /// in the last bit.
     fn index_at(&self, x: f32) -> usize {
-        let units = |points: f32| (points * 200.0).round();
+        let units = |points: f32| (points * 400.0).round();
         (1..self.count)
             .rev()
             .find(|&index| {
@@ -478,6 +493,7 @@ impl SegmentRecorder {
                 marker_ends: Vec::new(),
                 parent: open.parent,
                 dropped: open.dropped,
+                claimed: false,
             })
             .collect();
         fork.next_uid = self.next_uid;
@@ -602,6 +618,15 @@ impl SegmentRecorder {
             .last()
             .filter(|open| self.enabled && !open.dropped)
             .map(|open| open.uid)
+    }
+
+    /// [`Self::current_owner`] for items that are placed after the span closes, which holds the
+    /// span also when nothing else is drawn in it.
+    pub(crate) fn claim(&mut self) -> Option<usize> {
+        if let Some(open) = self.open.last_mut() {
+            open.claimed = true;
+        }
+        self.current_owner()
     }
 
     /// `count` items owned by span `owner` were placed at `at` on the page being filled,
@@ -871,6 +896,7 @@ impl SegmentRecorder {
             marker_ends: Vec::new(),
             parent,
             dropped,
+            claimed: false,
         });
     }
 
@@ -938,18 +964,28 @@ impl SegmentRecorder {
     /// another one of `columns`. When `para` has one, opens the paragraph's
     /// part there for them, so that no letter of a caption, a chart or an equation counts as text
     /// of the paragraph, and returns the span of the text, which still owns the background and
-    /// the borders drawn after them.
+    /// the borders drawn after them. Text laid out over the whole body (`whole_body`) belongs to
+    /// the column it is drawn in, as an object does.
     pub(crate) fn objects_in_columns(
         &mut self,
         para: &Paragraph,
         page: &PageList,
         columns: BodyColumns,
+        whole_body: bool,
     ) -> Option<usize> {
         if !para.controls.iter().any(crate::gso::is_laid_object) {
             return None;
         }
         let text = self.current_owner();
-        self.columns = Some((columns, self.column - columns.band as isize));
+        let first = self.column - columns.band as isize;
+        self.columns = Some((columns, first));
+        if whole_body && let Some(open) = self.open.last_mut() {
+            let start = (open.start_page == self.page).then_some(open.start_item);
+            let drawn = union_bounds(page.items.get(start.unwrap_or(0)..).unwrap_or(&[]));
+            if let Some(drawn) = drawn {
+                open.part.column = first + columns.index_at(drawn.x0) as isize;
+            }
+        }
         self.reopen_paragraph(self.anchor, page);
         if let Some(open) = self.open.last_mut() {
             open.part.resumed = true;
@@ -976,6 +1012,38 @@ impl SegmentRecorder {
         if let Some(open) = self.open.last_mut() {
             open.part.resumed = true;
         }
+    }
+
+    /// The span that owns what is drawn for the open body paragraph at `left` on this page after
+    /// its objects went on to it.
+    pub(crate) fn owner_at(&mut self, left: f32, page: &PageList) -> Option<usize> {
+        self.object_column(|| Some(left), page);
+        self.claim()
+    }
+
+    /// The part of the open body paragraph for the piece of its next object that goes to a later
+    /// page, at `left` there. Ask before the object opens its own spans, which own its items.
+    pub(crate) fn part_to_come(&mut self, left: f32) -> Option<Span> {
+        let (columns, first) = self.columns?;
+        let open = self.open.last().filter(|open| open.part.resumed)?;
+        let uid = self.next_uid;
+        self.next_uid += 1;
+        Some(Span {
+            part: Part {
+                column: first + columns.index_at(left) as isize,
+                resumed: true,
+            },
+            kind: open.kind,
+            id: open.id.clone(),
+            start_page: 0,
+            start_item: 0,
+            marker_ends: Vec::new(),
+            end_page: 0,
+            end_item: 0,
+            chars: None,
+            uid,
+            parent: None,
+        })
     }
 
     /// Closes the open body paragraph's span and opens one for its part in `column`.
@@ -1262,6 +1330,7 @@ impl SegmentRecorder {
         if open.dropped {
             return;
         }
+        let claimed = open.claimed;
         let span = Span {
             part: open.part,
             kind: open.kind,
@@ -1278,6 +1347,10 @@ impl SegmentRecorder {
         // A blank paragraph without a segment of its own is in no row (`keep_rows`), and takes no
         // room here. What is placed after a paragraph closes belongs to one with an object.
         if (span.is_blank() && !self.segmented.contains(&span.id)) || self.repeats_blank(&span) {
+            return;
+        }
+        // Nor does a part for objects that drew nothing: the part of the text stands for it.
+        if span.part.resumed && span.is_blank() && !claimed {
             return;
         }
         debug_assert!(self.spans.last().is_none_or(|s| s.end_page <= self.page));
@@ -2914,7 +2987,13 @@ mod tests {
                 count: 2,
                 band: 0,
             };
-            for (at, column) in [(0.0, 0), (right - 0.5, 0), (right, 1), (right + 0.5, 1)] {
+            for (at, column) in [
+                (0.0, 0),
+                (right - 0.5, 0),
+                (right - 0.25, 0),
+                (right, 1),
+                (right + 0.5, 1),
+            ] {
                 assert_eq!(columns.index_at(at / 100.0), column, "{at} of {right}");
             }
         }
@@ -2958,9 +3037,30 @@ mod tests {
             let mut rec = SegmentRecorder::new();
             rec.begin_paragraph(0, 0, &para, &page_with(0));
             rec.next_column(&page_with(1));
-            rec.objects_in_columns(&para, &page_with(2), two_columns());
-            rec.end_segment(&page_with(2));
+            rec.objects_in_columns(&para, &page_with(2), two_columns(), false);
+            rec.end_segment(&page_with(3));
             assert_eq!(rec.spans.len(), parts);
+        }
+    }
+
+    /// The objects of a paragraph that draw nothing hold no part, whichever columns they are in:
+    /// the part of the text stands for the paragraph. One whose items come later holds it (#1071).
+    #[test]
+    fn objects_that_draw_nothing_hold_no_part() {
+        let para = para_with_an_object();
+        for (claimed, parts) in [(false, 1), (true, 2)] {
+            let mut rec = SegmentRecorder::new();
+            rec.begin_paragraph(0, 0, &para, &page_with(0));
+            rec.objects_in_columns(&para, &page_with(1), two_columns(), false);
+            for left in [150.0, 0.0, 150.0] {
+                rec.object_column(|| Some(left), &page_with(1));
+            }
+            let owner = if claimed { rec.claim() } else { None };
+            rec.end_segment(&page_with(1));
+            assert_eq!(rec.spans.len(), parts);
+            rec.items_attached(owner, 1, 1);
+            rec.resolve(&[page_with(2)]);
+            assert_eq!(rec.finish().rows.len(), parts);
         }
     }
 
@@ -3008,7 +3108,7 @@ mod tests {
                 for _ in 0..columns {
                     rec.next_column(&page_with(0));
                 }
-                rec.objects_in_columns(&picture, &page_with(0), two_columns());
+                rec.objects_in_columns(&picture, &page_with(0), two_columns(), false);
                 rec.end_segment(&page_with(1));
                 rec.begin_paragraph(0, 4, &Paragraph::default(), &page_with(1));
                 rec.end_segment(&page_with(2));
@@ -3034,7 +3134,7 @@ mod tests {
             rec.end_segment(&page_with(1));
         }
         rec.begin_paragraph(0, MAX_PENDING_SPANS + 1, &picture, &page_with(1));
-        rec.objects_in_columns(&picture, &page_with(1), two_columns());
+        rec.objects_in_columns(&picture, &page_with(1), two_columns(), false);
         rec.end_segment(&page_with(2));
         rec.resolve(&[page_with(2)]);
         let map = rec.finish();
@@ -3155,7 +3255,7 @@ mod tests {
             let mut rec = nearly_full(free);
             rec.begin_paragraph(0, 0, &picture, &page_with(0));
             rec.next_column(&page_with(0));
-            rec.objects_in_columns(&picture, &page_with(1), two_columns());
+            rec.objects_in_columns(&picture, &page_with(1), two_columns(), false);
             rec.end_segment(&page_with(2));
             rec.resolve(&[page_with(2)]);
             let map = rec.finish();
@@ -3196,7 +3296,7 @@ mod tests {
             if index + 1 >= MAX_SEGMENT_ROWS {
                 rec.next_column(&page);
             }
-            rec.objects_in_columns(&picture, &page, two_columns());
+            rec.objects_in_columns(&picture, &page, two_columns(), false);
             page.items.append(&mut page_with(1).items);
             rec.end_segment(&page);
         }
@@ -3303,14 +3403,20 @@ mod tests {
         let para = para_with_an_object();
         for mut rec in [SegmentRecorder::new(), SegmentRecorder::disabled()] {
             rec.next_column(&page);
-            assert_eq!(rec.objects_in_columns(&para, &page, two_columns()), None);
+            assert_eq!(
+                rec.objects_in_columns(&para, &page, two_columns(), false),
+                None
+            );
             assert!(rec.open.is_empty() && rec.spans.is_empty());
         }
         let mut rec = SegmentRecorder::new();
         rec.map.truncated = true;
         rec.begin_paragraph(0, 0, &para, &page);
         rec.next_column(&page);
-        assert_eq!(rec.objects_in_columns(&para, &page, two_columns()), None);
+        assert_eq!(
+            rec.objects_in_columns(&para, &page, two_columns(), false),
+            None
+        );
         assert_eq!(rec.open.len(), 1, "the paragraph's own span stays open");
         rec.end_segment(&page);
         assert!(rec.spans.is_empty() && rec.open.is_empty());
