@@ -81,6 +81,11 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   cache, with or without a saved line, also for a table with hundreds of rows. A table whose own
   line is saved at the top of a page starts that page also when the paragraph before it is saved at the
   top of a page. It was drawn below that paragraph, for two full-page tables in a row outside the page.
+- The layout report (`ahwp render --layout-json`) lists up to 100,000 parts of paragraphs, tables and
+  cells. A part that draws nothing and is not listed no longer takes one of those places (#1070). In a
+  two-column body a paragraph that holds only a picture took two or three, so the report of a large
+  document ended earlier than it had to. What opened first in the document is listed first, and nothing
+  after the first part that is left out.
 - `ahwp render` paints the shading of a paragraph above every picture behind the text, as Hangul does
   (#992). A page with such a picture in its body used to move the shading of all its paragraphs below
   the behind-text pictures, those of the header and footer included, so the picture hid the shading.

@@ -115,10 +115,13 @@
 //! # Row count bound
 //!
 //! Recording is opt-in ([`layout_document_with_segments`](crate::layout::layout_document_with_segments)),
-//! so an ordinary render pays nothing. When it is on, the span count is capped at
-//! [`MAX_SEGMENT_ROWS`] and [`SegmentMap::truncated`] says so, because an untrusted document
-//! drives the segment count (T-05-04-01). The upstream `LayoutBudget` still caps the item count
-//! a single span can union.
+//! so an ordinary render pays nothing. When it is on, the rows are capped at [`MAX_SEGMENT_ROWS`]
+//! and [`SegmentMap::truncated`] says so, because an untrusted document drives the segment count
+//! (T-05-04-01). Whether a span drew something is known only when its section is laid out, so
+//! [`SegmentRecorder::resolve`] applies the cap: a part that is in no row takes no place under it,
+//! and the rows are those of the spans that opened first (#1070). Until then the recorder holds at
+//! most [`MAX_PENDING_SPANS`]. The upstream `LayoutBudget` still caps the item count a single span
+//! can union.
 
 use crate::display::{Item, PageList};
 use crate::item_bounds;
@@ -127,8 +130,15 @@ use hwp_model::Control;
 use hwp_model::control::{Cell, GenericControl, Table};
 use hwp_model::paragraph::{HwpChar, Paragraph};
 
-/// Upper bound on recorded spans, and so on rows, for one document.
+/// Upper bound on the rows of one document, counted before [`SegmentRecorder::finish`] joins the
+/// fragments of a segment.
 pub const MAX_SEGMENT_ROWS: usize = 100_000;
+
+/// Upper bound on the spans held for the section being laid out.
+// ponytail: a paragraph that only holds a picture takes up to three spans for its one row. A section
+// with more empty spans than this leaves is cut before the row cap; to be exact, drop them as they
+// close, once nothing can be attached to them any more.
+const MAX_PENDING_SPANS: usize = 4 * MAX_SEGMENT_ROWS;
 
 /// `kind` values, matching the segment envelope's own kind strings.
 pub mod kind {
@@ -196,7 +206,7 @@ pub struct SegmentRow {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SegmentMap {
     pub rows: Vec<SegmentRow>,
-    /// The document exceeded [`MAX_SEGMENT_ROWS`] spans and recording stopped early.
+    /// The document exceeded [`MAX_SEGMENT_ROWS`] and recording stopped early.
     pub truncated: bool,
 }
 
@@ -219,7 +229,7 @@ struct OpenSpan {
     /// Page and item boundary after each drawn list marker. Markers are geometry only.
     marker_ends: Vec<(usize, usize)>,
     parent: Option<usize>,
-    /// The span cap was already reached when this span opened, so closing it records nothing.
+    /// The cap was already reached when this span opened, so closing it records nothing.
     /// It still occupies the stack, because `end_segment` pops by position.
     dropped: bool,
 }
@@ -738,11 +748,10 @@ impl SegmentRecorder {
         }
     }
 
-    /// `resolve` drains `spans` at the end of every section, so counting spans alone would
-    /// reset the cap per section while `rows` — which can exceed the span count, one per page a
-    /// span touches — grew without a bound.
+    /// Whether nothing more is recorded: the section holds too many spans, or a part was dropped
+    /// before. The rows stay a prefix of the document, also when empty parts leave places free.
     fn full(&self) -> bool {
-        self.map.rows.len() + self.spans.len() + self.open.len() >= MAX_SEGMENT_ROWS
+        self.map.truncated || self.spans.len() + self.open.len() >= MAX_PENDING_SPANS
     }
 
     fn begin(&mut self, kind: &'static str, id: String, path: SegmentPath, page: &PageList) {
@@ -791,22 +800,9 @@ impl SegmentRecorder {
         self.begin_para(self.para_path.clone(), para, page);
     }
 
-    /// The open body paragraph `para` goes on in the next column of the page. When it holds text
-    /// only and has drawn none, its open span moves there: an empty one would only use up a slot of
-    /// the row cap. An object may still be placed in the column the text left, so it keeps its span.
-    pub(crate) fn next_column(&mut self, para: &Paragraph, page: &PageList) {
-        let column = self.column + 1;
-        match self.open.last_mut() {
-            Some(open)
-                if open.start_page == self.page
-                    && open.start_item == page.items.len()
-                    && !para.controls.iter().any(crate::gso::is_laid_object) =>
-            {
-                open.part.column = column;
-                self.column = column;
-            }
-            _ => self.reopen_paragraph(column, page),
-        }
+    /// The open body paragraph goes on in the next column of the page.
+    pub(crate) fn next_column(&mut self, page: &PageList) {
+        self.reopen_paragraph(self.column + 1, page);
     }
 
     /// The objects of the open body paragraph that follow its text are anchored in the column the
@@ -1227,6 +1223,9 @@ impl SegmentRecorder {
         // Attached ranges by owner, kept whole for the character ranges below (#738): a
         // paragraph's own attached glyphs exclude those its child spans attached.
         let attached_all = attached_by_uid.clone();
+        let section = self.map.rows.len();
+        // The span of each row of this section.
+        let mut opened = Vec::new();
         for (index, span) in spans.iter().enumerate() {
             let mut emitted = false;
             let attached = attached_by_uid.remove(&span.uid).unwrap_or_default();
@@ -1300,6 +1299,7 @@ impl SegmentRecorder {
                     own.sort_unstable();
                     own.dedup();
                 }
+                opened.push(span.uid);
                 self.row_parts.push(span.part);
                 self.map.rows.push(SegmentRow {
                     page: page_index,
@@ -1319,6 +1319,7 @@ impl SegmentRecorder {
             }
             if !emitted {
                 // No display item anywhere: a point segment (D-08a). No box is invented.
+                opened.push(span.uid);
                 self.row_parts.push(span.part);
                 self.map.rows.push(SegmentRow {
                     page: span.start_page,
@@ -1330,6 +1331,77 @@ impl SegmentRecorder {
                 });
             }
         }
+        self.keep_rows(section, opened);
+    }
+
+    /// Keeps the rows of a resolved section, from `section` on, that the report lists, as far as
+    /// the row cap goes. `opened` names the span of each.
+    fn keep_rows(&mut self, section: usize, opened: Vec<usize>) {
+        let rows = self.map.rows.split_off(section);
+        let parts = self.row_parts.split_off(section);
+        // "Segments that produce nothing at all" in the module doc: one rule covering both the
+        // unanchored bookmark and the empty paragraph, applied here rather than case by case.
+        //
+        // Judged only on the evidence the kind can carry. `table` and `cell` are exempt because
+        // their `chars` is `None` BY DESIGN - they span several source paragraphs, so no single
+        // paragraph's offsets describe them - which means the absence of characters is not
+        // evidence of an empty row for them, and the test would collapse to `bbox.is_some()`.
+        // A borderless table whose cells are empty produces no display item, and dropping it
+        // would delete an ordinary HWP construct from the published geometry. Both kinds also
+        // always have an envelope segment, so their ids never join to nothing.
+        //
+        // A paragraph the envelope always has a segment for (any text, or an object) is exempt
+        // the same way, once: dropping its only row when it drew nothing - its object drew
+        // nothing, or every line of it was clipped at a cell's edge - would leave an envelope id
+        // with no geometry. It keeps ONE unmeasured row, and only when it has no measured one,
+        // so a cell fragment that drew none of it on a continuation page, or a partially
+        // clipped paragraph, publishes no extra empty row.
+        let measured = |row: &SegmentRow| {
+            matches!(row.kind, kind::TABLE | kind::CELL)
+                || row.bbox.is_some()
+                || row.chars.is_some()
+        };
+        let segmented_measured: std::collections::HashSet<String> = rows
+            .iter()
+            .filter(|row| self.segmented.contains(&row.id) && measured(row))
+            .map(|row| row.id.clone())
+            .collect();
+        let mut kept = std::collections::HashSet::new();
+        let mut listed = Vec::new();
+        // The place of an empty row goes to the next row of its segment on the page and column.
+        let mut places = std::collections::HashMap::new();
+        for ((uid, row), part) in opened.into_iter().zip(rows).zip(parts) {
+            let key = (row.page, part.column, row.id.clone());
+            if measured(&row) {
+                match places.remove(&key) {
+                    Some(at) => listed[at] = Some((uid, row, part)),
+                    None => listed.push(Some((uid, row, part))),
+                }
+            } else if self.segmented.contains(&row.id)
+                && !segmented_measured.contains(&row.id)
+                && kept.insert(row.id.clone())
+            {
+                listed.push(Some((uid, row, part)));
+            } else {
+                places.entry(key).or_insert(listed.len());
+                listed.push(None);
+            }
+        }
+        let mut rows: Vec<_> = listed.into_iter().flatten().collect();
+        // A parent closes after its children, so the first rows are found by the order in which
+        // the spans opened.
+        let room = MAX_SEGMENT_ROWS.saturating_sub(section);
+        if rows.len() > room {
+            self.map.truncated = true;
+            let mut order: Vec<_> = rows.iter().map(|(uid, row, _)| (*uid, row.page)).collect();
+            let cut = *order.select_nth_unstable(room).1;
+            rows.retain(|(uid, row, _)| (*uid, row.page) < cut);
+        }
+        for (_, row, part) in rows {
+            self.map.rows.push(row);
+            self.row_parts.push(part);
+        }
+        self.segmented.clear();
     }
 
     /// The rows recorded so far, coalesced.
@@ -1397,42 +1469,6 @@ impl SegmentRecorder {
                 }
             }
         }
-        // "Segments that produce nothing at all" in the module doc: one rule covering both the
-        // unanchored bookmark and the empty paragraph, applied here rather than case by case.
-        //
-        // Judged only on the evidence the kind can carry. `table` and `cell` are exempt because
-        // their `chars` is `None` BY DESIGN - they span several source paragraphs, so no single
-        // paragraph's offsets describe them - which means the absence of characters is not
-        // evidence of an empty row for them, and the test would collapse to `bbox.is_some()`.
-        // A borderless table whose cells are empty produces no display item, and dropping it
-        // would delete an ordinary HWP construct from the published geometry. Both kinds also
-        // always have an envelope segment, so their ids never join to nothing.
-        //
-        // A paragraph the envelope always has a segment for (any text, or an object) is exempt
-        // the same way, once: dropping its only row when it drew nothing - its object drew
-        // nothing, or every line of it was clipped at a cell's edge - would leave an envelope id
-        // with no geometry. It keeps ONE unmeasured row, and only when it has no measured one,
-        // so a cell fragment that drew none of it on a continuation page, or a partially
-        // clipped paragraph, publishes no extra empty row.
-        let measured = |row: &SegmentRow| {
-            matches!(row.kind, kind::TABLE | kind::CELL)
-                || row.bbox.is_some()
-                || row.chars.is_some()
-        };
-        let segmented_measured: std::collections::HashSet<String> = self
-            .map
-            .rows
-            .iter()
-            .filter(|row| self.segmented.contains(&row.id) && measured(row))
-            .map(|row| row.id.clone())
-            .collect();
-        let mut kept = std::collections::HashSet::new();
-        self.map.rows.retain(|row| {
-            measured(row)
-                || (self.segmented.contains(&row.id)
-                    && !segmented_measured.contains(&row.id)
-                    && kept.insert(row.id.clone()))
-        });
         self.map
     }
 }
@@ -2716,8 +2752,7 @@ mod tests {
         }
     }
 
-    /// A part for the objects counts against the row cap, so a paragraph without an object opens
-    /// none: at the cap it would report rows as missing that no page has (#1010).
+    /// A paragraph without an object opens no part for one (#1010).
     #[test]
     fn a_paragraph_without_an_object_opens_no_part_for_one() {
         let columns = GenericControl {
@@ -2738,31 +2773,18 @@ mod tests {
             controls: vec![Control::Generic(columns)],
             ..Default::default()
         };
-        let filler = SegmentRow {
-            page: 0,
-            kind: kind::PARA,
-            id: "x".to_string(),
-            bbox: None,
-            chars: None,
-            item_count: 0,
-        };
-        for (para, truncated) in [(para, false), (para_with_an_object(), true)] {
+        for (para, parts) in [(para, 2), (para_with_an_object(), 3)] {
             let mut rec = SegmentRecorder::new();
-            // Room for the two columns of the paragraph and nothing else.
-            rec.map.rows = vec![filler.clone(); MAX_SEGMENT_ROWS - 2];
             rec.begin_paragraph(0, 0, &para, &page_with(0));
-            rec.next_column(&para, &page_with(1));
+            rec.next_column(&page_with(1));
             rec.objects_in_columns(&para, &page_with(2));
             rec.end_segment(&page_with(2));
-            assert_eq!(rec.map.truncated, truncated);
-            assert_eq!(rec.spans.len(), 2);
+            assert_eq!(rec.spans.len(), parts);
         }
     }
 
-    /// A paragraph whose first line leaves an empty column takes one slot: the last one below the
-    /// row cap still records its text (#1010).
-    #[test]
-    fn a_first_line_that_changes_column_uses_one_slot_of_the_cap() {
+    /// A recorder with `free` rows left below the cap.
+    fn nearly_full(free: usize) -> SegmentRecorder {
         let mut rec = SegmentRecorder::new();
         let filler = SegmentRow {
             page: 0,
@@ -2772,41 +2794,147 @@ mod tests {
             chars: None,
             item_count: 0,
         };
-        rec.map.rows = vec![filler; MAX_SEGMENT_ROWS - 1];
-        let para = Paragraph::default();
-        rec.begin_paragraph(0, 0, &para, &page_with(0));
-        rec.next_column(&para, &page_with(0));
-        rec.end_segment(&page_with(1));
-        assert!(!rec.map.truncated);
-        let [span] = rec.spans.as_slice() else {
-            panic!("one span, not {}", rec.spans.len());
-        };
-        assert_eq!((span.part.column, span.part.resumed), (1, false));
-        assert_eq!((span.start_item, span.end_item), (0, 1));
+        rec.map.rows = vec![filler; MAX_SEGMENT_ROWS - free];
+        rec.row_parts = vec![Part::default(); MAX_SEGMENT_ROWS - free];
+        rec
     }
 
-    /// A column switch without an open span, or inside one the row cap dropped, records nothing.
+    /// The rows after the ones of [`nearly_full`]: paragraph, page and number of items.
+    fn added(map: &SegmentMap) -> Vec<(String, usize, usize)> {
+        map.rows
+            .iter()
+            .filter(|row| row.id != "x")
+            .map(|row| {
+                let (_, path) = row.id.split_once('.').expect("a path");
+                (path.to_string(), row.page, row.item_count)
+            })
+            .collect()
+    }
+
+    /// Only what the report lists takes a place under the row cap: a picture alone in its
+    /// paragraph takes one in any column, a blank paragraph none (#1070).
+    #[test]
+    fn a_part_that_draws_nothing_takes_no_place_under_the_cap() {
+        let picture = para_with_an_object();
+        for columns in 0..3 {
+            for free in [1, 2] {
+                let mut rec = nearly_full(free);
+                for index in 0..3 {
+                    rec.begin_paragraph(0, index, &Paragraph::default(), &page_with(0));
+                    rec.end_segment(&page_with(0));
+                }
+                rec.begin_paragraph(0, 3, &picture, &page_with(0));
+                for _ in 0..columns {
+                    rec.next_column(&page_with(0));
+                }
+                rec.objects_in_columns(&picture, &page_with(0));
+                rec.end_segment(&page_with(1));
+                rec.begin_paragraph(0, 4, &Paragraph::default(), &page_with(1));
+                rec.end_segment(&page_with(2));
+                rec.resolve(&[page_with(2)]);
+                let map = rec.finish();
+                let all = [("0.3".to_string(), 0, 1), ("0.4".to_string(), 0, 1)];
+                assert_eq!(added(&map), all[..free], "{columns} columns");
+                assert_eq!(map.truncated, free == 1);
+            }
+        }
+    }
+
+    /// Every picture up to the cap has its row, also when the paragraphs hold more parts than the
+    /// cap has places, and the one that reaches it changes column (#1070).
+    #[test]
+    fn paragraphs_that_hold_only_a_picture_fill_the_cap() {
+        let picture = para_with_an_object();
+        let mut rec = SegmentRecorder::new();
+        let mut page = page_with(0);
+        for index in 0..=MAX_SEGMENT_ROWS {
+            rec.begin_paragraph(0, index, &picture, &page);
+            if index + 1 >= MAX_SEGMENT_ROWS {
+                rec.next_column(&page);
+            }
+            rec.objects_in_columns(&picture, &page);
+            page.items.append(&mut page_with(1).items);
+            rec.end_segment(&page);
+        }
+        rec.resolve(&[page]);
+        let map = rec.finish();
+        assert!(map.truncated, "one paragraph is over the cap");
+        assert_eq!(map.rows.len(), MAX_SEGMENT_ROWS);
+        assert!(map.rows.iter().all(|row| row.item_count == 1));
+        let last = format!(".0.{}", MAX_SEGMENT_ROWS - 1);
+        assert!(map.rows[MAX_SEGMENT_ROWS - 1].id.ends_with(&last));
+    }
+
+    /// After a dropped part nothing is recorded, in later sections either, so the rows are a prefix
+    /// of the document. A paragraph on two pages takes two places (#1070).
+    #[test]
+    fn nothing_is_recorded_after_a_dropped_part() {
+        for free in 1..5 {
+            let mut rec = nearly_full(free);
+            rec.begin_paragraph(0, 0, &Paragraph::default(), &page_with(0));
+            rec.content_end(&page_with(1));
+            rec.page_pushed();
+            rec.end_segment(&page_with(1));
+            rec.begin_paragraph(0, 1, &Paragraph::default(), &page_with(1));
+            rec.end_segment(&page_with(2));
+            rec.resolve(&[page_with(1), page_with(2)]);
+            rec.begin_paragraph(1, 0, &Paragraph::default(), &page_with(2));
+            rec.end_segment(&page_with(3));
+            rec.resolve(&[page_with(1), page_with(3)]);
+            let map = rec.finish();
+            let all = [("0.0", 0), ("0.0", 1), ("0.1", 1), ("1.0", 1)]
+                .map(|(path, page)| (path.to_string(), page, 1));
+            assert_eq!(added(&map), all[..free], "{free}");
+            assert_eq!(map.truncated, free < all.len());
+        }
+    }
+
+    /// The cap cuts what opened last: the paragraph around a table keeps its row before the table,
+    /// and the table before its cells, which close first (#1070).
+    #[test]
+    fn the_cap_cuts_cells_before_their_table() {
+        let mut doc = table_markdown();
+        let table = first_table(&mut doc).clone();
+        for free in 1..4 {
+            let mut rec = nearly_full(free);
+            rec.begin_paragraph(0, 0, &Paragraph::default(), &page_with(0));
+            rec.begin_table(0, &table, &page_with(0));
+            rec.begin_cell(0, &table.cells[0], &page_with(0));
+            rec.end_segment(&page_with(1));
+            rec.end_segment(&page_with(1));
+            rec.end_segment(&page_with(1));
+            rec.resolve(&[page_with(1)]);
+            let map = rec.finish();
+            let kinds: Vec<_> = map
+                .rows
+                .iter()
+                .filter(|row| row.id != "x")
+                .map(|row| row.kind)
+                .collect();
+            let want = [
+                &[kind::PARA][..],
+                &[kind::TABLE, kind::PARA],
+                &[kind::CELL, kind::TABLE, kind::PARA],
+            ];
+            assert_eq!(kinds, want[free - 1]);
+            assert_eq!(map.truncated, free < 3);
+        }
+    }
+
+    /// A column switch without an open span, or inside one that was dropped, records nothing.
     #[test]
     fn a_column_switch_outside_a_recorded_span_records_nothing() {
         let page = page_with(0);
         let para = para_with_an_object();
         for mut rec in [SegmentRecorder::new(), SegmentRecorder::disabled()] {
-            rec.next_column(&para, &page);
+            rec.next_column(&page);
             assert_eq!(rec.objects_in_columns(&para, &page), None);
             assert!(rec.open.is_empty() && rec.spans.is_empty());
         }
         let mut rec = SegmentRecorder::new();
-        let filler = SegmentRow {
-            page: 0,
-            kind: kind::PARA,
-            id: "x".to_string(),
-            bbox: None,
-            chars: None,
-            item_count: 0,
-        };
-        rec.map.rows = vec![filler; MAX_SEGMENT_ROWS];
+        rec.map.truncated = true;
         rec.begin_paragraph(0, 0, &para, &page);
-        rec.next_column(&para, &page);
+        rec.next_column(&page);
         assert_eq!(rec.objects_in_columns(&para, &page), None);
         assert_eq!(rec.open.len(), 1, "the paragraph's own span stays open");
         rec.end_segment(&page);
