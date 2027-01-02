@@ -2342,9 +2342,13 @@ fn layout_document_pages(
             } else {
                 needed
             };
-            // Rule B11: a table that moves by itself starts at the top of its column,
+            // Rule B11: a table that moves by itself starts at the top of its page or column,
             // without the space before its paragraph (#1001).
-            let dropped = if lone_inline_table && para.line_segs.is_empty() && !column_break {
+            let dropped = if crate::lineseg::is_inline_table_line(para)
+                && para.line_segs.is_empty()
+                && !column_break
+                && !explicit_page
+            {
                 para_geometry(doc, para).spacing_top
             } else {
                 0.0
@@ -2537,7 +2541,7 @@ fn layout_document_pages(
                 // Table-relative host-line placement and wrap mode are outside #570.
                 geom.spacing_top = 0.0;
             }
-            if moving_group.is_some() && dropped > 0.0 {
+            if body_overflow && dropped > 0.0 {
                 geom.spacing_top = 0.0;
             }
             let marker = body_marker(&mut list_state, doc, para);
@@ -19310,6 +19314,25 @@ mod inline_table_anchor_cursor_tests {
         }
     }
 
+    /// #1001: a table that an explicit column break puts at the top of a column keeps its space
+    /// before, as in the saved lines.
+    #[test]
+    fn a_table_after_a_column_break_keeps_its_space_before() {
+        for filler in [3, 30] {
+            let (mut plain, strip) = strip_document(filler);
+            set_table_height(&mut plain, strip, 9000);
+            plain.sections[0].paragraphs[strip].header.break_type |= 0x08;
+            put_in_two_columns(&mut plain);
+            let spaced = with_six_points_before(&plain, strip);
+            let [_, table, after] = places_around(&spaced, strip);
+            let [_, plain_table, plain_after] = places_around(&plain, strip);
+            assert!((table.2 - plain_table.2 - 6.0).abs() < 0.01, "{table:?}");
+            assert!((after.2 - plain_after.2 - 6.0).abs() < 0.01, "{after:?}");
+            let saved = |doc: &Document| synthesized_lines(doc).1[strip].v_pos;
+            assert_eq!(saved(&spaced) - saved(&plain), 600);
+        }
+    }
+
     /// #1001: a table that fits in the next column without its space before goes there, and does
     /// not skip the column.
     #[test]
@@ -19338,6 +19361,71 @@ mod inline_table_anchor_cursor_tests {
             next_column += usize::from(table.0 == before.0 && table.1 > before.1);
         }
         assert!(next_column > 0);
+    }
+
+    /// #1001: a table drops the space before it also when the line spacing above it already passed
+    /// the end of the page, so that no page stays empty.
+    #[test]
+    fn a_table_after_a_full_page_starts_the_next_one() {
+        let (mut doc, strip) = strip_document(1);
+        let Control::SectionDef(def) = &mut doc.sections[0].paragraphs[0].controls[0] else {
+            unreachable!()
+        };
+        let page = def.page.as_mut().expect("page definition");
+        let margins =
+            page.margin_top.0 + page.margin_bottom.0 + page.margin_header.0 + page.margin_footer.0;
+        page.height.0 = margins + 50_000;
+        // The first table takes the page with its line spacing, the second one all but 5 pt.
+        set_table_height(&mut doc, strip, 49_600);
+        let second = doc.sections[0].paragraphs[strip].clone();
+        doc.sections[0].paragraphs.insert(strip + 1, second);
+        set_table_height(&mut doc, strip + 1, 49_500);
+        let spaced = with_six_points_before(&doc, strip + 1);
+        let table = |doc: &Document, at| place_of(doc, crate::segment_map::kind::TABLE, at);
+        let first = table(&spaced, strip);
+        assert_eq!(table(&spaced, strip + 1).0, first.0 + 1);
+        assert_eq!(table(&spaced, strip + 1), table(&doc, strip + 1));
+    }
+
+    /// #1001: controls that print nothing do not keep that space, and a printed hyphen does, in a
+    /// kept paragraph as well.
+    #[test]
+    fn only_a_line_that_is_its_table_drops_the_space_before() {
+        let mut moves = 0;
+        for filler in 20..50 {
+            for (code, kept) in [(None, 0.0), (Some(*b"bokm"), 0.0), (Some(*b"    "), 6.0)] {
+                let (mut plain, strip) = strip_document(filler);
+                set_table_height(&mut plain, strip, 9000);
+                match code {
+                    Some(id) if id == *b"bokm" => {
+                        put_before_the_table(&mut plain, strip, control(id, Vec::new()));
+                    }
+                    Some(_) => plain.sections[0].paragraphs[strip].chars.insert(
+                        0,
+                        hwp_model::HwpChar::CharCtrl(hwp_model::ctrl_char::HYPHEN),
+                    ),
+                    None => {}
+                }
+                let para = &mut plain.sections[0].paragraphs[strip];
+                let mut shape = plain.header.para_shapes[para.para_shape.0 as usize].clone();
+                shape.attr1 |= 1 << 18;
+                para.para_shape.0 = plain.header.para_shapes.len() as u16;
+                plain.header.para_shapes.push(shape);
+                let spaced = with_six_points_before(&plain, strip);
+                let [before, table, after] = places_around(&spaced, strip);
+                let [_, plain_table, plain_after] = places_around(&plain, strip);
+                if table.0 == before.0 || table.0 != plain_table.0 {
+                    continue;
+                }
+                moves += 1;
+                let gaps = [table.2 - plain_table.2, after.2 - plain_after.2];
+                assert!(
+                    gaps.iter().all(|gap| (gap - kept).abs() < 0.01),
+                    "{filler} {code:?}: {gaps:?}"
+                );
+            }
+        }
+        assert!(moves > 3, "{moves}");
     }
 
     /// #1001: a table in a paragraph that keeps its lines together drops that space too, in one
