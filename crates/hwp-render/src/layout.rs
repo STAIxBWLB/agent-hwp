@@ -2458,14 +2458,18 @@ fn layout_document_pages(
                 && needed_alone <= body_bottom - body_top + 0.001
                 && exceeds(group_top + needed, body_bottom))
             .then_some(needed_alone);
+            let next_column_top = tight_text.next_top(
+                doc,
+                para,
+                &leads,
+                (pages.len(), col_band + 1),
+                band_origin_on(switch_top, pages.len()),
+                keep_clear,
+            );
             let advance_column = (switched_columns || placed_break)
                 && col_band + 1 < col_count
-                && moving_group.is_none_or(|needed| {
-                    !exceeds(
-                        needed,
-                        body_bottom - band_origin_on(switch_top, pages.len()),
-                    )
-                });
+                && moving_group
+                    .is_none_or(|needed| !exceeds(needed, body_bottom - next_column_top));
             let body_overflow = moving_group.is_some()
                 || ((switched_columns || placed_break) && column_break && !explicit_page)
                 || (content_bottom > body_bottom
@@ -2474,14 +2478,7 @@ fn layout_document_pages(
             let keep_starts_page = moving_group.is_some() && !advance_column;
             if body_overflow && advance_column {
                 col_band += 1;
-                content_bottom = tight_text.next_top(
-                    doc,
-                    para,
-                    &leads,
-                    (pages.len(), col_band),
-                    band_origin_on(switch_top, pages.len()),
-                    keep_clear,
-                );
+                content_bottom = next_column_top;
                 prev_v_pos = -1;
                 has_flow_in_current_band = false;
             } else if body_overflow {
@@ -3280,8 +3277,11 @@ fn layout_document_pages(
                 // The objects and the shading above keep the text band; only the next paragraph
                 // moves (#1005).
                 let spaced = (past_band != 0.0 || !keep_clear) && !objects_split;
-                // Nothing in the section asks for the text size of its last paragraph.
-                let leads = if para_index + 1 < section.paragraphs.len() {
+                // Nothing in the section asks for the text size of its last paragraph, nor for that
+                // of one that is not set tight after others that are not.
+                let leads = if para_index + 1 < section.paragraphs.len()
+                    && (spaced || tight_text.size > 0.0)
+                {
                     tab_leads(
                         doc,
                         store,
@@ -13102,6 +13102,84 @@ mod cached_equation_flow_tests {
         }
     }
 
+    /// A picture moves to the next column only when it fits there below the band of the tight text
+    /// above the region.
+    #[test]
+    fn a_picture_that_fits_no_column_clear_of_the_band_opens_a_page() {
+        // The band ends at 96 and the picture is 28.35 high.
+        for (height, page) in [(120, 1), (126, 0)] {
+            let mut doc = spaced_lines(3, 160, height);
+            reshape(&mut doc, 0..1, |shape| shape.line_spacing = 100);
+            restyle(&mut doc, 0, |shape| shape.base_size = 6000);
+            let picture = inline_picture(&mut doc);
+            let paras = &mut doc.sections[0].paragraphs;
+            paras[0].controls.push(column_control(keep_columns(1)));
+            paras[1].controls.push(column_control(keep_columns(2)));
+            paras[1]
+                .chars
+                .extend([HwpChar::CharCtrl(10), HwpChar::Text('A')]);
+            paras[2].chars = vec![HwpChar::ExtCtrl {
+                code: hwp_model::ctrl_char::OBJECT,
+                ctrl_id: picture.ctrl_id(),
+                payload: vec![0; 12],
+                ctrl_index: Some(0),
+            }];
+            paras[2].controls = vec![picture];
+            let mut store = crate::fonts::tests::isolated_layout_font(&mut doc);
+            let mut warnings = crate::RenderIssueAccumulator::new();
+            let pages = layout_document(&doc, &mut store, &mut warnings).pages;
+            let at = pages.iter().position(|page| {
+                (page.items.iter()).any(|item| matches!(item, Item::Image { .. }))
+            });
+            assert_eq!(at, Some(page), "{height}");
+        }
+    }
+
+    /// Spaces before a leader are not wrapped again where no text is set tight, and a leader that
+    /// spans nothing draws nothing.
+    #[test]
+    fn leaders_are_measured_only_below_or_in_tight_text() {
+        // Sixty spaces in two colors are sixty items.
+        let mut doc = spaced_lines(3, 160, 500);
+        lone_tab(&mut doc, &[0, 0, 1]);
+        let mut red = doc.header.char_shapes[0].clone();
+        red.text_color = 0xFF;
+        doc.header.char_shapes.push(red);
+        let red = doc.header.char_shapes.len() as u16 - 1;
+        let para = &mut doc.sections[0].paragraphs[1];
+        para.chars = vec![HwpChar::Text(' '); 60];
+        para.chars.push(tab());
+        para.char_shape_runs = (0..60)
+            .map(|at| {
+                (
+                    at,
+                    hwp_model::CharShapeId(if at % 2 == 0 { 0 } else { red }),
+                )
+            })
+            .collect();
+        let mut store = crate::fonts::tests::isolated_layout_font(&mut doc);
+        let mut warnings = crate::RenderIssueAccumulator::new();
+        warnings.set_display_item_limit(115);
+        let pages = layout_document(&doc, &mut store, &mut warnings).pages;
+        assert!(pages[0].items.len() > 58, "setup: {}", pages[0].items.len());
+        assert!(!warnings.display_item_budget_exceeded());
+
+        // The spaces after the tab are wider than the way to its right stop.
+        let last = [0, 1].map(|fill| {
+            let mut doc = spaced_lines(3, 160, 500);
+            reshape(&mut doc, 0..1, |shape| shape.line_spacing = 100);
+            restyle(&mut doc, 0, |shape| shape.base_size = 2400);
+            lone_tab(&mut doc, &[fill]);
+            let stop = &mut doc.header.tab_stops[0].items[0];
+            (stop.pos, stop.kind) = (2835, 1);
+            doc.sections[0].paragraphs[1]
+                .chars
+                .extend(vec![HwpChar::Text(' '); 10]);
+            drawn_baselines(&mut doc).pop().expect("the last line").1
+        });
+        assert_eq!(last[0], last[1]);
+    }
+
     /// Text with a tab is not wrapped a second time for the leaders, which the display budget pays.
     #[test]
     fn a_leader_beside_letters_is_not_measured_again() {
@@ -13371,16 +13449,25 @@ mod cached_equation_flow_tests {
         let text = |lines: &str| -> Vec<HwpChar> {
             let chars = lines.chars().map(|c| match c {
                 '/' => HwpChar::CharCtrl(10),
+                '>' => tab(),
                 c => HwpChar::Text(c),
             });
             chars.collect()
         };
         let mut splits = 0;
-        for lines in ["A//B", "A///B", "//B", "A//B/C", "A/B//C"] {
+        // The stop of a tab is at the right edge, so what follows the tab is on the next line.
+        for lines in [
+            "A//B", "A///B", "//B", "A//B/C", "A/B//C", ">A/B", ">A//B", "A/>B/C",
+        ] {
             // Where less than 10 is left below whole steps of 16, both passes break at one line.
             for page in (32..120).step_by(4).filter(|page| page % 16 < 10) {
                 let saved = [false, true].map(|kept| {
                     let mut doc = spaced_lines(3, 160, page);
+                    // Three lines above leave room for the paragraph after it on the next page.
+                    doc.sections[0].paragraphs[0].chars = text("A/A/A");
+                    lone_tab(&mut doc, &[1]);
+                    let page = doc.sections[0].section_def().and_then(|def| def.page);
+                    doc.header.tab_stops[0].items[0].pos = page.expect("page").body_width();
                     doc.sections[0].paragraphs[1].chars = text(lines);
                     if kept {
                         reshape(&mut doc, 2..3, |shape| shape.attr1 |= 1 << 18);
@@ -15455,6 +15542,14 @@ fn place_wrapped(
                         }
                         y += line_advance;
                         if let Some(lines) = lines.as_deref_mut() {
+                            // Nothing of the run is on the line it leaves, which holds the tab
+                            // or the spaces before it.
+                            if i == 0
+                                && let Some(last) = lines.last_mut()
+                                && last.source_start == Some(run.start_wchar)
+                            {
+                                last.source_start = run.start_wchar.checked_sub(1);
+                            }
                             let mut line = WrappedLine::new(page.items.len(), y);
                             let offset = sources[..i]
                                 .iter()
@@ -15601,7 +15696,7 @@ fn place_wrapped(
                 let next_x = (tab_frame + target).max(x);
                 let stop = chosen.map(|(_, stop)| stop);
                 if let Some(leads) = &mut warnings.tab_leads {
-                    leads.push(stop.is_some_and(|stop| stop.fill != 0));
+                    leads.push(next_x > x && stop.is_some_and(|stop| stop.fill != 0));
                 }
                 if let Some(capture) = &mut warnings.tab_placements {
                     // `pen` and `chosen`'s position are both offsets from `tab_frame`, the

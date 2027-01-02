@@ -100,7 +100,8 @@ Per paragraph, prepare `footnote::para_marks`/`para_notes` (collecting footnote 
   inside that band. Plain text starts there; shading, a border or an object in
   the flow starts below the band in every column of the region (`TightText::above`). The pass that
   decides saved positions takes the end of a paragraph from its synthesized lines (`saved_end`), so a
-  keep rule changes no saved position. Center and right alignment are corrected
+  keep rule changes no saved position. Two cases differ: the space after an empty paragraph (#422),
+  and a table among letters whose lines are higher than the table. Center and right alignment are corrected
   for each visible line, soft wrap or forced break alike, after wrapping against the indented
   width: a line aligns within its own indented line (its left edge carries the first-line indent
   on line 1 and the hanging indent on later lines; the right edge stays at the right paragraph
