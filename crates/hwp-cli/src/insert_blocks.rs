@@ -447,15 +447,17 @@ pub fn apply_classified(
     assets: &AssetContext,
 ) -> Result<usize, Refusal> {
     let container_mm = check_target(doc, target, request.before())?;
-    let beside_a_column = doc
-        .sections
-        .get(target.section)
-        .zip(target.indices.first())
-        .and_then(|(section, &at)| {
-            let before = before_the_body_paragraph(target, request.before());
-            column_def_at(section, at, before)
-        })
-        .is_some_and(|def| def.count > 1);
+    // A cell ends at its margin as a text column ends at the next one.
+    let beside_a_column = target.indices.len() > 1
+        || doc
+            .sections
+            .get(target.section)
+            .zip(target.indices.first())
+            .and_then(|(section, &at)| {
+                let before = before_the_body_paragraph(target, request.before());
+                column_def_at(section, at, before)
+            })
+            .is_some_and(|def| def.count > 1);
     if request.styles.len() > 256 || request.lists.len() > 256 {
         return Err(
             "insert_blocks의 styles/lists 정의가 상한 256개를 넘습니다. 정의를 나누어 요청하세요"
@@ -1346,6 +1348,28 @@ mod tests {
             assert!(
                 error.contains("stores the total as 22968"),
                 "{position}: {error}"
+            );
+        }
+        // Nor do they fit when the body has one column: the cell ends at its margin there too. The
+        // outer margins of a table count: 17 * 1276 units and twice 638.
+        doc.sections[0].paragraphs[host].controls.pop();
+        doc.sections[0].paragraphs[host]
+            .controls
+            .push(column_control(1));
+        for (columns, margin) in [(18, 0.0), (17, 2.25)] {
+            let request = serde_json::from_value(serde_json::json!({
+                "position": "after",
+                "blocks": [{"type": "table",
+                    "outer_margin_mm": [margin, margin, 0.0, 0.0],
+                    "columns": vec![serde_json::json!({"width_mm": 4.5}); columns],
+                    "rows": [{"cells": vec![serde_json::json!({"blocks": []}); columns]}]}]
+            }))
+            .expect("request");
+            let error = apply(&mut doc.clone(), &at, &request, false, &assets)
+                .expect_err("the table reaches out of the cell");
+            assert!(
+                error.contains("stores the total as 22968"),
+                "{columns}: {error}"
             );
         }
         // Sixteen columns of 5 mm are stored as 16 * 1417 units, less than 80 mm; 1020 is padding.

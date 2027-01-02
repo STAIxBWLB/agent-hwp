@@ -1454,7 +1454,8 @@ pub fn validate_spec(spec: &DocumentSpec, base_dir: &Path) -> Result<(), Compose
 /// [`validate_spec`] for blocks that will be spliced into an existing document: when
 /// `body_width_mm` is set it replaces every section's writable page width, so a table or image
 /// is measured against the text column (or table cell) it will land in rather than the page the
-/// spec itself declares. `beside_a_column` says that this text column is one of several.
+/// spec itself declares. `beside_a_column` says that this text column is one of several, or a table
+/// cell: the width the file stores must fit it too.
 pub(crate) fn validate_spec_in_width(
     spec: &DocumentSpec,
     _base_dir: &Path,
@@ -1513,10 +1514,10 @@ struct Validator<'a> {
     body_width_override: Option<f32>,
     /// The blocks belong to the body of a section with several columns anywhere.
     in_columns: bool,
-    /// The blocks go into one of several text columns of an existing document.
+    /// The blocks go into one of several text columns, or a table cell, of an existing document.
     starts_beside_a_column: bool,
     /// The block being checked stands where the body runs in two or more columns, also inside a
-    /// table cell there.
+    /// table cell there, or goes into a table cell of an existing document.
     beside_a_column: bool,
     /// The body width the file stores for the section being checked, in HWPUNIT.
     stored_body_width: i32,
@@ -2796,7 +2797,8 @@ impl Validator<'_> {
             column_sum += column.width_mm;
         }
         // The file stores each column rounded by itself, so a table of many columns can be stored
-        // wider than its lengths add up to. In a text column it would reach into the next one.
+        // wider than its lengths add up to. In a text column it would reach into the next one, and in
+        // a table cell past its margin.
         // Across the full body the difference stays in the page margin, and an exact fit is common.
         let stored_sum = columns_width(columns);
         let beside_a_column = self.beside_a_column;

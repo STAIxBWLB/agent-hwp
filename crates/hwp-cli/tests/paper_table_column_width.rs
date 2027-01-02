@@ -378,6 +378,11 @@ fn check_kept_tables(body: i32) {
 
 /// The cell widths of the table nested in a cell of the top-level table that holds `marker`.
 fn nested_widths(tables: &[&Table], marker: &str) -> Vec<i32> {
+    let table = nested_table_with(tables, marker);
+    table.cells.iter().map(|cell| cell.width.0).collect()
+}
+
+fn nested_table_with<'a>(tables: &[&'a Table], marker: &str) -> &'a Table {
     tables
         .iter()
         .flat_map(|table| &table.cells)
@@ -390,7 +395,7 @@ fn nested_widths(tables: &[&Table], marker: &str) -> Vec<i32> {
                     .iter()
                     .any(|cell| cell_text(&cell.paragraphs).contains(marker)) =>
             {
-                Some(table.cells.iter().map(|cell| cell.width.0).collect())
+                Some(table)
             }
             _ => None,
         })
@@ -647,6 +652,10 @@ fn paper_build_counts_columns_hidden_by_a_span_in_a_tight_cell() {
             .matches("1 nested table(s) could not be fitted into their cell")
             .count();
         assert_eq!((&widths, warnings), (&original, 1), "{extension}: {stderr}");
+        // The object is as wide as the grid, the part under the merged cell included.
+        let tables = top_level_tables(&written);
+        let (_, width) = object_geometry(nested_table_with(&tables, "T1"));
+        assert_eq!(width, 42_519, "{extension}");
     }
 }
 

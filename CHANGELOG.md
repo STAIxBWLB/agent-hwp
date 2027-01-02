@@ -192,9 +192,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   `paper build` refuses a template whose columns have no usable width, or less than one unit for each
   column of a table; before, it left the tables there unfitted without a message. A generated table
   that fills the body no longer reaches past its right edge, and every column keeps a width. One with a
-  row of cells that all span rows keeps a height in `.hwp`.
-  `insert_blocks` refuses a table beside another column when the widths the file stores add up to more
-  than the column, and a picture there when it is wider than the stored width of its cell. In a
+  row of cells that all span rows keeps a height in `.hwp`, and a nested table that is too wide for its
+  cell states its whole width.
+  `insert_blocks` refuses a table beside another column or in a table cell when the widths the file
+  stores add up to more than the room there, and a picture beside another column when it is wider than the stored width of its cell. In a
   merged cell it checks that width in one column too, which can be a few units less than before
   ([#996](https://github.com/STAIxBWLB/agent-hwp/issues/996)).
 
