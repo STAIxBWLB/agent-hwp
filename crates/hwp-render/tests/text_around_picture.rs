@@ -10,8 +10,9 @@
 //! The only face loaded has one letter, so no line break depends on a host font.
 
 use hwp_model::{
-    BinRef, BinStream, BorderFill, BorderFillId, Control, Document, GenericControl, GsoPlacement,
-    HwpChar, HwpUnit, LineSeg, Paragraph, Picture, TabDef, TabItem, TextWrap,
+    BinRef, BinStream, BorderFill, BorderFillId, CharShapeId, Control, Document, GenericControl,
+    GsoPlacement, HwpChar, HwpUnit, LineSeg, ParaShapeId, Paragraph, Picture, TabDef, TabItem,
+    TextWrap,
     control::{ShapeGeom, ShapeKind},
 };
 use hwp_render::display::Item;
@@ -510,6 +511,37 @@ fn an_empty_paragraph_over_a_top_and_bottom_picture_moves_below_it() {
     let below: Vec<i32> = tops(&drawn)[1..].iter().map(|top| top - host).collect();
     // The preview gives an empty paragraph no space after it.
     assert_near(&below, &[0, 8370 + LINE + 300], "line tops");
+}
+
+/// A paragraph with nothing but its picture is as tall as the empty paragraph it was: the next one
+/// starts one line of its style further down, beside the picture or below it.
+#[test]
+fn a_picture_keeps_the_height_of_its_empty_paragraph() {
+    let size = (18000, 9000);
+    for (font, percent) in [(3600, 200), (500, 160), (2000, 100), (1000, 160)] {
+        for spacing in [(0, 0), CORNER, PROBE] {
+            let mut doc = document(&[1, 0, 2], spacing);
+            let para = &mut doc.sections[0].paragraphs[1];
+            let mut shape = doc.header.para_shapes[usize::from(para.para_shape.0)].clone();
+            shape.line_spacing = percent;
+            para.para_shape = ParaShapeId(doc.header.para_shapes.len() as u16);
+            doc.header.para_shapes.push(shape);
+            let mut shape = doc.header.char_shapes[0].clone();
+            shape.base_size = font;
+            para.char_shape_runs = vec![(0, CharShapeId(doc.header.char_shapes.len() as u16))];
+            doc.header.char_shapes.push(shape);
+            let plain = tops(&draw(&doc));
+            // The picture starts above the space before its paragraph.
+            let below = size.1 - spacing.0;
+            for (wrap, down) in [(TextWrap::Square, 0), (TextWrap::TopAndBottom, below)] {
+                let mut doc = doc.clone();
+                anchor(&mut doc, 1, picture(wrap, size, (0, 0)));
+                let drawn = draw(&doc);
+                let what = format!("{wrap:?} {font} {percent}% {spacing:?}");
+                assert_near(&tops(&drawn), &[plain[0], plain[1] + down], &what);
+            }
+        }
+    }
 }
 
 #[test]

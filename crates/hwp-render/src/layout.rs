@@ -2803,6 +2803,9 @@ fn layout_document_pages(
                         body_left + entry_band as f32 * body_column_stride,
                         cacheless_width,
                     );
+                    // A paragraph with nothing but its picture is as tall as an empty one.
+                    let pictures_alone =
+                        marker.is_none() && crate::gso::only_pictures(para, |_| true);
                     if hosts_float
                         && let Some(anchor) = b20_anchor
                         && let Some((anchor, placed)) = WrapBox::of(doc, para, anchor, pages.len())
@@ -2835,7 +2838,9 @@ fn layout_document_pages(
                                 line.baseline + down + line.descent(wrap.max_size),
                                 body_bottom,
                             )
-                        }) {
+                        }) && !(pictures_alone
+                            && exceeds_in_units(top + down + height, body_bottom))
+                        {
                             b20_anchor = Some(anchor);
                             host_float = Some(placed);
                         }
@@ -3136,6 +3141,10 @@ fn layout_document_pages(
                         last_line_bottom = Some((box_bottom + last_dy).max(grid_bottom));
                     }
                     content_bottom = text_bottom + geom.spacing_bottom;
+                    if pictures_alone && host_float.is_some() {
+                        content_bottom = top + last_dy + metrics.advance as f32 / 100.0;
+                        bg_slice_bottom = top + last_dy + height;
+                    }
                     // The same sum from the top of a page, for the line of a table that moves there:
                     // the difference of two positions on the page before is rounded.
                     let ascent = lines.last().map_or(0.0, |line| line.ascent(max_size));
