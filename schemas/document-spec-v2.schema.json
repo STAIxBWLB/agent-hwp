@@ -8,7 +8,8 @@
   "if": { "properties": { "version": { "const": "2.0" } } },
   "then": {
     "properties": {
-      "visuals": { "items": { "properties": { "content": { "not": {"properties": {"type": {"enum": ["chart", "shape", "group"]}}} }, "location": { "properties": { "cell": false, "header": false, "footer": false } }, "placement": { "const": "inline" } } } }
+      "visuals": { "items": { "properties": { "content": { "not": {"properties": {"type": {"enum": ["chart", "shape", "group"]}}} }, "location": { "properties": { "cell": false, "header": false, "footer": false } }, "placement": { "const": "inline" } } } },
+      "report_blocks": { "properties": { "body_toc": false } }
     }
   },
   "properties": {
@@ -32,8 +33,19 @@
       "description": "Opt-in report blocks (#620). Headings are paragraphs whose style is named '개요 N'.",
       "properties": {
         "toc": { "type": "boolean", "default": false, "description": "Front table of contents over the 개요 2/개요 3 headings; page numbers come from a layout pass and body pages restart at 1 after it. The option reserves body paragraph 0 of section 0, the empty paragraph before the first text, even in a document without a heading to list, so a floating visual cannot be placed there: use the first text paragraph." },
+        "body_toc": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["first_section", "last_section"],
+          "description": "Table of contents after the front matter, for the body only (version 2.1). The two ids name the first and last entry of document.sections that belong to the body. The contents stand on a page of their own at the end of the section before the body and list its 개요 2/개요 3 headings. The body counts from page 1 through all of its sections, so a page_number in it keeps start 1, and a section before it has none. A body without a heading and contents longer than one page are errors.",
+          "properties": {
+            "first_section": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "last_section": { "type": "string", "minLength": 1, "maxLength": 128 }
+          }
+        },
         "section_strips": { "type": "boolean", "default": false, "description": "Each 개요 3 heading of the form 'N. Title' becomes a 1x3 section strip table." }
-      }
+      },
+      "not": { "required": ["toc", "body_toc"], "properties": { "toc": { "const": true } } }
     }
   },
   "$defs": {
