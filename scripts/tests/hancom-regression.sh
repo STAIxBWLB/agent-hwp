@@ -986,6 +986,7 @@ ln -s CheckOut "$ROOT/to-checkout"
 ln -s "CheckOut$newline" "$ROOT/to-newline"
 ln -s missing "$ROOT/to-nowhere"
 ln -s to-itself "$ROOT/to-itself"
+ln -s locked "$ROOT/to"$'\t'"locked"
 ln -s ../CheckOut "$ROOT/locked/link"
 
 outside='must be outside the repository'
@@ -1007,6 +1008,14 @@ refused_destination 'an unknown home directory' "$inside" '~no-such-user-here/se
 refused_destination 'a name that is too long' "$inside" "$ROOT/$(printf '%0300d' 0)" "$unchecked"
 refused_destination 'a name that is too long in a new directory' "$inside" \
   "$ROOT/new/set/$(printf '%0300d' 0)" 'not a directory this run can create or use'
+# The directory fits the limit of the system and the names this script adds to it do not. Where the
+# limit is another, the path is refused before.
+deep="$ROOT/deep"
+limit="$(getconf PATH_MAX "$ROOT")"
+while [[ $((limit - ${#deep})) -gt 110 ]]; do deep="$deep/$(printf '%099d' 0)"; done
+deep="$deep/$(printf "%0$((limit - ${#deep} - 6))d" 0)"
+refused_destination 'a path with no room for the names in it' "$inside" "$deep" 'Check'
+refused_destination 'a link with a tab in its name' "$inside" "$ROOT/to"$'\t'"locked" 'tab or a line break'
 refused_destination 'a parent of a file' "$inside" "$ROOT/refused.log/../new" "$unchecked"
 refused_destination 'a name with a tab' "$inside" "$ROOT/a"$'\t'"b/set" 'tab or a line break'
 chmod 000 "$ROOT/locked"
@@ -1018,6 +1027,33 @@ fi
 chmod 755 "$ROOT/locked"
 refused_destination 'a destination for a repository that is gone' "$ROOT/gone-repo" "$ROOT/new" \
   'the repository root cannot be read'
+
+# Without a binary the run ends after it made the destination.
+status=0
+env HWP_BIN="$ROOT/no-binary" HWP_REGRESSION_GENERATOR="$STUB_GEN" HWP_REGRESSION_REPO="$inside" \
+  bash "$GATE" "$ROOT/new/set" >"$ROOT/refused.log" 2>&1 || status=$?
+if [[ "$status" == '2' && ! -e "$ROOT/new" ]]; then
+  pass 'a run without a binary leaves no new destination behind'
+else
+  fail 'new destination without a binary' "status=$status $(tail -1 "$ROOT/refused.log")"
+fi
+
+# A directory that cannot be removed again is named, after the reason of the refusal.
+mkdir "$ROOT/no-rmdir"
+printf '#!/bin/sh\nexit 1\n' >"$ROOT/no-rmdir/rmdir"
+chmod +x "$ROOT/no-rmdir/rmdir"
+status=0
+env PATH="$ROOT/no-rmdir:$PATH" HWP_BIN="$STUB_HWP" HWP_REGRESSION_GENERATOR="$STUB_GEN" \
+  HWP_REGRESSION_REPO="$inside" \
+  bash "$GATE" "$ROOT/kept/$(printf '%0300d' 0)" >"$ROOT/refused.log" 2>&1 || status=$?
+if [[ "$status" == '2' ]] \
+  && grep -F 'not a directory this run can create or use' "$ROOT/refused.log" >/dev/null \
+  && grep -F 'kept and cannot remove it' "$ROOT/refused.log" >/dev/null; then
+  pass 'a new directory that cannot be removed is named'
+else
+  fail 'new directory that cannot be removed' "status=$status $(tail -1 "$ROOT/refused.log")"
+fi
+rmdir "$ROOT/kept"
 
 # `cd` prints the directory that CDPATH led it to, which must not become a part of the root.
 cp "$GATE" "$inside/scripts/gate.sh"

@@ -232,20 +232,8 @@ if any(os.path.samestat(folder, repo) for folder in above):
     refuse("regression destination must be outside the repository: %s" % dest)
 # The shell drops line breaks at the end of what this prints, and would use another directory. The
 # rows of the index are split at tabs and line breaks.
-if any(ch in str(dest) for ch in "\t\r\n"):
+if any(ch in sys.argv[2] + str(dest) for ch in "\t\r\n"):
     refuse("the destination name has a tab or a line break: %r" % str(dest), "Choose another name.")
-# A refusal leaves nothing behind, so the directories made before the one that fails go again.
-made = []
-for folder in reversed((dest, *dest.parents)):
-    try:
-        if not folder.is_dir():
-            folder.mkdir()
-            made.append(folder)
-    except OSError as error:
-        for folder in reversed(made):
-            folder.rmdir()
-        refuse("the destination is not a directory this run can create or use: %s" % error,
-               "Choose a directory you can write to.")
 sys.stdout.buffer.write(os.fsencode(str(dest)))
 ' "$REPO" "$DEST")" || exit 2
 # BASHOPTS or BASH_ENV can turn these on. The generation names below need exact matches and a
@@ -261,6 +249,36 @@ progress() {
 warn() {
   env printf '%s\n' "$@" >&2 || true
 }
+
+# A run that ends before it publishes takes the directories it made away again, as far as they are
+# empty. The deepest one comes first.
+MADE=()
+# shellcheck disable=SC2329  # invoked by the EXIT traps
+remove_made() {
+  local folder
+  for folder in ${MADE[@]+"${MADE[@]}"}; do
+    rmdir "$folder" 2>/dev/null && continue
+    # Another run may use it, or it is gone.
+    [[ -d "$folder" && -z "$(ls -A "$folder" 2>/dev/null)" ]] || break
+    warn "this run made $folder and cannot remove it. Remove it by hand."
+  done
+}
+trap remove_made EXIT
+missing=()
+folder="$DEST"
+while [[ ! -d "$folder" ]]; do
+  missing=("$folder" ${missing[@]+"${missing[@]}"})
+  folder="${folder%/*}"
+  folder="${folder:-/}"
+done
+for folder in ${missing[@]+"${missing[@]}"}; do
+  if mkdir "$folder"; then
+    MADE=("$folder" ${MADE[@]+"${MADE[@]}"})
+  elif [[ ! -d "$folder" ]]; then
+    refuse "the destination is not a directory this run can create or use: $DEST" \
+      "Choose a directory you can write to."
+  fi
+done
 
 # --- binary resolution -------------------------------------------------------
 # The release binary, or an executable the caller took explicit responsibility
@@ -373,6 +391,8 @@ try:
     print("link" if stat.S_ISLNK(found.st_mode) else "other")
 except FileNotFoundError:
     print("absent")
+except OSError as error:
+    sys.exit(str(error))
 ' "$DEST" "${CURRENT##*/}")" || {
   refuse "$CURRENT could not be checked." \
     "Check the permissions of the destination, or choose an empty destination."
@@ -440,6 +460,7 @@ cleanup() {
     serves "$GEN_FINAL" || state=$?
     [[ "$state" -ne 1 ]] || rm -rf "$GEN_FINAL" || true
   fi
+  remove_made
 }
 trap cleanup EXIT
 # After the trap, so that no exit leaves it behind.
