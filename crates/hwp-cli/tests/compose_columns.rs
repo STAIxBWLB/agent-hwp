@@ -3082,48 +3082,101 @@ fn a_shape_picture_wider_than_its_column_is_refused() {
 }
 
 /// #1038: a bookmark draws nothing, so a section with several columns breaks its lines and places
-/// its text as it does without one. The marks stand at the end of a paragraph: the line starts after
-/// one in the middle are #1009.
+/// its text, pictures and tables as it does without one. The marks stand at the end of a paragraph:
+/// the line starts after one in the middle are #1009.
 #[test]
 fn bookmarks_leave_the_columns_as_they_are() {
     let dir = workspace("bookmarks");
-    let long = |last: &str| para(&format!("{}{last}", "가".repeat(250)));
-    let mut input = spec(json!([long("앞"), para("끝"), long("뒤")]));
+    image::RgbImage::new(14, 1)
+        .save(dir.join("band.png"))
+        .unwrap();
+    let long = || para(&"가".repeat(250));
+    let picture = json!({"type":"image","path":"band.png","width_mm":30,"height_mm":20});
+    let table = json!({"type":"table","placement":"inline","columns":[{"width_mm":40}],
+        "rows":[{"height_mm":15,"cells":[{"blocks":[para("칸")]}]}]});
+    let mut input = spec(json!([long(), para("끝"), picture, table, long()]));
     input["sections"][0]["columns"] = json!({"count":2,"gap_mm":8});
     compose(&dir, &input, "plain.hwpx");
-    let mut edit = vec!["edit", "plain.hwpx", "-o", "marked.hwpx"];
-    for bookmark in ["앞=>first", "끝=>alone", "뒤=>second"] {
-        edit.extend(["--create-bookmark", bookmark]);
-    }
-    success(run(&dir, &edit));
-
-    let mut plain = Vec::new();
-    for name in ["plain", "marked"] {
-        let (hwpx, hwp) = (format!("{name}.hwpx"), format!("{name}.hwp"));
+    let plain = hwpx::read_document(&dir.join("plain.hwpx"))
+        .unwrap()
+        .document;
+    let written = |name: &str, document: &Document| {
+        let [hwpx, hwp] = ["hwpx", "hwp"].map(|extension| format!("{name}.{extension}"));
+        hwpx::write_document(document, &dir.join(&hwpx)).unwrap();
         success(run(&dir, &["convert", &hwpx, "-o", &hwp]));
-        let document = hwp5::read_document(&dir.join(&hwp)).unwrap().document;
-        let lines: Vec<Vec<_>> = (document.sections[0].paragraphs[1..].iter())
+        let saved = hwp5::read_document(&dir.join(&hwp)).unwrap().document;
+        let lines: Vec<Vec<_>> = (saved.sections[0].paragraphs.iter())
             .map(|paragraph| {
-                let mark = (paragraph.controls.iter()).any(|c| c.ctrl_id() == *b"bokm");
-                assert_eq!(
-                    mark,
-                    name == "marked",
-                    "setup: one bookmark in each paragraph"
-                );
                 (paragraph.line_segs.iter())
-                    .map(|line| (line.text_start, line.v_pos, line.col_start, line.seg_width))
+                    .map(|line| {
+                        (
+                            line.text_start,
+                            line.v_pos,
+                            line.line_height,
+                            line.seg_width,
+                        )
+                    })
                     .collect()
             })
             .collect();
-        assert!(lines[0].len() > 2, "setup: {lines:?}");
-        let boxes = [&hwpx, &hwp].map(|file| paragraph_boxes(&dir, file));
-        if name == "plain" {
-            plain.push((lines, boxes));
-        } else {
-            assert_eq!(lines, plain[0].0, "saved lines");
-            assert_eq!(boxes, plain[0].1, "preview");
-        }
+        (lines, [&hwpx, &hwp].map(|file| paragraph_boxes(&dir, file)))
+    };
+    let expected = written("plain", &plain);
+    let page = plain.sections[0].section_def().unwrap().page.as_ref();
+    let column = page.unwrap().body_width() / 2;
+    for line in expected.0.iter().flatten() {
+        assert!(line.3 < column, "setup: {line:?}");
     }
+
+    // One bookmark as the command makes it, put at the end of the other paragraphs too.
+    success(run(
+        &dir,
+        &[
+            "edit",
+            "plain.hwpx",
+            "-o",
+            "edited.hwpx",
+            "--create-bookmark",
+            "끝=>mark",
+        ],
+    ));
+    let edited = hwpx::read_document(&dir.join("edited.hwpx"))
+        .unwrap()
+        .document;
+    let source = (edited.sections[0].paragraphs.iter())
+        .find(|paragraph| paragraph.controls.iter().any(is_bookmark))
+        .unwrap();
+    let at = source.controls.iter().position(is_bookmark).unwrap();
+    let mark = source.controls[at].clone();
+    let character = (source.chars.iter())
+        .find(|c| matches!(c, HwpChar::ExtCtrl { ctrl_index: Some(i), .. } if *i == at as u32))
+        .unwrap();
+    let paragraphs = plain.sections[0].paragraphs.len();
+    let marked = |chosen: &[usize]| {
+        let mut document = plain.clone();
+        for &index in chosen {
+            let paragraph = &mut document.sections[0].paragraphs[index];
+            let mut character = character.clone();
+            if let HwpChar::ExtCtrl { ctrl_index, .. } = &mut character {
+                *ctrl_index = Some(paragraph.controls.len() as u32);
+            }
+            let end = (paragraph.chars.iter())
+                .rposition(|c| !matches!(c, HwpChar::CharCtrl(_)))
+                .map_or(0, |last| last + 1);
+            paragraph.chars.insert(end, character);
+            paragraph.controls.push(mark.clone());
+        }
+        document
+    };
+    for index in 1..paragraphs {
+        assert_eq!(written("one", &marked(&[index])), expected, "{index}");
+    }
+    let all: Vec<_> = (1..paragraphs).collect();
+    assert_eq!(written("all", &marked(&all)), expected, "all");
+}
+
+fn is_bookmark(control: &Control) -> bool {
+    control.ctrl_id() == *b"bokm"
 }
 
 /// Converting `.hwpx` to `.hwp` marks the paragraphs that define columns as Hangul and compose do:

@@ -232,7 +232,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   at its top, without the space before its paragraph. A text paragraph whose first line opens the next page restarts the number on
   that page too.
 - A bookmark in a section with several columns no longer turns the column layout off: `ahwp render`
-  and the lines `ahwp` writes into an `.hwp` used the full text width for the whole section
+  and the lines `ahwp` writes into an `.hwp` used the full text width for the whole section.
+  Beside an inline picture or table that stands alone in its paragraph, a bookmark also leaves the
+  height of that line as it is
   ([#1038](https://github.com/STAIxBWLB/agent-hwp/issues/1038)).
 
 ## [2.9.0]

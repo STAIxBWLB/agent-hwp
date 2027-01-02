@@ -347,7 +347,13 @@ fn store_uncached_object_height(para: &mut Paragraph, body_height: i32) {
 /// The table of a paragraph that holds nothing but one inline table, with its object extent
 /// ([`inline_table_object_extent`]).
 pub(crate) fn inline_table_anchor(para: &Paragraph) -> Option<(&Table, (i32, i32, i32))> {
-    sole_inline_table(para, |id| matches!(id, b"cold" | b"pgnp" | b"nwno"))
+    sole_inline_table(para, leaves_the_object_line)
+}
+
+/// Whether a control beside the only object of a paragraph leaves the line of that object as it is:
+/// a column definition, a page number position, a new number, and a bookmark (#1038).
+fn leaves_the_object_line(ctrl_id: &[u8; 4]) -> bool {
+    matches!(ctrl_id, b"cold" | b"pgnp" | b"nwno" | b"bokm")
 }
 
 /// Whether the paragraph's one line is its inline table, so that the line moves with a table that
@@ -1950,7 +1956,7 @@ pub(crate) fn column_visual(para: &Paragraph) -> Option<(i32, i32)> {
     let mut objects = para
         .controls
         .iter()
-        .filter(|c| !matches!(&c.ctrl_id(), b"cold" | b"pgnp" | b"nwno"));
+        .filter(|c| !leaves_the_object_line(&c.ctrl_id()));
     let object = objects.next()?;
     if objects.next().is_some() || para.line_segs.len() > 1 {
         return None;
@@ -1996,10 +2002,10 @@ pub(crate) fn inline_picture_line_height(para: &Paragraph) -> Option<i32> {
         || !picture.treat_as_char
         || picture.caption.is_some()
         || has_visual_siblings(para)
-        || para.controls.iter().any(|c| {
-            !matches!(c, Control::Picture(_))
-                && !matches!(&c.ctrl_id(), b"cold" | b"pgnp" | b"nwno")
-        })
+        || para
+            .controls
+            .iter()
+            .any(|c| !matches!(c, Control::Picture(_)) && !leaves_the_object_line(&c.ctrl_id()))
     {
         return None;
     }
