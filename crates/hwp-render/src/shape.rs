@@ -290,7 +290,7 @@ pub(crate) fn hangul_word_widths(items: &[InlineItem]) -> Vec<(Vec<String>, Vec<
 }
 
 /// Maps Unicode to the seven HWP language slots (U3: boundary characters still to be corrected by measurement).
-fn lang_slot_of(c: char) -> usize {
+pub(crate) fn lang_slot_of(c: char) -> usize {
     match c as u32 {
         // Hangul syllables, jamo and compatibility jamo
         0xAC00..=0xD7AF | 0x1100..=0x11FF | 0x3130..=0x318F | 0xA960..=0xA97F => 0,
@@ -306,7 +306,7 @@ fn lang_slot_of(c: char) -> usize {
 }
 
 /// Resolves the paragraph's (WCHAR position → character shape ID) mapping.
-fn shape_id_at(para: &Paragraph, pos: u32) -> u16 {
+pub(crate) fn shape_id_at(para: &Paragraph, pos: u32) -> u16 {
     para.char_shape_runs
         .iter()
         .rev()
@@ -713,7 +713,7 @@ fn shape_range_dynamic(
     out
 }
 
-fn page_auto_control(
+pub(crate) fn page_auto_control(
     para: &Paragraph,
     control_index: usize,
 ) -> Option<crate::page_number::AutoNumber> {

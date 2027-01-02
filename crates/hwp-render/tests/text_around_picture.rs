@@ -1222,6 +1222,29 @@ fn a_paragraph_with_a_picture_without_data_stays_beside_the_picture() {
         let drawn = draw(&doc);
         assert_near(&tops(&drawn), &[0, 1900], "line tops");
         assert_near(&starts(&drawn), &[18000; 2], "line starts");
+        // Nor does it keep the text band of a tight line above it (#1005), as a drawn one does.
+        doc.sections[0].paragraphs[0].controls.truncate(1);
+        doc.sections[0].paragraphs[0]
+            .chars
+            .retain(|c| !matches!(c, HwpChar::ExtCtrl { code: 11, .. }));
+        for shape in &mut doc.header.para_shapes {
+            shape.line_spacing = 100;
+        }
+        let mut shown = doc.clone();
+        for control in &mut shown.sections[0].paragraphs[1].controls {
+            if let Control::Picture(picture) = control {
+                picture.bin_ref = BinRef::ItemRef("picture".to_string());
+            }
+        }
+        for (doc, band) in [(doc, 1300), (shown, 1900)] {
+            let first = draw(&doc).lines[1].top;
+            let pushed = if wrap == TextWrap::TopAndBottom && band == 1900 {
+                5670
+            } else {
+                0
+            };
+            assert_near(&[first], &[band + pushed], "second line");
+        }
     }
 }
 

@@ -724,6 +724,12 @@ pub(crate) fn is_laid_object(control: &hwp_model::Control) -> bool {
     }
 }
 
+/// Whether an object takes room in the text flow: every laid object except one that floats over or
+/// behind the text in a layer of its own.
+pub(crate) fn takes_flow_space(control: &hwp_model::Control) -> bool {
+    is_laid_object(control) && object_candidate(control, false, false).is_none()
+}
+
 /// A laid object that leaves the lines of its paragraph where they are: a picture or a drawn object
 /// in front of or behind the text (#989). That holds for a picture whose data is missing too:
 /// nothing is drawn for it.

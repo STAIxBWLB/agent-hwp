@@ -2350,6 +2350,39 @@ pub(crate) fn compute_box_linesegs(
     .0
 }
 
+/// Where the lines of a one-column body paragraph start, as [`synthesize_linesegs`] saves them in a
+/// body of `width`.
+pub(crate) fn body_line_starts(
+    store: &mut FontStore,
+    doc: &Document,
+    para: &Paragraph,
+    width: i32,
+    warnings: &mut RenderIssueAccumulator,
+) -> Vec<u32> {
+    let margins = doc
+        .header
+        .para_shapes
+        .get(para.para_shape.0 as usize)
+        .map_or(0, |shape| {
+            shape.margin_left.max(0) / 2 + shape.margin_right.max(0) / 2
+        });
+    let width = (width.div_euclid(4) * 4).saturating_sub(margins);
+    measure_paragraph(
+        store,
+        doc,
+        para,
+        LineBox::full(doc, para, width),
+        CacheArea::Body(i32::MAX),
+        None,
+        &mut 0,
+        warnings,
+    )
+    .0
+    .iter()
+    .map(|line| line.text_start)
+    .collect()
+}
+
 #[derive(Clone, Copy)]
 enum CacheArea {
     Body(i32),

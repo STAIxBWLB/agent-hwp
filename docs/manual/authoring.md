@@ -110,9 +110,6 @@ left cannot hold a text line, and it runs past the page bottom. The render repor
 `paragraph_line_content_overflow`.
 After a return to one column near the page bottom, a paragraph with space before it can fall on
 different pages in the `.hwp` and the `.hwpx` preview (#998).
-The `.hwpx` preview moves every one-line paragraph down by the same distance, whatever its line
-spacing. With a spacing other than 160 percent, the next region and its divider therefore start higher
-or lower than in the `.hwp` preview (#1005). The files keep the spacing you set.
 Text, tables and pictures near the end of a column or page in a section that uses more than one column
 can be placed wrong, or differently in the `.hwp` and the `.hwpx` preview: text can run past the page
 bottom. The paragraph after a tall inline picture with space before it, or after a paragraph that ends
@@ -121,10 +118,15 @@ In the `.hwp`, `ahwp` saves every text line of a body paragraph at the size of t
 character, also a line that holds only larger text. In the saved lines and the `.hwp` preview, what
 follows larger text, such as the next region and its divider, therefore starts too high, in one column
 too (#1014). Start the paragraph with its largest text or keep one size.
-In the `.hwpx` preview, an empty paragraph right after a `columns` block counts as 10 pt whatever its
-style (#1000). Keep such a paragraph at 10 pt. To add space, give the text paragraph that comes next a
-`style` that sets `spacing_before_pt`. If a table comes next, put a second empty paragraph with that
-`style` before the table; the space on a paragraph after the table goes below the table.
+The `.hwpx` preview follows the line spacing with three exceptions. Between text below 160 percent and
+a paragraph with shading, a border or an object in the text flow it keeps the distance of 160 percent,
+so that neither covers the text. Shading or a border of letters counts too. Smaller text below such a
+paragraph starts a little lower, so that the lines are as far apart as in the `.hwp` preview,
+but never lower than at 160 percent. With a line spacing below 100 percent the next paragraph can start higher than in the `.hwp` preview, which
+starts no line above the bottom of the one before. The two differ when the line spacing and the space
+between the paragraphs add up to less than the height of the line.
+An empty paragraph right after a `columns` block takes the height that its own style gives, in both
+previews. To add space there, set the text size of that paragraph's `style`.
 In a `.hwp`, text that wraps in a table cell less than about 5 mm wide inside its padding can make the
 next paragraph start inside the table, in one column too (#1013). Make such a cell wider.
 The preview draws an inline picture that opens a list paragraph over the number or bullet, in one

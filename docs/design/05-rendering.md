@@ -97,8 +97,22 @@ Per paragraph, prepare `footnote::para_marks`/`para_notes` (collecting footnote 
   Synthesis into a native line cache ignores the picture.
   Its space-after and the raw-vs-half spacing unit stay out of that advance (#415).
   Otherwise the whole paragraph is shaped with `shape_range_notes` and broken greedily against
-  `body_width` by `place_wrapped`. `baseline_y = content_bottom + spacing_top + max_size*1.2`, and
-  `content_bottom = last_y + max_size*0.4 + spacing_bottom`. Center and right alignment are corrected
+  `body_width` by `place_wrapped`. `baseline_y = content_bottom + spacing_top + max_size*1.2`. The text
+  band, which shading and a border cover, ends at `last_y + max_size*0.4 + spacing_bottom`. The next
+  paragraph starts where the line spacing puts it instead, as the synthesized lines do
+  (`line_spacing_past_band`), except that tight text keeps the whole band next to shading, a border or
+  an object in the flow (`next_paragraph_top`, #1005). A new column region opens 1136 HWPUNIT below
+  the lowest line above it, without the line spacing and the space after (rule B22), which can be
+  inside that band. Plain text starts there, and so does everything below a line of
+  160 percent or more. Below a tighter line, shading, a border or an object in the flow starts below
+  the band in every column of the region (`TightText::above`). The pass that
+  decides saved positions takes the end of a paragraph from its synthesized lines (`saved_end`), so a
+  keep rule changes no saved position. Two cases differ: the space after an empty paragraph (#422),
+  and a table among letters whose lines are higher than the table. A rule that keeps the lines of a
+  paragraph together adds two: an equation that only the preview moves to the next line, and a tab
+  without a leader that ends a paragraph at a page end (#1078). After a line that holds only a table,
+  the next paragraph starts where rule B11 puts it, no higher than the drawn end of the table, even
+  when the empty text band of the line is lower. Center and right alignment are corrected
   for each visible line, soft wrap or forced break alike, after wrapping against the indented
   width: a line aligns within its own indented line (its left edge carries the first-line indent
   on line 1 and the hanging indent on later lines; the right edge stays at the right paragraph

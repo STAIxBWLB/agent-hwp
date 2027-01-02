@@ -15,6 +15,7 @@
 //!   incomplete files only have overlapping content moved down.
 //! - Paragraphs without linesegs use fallback layout at the body width.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 
 use hwp_model::{
@@ -1734,24 +1735,28 @@ impl KeepLookahead {
         paras: &[Paragraph],
         start: usize,
         mut band: BodyBand,
-        mut top: f32,
+        top: f32,
         mut col_count: usize,
         column_switch: Option<(usize, f32)>,
         mut anchors_allowed: bool,
         section_measures_equations: bool,
+        tight_text: TightText,
+        keep_clear: bool,
         notes: &[Note],
         page_numbers: &PageNumberState,
         warnings: &mut RenderIssueAccumulator,
-    ) -> f32 {
+    ) -> (f32, f32) {
         if start < self.next {
-            return 0.0;
+            return (0.0, 0.0);
         }
         let mut scratch = warnings.scratch();
         // ponytail: use the current page number and anchor frame, including
         // restarts and hiding. A change in digit count or float clearance
         // after a move would need another measurement at the destination.
         let mut numbers = page_numbers.clone();
-        let start_top = top;
+        let place = tight_text.place;
+        // The text above, the cursor and the lowest line: here, and on a page of its own.
+        let mut tracks = [tight_text, TightText::default().at(place)].map(|text| (text, top, top));
         for (index, para) in paras.iter().enumerate().skip(start) {
             self.next = index + 1;
             let marker = body_marker(&mut self.list, doc, para);
@@ -1765,15 +1770,41 @@ impl KeepLookahead {
                 band.column = (band.body.0, (band.body.2 - gap) / 2.0);
                 band.band = 0;
                 col_count = 2;
+                for (text, ..) in &mut tracks {
+                    *text = text.above_columns().at(place);
+                }
             }
             anchors_allowed &= admits_body_anchor(para, band.switched, col_count);
             numbers.apply_controls(para, &mut scratch);
-            top = kept_bottom(
+            let seen = without_hidden_number(para, &numbers);
+            // The body pass has already put `top` clear of the text above the group.
+            let leads = tab_leads(
+                doc,
+                store,
+                &PageList {
+                    width_pt: band.paper.0,
+                    height_pt: band.paper.1,
+                    items: Vec::new(),
+                },
+                para,
+                band.column,
+                marker.as_deref(),
+                notes,
+                &numbers,
+                &mut scratch,
+            );
+            if index != start {
+                for (text, top, _) in &mut tracks {
+                    *top = text.next_top(doc, &seen, &leads, place, *top, keep_clear);
+                }
+            }
+            let here = tracks[0].1;
+            let (kept_end, next, tight_size) = kept_bottom(
                 doc,
                 store,
                 para,
                 band,
-                top,
+                tracks[0].1,
                 whole,
                 continues,
                 marker.as_deref(),
@@ -1782,22 +1813,46 @@ impl KeepLookahead {
                 col_count == 1,
                 section_measures_equations && !band.switched,
                 anchors_allowed,
+                keep_clear,
                 &mut scratch,
             );
             self.group_end = index + 1;
+            let size = largest_text_size(doc, &seen, &leads).map(|size| TextSize {
+                drawn: tight_size,
+                ..size
+            });
+            // The line of a table is never tight, as in the body.
+            let shown = (size.is_some() || needs_text_band(doc, &seen, keep_clear))
+                && crate::lineseg::inline_table_line_height(para).is_none();
+            let space_after = para_geometry(doc, para).spacing_bottom;
+            let loose = is_loosely_spaced(doc, para);
+            for (text, cursor, lowest) in &mut tracks {
+                // The distance is exactly zero in the track of this page.
+                let off = *cursor - here;
+                let bottom = kept_end + off;
+                *lowest = lowest.max(bottom);
+                let band_end = if shown && (tight_size > 0.0 || next < kept_end) {
+                    bottom
+                } else {
+                    0.0
+                };
+                text.add(place, band_end, space_after, size, loose);
+                *cursor = next + off;
+            }
             if !continues {
                 break;
             }
         }
         warnings.absorb_budget(&scratch);
-        self.bottom = top;
-        top - start_top
+        self.bottom = tracks[0].2;
+        (self.bottom - top, tracks[1].2 - top)
     }
 }
 
-/// Where a kept paragraph that starts at `start` ends: with the space after it when it `continues`.
-/// Use the same text lines and object cursor as the body pass. The scratch
-/// page owns no output segments, live page breaks or tab write-back.
+/// Where a kept paragraph that starts at `start` ends, with the space after it when it `continues`,
+/// and where the paragraph after it starts, which the line spacing decides
+/// ([`next_paragraph_top`]). Use the same text lines and object cursor as the body pass. The
+/// scratch page owns no output segments, live page breaks or tab write-back.
 #[allow(clippy::too_many_arguments)]
 fn kept_bottom(
     doc: &Document,
@@ -1813,8 +1868,9 @@ fn kept_bottom(
     single_column: bool,
     measure_equations: bool,
     anchors_allowed: bool,
+    keep_clear: bool,
     warnings: &mut RenderIssueAccumulator,
-) -> f32 {
+) -> (f32, f32, f32) {
     let mut page = PageList {
         width_pt: band.paper.0,
         height_pt: band.paper.1,
@@ -1845,6 +1901,8 @@ fn kept_bottom(
         anchors_allowed,
         band.anchor(geom, top).scope(),
     );
+    let mut past_band = 0.0;
+    let mut tight_size = 0.0;
     let text_end = if empty {
         top + crate::lineseg::paragraph_metrics(doc, para).advance as f32 / 100.0
     } else {
@@ -1867,7 +1925,18 @@ fn kept_bottom(
             warnings,
         );
         if whole {
-            wrap.last_y + wrap.max_size * 0.4 + wrap.extra + after
+            let bottom = wrap.last_y + wrap.max_size * 0.4 + wrap.extra;
+            past_band = if keep_clear {
+                let step = step_after(doc, para, wrap.line_advance, wrap.max_size);
+                line_spacing_past_band(&wrap.lines, step, wrap.max_size)
+            } else {
+                saved_end(doc, store, para, &[], top, band.column.1, warnings) - bottom
+            };
+            past_band = past_band_or_none(past_band, keep_clear);
+            if past_band < 0.0 {
+                tight_size = wrap.max_size;
+            }
+            bottom + after
         } else {
             wrap.lines
                 .first()
@@ -1878,14 +1947,17 @@ fn kept_bottom(
     };
     let mut growth = 0.0;
     let anchor = anchors_allowed.then(|| band.anchor(geom, top));
-    let (mut bottom, _, _, _) = layout_para_objects(
+    let object_top = if para.chars.is_empty() { text_end } else { top };
+    // The body pass reads the end of a table line the same way.
+    let table_line = crate::lineseg::inline_table_line_height(para).is_some();
+    let (table_end, _, _, _) = layout_para_objects(
         doc,
         store,
         &mut page,
         para,
         band.column.0,
-        if para.chars.is_empty() { text_end } else { top },
-        text_end,
+        object_top,
+        if table_line { object_top } else { text_end },
         width,
         (0.0, 0.0),
         Some((&mut growth, None)),
@@ -1903,16 +1975,29 @@ fn kept_bottom(
         },
         Some(height),
     );
+    let mut bottom = table_end.max(text_end);
     if let Some(advance) = crate::lineseg::inline_table_line_advance(doc, para) {
         // The space below the line counts only where the group goes on.
         let line = if continues {
+            past_band = top + advance as f32 / 100.0 + growth + after - text_end;
             advance
         } else {
             crate::lineseg::inline_table_line_height(para).unwrap_or(advance)
         };
         bottom = bottom.max(top + line as f32 / 100.0 + growth + after);
     }
-    bottom
+    let past_band = past_band_or_none(past_band, keep_clear);
+    let seen = without_hidden_number(para, numbers);
+    let next = next_paragraph_top(
+        doc,
+        &seen,
+        text_end,
+        bottom,
+        past_band,
+        table_line.then_some(table_end),
+        keep_clear,
+    );
+    (bottom, next, tight_size)
 }
 
 /// Use the live section flow for preflight, so earlier page transitions,
@@ -2159,8 +2244,42 @@ fn layout_document_pages(
 
         let kept = section_has_keeps(doc, section);
         let mut lookahead = KeepLookahead::default();
+        // Saved lines start where the line spacing puts them, or below the band of a paragraph
+        // with a floating object; only the drawing keeps all tight text clear of what follows it.
+        let keep_clear = anchors.is_none();
+        let mut tight_text = TightText::default();
+        // Where the text band of the last paragraph ends, when the next one starts elsewhere.
+        let mut text_end: Option<f32> = None;
 
         for (para_index, para) in section.paragraphs.iter().enumerate() {
+            text_end = None;
+            let place = (pages.len(), col_band);
+            // The number as this paragraph's own controls leave it, which its text is drawn with.
+            let mut numbers = Cow::Borrowed(&page_numbers);
+            if (para.chars.iter()).any(|ch| matches!(ch, HwpChar::ExtCtrl { code: 18, .. })) {
+                let scratch = &mut warnings.scratch();
+                numbers.to_mut().apply_controls(para, scratch);
+            }
+            let seen = without_hidden_number(para, &numbers);
+            let marker = body_marker(&mut list_state, doc, para);
+            // Where the tabs go matters only below tight text.
+            let leads = if content_bottom < tight_text.at(place).band_end {
+                tab_leads(
+                    doc,
+                    store,
+                    &page,
+                    para,
+                    (body_left, col_width),
+                    marker.as_deref(),
+                    &notes,
+                    &numbers,
+                    warnings,
+                )
+            } else {
+                Vec::new()
+            };
+            content_bottom =
+                tight_text.next_top(doc, &seen, &leads, place, content_bottom, keep_clear);
             skipped_controls += para
                 .controls
                 .iter()
@@ -2224,6 +2343,15 @@ fn layout_document_pages(
                 col_width = (body_width - col_gap * (col_count - 1) as f32) / col_count as f32;
                 switched_columns = col_count > 1;
                 switch_top = Some((pages.len(), content_bottom));
+                tight_text = tight_text.above_columns();
+                content_bottom = tight_text.next_top(
+                    doc,
+                    &seen,
+                    &[],
+                    (pages.len(), col_band),
+                    content_bottom,
+                    keep_clear,
+                );
                 prev_v_pos = -1;
                 equation_flow = CachedEquationFlow::default();
                 has_flow_in_current_band = false;
@@ -2257,7 +2385,6 @@ fn layout_document_pages(
                     band: index,
                 }
             };
-            let marker = body_marker(&mut list_state, doc, para);
             // The saved lines as the flow puts them, to test a picture against.
             let (saved_lines, saved_origin, saved_top) = if text_float.is_some() {
                 let geom = para_geometry(doc, para);
@@ -2365,10 +2492,22 @@ fn layout_document_pages(
             // below the last saved line, independent of line and paragraph
             // spacing. Measure the first group from that same origin. A
             // mid-page switch is admitted only after a saved line.
-            let group_top = if switch_here.is_some() && paras_on_page > 0 {
+            let region_top = if switch_here.is_some() && paras_on_page > 0 {
                 origin(last_line_bottom, content_bottom)
             } else {
                 content_bottom
+            };
+            let group_top = if switch_here.is_some() {
+                tight_text.above_columns().next_top(
+                    doc,
+                    &seen,
+                    &[],
+                    (pages.len(), 0),
+                    region_top,
+                    keep_clear,
+                )
+            } else {
+                region_top
             };
             // A fitting group moves once. If both columns on the switch page
             // are too short, skip the right column and use a full body.
@@ -2391,7 +2530,7 @@ fn layout_document_pages(
                     ),
                 );
             }
-            let needed = if kept {
+            let (needed, needed_alone) = if kept {
                 lookahead.measure(
                     doc,
                     store,
@@ -2403,15 +2542,17 @@ fn layout_document_pages(
                     column_switch,
                     b20_single_column,
                     section_measures_equations,
+                    tight_text.at((pages.len(), col_band)),
+                    keep_clear,
                     &notes,
                     &page_numbers,
                     warnings,
                 )
             } else {
-                0.0
+                (0.0, 0.0)
             };
             // Only a kept group can be too tall for its keep rule, not a lone table or picture.
-            if needed > body_box.height_hu as f32 / 100.0 + 0.001
+            if needed_alone > body_box.height_hu as f32 / 100.0 + 0.001
                 && let Some(result) = check.as_deref_mut()
             {
                 *result = Some((section_index, para_index));
@@ -2458,14 +2599,14 @@ fn layout_document_pages(
             // The lines of a kept group count in HWPUNIT like the line of an inline table: here,
             // and where the page breaks between them. Other text breaks as it is drawn.
             let in_units = lone_inline_table || para_index < lookahead.group_end;
-            let (needed, group_bottom) = if para.line_segs.is_empty()
+            let (needed, needed_alone, group_bottom) = if para.line_segs.is_empty()
                 && let Some(height) = region_object
                 && let height = height + para_geometry(doc, para).spacing_top
                 && height >= needed
             {
-                (height, group_top + height)
+                (height, needed_alone.max(height), group_top + height)
             } else {
-                (needed, lookahead.bottom)
+                (needed, needed_alone, lookahead.bottom)
             };
             let exceeds = if in_units {
                 exceeds_in_units
@@ -2486,17 +2627,21 @@ fn layout_document_pages(
             let moving_group = (needed > 0.0
                 && (has_flow_in_current_band || (flowing && content_bottom > body_top))
                 && !explicit_page
-                && needed - dropped <= body_bottom - body_top + 0.001
+                && needed_alone - dropped <= body_bottom - body_top + 0.001
                 && exceeds(group_bottom, body_bottom))
-            .then_some(needed);
+            .then_some(needed_alone);
+            let next_column_top = tight_text.next_top(
+                doc,
+                &seen,
+                &leads,
+                (pages.len(), col_band + 1),
+                band_origin_on(switch_top, pages.len()),
+                keep_clear,
+            );
             let advance_column = (switched_columns || placed_break)
                 && col_band + 1 < col_count
-                && moving_group.is_none_or(|needed| {
-                    !exceeds(
-                        needed - dropped,
-                        body_bottom - band_origin_on(switch_top, pages.len()),
-                    )
-                });
+                && moving_group
+                    .is_none_or(|needed| !exceeds(needed - dropped, body_bottom - next_column_top));
             let body_overflow = moving_group.is_some()
                 || ((switched_columns || placed_break) && column_break && !explicit_page)
                 || (content_bottom > body_bottom
@@ -2505,7 +2650,7 @@ fn layout_document_pages(
             let keep_starts_page = moving_group.is_some() && !advance_column;
             if body_overflow && advance_column {
                 col_band += 1;
-                content_bottom = band_origin_on(switch_top, pages.len());
+                content_bottom = next_column_top;
                 prev_v_pos = -1;
                 has_flow_in_current_band = false;
             } else if body_overflow {
@@ -2597,12 +2742,13 @@ fn layout_document_pages(
                 if paras_on_page > 0 {
                     // #787: both columns open at the same B22 origin. The
                     // saved v_pos reset here does not advance a column.
-                    switch_top = Some((pages.len(), group_top));
+                    switch_top = Some((pages.len(), region_top));
                     content_bottom = group_top;
                     prev_v_pos = -1;
                 } else {
                     switch_top = Some((pages.len(), body_top));
                 }
+                tight_text = tight_text.above_columns();
                 switched_columns = true;
                 col_count = 2;
                 col_gap = gap;
@@ -2743,6 +2889,8 @@ fn layout_document_pages(
                 // baseline and paragraph-spacing placement remain distinct from cached layout.
                 // Set when the greedy wrap itself crossed a page boundary (#282).
                 let mut equation_extra = 0.0;
+                let mut past_band = 0.0;
+                let mut band_size = 0.0;
                 let mut reflow_shift = None;
                 let metrics = crate::lineseg::paragraph_metrics(doc, para);
                 let mut bottom_at_page_top = body_top + metrics.advance as f32 / 100.0;
@@ -2916,7 +3064,8 @@ fn layout_document_pages(
                     // paragraph's own first line too, so a fallback paragraph starting within
                     // a descent of the body bottom moves down rather than drawing into the
                     // margin.
-                    let mut plan = Vec::with_capacity(lines.len());
+                    let mut plan: Vec<(usize, f32, usize, Option<u32>)> =
+                        Vec::with_capacity(lines.len());
                     let mut dy = 0.0f32;
                     let mut band = entry_band;
                     let mut lines_in_band = 0usize;
@@ -2947,13 +3096,29 @@ fn layout_document_pages(
                             exceeds(line_end, body_bottom)
                         };
                         if (lines_in_band > 0 || band_has_content) && overflows {
+                            // The top of the next column, clear of the tight text above the region
+                            // unless a line of this paragraph has already opened a page.
+                            let next_column =
+                                if plan.iter().all(|&(_, _, _, opens)| opens.is_none()) {
+                                    tight_text.next_top(
+                                        doc,
+                                        &seen,
+                                        &leads,
+                                        (pages.len(), band + 1),
+                                        region_top,
+                                        keep_clear,
+                                    )
+                                } else {
+                                    region_top
+                                };
                             if switched_columns
                                 && band + 1 < col_count
                                 && (!flowing
-                                    || region_top + line.ascent(max_size) + line.descent(max_size)
+                                    || next_column + line.ascent(max_size) + line.descent(max_size)
                                         <= body_bottom)
                             {
                                 band += 1;
+                                region_top = next_column;
                             } else {
                                 band = 0;
                                 region_top = body_top;
@@ -3129,7 +3294,11 @@ fn layout_document_pages(
                         }
                         bg_slice_bottom =
                             (line.baseline + dy + line.descent(max_size)).max(grid_bottom);
-                        if switched_columns {
+                        // The line of a table is counted below, when its height is known.
+                        if switched_columns
+                            && !(flowing
+                                && crate::lineseg::inline_table_line_height(para).is_some())
+                        {
                             extend_switch_extent(
                                 &mut switch_extent,
                                 pages.len(),
@@ -3166,9 +3335,38 @@ fn layout_document_pages(
                     if flowing {
                         last_line_bottom = Some((box_bottom + last_dy).max(grid_bottom));
                     }
+                    // Saved lines advance by the line spacing (design doc 07, G1 body spacing
+                    // evidence; #1005), but the text band is 1.6 times the text size. A reflowed
+                    // saved paragraph keeps it, and so does a drawn last line with an object that
+                    // leaves the band.
+                    if para.line_segs.is_empty() {
+                        past_band = if keep_clear {
+                            let step = step_after(doc, para, line_advance, max_size);
+                            line_spacing_past_band(&lines, step, max_size)
+                        } else {
+                            // The first line since the last page or column break inside the
+                            // paragraph.
+                            let open = plan.last().map_or(0, |&(_, last_dy, last_band, _)| {
+                                plan.iter()
+                                    .rposition(|&(_, dy, band, _)| {
+                                        (dy, band) != (last_dy, last_band)
+                                    })
+                                    .map_or(0, |before| before + 1)
+                            });
+                            let top = lines.get(open).map_or(top, |line| {
+                                line.baseline + last_dy - line.ascent(max_size)
+                            });
+                            let before = &lines[..open.min(lines.len())];
+                            saved_end(doc, store, para, before, top, col_width, warnings)
+                                - text_bottom
+                        };
+                        band_size = max_size;
+                    }
                     content_bottom = text_bottom + geom.spacing_bottom;
                     if pictures_alone && host_float.is_some() {
                         content_bottom = top + last_dy + metrics.advance as f32 / 100.0;
+                        // That is the whole step.
+                        past_band = 0.0;
                         bg_slice_bottom = top + last_dy + height;
                     }
                     // The same sum from the top of a page, for the line of a table that moves there:
@@ -3245,7 +3443,15 @@ fn layout_document_pages(
                     .then(|| rec.objects_in_columns(para, &page))
                     .flatten();
                 let mut grid_growth = 0.0;
-                let (objects_bottom, objects_split, objects_moved_whole, row_growth) =
+                let band_end = content_bottom;
+                // The table of a table line ends where it is drawn, not where the empty text band
+                // of its paragraph does (rule B11).
+                let drawn_from = if crate::lineseg::inline_table_line_height(para).is_some() {
+                    para_top.unwrap_or(content_bottom)
+                } else {
+                    content_bottom
+                };
+                let (table_end, objects_split, objects_moved_whole, row_growth) =
                     layout_para_objects(
                         doc,
                         store,
@@ -3253,7 +3459,7 @@ fn layout_document_pages(
                         para,
                         body_left + anchor_band as f32 * body_column_stride,
                         para_top.unwrap_or(content_bottom),
-                        content_bottom,
+                        drawn_from,
                         if flowing { col_width } else { body_width },
                         (0.0, 0.0), // Top-level: a non-anchored shape's stored x/y is already page-absolute.
                         Some((&mut grid_growth, grown_line)),
@@ -3277,6 +3483,11 @@ fn layout_document_pages(
                         None,
                     );
                 store.switched_top_para = None;
+                let objects_bottom = if objects_split {
+                    table_end
+                } else {
+                    table_end.max(content_bottom)
+                };
                 // `break_page` took the open fragment and drew it on the page it finished. If
                 // that break then failed (an exhausted page budget), no new page opened and the
                 // final-page slice below would draw on the same page a second time.
@@ -3292,6 +3503,11 @@ fn layout_document_pages(
                     text_float = host_float;
                 }
                 // On the new page the line still takes the height of its empty text line.
+                let band_end = if line_moved {
+                    bottom_at_page_top
+                } else {
+                    band_end
+                };
                 content_bottom = if line_moved {
                     objects_bottom.max(bottom_at_page_top)
                 } else {
@@ -3310,6 +3526,8 @@ fn layout_document_pages(
                 } else {
                     para_top
                 };
+                let mut line_floor = f32::MIN;
+                let mut table_line = None;
                 if flowing && let (Some(top), Some((_, height))) = (line_top, visual) {
                     let metrics = crate::lineseg::paragraph_metrics(doc, para);
                     let bottom = top + height.max(metrics.height) as f32 / 100.;
@@ -3317,11 +3535,10 @@ fn layout_document_pages(
                     if switched_columns {
                         extend_switch_extent(&mut switch_extent, pages.len(), col_band, bottom);
                     }
-                    content_bottom = content_bottom.max(
-                        bottom
-                            + (metrics.advance - metrics.height).max(0) as f32 / 100.
-                            + geom.spacing_bottom,
-                    );
+                    line_floor = bottom
+                        + (metrics.advance - metrics.height).max(0) as f32 / 100.
+                        + geom.spacing_bottom;
+                    content_bottom = content_bottom.max(line_floor);
                 }
                 if let Some(top) = line_top
                     && let Some(advance) = crate::lineseg::inline_table_line_advance(doc, para)
@@ -3336,6 +3553,10 @@ fn layout_document_pages(
                     }
                     let line_end = top + advance as f32 / 100.0 + grid_growth;
                     content_bottom = content_bottom.max(line_end + geom.spacing_bottom);
+                    // That line decides where the next paragraph starts even when the text band is
+                    // lower.
+                    past_band = line_end + geom.spacing_bottom - band_end;
+                    table_line = Some(table_end);
                     // The anchor's one line is the table (B11): when the table moved whole, the
                     // line moved with it, so the prepass slot records the new page top too.
                     if objects_split
@@ -3389,6 +3610,67 @@ fn layout_document_pages(
                         page.items.len() - before - inserted,
                     );
                     layers.bg_inserted(slice_insert, inserted);
+                }
+                // The objects and the shading above keep the text band; only the next paragraph
+                // moves (#1005).
+                let past_band = past_band_or_none(past_band, keep_clear);
+                let seen = without_hidden_number(para, &page_numbers);
+                let spaced = (past_band != 0.0 || !keep_clear) && (!objects_split || line_moved);
+                let next_top = if spaced {
+                    next_paragraph_top(
+                        doc,
+                        &seen,
+                        band_end,
+                        content_bottom,
+                        past_band,
+                        table_line,
+                        keep_clear,
+                    )
+                    .max(line_floor)
+                } else {
+                    content_bottom
+                };
+                // Text that the next paragraph can run into, also through a change of columns. A
+                // loose line spacing leaves its text band alone, as 160 percent does.
+                // The line of a table is never tight: its spacing starts below the table.
+                let tight = spaced
+                    && table_line.is_none()
+                    && (past_band < 0.0 || next_top < content_bottom);
+                // Nothing in the section asks for the text size of its last paragraph, nor for that
+                // of one that is not set tight after others that are not.
+                let leads = if para_index + 1 < section.paragraphs.len()
+                    && (tight || tight_text.size.drawn > 0.0)
+                {
+                    tab_leads(
+                        doc,
+                        store,
+                        &page,
+                        para,
+                        (body_left, col_width),
+                        marker.as_deref(),
+                        &notes,
+                        &page_numbers,
+                        warnings,
+                    )
+                } else {
+                    Vec::new()
+                };
+                let size = largest_text_size(doc, &seen, &leads);
+                // A blank line covers nothing and hides nothing.
+                let shown = size.is_some() || needs_text_band(doc, &seen, keep_clear);
+                tight_text.add(
+                    (pages.len(), col_band),
+                    if tight && shown { content_bottom } else { 0.0 },
+                    geom.spacing_bottom,
+                    size.map(|size| TextSize {
+                        drawn: if past_band < 0.0 { band_size } else { 0.0 },
+                        ..size
+                    }),
+                    tight && is_loosely_spaced(doc, para),
+                );
+                if spaced {
+                    text_end = Some(content_bottom);
+                    content_bottom = next_top;
                 }
                 if let Some(shift) = reflow_shift {
                     equation_flow.shift = shift + row_growth;
@@ -3746,7 +4028,7 @@ fn layout_document_pages(
                 if i == 0
                     && let Some(m) = &marker
                 {
-                    let size = marker_size(doc, para, &items);
+                    let size = own_size(doc, para, &items);
                     marker_advance = render_list_marker(
                         &mut page,
                         store,
@@ -3966,6 +4248,9 @@ fn layout_document_pages(
             warnings,
         );
         page_notes.clear();
+        // No paragraph follows the last one: what comes next stays below its text band.
+        content_bottom =
+            tight_text.clear_of((pages.len(), col_band), text_end.unwrap_or(content_bottom));
         // Endnotes form a section-closing flow. Partition them by measured
         // note height, preserving last-page footnote space and opening as many
         // continuation pages as required.
@@ -7980,9 +8265,14 @@ fn wrap_body_at(
     let empty_line =
         (float.is_some() && marker.is_none() && crate::gso::only_pictures(para, |_| true))
             .then(|| crate::lineseg::paragraph_metrics(doc, para).height as f32 / 100.0);
-    let max_size = empty_line
-        .or_else(|| items_max_size(&items))
-        .unwrap_or(10.0);
+    // Saved lines that only reflow keep the default for a paragraph without text.
+    let max_size = empty_line.unwrap_or_else(|| {
+        if para.line_segs.is_empty() {
+            own_size(doc, para, &items)
+        } else {
+            items_max_size(&items).unwrap_or(10.0)
+        }
+    });
 
     let geom = para_geometry(doc, para);
     let left = column_left + geom.left;
@@ -7991,7 +8281,7 @@ fn wrap_body_at(
     let beside = float
         .and_then(|(placed, body_bottom)| {
             let marker = marker
-                .and_then(|m| list_marker(store, doc, m, marker_size(doc, para, &items)))
+                .and_then(|m| list_marker(store, doc, m, own_size(doc, para, &items)))
                 .map_or(0.0, |(_, advance)| advance);
             let (first, rest) = line_indents(&geom, marker);
             // Any room will do here: `place_wrapped` compares each line's letters with it. Only
@@ -8041,7 +8331,7 @@ fn wrap_body_at(
             (
                 start.frame(baseline_y, avail).0,
                 baseline_y,
-                marker_size(doc, para, &items),
+                own_size(doc, para, &items),
             ),
             warnings,
         );
@@ -10390,7 +10680,7 @@ fn layout_box_para_iter<'a>(
                         store,
                         doc,
                         m,
-                        (left, baseline_y, marker_size(doc, para, &items)),
+                        (left, baseline_y, own_size(doc, para, &items)),
                         warnings,
                     );
                     if let Some(rec) = rec.as_deref_mut() {
@@ -10590,7 +10880,7 @@ fn layout_box_para_iter<'a>(
                 if first_selected {
                     para_top = Some(baseline_y - gap_pt);
                     if let Some(m) = &marker {
-                        let size = marker_size(doc, para, &items);
+                        let size = own_size(doc, para, &items);
                         marker_advance = render_list_marker(
                             page,
                             store,
@@ -11047,6 +11337,471 @@ struct ParaGeom {
     spacing_bottom: f32,
 }
 
+/// The step from the last line of a drawn paragraph without saved lines to the next paragraph. Saved
+/// lines take it from the size of the first character without its relative size, and so does this
+/// where the letters differ in their relative size or their raised position alone (#1005). Text of
+/// several sizes keeps the step of the largest (#1014).
+fn step_after(doc: &Document, para: &Paragraph, line_advance: f32, max_size: f32) -> f32 {
+    let saved = crate::lineseg::paragraph_metrics(doc, para);
+    let one_size = drawn_text(doc, para, &[]).all(|(_, shape, _)| {
+        saved.height
+            == if shape.base_size > 0 {
+                shape.base_size
+            } else {
+                1000
+            }
+    });
+    if one_size && (max_size - saved.height as f32 / 100.0).abs() > 0.005 {
+        saved.advance as f32 / 100.0
+    } else {
+        line_advance
+    }
+}
+
+/// Whether the line spacing gives the letters 160 percent of their size or more. They can still be
+/// closer than their text band, where a relative size draws them larger than the size that the
+/// spacing counts.
+fn is_loosely_spaced(doc: &Document, para: &Paragraph) -> bool {
+    let sizes = drawn_text(doc, para, &[]).map(|(_, shape, _)| shape.base_size);
+    sizes.max().is_some_and(|size| {
+        let size = if size > 0 { size } else { 1000 };
+        // The spacing is cut to whole units.
+        crate::lineseg::paragraph_advance(doc, para, size) + 1 > size * 8 / 5
+    })
+}
+
+/// How far the line spacing carries a drawn paragraph without saved lines past its text band, which
+/// is 1.6 times the text size (negative: into it). A last line with an object keeps the band, so that
+/// tight text stays clear of the object; one whose object leaves the band ends where the object does.
+fn line_spacing_past_band(lines: &[WrappedLine], line_advance: f32, max_size: f32) -> f32 {
+    let past_band = line_advance - max_size * 1.6;
+    match lines.last() {
+        Some(line) if !line.has_object() => past_band,
+        Some(line)
+            if line.object_ascent <= max_size * 1.2 && line.object_descent <= max_size * 0.4 =>
+        {
+            past_band.max(0.0)
+        }
+        _ => 0.0,
+    }
+}
+
+/// `past_band` as the preview takes it (`keep_clear`): less than 1.8 HWPUNIT is no step. The line
+/// spacing takes the text size in whole units (half a unit off, times 1.6) and is cut to whole units
+/// itself, and the text band is neither. At 160 percent 36.33 points, also at a relative size of 80
+/// percent, would otherwise count as set tight. Saved positions keep the whole difference.
+fn past_band_or_none(past_band: f32, keep_clear: bool) -> f32 {
+    if keep_clear && past_band.abs() < 0.0182 {
+        0.0
+    } else {
+        past_band
+    }
+}
+
+/// Where the line spacing ends the saved lines of a paragraph, in the pass that decides saved
+/// positions. The lines start at `top` in a column of `width`; after a page or column break inside
+/// the paragraph, `before` holds the lines drawn ahead of it. Each saved line takes its step from
+/// the first character of the paragraph, without its relative size, and an object among the text does
+/// not raise one, except that the lines are no lower than the tables among them. So neither the height nor the number of the drawn lines has a part in it: an object
+/// without a stored size is saved on the line it fits on by that size, and drawn with its own, and a
+/// last line without a glyph is saved and not drawn.
+fn saved_end(
+    doc: &Document,
+    store: &mut FontStore,
+    para: &Paragraph,
+    before: &[WrappedLine],
+    top: f32,
+    width: f32,
+    warnings: &mut RenderIssueAccumulator,
+) -> f32 {
+    let step = crate::lineseg::paragraph_metrics(doc, para).advance as f32 / 100.0;
+    let width = (width * 100.0).round() as i32;
+    // A drawn line starts at its first glyph, which can follow a tab. One without a glyph has no
+    // start, and stands for one saved line.
+    let (from, blank) = before
+        .iter()
+        .rev()
+        .zip(0..)
+        .find_map(|(line, after)| Some((line.source_start? + 1, after)))
+        .unwrap_or((0, before.len()));
+    let saved = crate::lineseg::body_line_starts(store, doc, para, width, &mut warnings.scratch())
+        .into_iter()
+        .filter(|&start| start >= from)
+        .count()
+        .saturating_sub(blank)
+        .max(1);
+    let tables = tables_in_text(para)
+        .map(crate::lineseg::table_height)
+        .fold(0i32, i32::saturating_add);
+    top + (saved as f32 * step).max(tables as f32 / 100.0)
+}
+
+/// The inline tables of a paragraph that holds more than one table alone (rule B11).
+fn tables_in_text(para: &Paragraph) -> impl Iterator<Item = &Table> {
+    let alone = crate::lineseg::inline_table_anchor(para).is_some();
+    para.controls
+        .iter()
+        .filter_map(move |control| match control {
+            Control::Table(table) => (!alone
+                && (table.placement.as_ref()).is_some_and(|placement| placement.treat_as_char))
+            .then_some(table),
+            _ => None,
+        })
+}
+
+/// Where the paragraph after `para` starts (#1005): the line spacing after its last line, whose
+/// text band ends at `band_end`. An object that takes room in the text, and what
+/// [`needs_text_band`], end at `bottom`, and the next paragraph never starts above that. Saved lines
+/// (no `keep_clear`) leave room only for a table that is not among the text ([`saved_end`] counts one
+/// that is) or for the floating objects they are placed around.
+/// `table_end` is where a table that is the only thing in the line ends as drawn. The table is the
+/// line there (rule B11), so the empty text band does not count.
+fn next_paragraph_top(
+    doc: &Document,
+    para: &Paragraph,
+    band_end: f32,
+    bottom: f32,
+    past_band: f32,
+    table_end: Option<f32>,
+    keep_clear: bool,
+) -> f32 {
+    let next = band_end + past_band;
+    if let Some(table_end) = table_end
+        && !(keep_clear && paints_band(doc, para))
+    {
+        return next.max(table_end);
+    }
+    let tables = (para.controls.iter()).filter(|control| matches!(control, Control::Table(_)));
+    if !keep_clear
+        && tables.count() == tables_in_text(para).count()
+        && !needs_text_band(doc, para, keep_clear)
+    {
+        return next;
+    }
+    if past_band == 0.0 {
+        return bottom;
+    }
+    if bottom > band_end || needs_text_band(doc, para, keep_clear) {
+        bottom.max(next)
+    } else {
+        next
+    }
+}
+
+/// The size of the largest text of a paragraph, in points.
+#[derive(Clone, Copy, Default)]
+struct TextSize {
+    /// As drawn. The preview puts the first baseline 1.2 times this below the top of the line.
+    drawn: f32,
+    /// Without its relative size. Saved lines put the baseline 0.85 times this below the top.
+    stored: f32,
+}
+
+/// The text that a line spacing below 160 percent lets the next paragraphs run into (#1005).
+#[derive(Clone, Copy, Default)]
+struct TightText {
+    /// The page and the column of the text. It bounds nothing elsewhere.
+    place: (usize, usize),
+    /// The lowest end of a text band there, with the space after its paragraph.
+    band_end: f32,
+    /// The text size of the last paragraph that draws text, `drawn` 0 when it is not set tight.
+    size: TextSize,
+    /// Where the text band of that paragraph ends, with the space after it. It bounds the lowering
+    /// of smaller text: the band of a heading above it does not.
+    size_end: f32,
+    /// A page and the lowest end there of a text band in any column, without the space after its
+    /// paragraph.
+    lowest: (usize, f32),
+    /// `lowest` above the column region of the text. It bounds only what paints over those
+    /// letters, in every column.
+    above: (usize, f32),
+}
+
+impl TightText {
+    /// The same text seen from `place`.
+    fn at(self, place: (usize, usize)) -> Self {
+        if self.place == place {
+            self
+        } else {
+            Self {
+                place,
+                lowest: self.lowest,
+                above: self.above,
+                ..Self::default()
+            }
+        }
+    }
+
+    /// The text above a column region that opens here. Text in the region starts where the region
+    /// puts it.
+    fn above_columns(self) -> Self {
+        Self {
+            lowest: self.lowest,
+            above: self.lowest,
+            ..Self::default()
+        }
+    }
+
+    /// Adds a paragraph. `size` is `None` when it draws no text.
+    /// `space_after` is the part of `band_end` below its letters. `loose` text
+    /// ([`is_loosely_spaced`]) bounds no column region below it.
+    fn add(
+        &mut self,
+        place: (usize, usize),
+        band_end: f32,
+        space_after: f32,
+        size: Option<TextSize>,
+        loose: bool,
+    ) {
+        *self = self.at(place);
+        self.band_end = self.band_end.max(band_end);
+        if self.lowest.0 != place.0 {
+            self.lowest = (place.0, 0.0);
+        }
+        if !loose {
+            self.lowest.1 = self.lowest.1.max(band_end - space_after);
+        }
+        if let Some(size) = size {
+            (self.size, self.size_end) = (size, band_end);
+        }
+    }
+
+    fn clear_of(self, place: (usize, usize), top: f32) -> f32 {
+        top.max(self.at(place).band_end)
+    }
+
+    /// Where `para` starts when the line spacing puts it at `top`. What paints over the letters
+    /// above starts below their band. Smaller text starts lower by the part of the size difference
+    /// that the preview puts above its first baseline and saved lines do not ([`TextSize`]), so the
+    /// two baselines are as far apart as in saved lines.
+    fn next_top(
+        &self,
+        doc: &Document,
+        para: &Paragraph,
+        leads: &[bool],
+        place: (usize, usize),
+        top: f32,
+        keep_clear: bool,
+    ) -> f32 {
+        let text = self.at(place);
+        let above = if text.above.0 == place.0 {
+            text.above.1
+        } else {
+            0.0
+        };
+        let band_end = text.band_end.max(above);
+        if top >= band_end {
+            return top;
+        }
+        if needs_text_band(doc, para, keep_clear) {
+            return band_end;
+        }
+        if top >= text.band_end || !keep_clear {
+            return top;
+        }
+        match largest_text_size(doc, para, leads) {
+            Some(size) if text.size.drawn > 0.0 => {
+                let lower =
+                    (text.size.drawn - size.drawn) * 1.2 - (text.size.stored - size.stored) * 0.85;
+                (top + lower.max(0.0)).min(text.size_end.max(top))
+            }
+            _ => top,
+        }
+    }
+}
+
+/// Whether a one-based border fill paints a background or a visible border.
+fn paints_box(doc: &Document, border_fill_id: u16) -> bool {
+    (border_fill_id as usize)
+        .checked_sub(1)
+        .and_then(|index| doc.header.border_fills.get(index))
+        .is_some_and(|fill| {
+            fill.sides.iter().any(|side| side.is_visible())
+                || bg_fill_item(fill, 0.0, 0.0, 1.0, 1.0).is_some()
+        })
+}
+
+/// Whether a paragraph or its letters have shading or a border.
+fn paints_band(doc: &Document, para: &Paragraph) -> bool {
+    let shape = doc.header.para_shapes.get(para.para_shape.0 as usize);
+    shape.is_some_and(|shape| paints_box(doc, shape.border_fill_id)) || shades_letters(doc, para)
+}
+
+/// Whether a paragraph draws something other than text over its whole text band: shading or a
+/// border, of its own or of its letters, or an object that takes room in the text. It would cover
+/// the letters of a tight line above, and the text below would run into it.
+/// Saved lines (no `keep_clear`) leave room only for the floating objects that they are placed
+/// around.
+fn needs_text_band(doc: &Document, para: &Paragraph, keep_clear: bool) -> bool {
+    (keep_clear && paints_band(doc, para))
+        || ((keep_clear || crate::lineseg::hosts_floating_body_object(para))
+            && para.controls.iter().any(crate::gso::takes_flow_space)
+            && !(keep_clear && omits_its_picture(doc, para)))
+}
+
+/// Whether the only object of `para` is a picture that text is laid around and whose data is missing:
+/// nothing is drawn for it, and it takes no room (#989).
+fn omits_its_picture(doc: &Document, para: &Paragraph) -> bool {
+    crate::gso::text_float(para).is_some_and(|float| {
+        matches!(&para.controls[float.control_index], Control::Picture(picture)
+            if doc.resolve_bin(&picture.bin_ref).is_none())
+    })
+}
+
+/// For each tab of `para`, whether it goes to a stop with a leader when the text is wrapped in
+/// `column` (left edge, width). Empty when no stop has a leader, and when the paragraph shows other
+/// text: [`largest_text_size`] asks for a leader only where nothing else shows.
+// ponytail: an inline table in the text has no width here, so a tab after one can be taken for a tab
+// to another stop; to be exact, take the stops from the wrap that is drawn.
+#[allow(clippy::too_many_arguments)]
+fn tab_leads(
+    doc: &Document,
+    store: &mut FontStore,
+    page: &PageList,
+    para: &Paragraph,
+    column: (f32, f32),
+    marker: Option<&str>,
+    notes: &[Note],
+    numbers: &PageNumberState,
+    warnings: &mut RenderIssueAccumulator,
+) -> Vec<bool> {
+    let seen = without_hidden_number(para, numbers);
+    if !para.chars.iter().any(is_tab) || largest_text_size(doc, &seen, &[]).is_some() {
+        return Vec::new();
+    }
+    let tabs = crate::tab::tab_stops(doc, para);
+    if tabs.iter().all(|stop| stop.fill == 0) {
+        return Vec::new();
+    }
+    let mut trial = warnings.scratch();
+    trial.tab_leads = Some(Vec::new());
+    wrap_body(
+        store,
+        doc,
+        page,
+        para,
+        (column.0, 0.0),
+        column.1,
+        marker,
+        notes,
+        numbers,
+        true,
+        None,
+        &tabs,
+        None,
+        &mut trial,
+    );
+    warnings.absorb_budget(&trial);
+    trial.tab_leads.unwrap_or_default()
+}
+
+fn is_tab(ch: &HwpChar) -> bool {
+    matches!(ch, HwpChar::InlineCtrl { code: 9, .. })
+}
+
+/// The shape of every character that a paragraph draws as text, with the script that decides its
+/// size. An object, a bookmark or a section definition in the text draws none, and a tab only when
+/// it goes to a stop with a leader (`leads`, [`tab_leads`]).
+fn drawn_text<'a>(
+    doc: &'a Document,
+    para: &'a Paragraph,
+    leads: &'a [bool],
+) -> impl Iterator<Item = (&'a HwpChar, &'a hwp_model::CharShape, usize)> {
+    use crate::shape::{lang_slot_of, shape_id_at};
+    use hwp_model::ctrl_char::{FW_SPACE, HYPHEN, NB_SPACE};
+    let mut leads = leads.iter();
+    let mut at = 0;
+    para.chars.iter().filter_map(move |ch| {
+        let start = at;
+        at += ch.wchar_width();
+        let script = match ch {
+            tab if is_tab(tab) => leads
+                .next()
+                .is_some_and(|&lead| lead)
+                .then(|| lang_slot_of(' '))?,
+            HwpChar::Text(c) => lang_slot_of(*c),
+            HwpChar::CharCtrl(HYPHEN | NB_SPACE | FW_SPACE) => lang_slot_of(' '),
+            // The mark of a note and an automatic number.
+            HwpChar::ExtCtrl { code: 17 | 18, .. } => lang_slot_of('1'),
+            _ => return None,
+        };
+        let shape = doc
+            .header
+            .char_shapes
+            .get(shape_id_at(para, start) as usize)?;
+        Some((ch, shape, script))
+    })
+}
+
+/// `para` as the page shows it: a PAGE field that the page hides draws nothing (#1005).
+fn without_hidden_number<'a>(para: &'a Paragraph, numbers: &PageNumberState) -> Cow<'a, Paragraph> {
+    let mut seen = Cow::Borrowed(para);
+    if numbers.visible_number().is_none() {
+        for (at, ch) in para.chars.iter().enumerate() {
+            if let HwpChar::ExtCtrl {
+                code: 18,
+                ctrl_index: Some(index),
+                ..
+            } = ch
+                && crate::shape::page_auto_control(para, *index as usize).is_some()
+                && let HwpChar::ExtCtrl { code, .. } = &mut seen.to_mut().chars[at]
+            {
+                // The code of a control that draws nothing in the text, just as wide.
+                *code = 21;
+            }
+        }
+    }
+    seen
+}
+
+/// Whether letters of a paragraph have a background or a border of their own.
+fn shades_letters(doc: &Document, para: &Paragraph) -> bool {
+    drawn_text(doc, para, &[])
+        .any(|(_, shape, _)| shape.has_shade() || paints_box(doc, shape.border_fill_id))
+}
+
+/// The size in points that the first baseline of a paragraph follows, its largest text, or `None`
+/// for a paragraph that shows none. A tab leader and the line under or through spaces show.
+fn largest_text_size(doc: &Document, para: &Paragraph, leads: &[bool]) -> Option<TextSize> {
+    let blank = |ch: &HwpChar| match ch {
+        HwpChar::Text(c) => c.is_whitespace(),
+        HwpChar::CharCtrl(code) => *code != hwp_model::ctrl_char::HYPHEN,
+        _ => false,
+    };
+    let ruled = |shape: &hwp_model::CharShape| shape.has_underline() || shape.has_strike();
+    if drawn_text(doc, para, leads).all(|(ch, shape, _)| blank(ch) && !ruled(shape)) {
+        return None;
+    }
+    // A leader alone is drawn on the line of the paragraph's own size ([`own_size`]).
+    drawn_text(doc, para, leads)
+        .filter(|(ch, ..)| !is_tab(ch))
+        .map(|(_, shape, script)| {
+            let base = if shape.base_size > 0 {
+                shape.base_size
+            } else {
+                1000
+            };
+            let raised = if shape.is_superscript() || shape.is_subscript() {
+                0.65
+            } else {
+                1.0
+            };
+            let stored = base as f32 / 100.0;
+            TextSize {
+                drawn: stored * (f32::from(shape.rel_sizes[script].max(1)) / 100.0) * raised,
+                stored,
+            }
+        })
+        .reduce(|a, b| if b.drawn > a.drawn { b } else { a })
+        .or_else(|| {
+            let own = crate::lineseg::paragraph_metrics(doc, para).height as f32 / 100.0;
+            Some(TextSize {
+                drawn: own,
+                stored: own,
+            })
+        })
+}
+
 /// Draw one page fragment of a paragraph background/border (ParaShape.border_fill_id -> BorderFill).
 /// This is the paragraph equivalent of the cell background pass. Insert its background Rect at
 /// insert_idx (the paragraph text start on this page), behind text, then overlay border lines.
@@ -11232,9 +11987,9 @@ fn items_width(items: &[InlineItem], tabs: &[TabStop], mut inset: Option<f32>) -
     x
 }
 
-/// The size of a list marker. Without text the line can be as tall as a picture, so the marker
-/// takes the paragraph's own size.
-fn marker_size(doc: &Document, para: &Paragraph, items: &[InlineItem]) -> f32 {
+/// The text size of a paragraph, which its list marker takes too. Without text the line can be as
+/// tall as a picture, so this is the paragraph's own size.
+fn own_size(doc: &Document, para: &Paragraph, items: &[InlineItem]) -> f32 {
     items_max_size(items)
         .unwrap_or_else(|| crate::lineseg::paragraph_metrics(doc, para).height as f32 / 100.0)
 }
@@ -12516,6 +13271,1633 @@ mod cached_equation_flow_tests {
             chart: None,
             container_box: None,
         })
+    }
+
+    /// #1005: without saved lines a paragraph takes its own line spacing, in one column and above a
+    /// column change, so the next one starts where the synthesized lines put it. At 160 percent the
+    /// distance is Hangul's (design doc 07, G1 body spacing evidence); the other values follow the
+    /// same sum of text size, line spacing and paragraph spacing.
+    #[test]
+    fn a_paragraph_without_saved_lines_advances_by_its_line_spacing() {
+        // Line spacing kind, stored value, line advance of 10 pt text in HWPUNIT.
+        for (kind, value, advance) in [
+            (0, 100, 1000),
+            (0, 130, 1300),
+            (0, 160, 1600),
+            (0, 200, 2000),
+            (1, 1600, 800),
+            (1, 4000, 2000),
+            (2, 600, 1300),
+            (3, 1000, 1000),
+            (3, 3000, 1500),
+        ] {
+            for columns in [1, 2] {
+                let mut doc = hwp_convert::from_markdown("A\n\nA\n\nA\n\nA\n\nA");
+                for shape in &mut doc.header.para_shapes {
+                    shape.line_spacing_type = kind;
+                    shape.line_spacing = value;
+                    shape.spacing_top = 200;
+                    shape.spacing_bottom = 400;
+                }
+                let paras = &mut doc.sections[0].paragraphs;
+                assert_eq!(paras.len(), 5);
+                for para in paras.iter_mut() {
+                    para.line_segs.clear();
+                }
+                if columns == 2 {
+                    paras[0].controls.push(column_control(keep_columns(1)));
+                    paras[3].controls.push(column_control(keep_columns(2)));
+                }
+                let case = format!("kind {kind}, value {value}, columns {columns}");
+                // The first three share a column. The space between two paragraphs is 1 + 2.
+                let drawn = drawn_baselines(&mut doc);
+                for pair in drawn[..3].windows(2) {
+                    let step = pair[1].1 - pair[0].1;
+                    let want = advance as f32 / 100.0 + 3.0;
+                    assert!(
+                        (step - want).abs() < 0.05,
+                        "{case}: {step} drawn, {want} saved"
+                    );
+                }
+                let mut store = crate::fonts::tests::isolated_layout_font(&mut doc);
+                let mut warnings = crate::RenderIssueAccumulator::new();
+                let anchors = synthesized_body_anchors(&doc, &mut store, &mut warnings);
+                let preview = (0..5)
+                    .map(|at| anchors.slot(0, at).expect("anchor").v_pos)
+                    .collect::<Vec<_>>();
+                crate::lineseg::synthesize_linesegs(&mut doc, &mut store, &mut warnings);
+                let saved = doc.sections[0]
+                    .paragraphs
+                    .iter()
+                    .map(|para| para.line_segs[0].v_pos)
+                    .collect::<Vec<_>>();
+                assert_eq!(preview, saved, "{case}");
+                for pair in preview[..3].windows(2) {
+                    assert_eq!(pair[1] - pair[0], advance + 300, "{case}");
+                }
+            }
+        }
+    }
+
+    /// `count` one-line paragraphs of 10 pt text without saved lines, without space around them,
+    /// at `percent` line spacing, on a page with no margins and a body of `height` points.
+    fn spaced_lines(count: usize, percent: i32, height: i32) -> Document {
+        let mut doc = hwp_convert::from_markdown(&vec!["A"; count].join("\n\n"));
+        for shape in &mut doc.header.para_shapes {
+            shape.line_spacing_type = 0;
+            shape.line_spacing = percent;
+            shape.spacing_top = 0;
+            shape.spacing_bottom = 0;
+        }
+        let paras = &mut doc.sections[0].paragraphs;
+        assert_eq!(paras.len(), count);
+        for para in paras.iter_mut() {
+            para.line_segs.clear();
+        }
+        let Control::SectionDef(def) = &mut paras[0].controls[0] else {
+            panic!("the first control defines the section");
+        };
+        let page = def.page.as_mut().expect("page");
+        for margin in [
+            &mut page.margin_top,
+            &mut page.margin_bottom,
+            &mut page.margin_header,
+            &mut page.margin_footer,
+        ] {
+            margin.0 = 0;
+        }
+        page.height.0 = height * 100;
+        doc
+    }
+
+    /// Gives the paragraphs in `range` a copy of their paragraph shape changed by `change`.
+    fn reshape(
+        doc: &mut Document,
+        range: std::ops::Range<usize>,
+        change: impl Fn(&mut hwp_model::ParaShape),
+    ) {
+        for at in range {
+            let para = &mut doc.sections[0].paragraphs[at];
+            let mut shape = doc.header.para_shapes[para.para_shape.0 as usize].clone();
+            change(&mut shape);
+            para.para_shape = hwp_model::ParaShapeId(doc.header.para_shapes.len() as u16);
+            doc.header.para_shapes.push(shape);
+        }
+    }
+
+    /// The first-line positions of the preview of a document without saved lines.
+    fn preview_positions(doc: &mut Document) -> Vec<(i32, bool)> {
+        let mut store = crate::fonts::tests::isolated_layout_font(doc);
+        let mut warnings = crate::RenderIssueAccumulator::new();
+        let anchors = synthesized_body_anchors(doc, &mut store, &mut warnings);
+        (0..doc.sections[0].paragraphs.len())
+            .map(|at| anchors.slot(0, at).expect("anchor"))
+            .map(|anchor| (anchor.v_pos, anchor.starts_page))
+            .collect()
+    }
+
+    /// A group kept together is measured with the advance its paragraphs are drawn with.
+    #[test]
+    fn a_kept_group_is_measured_by_its_line_spacing() {
+        // Percent, group size, body height, and whether the group needs the next page after one
+        // line: 20 + 9 * 20 + 16 = 216 of 210 points, and 10 + 10 * 10 + 16 = 126 of 180.
+        for (percent, group, height, moves) in [(200, 10, 210, true), (100, 11, 180, false)] {
+            let mut doc = spaced_lines(group + 1, percent, height);
+            reshape(&mut doc, 1..group, |shape| shape.attr1 |= 1 << 17);
+            let (_, starts_page) = preview_positions(&mut doc)[1];
+            assert_eq!(starts_page, moves, "{percent} percent");
+        }
+    }
+
+    /// In one column and in two, a kept group stays where it fits with the advance its lines are
+    /// drawn with, and else moves as a whole to the next column or page.
+    #[test]
+    fn a_kept_group_moves_only_when_its_drawn_lines_do_not_fit() {
+        for (columns, percent, height) in [1, 2]
+            .into_iter()
+            .flat_map(|columns| [60, 100, 130, 160, 200].map(|percent| (columns, percent)))
+            .flat_map(|(columns, percent)| (60..180).step_by(7).map(move |h| (columns, percent, h)))
+        {
+            // Two lines, then seven of which the first six are kept with the next.
+            let advance = percent as f32 / 10.0;
+            let need = 6.0 * advance + 16.0;
+            if need > height as f32 {
+                continue;
+            }
+            let mut doc = spaced_lines(9, percent, height);
+            reshape(&mut doc, 2..8, |shape| shape.attr1 |= 1 << 17);
+            let first = &mut doc.sections[0].paragraphs[0];
+            first.controls.push(column_control(keep_columns(columns)));
+            let drawn = drawn_baselines(&mut doc);
+            let top = if 2.0 * advance + need <= height as f32 {
+                2.0 * advance
+            } else {
+                0.0
+            };
+            for (line, at) in drawn[2..].iter().enumerate() {
+                let expected = top + 12.0 + line as f32 * advance;
+                assert!(
+                    (at.1 - expected).abs() < 0.1,
+                    "{columns} columns, {percent} percent, {height}: {drawn:?}"
+                );
+            }
+        }
+    }
+
+    /// The page and the baseline of the first letter of every paragraph with text, as drawn.
+    fn drawn_baselines(doc: &mut Document) -> Vec<(usize, f32)> {
+        let mut store = crate::fonts::tests::isolated_layout_font(doc);
+        let mut warnings = crate::RenderIssueAccumulator::new();
+        layout_document(doc, &mut store, &mut warnings)
+            .pages
+            .iter()
+            .enumerate()
+            .flat_map(|(at, page)| page.items.iter().map(move |item| (at, item)))
+            .filter_map(|(at, item)| match item {
+                Item::Glyphs { y, run, .. } if run.text.starts_with('A') => Some((at, *y)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Gives the letters of paragraph `at` a copy of their character shape changed by `change`.
+    fn restyle(doc: &mut Document, at: usize, change: impl Fn(&mut hwp_model::CharShape)) {
+        let para = &mut doc.sections[0].paragraphs[at];
+        let id = para.char_shape_runs.first().map_or(0, |run| run.1.0);
+        let mut shape = doc.header.char_shapes[id as usize].clone();
+        change(&mut shape);
+        let id = hwp_model::CharShapeId(doc.header.char_shapes.len() as u16);
+        para.char_shape_runs = vec![(0, id)];
+        doc.header.char_shapes.push(shape);
+    }
+
+    fn shading() -> hwp_model::BorderFill {
+        hwp_model::BorderFill {
+            fill_type: 1,
+            bg_color: Some(0x00CC_CCCC),
+            ..Default::default()
+        }
+    }
+
+    /// Puts `fill` behind or around the paragraphs in `range`.
+    fn paint(doc: &mut Document, range: std::ops::Range<usize>, fill: hwp_model::BorderFill) {
+        doc.header.border_fills.push(fill);
+        let id = doc.header.border_fills.len() as u16;
+        reshape(doc, range, |shape| shape.border_fill_id = id);
+    }
+
+    /// A floating picture with the given text wrap.
+    fn layered_picture(doc: &mut Document, wrap: hwp_model::TextWrap) -> Control {
+        let mut picture = floating_picture(doc);
+        let Control::Picture(pic) = &mut picture else {
+            panic!("a picture");
+        };
+        pic.placement.as_mut().expect("placement").text_wrap = wrap;
+        picture
+    }
+
+    /// Text set closer than its line box keeps the whole box next to a paragraph that paints a
+    /// background or a border, of its own or of its letters, or holds an object in the flow, so
+    /// that neither covers a letter. A picture in front of or behind the text takes no room and
+    /// changes nothing.
+    #[test]
+    fn tight_text_stays_clear_of_what_the_next_paragraph_paints() {
+        // How much closer the baselines are at 100 than at 160 percent, before and after the
+        // changed paragraph.
+        let closer = |change: &dyn Fn(&mut Document)| {
+            let gaps = |percent| {
+                let mut doc = spaced_lines(3, percent, 500);
+                change(&mut doc);
+                let at = drawn_baselines(&mut doc);
+                assert_eq!(at.len(), 3);
+                [at[1].1 - at[0].1, at[2].1 - at[1].1]
+            };
+            let (loose, tight) = (gaps(160), gaps(100));
+            [loose[0] - tight[0], loose[1] - tight[1]].map(|gap| (gap * 100.0).round() as i32)
+        };
+        let line = hwp_model::BorderLine {
+            line_type: 1,
+            width: 1,
+            color: 0,
+        };
+        let border = hwp_model::BorderFill {
+            sides: [line; 4],
+            ..Default::default()
+        };
+        let floating = |wrap: hwp_model::TextWrap| {
+            closer(&|doc| {
+                let picture = layered_picture(doc, wrap);
+                keep_anchor(doc, hwp_model::ctrl_char::OBJECT, picture);
+            })
+        };
+        let equation = |control: fn() -> Control| {
+            closer(&|doc| keep_anchor(doc, hwp_model::ctrl_char::OBJECT, control()))
+        };
+        assert_eq!(
+            [
+                closer(&|_| {}),
+                closer(&|doc| paint(doc, 1..2, shading())),
+                closer(&|doc| paint(doc, 1..2, border.clone())),
+                closer(&|doc| restyle(doc, 1, |shape| shape.shade_color = 0x00CC_CCCC)),
+                closer(&|doc| {
+                    doc.header.border_fills.push(shading());
+                    let id = doc.header.border_fills.len() as u16;
+                    restyle(doc, 1, |shape| shape.border_fill_id = id);
+                }),
+                floating(hwp_model::TextWrap::InFrontOfText),
+                floating(hwp_model::TextWrap::BehindText),
+                equation(|| cell_equation(true, 2000, 4000)),
+                equation(|| cell_equation(true, 2000, 500)),
+                equation(small_equation),
+            ],
+            [
+                [600, 600],
+                [0, 0],
+                [0, 0],
+                [0, 0],
+                [0, 0],
+                [600, 600],
+                [600, 600],
+                [0, 0],
+                [0, 0],
+                [0, 0],
+            ],
+            "plain, shaded, bordered, shaded letters, boxed letters, in front, behind, tall, \
+             low and unsized inline equation"
+        );
+    }
+
+    /// Smaller text after a tight heading is as far from it as the saved lines draw it, whether
+    /// or not an empty paragraph stands between them.
+    #[test]
+    fn smaller_text_under_a_tight_heading_stays_readable() {
+        for empty in [false, true] {
+            let document = || {
+                let mut doc = spaced_lines(3, 100, 500);
+                restyle(&mut doc, 0, |shape| shape.base_size = 6000);
+                if empty {
+                    doc.sections[0].paragraphs[1].chars.clear();
+                    restyle(&mut doc, 1, |shape| shape.base_size = 200);
+                }
+                doc
+            };
+            let distance = |at: Vec<(usize, f32)>| at[1].1 - at[0].1;
+            let drawn = distance(drawn_baselines(&mut document()));
+            let mut doc = document();
+            let mut store = crate::fonts::tests::isolated_layout_font(&mut doc);
+            let mut warnings = crate::RenderIssueAccumulator::new();
+            crate::lineseg::synthesize_linesegs(&mut doc, &mut store, &mut warnings);
+            let saved = distance(drawn_baselines(&mut doc));
+            assert!(saved > 15.0, "{saved}");
+            assert!((drawn - saved).abs() < 0.1, "{empty}: {drawn} {saved}");
+        }
+    }
+
+    /// What is not drawn as text, and text of normal spacing in between, do not lower the text
+    /// under a tight heading: a picture behind a blank line, a script size that no letter uses,
+    /// and a line at 160 percent.
+    #[test]
+    fn only_drawn_text_right_under_a_tight_heading_is_lowered() {
+        // 24 and 16 points down in a `.hwp`; the preview's baseline is 1.2 times the size below
+        // the top, so 1.2 * 14 points less.
+        let heading = |doc: &mut Document| restyle(doc, 0, |shape| shape.base_size = 2400);
+        let mut blank = spaced_lines(3, 100, 500);
+        heading(&mut blank);
+        reshape(&mut blank, 1..3, |shape| shape.line_spacing = 160);
+        blank.sections[0].paragraphs[1].chars.clear();
+        let picture = layered_picture(&mut blank, hwp_model::TextWrap::BehindText);
+        keep_anchor(&mut blank, hwp_model::ctrl_char::OBJECT, picture);
+
+        let mut scripts = spaced_lines(2, 100, 500);
+        restyle(&mut scripts, 1, |shape| {
+            shape.rel_sizes = [10, 100, 10, 10, 10, 10, 10]
+        });
+
+        let mut normal = spaced_lines(3, 100, 500);
+        restyle(&mut normal, 0, |shape| shape.base_size = 6000);
+        reshape(&mut normal, 1..2, |shape| shape.line_spacing = 160);
+        let last_gap = |doc: &mut Document| {
+            let at = drawn_baselines(doc);
+            let [.., (_, above), (_, last)] = at[..] else {
+                panic!("two lines of text");
+            };
+            ((last - above) * 10.0).round() as i32
+        };
+        assert_eq!(
+            [blank, scripts, normal].map(|mut doc| last_gap(&mut doc)),
+            [232, 100, 160]
+        );
+    }
+
+    /// The text above a kept group lowers its first paragraph once, and does not count against a
+    /// page of its own.
+    #[test]
+    fn a_kept_group_under_a_tight_heading_is_measured_once() {
+        // 60 points for the heading, then 17.5 lower 41 lines of 16 points: 733.5 points.
+        let mut doc = spaced_lines(42, 160, 740);
+        restyle(&mut doc, 0, |shape| shape.base_size = 6000);
+        reshape(&mut doc, 0..1, |shape| shape.line_spacing = 100);
+        reshape(&mut doc, 1..41, |shape| shape.attr1 |= 1 << 17);
+        let first = drawn_baselines(&mut doc)[1].0;
+
+        // A blank first line leaves the 17.5 points to the line after it: 673.5 here, and 656 of
+        // 660 on the next page.
+        doc.sections[0].paragraphs[1].chars.clear();
+        let Control::SectionDef(def) = &mut doc.sections[0].paragraphs[0].controls[0] else {
+            panic!("the first control defines the section");
+        };
+        def.page.as_mut().expect("page").height.0 = 66000;
+        assert_eq!([first, drawn_baselines(&mut doc)[1].0], [0, 1]);
+    }
+
+    /// An empty paragraph that is not high enough to pass the band of a tight heading leaves the
+    /// rest of it to the shaded paragraph after it.
+    #[test]
+    fn a_blank_spacer_does_not_end_the_band_of_a_tight_heading() {
+        let mut doc = spaced_lines(3, 100, 500);
+        restyle(&mut doc, 0, |shape| shape.base_size = 2400);
+        doc.sections[0].paragraphs[1].chars.clear();
+        restyle(&mut doc, 1, |shape| shape.base_size = 200);
+        paint(&mut doc, 2..3, shading());
+        let mut store = crate::fonts::tests::isolated_layout_font(&mut doc);
+        let (top, _) = first_stroke(&doc, &mut store);
+        assert!((top - 24.0 * 1.6).abs() < 0.1, "{top}");
+    }
+
+    /// A group kept together is measured with the distance that its boxes are drawn with.
+    #[test]
+    fn a_kept_group_counts_the_bands_its_boxes_keep() {
+        // One line and eleven of 16 points are 192 of 180, without boxes 10 + 10 * 10 + 16 = 126.
+        for shaded in [false, true] {
+            let mut doc = spaced_lines(12, 100, 180);
+            if shaded {
+                paint(&mut doc, 1..12, shading());
+            }
+            reshape(&mut doc, 1..11, |shape| shape.attr1 |= 1 << 17);
+            assert_eq!(drawn_baselines(&mut doc)[1].0, usize::from(shaded));
+        }
+    }
+
+    /// The first stroke on the first page: a note separator or a column divider.
+    fn first_stroke(doc: &Document, store: &mut FontStore) -> (f32, f32) {
+        let mut warnings = crate::RenderIssueAccumulator::new();
+        let list = layout_document(doc, store, &mut warnings);
+        let (_, top, _, bottom) = list.pages[0]
+            .items
+            .iter()
+            .find(|item| matches!(item, Item::Path { .. } | Item::Rect { .. }))
+            .and_then(crate::item_bounds)
+            .expect("a stroke");
+        (top, bottom)
+    }
+
+    /// The endnote separator keeps its distance from the last text line, however tight that
+    /// line is set: only the line before it is 6 points shorter at 100 than at 160 percent.
+    #[test]
+    fn the_endnote_separator_stays_below_the_last_tight_line() {
+        let top = |percent| {
+            let mut doc = spaced_lines(2, percent, 500);
+            keep_anchor(
+                &mut doc,
+                hwp_model::ctrl_char::FOOTNOTE_ENDNOTE,
+                keep_number(*b"en  "),
+            );
+            let mut store = crate::fonts::tests::isolated_layout_font(&mut doc);
+            first_stroke(&doc, &mut store).0
+        };
+        let step = top(160) - top(100);
+        assert!((step - 6.0).abs() < 0.1, "the separator moved by {step}");
+    }
+
+    /// The columns after a switch start as far below a tight line as the saved lines say.
+    #[test]
+    fn columns_after_a_switch_start_where_the_saved_lines_start_them() {
+        for percent in [100, 130, 160, 200] {
+            let mut doc = spaced_lines(5, percent, 500);
+            let mut two = keep_columns(2);
+            two.divider = Some(hwp_model::BorderLine {
+                line_type: 1,
+                width: 1,
+                color: 0,
+            });
+            let paras = &mut doc.sections[0].paragraphs;
+            paras[0].controls.push(column_control(keep_columns(1)));
+            paras[3].controls.push(column_control(two));
+            let mut store = crate::fonts::tests::isolated_layout_font(&mut doc);
+            let preview = first_stroke(&doc, &mut store).0;
+            let mut warnings = crate::RenderIssueAccumulator::new();
+            crate::lineseg::synthesize_linesegs(&mut doc, &mut store, &mut warnings);
+            let saved = first_stroke(&doc, &mut store).0;
+            assert!(
+                (preview - saved).abs() < 0.1,
+                "{percent} percent: columns from {preview}, saved {saved}"
+            );
+        }
+    }
+
+    /// A table of one cell, 28 points high, that stands in the line without margins.
+    fn low_inline_table() -> Control {
+        let doc = hwp_convert::from_markdown("| A |\n|---|\n| A |");
+        let mut control = doc.sections[0]
+            .paragraphs
+            .iter()
+            .flat_map(|para| &para.controls)
+            .find(|control| matches!(control, Control::Table(_)))
+            .expect("a table")
+            .clone();
+        let Control::Table(table) = &mut control else {
+            panic!("a table");
+        };
+        table.rows = 1;
+        table.row_cell_counts.truncate(1);
+        table.cells.truncate(1);
+        table.inner_margins = [0; 4];
+        table.cells[0].margins = [0; 4];
+        table.cells[0].height = HwpUnit(2800);
+        table.placement = Some(hwp_model::GsoPlacement {
+            treat_as_char: true,
+            width: table.cells[0].width.0,
+            height: 2800,
+            ..Default::default()
+        });
+        control
+    }
+
+    /// The text above a change of columns does not push down what comes after it.
+    #[test]
+    fn a_column_region_forgets_the_tight_text_above_it() {
+        let mut doc = spaced_lines(3, 160, 500);
+        reshape(&mut doc, 0..1, |shape| {
+            shape.line_spacing = 100;
+            shape.spacing_bottom = 7200;
+        });
+        restyle(&mut doc, 2, |shape| shape.shade_color = 0x00CC_CCCC);
+        let paras = &mut doc.sections[0].paragraphs;
+        paras[0].controls.push(column_control(keep_columns(1)));
+        paras[1].controls.push(column_control(keep_columns(2)));
+        let at = drawn_baselines(&mut doc);
+        assert!((at[2].1 - at[1].1 - 16.0).abs() < 0.1, "{at:?}");
+    }
+
+    /// What a paragraph of a column region paints stays below the tight text above the region, in
+    /// both columns. Its text, and the place where the columns open, do not move (#1005).
+    #[test]
+    fn a_column_region_keeps_its_shading_off_the_tight_text_above() {
+        for (shaded, drawn_shade) in [(None, false), (Some(1), true), (Some(2), true)] {
+            let mut doc = spaced_lines(4, 160, 500);
+            // The heading advances by 60 and its text band ends at 96.
+            reshape(&mut doc, 0..1, |shape| shape.line_spacing = 100);
+            restyle(&mut doc, 0, |shape| shape.base_size = 6000);
+            if let Some(at) = shaded {
+                restyle(&mut doc, at, |shape| shape.shade_color = 0x00CC_CCCC);
+            }
+            let paras = &mut doc.sections[0].paragraphs;
+            paras[0].controls.push(column_control(keep_columns(1)));
+            paras[1].controls.push(column_control(keep_columns(2)));
+            paras[3].header.break_type |= 0x08;
+            let at = drawn_baselines(&mut doc);
+            let mut plain = doc.clone();
+            for shape in &mut plain.header.char_shapes {
+                shape.shade_color = 0xFFFF_FFFF; // none
+            }
+            let plain = drawn_baselines(&mut plain);
+            assert!(
+                plain[1].1 - 12.0 < 96.0,
+                "the region opens in the band: {plain:?}"
+            );
+            // The paragraph in the second column shows where the region opens.
+            assert_eq!(at[3], plain[3], "{shaded:?}");
+            let Some(index) = shaded else { continue };
+            assert!(
+                drawn_shade && at[index].1 - 12.0 >= 95.99,
+                "{shaded:?} {at:?}"
+            );
+            if index == 2 {
+                assert_eq!(at[1], plain[1]);
+            }
+        }
+
+        // Shaded text that opens the second column, after a break or in the middle of a paragraph.
+        for split in [false, true] {
+            let mut doc = spaced_lines(3, 160, 200);
+            reshape(&mut doc, 0..1, |shape| shape.line_spacing = 100);
+            restyle(&mut doc, 0, |shape| shape.base_size = 6000);
+            restyle(&mut doc, 2, |shape| shape.shade_color = 0x00CC_CCCC);
+            let paras = &mut doc.sections[0].paragraphs;
+            paras[0].controls.push(column_control(keep_columns(1)));
+            paras[1].controls.push(column_control(keep_columns(2)));
+            if split {
+                // Ten lines of 16 from 96 on pass the page end at 200.
+                let line = [HwpChar::CharCtrl(10), HwpChar::Text('A')];
+                paras[2]
+                    .chars
+                    .extend(std::iter::repeat_n(line, 9).flatten());
+            } else {
+                paras[2].header.break_type |= 0x08;
+            }
+            let at = drawn_baselines(&mut doc);
+            let first = if split {
+                let high = at[2..].windows(2).position(|pair| pair[1].1 < pair[0].1);
+                at[3 + high.expect("setup: a second column")]
+            } else {
+                at[2]
+            };
+            assert!(at[1].1 - 12.0 < 96.0, "setup: {at:?}");
+            assert!((95.99..97.0).contains(&(first.1 - 12.0)), "{split}: {at:?}");
+        }
+
+        // The tight text stands in the first of two columns, and one column follows them.
+        let mut doc = spaced_lines(3, 160, 500);
+        reshape(&mut doc, 0..1, |shape| shape.line_spacing = 100);
+        restyle(&mut doc, 0, |shape| shape.base_size = 6000);
+        restyle(&mut doc, 2, |shape| shape.shade_color = 0x00CC_CCCC);
+        let paras = &mut doc.sections[0].paragraphs;
+        paras[0].controls.push(column_control(keep_columns(2)));
+        paras[1].header.break_type |= 0x08;
+        paras[2].controls.push(column_control(keep_columns(1)));
+        let at = drawn_baselines(&mut doc);
+        assert!((at[1].1 - 12.0).abs() < 0.1, "setup: {at:?}");
+        assert!(at[2].1 - 12.0 >= 95.99, "{at:?}");
+    }
+
+    /// A loose line spacing above a column region moves nothing in the region, also what is painted
+    /// over the letters: the region opens where it does at 160 percent (#1005).
+    #[test]
+    fn a_loose_line_above_a_column_region_moves_nothing_in_it() {
+        for shaded in [None, Some(1), Some(2)] {
+            let at = [160, 200, 300].map(|percent| {
+                let mut doc = spaced_lines(4, 160, 500);
+                reshape(&mut doc, 0..1, |shape| shape.line_spacing = percent);
+                restyle(&mut doc, 0, |shape| shape.base_size = 3000);
+                if let Some(at) = shaded {
+                    restyle(&mut doc, at, |shape| shape.shade_color = 0x00CC_CCCC);
+                }
+                let paras = &mut doc.sections[0].paragraphs;
+                paras[0].controls.push(column_control(keep_columns(1)));
+                paras[1].controls.push(column_control(keep_columns(2)));
+                paras[3].header.break_type |= 0x08;
+                drawn_baselines(&mut doc)
+            });
+            assert!(at[0][1].1 - 12.0 < 48.0, "setup: {at:?}");
+            assert_eq!(at[0], at[1], "{shaded:?}");
+            assert_eq!(at[0], at[2], "{shaded:?}");
+        }
+    }
+
+    /// The line of an inline table is not tight, also where the paragraph's own text size needs more
+    /// room than the table: shaded text in the columns below starts where plain text does (#1005).
+    #[test]
+    fn a_short_table_above_a_column_region_moves_nothing_in_it() {
+        for percent in [100, 160, 200] {
+            let at = [false, true].map(|shaded| {
+                let mut doc = spaced_lines(4, 160, 500);
+                reshape(&mut doc, 0..1, |shape| shape.line_spacing = percent);
+                restyle(&mut doc, 0, |shape| shape.base_size = 4000);
+                if shaded {
+                    restyle(&mut doc, 1, |shape| shape.shade_color = 0x00CC_CCCC);
+                }
+                let paras = &mut doc.sections[0].paragraphs;
+                paras[0].controls.push(column_control(keep_columns(1)));
+                let table = low_inline_table();
+                let index = paras[0].controls.len() as u16;
+                paras[0].controls.push(table);
+                paras[0].chars.retain(|ch| !matches!(ch, HwpChar::Text(_)));
+                paras[0].chars.push(HwpChar::ExtCtrl {
+                    code: 11,
+                    ctrl_id: *b"tbl ",
+                    payload: vec![0; 12],
+                    ctrl_index: Some(index.into()),
+                });
+                paras[1].controls.push(column_control(keep_columns(2)));
+                paras[3].header.break_type |= 0x08;
+                drawn_baselines(&mut doc)
+            });
+            assert!(at[0][0].1 - 12.0 < 64.0, "setup: {at:?}");
+            assert_eq!(at[0], at[1], "{percent}");
+        }
+    }
+
+    /// Two columns that end with such a table return to one column below the table, as the saved
+    /// lines do, and not below the empty text line of its paragraph (rules B11 and B22).
+    #[test]
+    fn a_short_table_at_the_end_of_columns_counts_as_it_is_saved() {
+        for (size, percent) in [(4000, 100), (4000, 160), (4000, 200), (1000, 160)] {
+            let mut doc = spaced_lines(3, 160, 500);
+            reshape(&mut doc, 1..2, |shape| shape.line_spacing = percent);
+            restyle(&mut doc, 1, |shape| shape.base_size = size);
+            doc.sections[0].paragraphs[1].chars.clear();
+            keep_anchor(&mut doc, hwp_model::ctrl_char::OBJECT, low_inline_table());
+            let paras = &mut doc.sections[0].paragraphs;
+            paras[0].controls.push(column_control(keep_columns(2)));
+            paras[2].controls.push(column_control(keep_columns(1)));
+            let last = |doc: &mut Document| drawn_baselines(doc).last().unwrap().1;
+            let preview = last(&mut doc);
+            let mut store = crate::fonts::tests::isolated_layout_font(&mut doc);
+            let mut warnings = crate::RenderIssueAccumulator::new();
+            crate::lineseg::synthesize_linesegs(&mut doc, &mut store, &mut warnings);
+            let saved = last(&mut doc);
+            // The first baseline of 10 point text is 12 points down here and 8.5 when saved.
+            let what = format!("{size} {percent}: {preview} {saved}");
+            assert!((preview - 12.0 - (saved - 8.5)).abs() < 0.05, "{what}");
+            let want = 16.0 + 28.0 + 11.36;
+            assert!((preview - 12.0 - want).abs() < 0.05, "{what}");
+        }
+    }
+
+    /// Adds a PAGE field at the end of paragraph 1, and a control that hides it to paragraph 0.
+    fn page_field(doc: &mut Document, hidden: bool) {
+        let control = |id: &[u8; 4], data: Vec<u8>| {
+            let Control::Generic(mut control) = column_control(keep_columns(1)) else {
+                unreachable!()
+            };
+            (control.ctrl_id, control.column_def, control.data) = (*id, None, data);
+            Control::Generic(control)
+        };
+        let paras = &mut doc.sections[0].paragraphs;
+        if hidden {
+            (paras[0].controls).push(control(b"pghd", (1u32 << 5).to_le_bytes().to_vec()));
+        }
+        let index = paras[1].controls.len() as u32;
+        paras[1].chars.push(HwpChar::ExtCtrl {
+            code: 18,
+            ctrl_id: *b"atno",
+            payload: vec![0; 12],
+            ctrl_index: Some(index),
+        });
+        let number = vec![0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0];
+        paras[1].controls.push(control(b"atno", number));
+    }
+
+    /// A page number that its page hides draws no text, so a line that holds only one is a blank
+    /// line, and shading behind it covers nothing (#1005).
+    #[test]
+    fn a_hidden_page_number_is_not_tight_text() {
+        for kept in [false, true] {
+            let at = [(false, false), (true, false), (true, true)].map(|(field, hidden)| {
+                let mut doc = spaced_lines(5, 160, 500);
+                reshape(&mut doc, 1..2, |shape| shape.line_spacing = 100);
+                if kept {
+                    reshape(&mut doc, 1..2, |shape| shape.attr1 |= 1 << 17);
+                }
+                restyle(&mut doc, 1, |shape| shape.base_size = 2400);
+                restyle(&mut doc, 2, |shape| shape.shade_color = 0x00CC_CCCC);
+                doc.sections[0].paragraphs[1].chars.clear();
+                if field {
+                    page_field(&mut doc, hidden);
+                }
+                let at = drawn_baselines(&mut doc);
+                at[1].1 - at[0].1
+            });
+            assert!(
+                (at[1] - at[0] - 14.4).abs() < 0.1,
+                "setup: a shown number is tight text: {at:?}"
+            );
+            assert!((at[2] - at[0]).abs() < 0.01, "kept {kept}: {at:?}");
+        }
+    }
+
+    /// At 160 percent no text size is set tight, whatever its rounding and its relative size: a column region below a heading
+    /// opens where it does at 200 percent (#1005).
+    #[test]
+    fn no_text_size_at_160_percent_counts_as_tight() {
+        let mut off = Vec::new();
+        let sizes = (1000..=8000).step_by(100).chain((1001..8000).step_by(97));
+        let sizes = sizes.map(|size| (size, 100));
+        let relative = [33, 80, 95, 130];
+        let relative = relative.into_iter().flat_map(|percent| {
+            (1001..8000)
+                .step_by(211)
+                .chain([3633])
+                .map(move |size| (size, percent))
+        });
+        for (size, relative) in sizes.chain(relative) {
+            let at = [160, 200, 300].map(|percent| {
+                let mut doc = spaced_lines(4, 160, 500);
+                reshape(&mut doc, 0..1, |shape| shape.line_spacing = percent);
+                restyle(&mut doc, 0, |shape| {
+                    (shape.base_size, shape.rel_sizes) = (size, [relative; 7]);
+                });
+                restyle(&mut doc, 1, |shape| shape.shade_color = 0x00CC_CCCC);
+                let paras = &mut doc.sections[0].paragraphs;
+                paras[0].controls.push(column_control(keep_columns(1)));
+                paras[1].controls.push(column_control(keep_columns(2)));
+                paras[3].header.break_type |= 0x08;
+                drawn_baselines(&mut doc)
+            });
+            if at[0] != at[1] || at[0] != at[2] {
+                off.push((size, relative, at.map(|at| at[1])));
+            }
+        }
+        assert!(off.is_empty(), "{off:?}");
+    }
+
+    /// The line spacing is cut to whole HWPUNIT and the text band is not. The saved lines below count the
+    /// cut spacing also in a section with a keep rule, whose positions come from the prepass.
+    #[test]
+    fn a_keep_rule_that_moves_nothing_keeps_the_saved_lines() {
+        let mut off = Vec::new();
+        for size in (1000..3000).step_by(7) {
+            let saved = [false, true].map(|kept| {
+                let mut doc = spaced_lines(5, 160, 500);
+                for at in 0..5 {
+                    restyle(&mut doc, at, |shape| shape.base_size = size);
+                }
+                if kept {
+                    reshape(&mut doc, 4..5, |shape| shape.attr1 |= 1 << 18);
+                }
+                let mut store = crate::fonts::tests::isolated_layout_font(&mut doc);
+                let mut warnings = crate::RenderIssueAccumulator::new();
+                crate::lineseg::synthesize_linesegs(&mut doc, &mut store, &mut warnings);
+                let paras = doc.sections[0].paragraphs.iter();
+                paras
+                    .map(|para| para.line_segs[0].v_pos)
+                    .collect::<Vec<_>>()
+            });
+            if saved[0] != saved[1] {
+                off.push((size, saved));
+            }
+        }
+        assert!(off.is_empty(), "{} {:?}", off.len(), off.first());
+    }
+
+    /// A kept group that opens a column region is measured as it is drawn: the tight
+    /// text above the region does not count.
+    #[test]
+    fn a_kept_group_forgets_the_tight_text_above_a_column_region() {
+        let group = |height| {
+            let mut doc = spaced_lines(4, 160, height);
+            // The title's text band ends at 96 points, below the top of the region.
+            reshape(&mut doc, 0..1, |shape| shape.line_spacing = 50);
+            restyle(&mut doc, 0, |shape| shape.base_size = 6000);
+            reshape(&mut doc, 2..3, |shape| shape.attr1 |= 1 << 17);
+            restyle(&mut doc, 3, |shape| shape.shade_color = 0x00CC_CCCC);
+            let paras = &mut doc.sections[0].paragraphs;
+            paras[0].controls.push(column_control(keep_columns(1)));
+            // A switch in the middle of a page is measured below a saved line only (#787).
+            paras[1].line_segs = vec![hwp_model::LineSeg {
+                text_start: 0,
+                v_pos: 2000,
+                line_height: 1000,
+                text_height: 1000,
+                baseline_gap: 850,
+                line_spacing: 600,
+                col_start: 0,
+                seg_width: 30000,
+                flags: 0,
+            }];
+            paras[2].controls.push(column_control(keep_columns(2)));
+            assert!(measured_two_column_switch(&doc.sections[0]).is_some());
+            drawn_baselines(&mut doc)
+        };
+        let drawn = group(500);
+        assert!(drawn.iter().all(|at| at.0 == 0), "{drawn:?}");
+        // The text band ends 4 points below the last baseline.
+        let fits = group((drawn[3].1 + 5.0) as i32);
+        assert_eq!(fits, drawn);
+    }
+
+    /// In a column region the line of a lone picture is as tall as the picture or the text size,
+    /// whichever is more, and the line spacing and the space after follow it (#881).
+    #[test]
+    fn a_picture_line_in_columns_keeps_its_line_spacing() {
+        for percent in [100, 130, 160, 200] {
+            for (height, size) in [(500, 1000), (500, 4000), (5000, 1000), (5000, 4000)] {
+                for after in [0, 2000] {
+                    let mut doc = spaced_lines(3, percent, 700);
+                    let paras = &mut doc.sections[0].paragraphs;
+                    paras[0].controls.push(column_control(keep_columns(2)));
+                    paras[1].chars.clear();
+                    let mut control = floating_picture(&mut doc);
+                    let Control::Picture(picture) = &mut control else {
+                        panic!()
+                    };
+                    picture.treat_as_char = true;
+                    picture.height = HwpUnit(height);
+                    let place = picture.placement.as_mut().unwrap();
+                    place.treat_as_char = true;
+                    place.height = height;
+                    keep_anchor(&mut doc, hwp_model::ctrl_char::OBJECT, control);
+                    restyle(&mut doc, 1, |shape| shape.base_size = size);
+                    reshape(&mut doc, 1..2, |shape| shape.spacing_bottom = after);
+                    let at = preview_positions(&mut doc);
+                    assert_eq!(
+                        at[2].0 - at[1].0,
+                        height.max(size) + size * (percent - 100) / 100 + after / 2,
+                        "{percent} percent, picture {height}, text {size}, space after {after}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A kept group around a table that is lower than its text size is measured as it is saved: it
+    /// stays on a page that holds it, and no page change splits it.
+    #[test]
+    fn a_kept_table_line_is_measured_as_it_is_saved() {
+        let group = |percent, height, kept| {
+            let mut doc = spaced_lines(3, percent, height);
+            doc.sections[0].paragraphs[1].chars.clear();
+            keep_anchor(&mut doc, hwp_model::ctrl_char::OBJECT, low_inline_table());
+            for at in [1, 2] {
+                restyle(&mut doc, at, |shape| shape.base_size = 4000);
+            }
+            if kept {
+                reshape(&mut doc, 1..2, |shape| shape.attr1 |= 1 << 17);
+            }
+            preview_positions(&mut doc)
+        };
+        // From the first page height that holds the group.
+        for (percent, lowest) in [(100, 93), (200, 133)] {
+            let mut whole = 0;
+            for height in lowest..220 {
+                let free = group(percent, height, false);
+                let kept = group(percent, height, true);
+                if free.iter().skip(1).all(|at| !at.1) {
+                    whole += 1;
+                    assert_eq!(kept, free, "{percent} percent, page of {height} points");
+                }
+                assert!(!kept[2].1, "{percent} percent, {height} points: {kept:?}");
+            }
+            assert!(
+                (1..220 - lowest).contains(&whole),
+                "{percent} percent: {whole}"
+            );
+        }
+    }
+
+    /// An empty paragraph between two column regions counts with its own text size, so the second
+    /// region starts where the saved lines put it (#1000).
+    #[test]
+    fn an_empty_paragraph_between_column_regions_counts_its_own_size() {
+        // The column definition of the paragraph is in its text or not.
+        for (size, in_text) in [600, 1000, 2400]
+            .map(|size| [(size, false), (size, true)])
+            .concat()
+        {
+            let mut doc = spaced_lines(3, 160, 500);
+            restyle(&mut doc, 1, |shape| shape.base_size = size);
+            let paras = &mut doc.sections[0].paragraphs;
+            paras[1].chars.clear();
+            for at in [0, 2] {
+                paras[at].controls.push(column_control(keep_columns(2)));
+            }
+            let one = column_control(keep_columns(1));
+            if in_text {
+                keep_anchor(&mut doc, hwp_model::ctrl_char::SECTION_COLUMN_DEF, one);
+            } else {
+                paras[1].controls.push(one);
+            }
+            let preview = drawn_baselines(&mut doc)[1].1;
+            let mut store = crate::fonts::tests::isolated_layout_font(&mut doc);
+            let mut warnings = crate::RenderIssueAccumulator::new();
+            crate::lineseg::synthesize_linesegs(&mut doc, &mut store, &mut warnings);
+            let saved = drawn_baselines(&mut doc)[1].1;
+            // The first baseline of 10 point text is 12 points down here and 8.5 when saved.
+            assert!(
+                (preview - saved - 3.5).abs() < 0.1,
+                "{size} {in_text}: preview {preview}, saved {saved}"
+            );
+        }
+    }
+
+    /// A blank paragraph that carries its column definition in the text has no letters to keep
+    /// shading off: shaded text opens the region below it where plain text does.
+    #[test]
+    fn a_blank_paragraph_between_column_regions_keeps_nothing_below_it() {
+        let top = |shade: u32| {
+            let mut doc = spaced_lines(3, 200, 500);
+            restyle(&mut doc, 1, |shape| shape.base_size = 4000);
+            restyle(&mut doc, 2, |shape| shape.shade_color = shade);
+            let paras = &mut doc.sections[0].paragraphs;
+            paras[1].chars.clear();
+            for (at, count) in [(0, 2), (2, 2)] {
+                paras[at].controls.push(column_control(keep_columns(count)));
+            }
+            keep_anchor(
+                &mut doc,
+                hwp_model::ctrl_char::SECTION_COLUMN_DEF,
+                column_control(keep_columns(1)),
+            );
+            drawn_baselines(&mut doc)[1].1
+        };
+        assert_eq!(top(0x00CC_CCCC), top(0xFFFF_FFFF));
+    }
+
+    /// Shaded text that fits the next column only inside the band of the tight text above the region
+    /// goes to a new page.
+    #[test]
+    fn shaded_text_that_fits_no_column_clear_of_the_band_opens_a_page() {
+        for (height, page) in [(127, 1), (129, 0)] {
+            let mut doc = spaced_lines(3, 160, height);
+            reshape(&mut doc, 0..1, |shape| shape.line_spacing = 100);
+            restyle(&mut doc, 0, |shape| shape.base_size = 6000);
+            restyle(&mut doc, 2, |shape| {
+                (shape.base_size, shape.shade_color) = (2000, 0x00CC_CCCC);
+            });
+            let paras = &mut doc.sections[0].paragraphs;
+            paras[0].controls.push(column_control(keep_columns(1)));
+            paras[1].controls.push(column_control(keep_columns(2)));
+            // Letters in the second paragraph fill the first column.
+            let lines = (height - 72) / 16 - 1;
+            for _ in 0..lines {
+                paras[1]
+                    .chars
+                    .extend([HwpChar::CharCtrl(10), HwpChar::Text('A')]);
+            }
+            let at = drawn_baselines(&mut doc);
+            let last = at[at.len() - 1];
+            assert_eq!(last.0, page, "{height}: {at:?}");
+            assert!(last.1 + 8.0 <= height as f32 + 0.01, "{height}: {at:?}");
+        }
+    }
+
+    /// A picture moves to the next column only when it fits there below the band of the tight text
+    /// above the region.
+    #[test]
+    fn a_picture_that_fits_no_column_clear_of_the_band_opens_a_page() {
+        // The band ends at 96 and the picture is 28.35 high.
+        for (height, page) in [(120, 1), (126, 0)] {
+            let mut doc = spaced_lines(3, 160, height);
+            reshape(&mut doc, 0..1, |shape| shape.line_spacing = 100);
+            restyle(&mut doc, 0, |shape| shape.base_size = 6000);
+            let picture = inline_picture(&mut doc);
+            let paras = &mut doc.sections[0].paragraphs;
+            paras[0].controls.push(column_control(keep_columns(1)));
+            paras[1].controls.push(column_control(keep_columns(2)));
+            paras[1]
+                .chars
+                .extend([HwpChar::CharCtrl(10), HwpChar::Text('A')]);
+            paras[2].chars = vec![HwpChar::ExtCtrl {
+                code: hwp_model::ctrl_char::OBJECT,
+                ctrl_id: picture.ctrl_id(),
+                payload: vec![0; 12],
+                ctrl_index: Some(0),
+            }];
+            paras[2].controls = vec![picture];
+            let mut store = crate::fonts::tests::isolated_layout_font(&mut doc);
+            let mut warnings = crate::RenderIssueAccumulator::new();
+            let pages = layout_document(&doc, &mut store, &mut warnings).pages;
+            let at = pages.iter().position(|page| {
+                (page.items.iter()).any(|item| matches!(item, Item::Image { .. }))
+            });
+            assert_eq!(at, Some(page), "{height}");
+        }
+    }
+
+    /// Spaces before a leader are not wrapped again where no text is set tight, and a leader that
+    /// spans nothing draws nothing.
+    #[test]
+    fn leaders_are_measured_only_below_or_in_tight_text() {
+        // Sixty spaces in two colors are sixty items.
+        for percent in [160, 200] {
+            let mut doc = spaced_lines(3, percent, 500);
+            lone_tab(&mut doc, &[0, 0, 1]);
+            let mut red = doc.header.char_shapes[0].clone();
+            red.text_color = 0xFF;
+            doc.header.char_shapes.push(red);
+            let red = doc.header.char_shapes.len() as u16 - 1;
+            let para = &mut doc.sections[0].paragraphs[1];
+            para.chars = vec![HwpChar::Text(' '); 60];
+            para.chars.push(tab());
+            para.char_shape_runs = (0..60)
+                .map(|at| {
+                    (
+                        at,
+                        hwp_model::CharShapeId(if at % 2 == 0 { 0 } else { red }),
+                    )
+                })
+                .collect();
+            let mut store = crate::fonts::tests::isolated_layout_font(&mut doc);
+            let mut warnings = crate::RenderIssueAccumulator::new();
+            warnings.set_display_item_limit(115);
+            let pages = layout_document(&doc, &mut store, &mut warnings).pages;
+            assert!(pages[0].items.len() > 58, "setup: {}", pages[0].items.len());
+            assert!(!warnings.display_item_budget_exceeded(), "{percent}");
+        }
+
+        // The spaces after the tab are wider than the way to its right stop.
+        let last = [0, 1].map(|fill| {
+            let mut doc = spaced_lines(3, 160, 500);
+            reshape(&mut doc, 0..1, |shape| shape.line_spacing = 100);
+            restyle(&mut doc, 0, |shape| shape.base_size = 2400);
+            lone_tab(&mut doc, &[fill]);
+            let stop = &mut doc.header.tab_stops[0].items[0];
+            (stop.pos, stop.kind) = (2835, 1);
+            doc.sections[0].paragraphs[1]
+                .chars
+                .extend(vec![HwpChar::Text(' '); 10]);
+            drawn_baselines(&mut doc).pop().expect("the last line").1
+        });
+        assert_eq!(last[0], last[1]);
+    }
+
+    /// Text with a tab is not wrapped a second time for the leaders, which the display budget pays.
+    #[test]
+    fn a_leader_beside_letters_is_not_measured_again() {
+        let mut doc = spaced_lines(2, 160, 500);
+        lone_tab(&mut doc, &[1]);
+        doc.sections[0].paragraphs[1].chars.push(HwpChar::Text('A'));
+        let mut store = crate::fonts::tests::isolated_layout_font(&mut doc);
+        let leads = |doc: &Document, store: &mut FontStore| {
+            tab_leads(
+                doc,
+                store,
+                &PageList {
+                    width_pt: 500.0,
+                    height_pt: 500.0,
+                    items: Vec::new(),
+                },
+                &doc.sections[0].paragraphs[1],
+                (0.0, 400.0),
+                None,
+                &[],
+                &PageNumberState::new(1),
+                &mut crate::RenderIssueAccumulator::new(),
+            )
+        };
+        assert!(leads(&doc, &mut store).is_empty());
+        doc.sections[0].paragraphs[1].chars.pop();
+        assert_eq!(leads(&doc, &mut store), [true]);
+    }
+
+    /// A tab leader and underlined spaces are drawn at the baseline, so they go below the letters
+    /// of a tight heading as text does.
+    #[test]
+    fn a_rule_without_letters_stays_below_a_tight_heading() {
+        type Change = fn(&mut Document);
+        let changes: [Change; 5] = [
+            |doc| lone_tab(doc, &[1]),
+            |doc| {
+                lone_tab(doc, &[1]);
+                page_field(doc, true);
+            },
+            // The same with the control that hides the number in the paragraph of the field.
+            |doc| {
+                lone_tab(doc, &[1]);
+                page_field(doc, true);
+                let paras = &mut doc.sections[0].paragraphs;
+                let hide = paras[0].controls.pop().unwrap();
+                paras[1].controls.push(hide);
+            },
+            // The margin passes the first stop, which counts from the edge of the column.
+            |doc| {
+                lone_tab(doc, &[0, 1]);
+                reshape(doc, 1..2, |shape| shape.margin_left = 24000);
+            },
+            |doc| {
+                restyle(doc, 1, |shape| shape.attr |= 1 << 2);
+                doc.sections[0].paragraphs[1].chars = vec![HwpChar::Text(' '); 8];
+            },
+        ];
+        for change in changes {
+            let mut doc = spaced_lines(2, 100, 500);
+            restyle(&mut doc, 0, |shape| shape.base_size = 7000);
+            change(&mut doc);
+            let mut store = crate::fonts::tests::isolated_layout_font(&mut doc);
+            let (top, _) = first_stroke(&doc, &mut store);
+            // The heading's baseline is at 84, and 70 + 0.35 * 60 + 12 is 103.
+            assert!((102.0..105.0).contains(&top), "{top}");
+        }
+    }
+
+    /// Makes paragraph 1 a lone tab, with a stop every 40 mm and one leader kind for each.
+    fn lone_tab(doc: &mut Document, leaders: &[u8]) {
+        let items = (1..).zip(leaders).map(|(at, &fill)| hwp_model::TabItem {
+            pos: 11339 * at,
+            kind: 0,
+            fill,
+        });
+        doc.header.tab_stops = vec![hwp_model::TabDef {
+            attr: 0,
+            items: items.collect(),
+        }];
+        reshape(doc, 1..2, |shape| shape.tab_def_id = 0);
+        doc.sections[0].paragraphs[1].chars = vec![HwpChar::InlineCtrl {
+            code: hwp_model::ctrl_char::TAB,
+            payload: vec![0; 12],
+        }];
+    }
+
+    /// The saved lines take their step from the size without its relative size, and so do paragraphs
+    /// without saved lines, whatever part of the letters the relative size changes (#1005).
+    #[test]
+    fn a_relative_size_does_not_change_the_step_between_paragraphs() {
+        for relative in [50, 80, 100, 125, 150] {
+            for scripts in [0..7, 1..2] {
+                for percent in [100, 130, 160, 200] {
+                    for raised in [0, 1 << 15] {
+                        let mut doc = spaced_lines(4, percent, 500);
+                        for at in 0..4 {
+                            restyle(&mut doc, at, |shape| {
+                                shape.rel_sizes[scripts.clone()].fill(relative);
+                                shape.attr |= raised;
+                            });
+                        }
+                        let drawn = drawn_baselines(&mut doc);
+                        let mut store = crate::fonts::tests::isolated_layout_font(&mut doc);
+                        let mut warnings = crate::RenderIssueAccumulator::new();
+                        crate::lineseg::synthesize_linesegs(&mut doc, &mut store, &mut warnings);
+                        let saved = doc.sections[0].paragraphs.iter();
+                        let saved: Vec<_> = saved.map(|para| para.line_segs[0].v_pos).collect();
+                        for (drawn, saved) in drawn.windows(2).zip(saved.windows(2)) {
+                            let steps = [
+                                drawn[1].1 - drawn[0].1,
+                                (saved[1] - saved[0]) as f32 / 100.0,
+                            ];
+                            assert!(
+                                (steps[0] - steps[1]).abs() < 0.1,
+                                "{relative} {scripts:?} {percent} {raised}: {steps:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Two paragraphs of other sizes, relative ones included: the baselines are as far apart as in the
+    /// saved lines, unless the text band of the first ends the difference.
+    #[test]
+    fn relative_sizes_keep_the_distance_of_two_baselines() {
+        let mut compared = 0;
+        for (first, relative) in [
+            (4000, 125),
+            (4000, 100),
+            (4000, 80),
+            (1000, 125),
+            (1000, 50),
+        ] {
+            for (second, below) in [
+                (1000, 100),
+                (1000, 130),
+                (1250, 100),
+                (2000, 50),
+                (3000, 100),
+            ] {
+                for percent in [100, 130, 150, 160, 200] {
+                    let mut doc = spaced_lines(2, 160, 500);
+                    reshape(&mut doc, 0..1, |shape| shape.line_spacing = percent);
+                    for (at, size, relative) in [(0, first, relative), (1, second, below)] {
+                        restyle(&mut doc, at, |shape| {
+                            (shape.base_size, shape.rel_sizes) = (size, [relative; 7]);
+                        });
+                    }
+                    let drawn = drawn_baselines(&mut doc);
+                    let drawn = drawn[1].1 - drawn[0].1;
+                    let step = (first * percent / 100) as f32 / 100.0;
+                    let size = |base: i32, relative: u8| (base * i32::from(relative)) as f32 / 1e4;
+                    let (upper, lower) = (size(first, relative), size(second, below));
+                    let saved = step + (second - first) as f32 / 100.0 * 0.85;
+                    // Where the preview puts the baseline of text at the plain step, and below the band.
+                    let [plain, band] = [step, upper * 1.6].map(|top| top + (lower - upper) * 1.2);
+                    let want = if step < upper * 1.6 - 0.02 {
+                        compared += usize::from(plain < saved && saved < band);
+                        saved.max(plain).min(band.max(plain))
+                    } else {
+                        plain
+                    };
+                    assert!(
+                        (drawn - want).abs() < 0.05,
+                        "{first} {relative} {second} {below} {percent}: {drawn}, not {want}"
+                    );
+                }
+            }
+        }
+        assert!(compared > 10, "setup: {compared}");
+    }
+
+    /// A tab draws only the leader of the stop it goes to, also after blanks. One of another stop
+    /// moves nothing.
+    #[test]
+    fn only_the_leader_that_a_tab_draws_lowers_it_under_a_tight_heading() {
+        // The stops are at 113 and 227 points, and a space is 5 points wide.
+        // The relative size of a script without a letter in the line changes nothing.
+        for (spaces, stop, latin) in [
+            (0, 0, 100),
+            (0, 0, 80),
+            (1, 0, 100),
+            (30, 1, 100),
+            (50, 2, 100),
+        ] {
+            for leaders in [[0, 0], [0, 1], [1, 0], [1, 1]] {
+                let mut doc = spaced_lines(3, 160, 500);
+                reshape(&mut doc, 0..1, |shape| shape.line_spacing = 100);
+                restyle(&mut doc, 0, |shape| shape.base_size = 2400);
+                lone_tab(&mut doc, &leaders);
+                restyle(&mut doc, 1, |shape| shape.rel_sizes[1] = latin);
+                let chars = &mut doc.sections[0].paragraphs[1].chars;
+                chars.splice(0..0, vec![HwpChar::Text(' '); spaces]);
+                let drawn = drawn_baselines(&mut doc);
+                // The heading advances by 24 and the tab by 16. A leader keeps the distance of
+                // its baseline from the heading, 0.35 of the size difference.
+                let leads = leaders.get(stop).is_some_and(|&fill| fill != 0);
+                let want = 24.0 + 16.0 + 12.0 + if leads { 0.35 * 14.0 } else { 0.0 };
+                let last = drawn[drawn.len() - 1].1;
+                assert!(
+                    (last - want).abs() < 0.05,
+                    "{spaces} spaces, leaders {leaders:?}: {last}, not {want}"
+                );
+            }
+        }
+    }
+
+    /// An equation without a stored size is saved on the line it starts on and drawn on the next
+    /// one when it is wider than the room left. The saved positions count the saved lines.
+    #[test]
+    fn a_keep_rule_counts_the_saved_lines_around_an_equation() {
+        let mut wraps = 0;
+        for letters in 40..130 {
+            let saved = [None, Some((0, 17)), Some((1, 18))].map(|kept| {
+                let mut doc = spaced_lines(3, 100, 500);
+                doc.sections[0].paragraphs[1].chars = vec![HwpChar::Text('A'); letters];
+                keep_anchor(
+                    &mut doc,
+                    hwp_model::ctrl_char::OBJECT,
+                    cell_equation(true, 0, 0),
+                );
+                if let Some((at, bit)) = kept {
+                    reshape(&mut doc, at..at + 1, |shape| shape.attr1 |= 1 << bit);
+                }
+                let mut store = crate::fonts::tests::isolated_layout_font(&mut doc);
+                let mut warnings = crate::RenderIssueAccumulator::new();
+                crate::lineseg::synthesize_linesegs(&mut doc, &mut store, &mut warnings);
+                let paras = &doc.sections[0].paragraphs;
+                (paras[1].line_segs.len(), paras[2].line_segs[0].v_pos)
+            });
+            assert_eq!(saved[0], saved[1], "{letters} letters");
+            assert_eq!(saved[0], saved[2], "{letters} letters");
+            wraps += usize::from(saved[0].0 > 1);
+        }
+        assert!((1..90).contains(&wraps), "{wraps}");
+    }
+
+    /// A table line under loose spacing ends below the text band of its paragraph, in the preview
+    /// too (design doc 07, B11), and a kept group counts it that far.
+    #[test]
+    fn a_loose_table_line_is_drawn_as_it_is_saved() {
+        // The table line takes 28 + 40, its text band 64. 20 + 68 + 16 passes a page of 102.
+        for (page, kept, want) in [(500, false, (0, 100.0)), (102, true, (1, 80.0))] {
+            let mut doc = spaced_lines(3, 200, page);
+            restyle(&mut doc, 1, |shape| shape.base_size = 4000);
+            doc.sections[0].paragraphs[1].chars.clear();
+            keep_anchor(&mut doc, hwp_model::ctrl_char::OBJECT, low_inline_table());
+            if kept {
+                reshape(&mut doc, 1..2, |shape| shape.attr1 |= 1 << 17);
+            }
+            let drawn = drawn_baselines(&mut doc);
+            let last = drawn[drawn.len() - 1];
+            assert_eq!(last.0, want.0, "{drawn:?}");
+            assert!((last.1 - want.1).abs() < 0.05, "{drawn:?}");
+        }
+    }
+
+    /// The line of a low table decides where the next paragraph starts at every line spacing, in the
+    /// preview and with a keep rule as in the saved lines. Shading of the paragraph keeps its band.
+    #[test]
+    fn a_low_table_line_ends_where_it_is_saved_at_every_line_spacing() {
+        for percent in [100, 130, 150, 159, 160, 161, 180, 189, 190, 200] {
+            for kept in [false, true] {
+                for (size, after) in [(4000, 0), (4000, 300), (1000, 0)] {
+                    let mut doc = spaced_lines(3, 160, 500);
+                    reshape(&mut doc, 1..2, |shape| {
+                        (shape.line_spacing, shape.spacing_bottom) = (percent, after * 2);
+                        shape.attr1 |= u32::from(kept) << 17;
+                    });
+                    restyle(&mut doc, 1, |shape| shape.base_size = size);
+                    doc.sections[0].paragraphs[1].chars.clear();
+                    let table = low_inline_table();
+                    keep_anchor(&mut doc, hwp_model::ctrl_char::OBJECT, table);
+                    let mut shaded = doc.clone();
+                    let drawn = drawn_baselines(&mut doc);
+                    let step = drawn[drawn.len() - 1].1 - drawn[0].1;
+                    let advance = crate::lineseg::inline_table_line_advance(
+                        &doc,
+                        &doc.sections[0].paragraphs[1],
+                    );
+                    let advance = advance.expect("a table line") + after;
+                    let want = 16.0 + advance as f32 / 100.0;
+                    let what = format!("{percent} percent, {size}, after {after}, kept {kept}");
+                    assert!((step - want).abs() < 0.05, "{what}: {step}, not {want}");
+                    let mut store = crate::fonts::tests::isolated_layout_font(&mut doc);
+                    let mut warnings = crate::RenderIssueAccumulator::new();
+                    crate::lineseg::synthesize_linesegs(&mut doc, &mut store, &mut warnings);
+                    let saved = doc.sections[0].paragraphs[2].line_segs[0].v_pos;
+                    assert!((saved - 1600 - advance).abs() <= 1, "{what}: {saved}");
+
+                    paint(&mut shaded, 1..2, shading());
+                    let drawn = drawn_baselines(&mut shaded);
+                    let step = drawn[drawn.len() - 1].1 - drawn[0].1;
+                    let band = 16.0 + (size * 8 / 5 + after) as f32 / 100.0;
+                    assert!(
+                        (step - want.max(band)).abs() < 0.05,
+                        "{what}, shaded: {step}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Small text below tight text is lowered to the end of that text's band at most, whatever
+    /// heading stands above the two.
+    #[test]
+    fn a_heading_does_not_lower_the_text_below_a_later_line() {
+        for after in [0, 300] {
+            let last = |percent| {
+                let mut doc = spaced_lines(3, 160, 500);
+                let sizes = [(6000, 100), (1000, percent), (600, 160)];
+                for (at, (size, percent)) in sizes.into_iter().enumerate() {
+                    restyle(&mut doc, at, |shape| shape.base_size = size);
+                    reshape(&mut doc, at..at + 1, |shape| {
+                        (shape.line_spacing, shape.spacing_bottom) = (percent, after * 2);
+                    });
+                }
+                drawn_baselines(&mut doc)[2].1
+            };
+            let (loose, mut before) = (last(160), 0.0);
+            for percent in 100..160 {
+                let tight = last(percent);
+                assert!(tight < loose + 0.02, "{percent} percent: {tight}, {loose}");
+                assert!(
+                    tight > before - 0.02,
+                    "{percent} percent: {tight}, {before}"
+                );
+                before = tight;
+            }
+        }
+    }
+
+    /// A section with a keep rule takes its saved positions from the preview, which spaces its
+    /// lines as the synthesized lines of a section without one.
+    #[test]
+    fn a_keep_rule_does_not_change_the_saved_line_spacing() {
+        type Change = fn(&mut Document);
+        let changes: [(&str, Change); 16] = [
+            ("plain", |_| {}),
+            ("space after", |doc| {
+                reshape(doc, 1..2, |shape| shape.spacing_bottom = 1200);
+            }),
+            ("tab first on two lines", |doc| {
+                let chars = &mut doc.sections[0].paragraphs[1].chars;
+                *chars = vec![tab(), HwpChar::Text('A'), HwpChar::CharCtrl(10)];
+                chars.push(HwpChar::Text('B'));
+            }),
+            ("tab alone on the second of two lines", |doc| {
+                let chars = &mut doc.sections[0].paragraphs[1].chars;
+                chars.extend([HwpChar::CharCtrl(10), tab()]);
+            }),
+            ("picture", |doc| {
+                doc.sections[0].paragraphs[1].chars.clear();
+                let picture = inline_picture(doc);
+                keep_anchor(doc, hwp_model::ctrl_char::OBJECT, picture);
+            }),
+            ("table among the letters", |doc| {
+                let mut control = low_inline_table();
+                if let Control::Table(table) = &mut control {
+                    table.cells[0].margins = [0, 0, 800, 800];
+                }
+                keep_anchor(doc, hwp_model::ctrl_char::OBJECT, control);
+                doc.sections[0].paragraphs[1].chars.push(HwpChar::Text('A'));
+            }),
+            ("relative size", |doc| {
+                restyle(doc, 1, |shape| shape.rel_sizes = [125; 7]);
+            }),
+            ("relative size on two lines", |doc| {
+                restyle(doc, 1, |shape| shape.rel_sizes = [125; 7]);
+                let chars = &mut doc.sections[0].paragraphs[1].chars;
+                chars.extend([HwpChar::CharCtrl(10), HwpChar::Text('A')]);
+            }),
+            ("table lower than its text size", |doc| {
+                restyle(doc, 1, |shape| shape.base_size = 2000);
+                let table = low_inline_table();
+                doc.sections[0].paragraphs[1].chars.clear();
+                keep_anchor(doc, hwp_model::ctrl_char::OBJECT, table);
+            }),
+            ("shaded", |doc| paint(doc, 1..2, shading())),
+            ("shaded letters", |doc| {
+                restyle(doc, 1, |shape| shape.shade_color = 0x00CC_CCCC);
+            }),
+            ("smaller text", |doc| {
+                restyle(doc, 0, |shape| shape.base_size = 2000);
+            }),
+            ("inline equation", |doc| {
+                keep_anchor(doc, hwp_model::ctrl_char::OBJECT, small_equation());
+            }),
+            ("inline equation on the first of two lines", |doc| {
+                keep_anchor(doc, hwp_model::ctrl_char::OBJECT, small_equation());
+                let chars = &mut doc.sections[0].paragraphs[1].chars;
+                chars.extend([HwpChar::CharCtrl(10), HwpChar::Text('A')]);
+            }),
+            ("tall equation", |doc| {
+                keep_anchor(doc, hwp_model::ctrl_char::OBJECT, cell_equation(true, 0, 0));
+            }),
+            ("tall equation on the first of two lines", |doc| {
+                keep_anchor(doc, hwp_model::ctrl_char::OBJECT, cell_equation(true, 0, 0));
+                let chars = &mut doc.sections[0].paragraphs[1].chars;
+                chars.extend([HwpChar::CharCtrl(10), HwpChar::Text('A')]);
+            }),
+        ];
+        for (name, change) in changes {
+            for percent in [100, 130, 200] {
+                // No keep rule, a paragraph kept with the next one, and one kept on one page.
+                let saved = [None, Some((0, 17)), Some((2, 18))].map(|kept| {
+                    let mut doc = spaced_lines(3, percent, 500);
+                    change(&mut doc);
+                    if let Some((at, bit)) = kept {
+                        reshape(&mut doc, at..at + 1, |shape| shape.attr1 |= 1 << bit);
+                    }
+                    let mut store = crate::fonts::tests::isolated_layout_font(&mut doc);
+                    let mut warnings = crate::RenderIssueAccumulator::new();
+                    crate::lineseg::synthesize_linesegs(&mut doc, &mut store, &mut warnings);
+                    let paras = &doc.sections[0].paragraphs;
+                    [0, 1, 2].map(|at| paras[at].line_segs[0].v_pos)
+                });
+                assert_eq!(saved[0], saved[1], "{name} at {percent} percent");
+                assert_eq!(saved[0], saved[2], "{name} at {percent} percent");
+                let [_, second, third] = saved[0];
+                let step = match name {
+                    "smaller text" => continue,
+                    name if name.ends_with("two lines") => percent * 20,
+                    name if name.ends_with("space after") => percent * 10 + 600,
+                    // A line of 10 in a padding of 16, and the block padding of 5.66.
+                    "table among the letters" => 3166,
+                    "table lower than its text size" => 2800 + (percent - 100) * 20,
+                    _ => percent * 10,
+                };
+                assert_eq!([second, third - second], [percent * 10, step], "{name}");
+            }
+        }
+    }
+
+    /// A keep rule after a paragraph that a page break splits at or next to blank lines changes no
+    /// saved position on the next page.
+    #[test]
+    fn a_keep_rule_counts_the_blank_lines_before_a_page_break() {
+        let text = |lines: &str| -> Vec<HwpChar> {
+            let chars = lines.chars().map(|c| match c {
+                '/' => HwpChar::CharCtrl(10),
+                '>' => tab(),
+                c => HwpChar::Text(c),
+            });
+            chars.collect()
+        };
+        let mut splits = 0;
+        // The stop of a tab is at the right edge, so what follows the tab is on the next line.
+        for lines in [
+            "A//B", "A///B", "//B", "A//B/C", "A/B//C", ">A/B", ">A//B", "A/>B/C",
+        ] {
+            // Where less than 10 is left below whole steps of 16, both passes break at one line.
+            for page in (32..120).step_by(4).filter(|page| page % 16 < 10) {
+                let saved = [false, true].map(|kept| {
+                    let mut doc = spaced_lines(3, 160, page);
+                    // Three lines above leave room for the paragraph after it on the next page.
+                    doc.sections[0].paragraphs[0].chars = text("A/A/A");
+                    lone_tab(&mut doc, &[1]);
+                    let page = doc.sections[0].section_def().and_then(|def| def.page);
+                    doc.header.tab_stops[0].items[0].pos = page.expect("page").body_width();
+                    doc.sections[0].paragraphs[1].chars = text(lines);
+                    if kept {
+                        reshape(&mut doc, 2..3, |shape| shape.attr1 |= 1 << 18);
+                    }
+                    let mut store = crate::fonts::tests::isolated_layout_font(&mut doc);
+                    let mut warnings = crate::RenderIssueAccumulator::new();
+                    crate::lineseg::synthesize_linesegs(&mut doc, &mut store, &mut warnings);
+                    let paras = &doc.sections[0].paragraphs;
+                    let split = paras[1]
+                        .line_segs
+                        .iter()
+                        .skip(1)
+                        .any(|line| line.v_pos == 0);
+                    (split, paras[2].line_segs[0].v_pos)
+                });
+                assert_eq!(saved[0], saved[1], "{lines} on {page}");
+                splits += usize::from(saved[0].0);
+            }
+        }
+        assert!(splits > 5, "{splits}");
+    }
+
+    fn tab() -> HwpChar {
+        HwpChar::InlineCtrl {
+            code: hwp_model::ctrl_char::TAB,
+            payload: vec![0; 12],
+        }
+    }
+
+    /// An inline picture that is higher than its text line.
+    fn inline_picture(doc: &mut Document) -> Control {
+        doc.bin_streams.push(hwp_model::BinStream {
+            name: "image".into(),
+            data: vec![0; 8],
+        });
+        Control::Picture(hwp_model::Picture {
+            instance_id: None,
+            common_data: Vec::new(),
+            width: hwp_model::HwpUnit(2835),
+            height: hwp_model::HwpUnit(2835),
+            treat_as_char: true,
+            z_order: 0,
+            vert_offset: 0,
+            horz_offset: 0,
+            description: None,
+            crop: None,
+            flip: 0,
+            rotation: None,
+            brightness: 0,
+            contrast: 0,
+            effect_flags: 0,
+            effects_raw: Vec::new(),
+            placement: None,
+            caption: None,
+            bin_ref: hwp_model::BinRef::ItemRef("image".into()),
+            extras: Vec::new(),
+        })
+    }
+
+    /// An inline equation without a stored size that is lower than its text line.
+    fn small_equation() -> Control {
+        let mut control = cell_equation(true, 0, 0);
+        let Control::Generic(generic) = &mut control else {
+            panic!("an equation");
+        };
+        generic.equation.as_mut().expect("equation").script = "x".into();
+        control
+    }
+
+    /// The preview follows a wide line spacing also after a line with an object that fits it.
+    #[test]
+    fn a_small_inline_object_does_not_narrow_the_line_spacing() {
+        let mut doc = spaced_lines(3, 200, 500);
+        keep_anchor(&mut doc, hwp_model::ctrl_char::OBJECT, small_equation());
+        let at = drawn_baselines(&mut doc);
+        assert!((at[2].1 - at[1].1 - 20.0).abs() < 0.1, "{at:?}");
+    }
+
+    /// A paragraph that holds only a small object, in the line or behind the text, advances by the
+    /// line spacing of its own text size, as its saved line does.
+    #[test]
+    fn a_paragraph_without_text_advances_by_its_own_size() {
+        for (size, percent, behind) in [
+            (800, 200, false),
+            (800, 160, false),
+            (1200, 200, false),
+            (1200, 160, true),
+        ] {
+            let mut doc = spaced_lines(3, percent, 500);
+            doc.sections[0].paragraphs[1].chars.clear();
+            let object = if behind {
+                layered_picture(&mut doc, hwp_model::TextWrap::BehindText)
+            } else {
+                cell_equation(true, 300, 300)
+            };
+            keep_anchor(&mut doc, hwp_model::ctrl_char::OBJECT, object);
+            restyle(&mut doc, 1, |shape| shape.base_size = size);
+            let at = drawn_baselines(&mut doc);
+            let advance = (1000 + size) as f32 / 100.0 * percent as f32 / 100.0;
+            assert!(
+                (at[1].1 - at[0].1 - advance).abs() < 0.1,
+                "{size} {percent} {behind}: {at:?}"
+            );
+        }
     }
 
     /// The measured one-to-two-column switch (design row B22): one word, then a paragraph of 61
@@ -14167,6 +16549,10 @@ impl WrappedLine {
         (text_size * 0.4).max(self.object_descent)
     }
 
+    fn has_object(&self) -> bool {
+        self.object_ascent > 0.0 || self.object_descent > 0.0
+    }
+
     /// Bottom of the line box a synthesized cache would store for this line. The text band
     /// (`ascent` + `descent`) is 1.6 times the text size, so it also holds line spacing,
     /// which a region change does not count (B22, `region_origin`).
@@ -14188,7 +16574,7 @@ fn reserve_inline_lines(page: &mut PageList, lines: &mut [WrappedLine], text_siz
             .map_or(page.items.len(), |line| line.start);
         let line = &mut lines[index];
         let ascent = line.ascent(text_size);
-        let has_object = line.object_ascent > 0.0 || line.object_descent > 0.0;
+        let has_object = line.has_object();
         if index == 0 {
             added = ascent - text_size * 1.2;
         } else if previous_has_object || has_object {
@@ -14878,6 +17264,14 @@ fn place_wrapped(
                         (x0, limit) = origin.frame(y, max_width);
                         (lead, ink_end) = (0.0, f32::NEG_INFINITY);
                         if let Some(lines) = lines.as_deref_mut() {
+                            // Nothing of the run is on the line it leaves, which holds the tab
+                            // or the spaces before it.
+                            if i == 0
+                                && let Some(last) = lines.last_mut()
+                                && last.source_start == Some(run.start_wchar)
+                            {
+                                last.source_start = run.start_wchar.checked_sub(1);
+                            }
                             let mut line = WrappedLine::new(page.items.len(), y);
                             let offset = sources[..i]
                                 .iter()
@@ -15053,6 +17447,9 @@ fn place_wrapped(
                     cached_tab_advance(tabs, x - tab_frame, &items[idx + 1..], 0, 0, tab_inset);
                 let next_x = (tab_frame + target).max(x);
                 let stop = chosen.map(|(_, stop)| stop);
+                if let Some(leads) = &mut warnings.tab_leads {
+                    leads.push(next_x > x && stop.is_some_and(|stop| stop.fill != 0));
+                }
                 if let Some(capture) = &mut warnings.tab_placements {
                     // `pen` and `chosen`'s position are both offsets from `tab_frame`, the
                     // origin `cached_tab_advance` selected the stop against.
@@ -20395,8 +22792,16 @@ mod inline_table_anchor_cursor_tests {
         let mut errors = Vec::new();
         for (name, height, painted, large_text, beside) in cases {
             let mut moved = [0, 0];
-            for filler in 20..40 {
+            // Also starts between two whole text lines.
+            for (filler, space) in
+                (20..40).flat_map(|filler| [0, 1000, 2000, 3000].map(|s| (filler, s)))
+            {
                 let (mut doc, strip) = strip_document(filler);
+                let first = &mut doc.sections[0].paragraphs[1];
+                let mut shape = doc.header.para_shapes[first.para_shape.0 as usize].clone();
+                shape.spacing_bottom += space;
+                first.para_shape.0 = doc.header.para_shapes.len() as u16;
+                doc.header.para_shapes.push(shape);
                 if large_text {
                     enlarge_line(&mut doc, strip);
                 }
@@ -20450,9 +22855,18 @@ mod inline_table_anchor_cursor_tests {
     fn the_text_after_a_moved_table_starts_exactly_where_it_does_on_a_fresh_page() {
         let mut moved = [0, 0];
         for filler in 24..34 {
-            for space in (0..2000).step_by(14) {
+            let spaces = (0..2000).step_by(14).map(|space| (space, None));
+            // #1005: and so with a line spacing of its own, tight or loose.
+            let spacings = [100, 130, 200].map(Some);
+            let pairs = spacings.map(|percent| (0..2000).step_by(154).map(move |s| (s, percent)));
+            for (space, percent) in spaces.chain(pairs.into_iter().flatten()) {
                 let (mut doc, strip) = strip_document(filler);
                 enlarge_line(&mut doc, strip);
+                if let Some(percent) = percent {
+                    let line = doc.sections[0].paragraphs[strip].para_shape.0;
+                    let shape = &mut doc.header.para_shapes[line as usize];
+                    (shape.line_spacing_type, shape.line_spacing) = (0, percent);
+                }
                 set_table_height(&mut doc, strip, 3600);
                 put_before_the_table(&mut doc, strip, control(*b"bokm", Vec::new()));
                 // Other fractions of a point in the start and in the height of the line.
@@ -20474,7 +22888,11 @@ mod inline_table_anchor_cursor_tests {
                 let para = &mut doc.sections[0].paragraphs[strip];
                 para.header.break_type |= 0x04;
                 doc.header.para_shapes[para.para_shape.0 as usize].spacing_top = 0;
-                assert_eq!(got[1], text(&doc)[1], "filler {filler}, space {space}");
+                assert_eq!(
+                    got[1],
+                    text(&doc)[1],
+                    "filler {filler}, space {space}, {percent:?}"
+                );
                 moved[usize::from(line_moves)] += 1;
             }
         }

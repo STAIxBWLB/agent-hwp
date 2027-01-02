@@ -138,6 +138,16 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   message. A picture as wide as its cell is accepted alike as an image block and as a 2.x visual, with
   one HWP unit (1/7200 inch) for rounding. An image block of a table without any formatting, in a body
   of one column, keeps its older limit, the body width.
+- The preview of a file without saved lines, such as the `.hwpx` that `ahwp compose` and `ahwp new`
+  write, starts the next paragraph where the line spacing of the one before puts it, as the saved
+  lines of the `.hwp` do (#1005). It used to add 160 percent of the text size after the last line of
+  every paragraph, whatever the line spacing. Pages of such files can break elsewhere than before.
+  The saved line positions of a `.hwp` change only in sections with a keep rule or a floating table,
+  where `ahwp` takes them from the same layout. Text set closer than 160 percent keeps the old distance
+  next to a paragraph with shading or a border, of its box or its letters, or with an object in the
+  text flow, which would cover it. Smaller text below it is set as far from it as in the `.hwp`, up
+  to the distance of 160 percent, and so are a tab leader and underlined spaces. An empty paragraph right after a `columns` block takes
+  the height of its own style instead of 10 pt.
 - `ahwp compose` writes a `.hwp` file that has a header or footer together with a picture, chart or
   shape (#880). It failed its own check of the finished file ("합성 문서 의미 검증 실패"): the
   writer gives the header or footer a box size when the document has a picture, and the check
