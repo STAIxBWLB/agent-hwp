@@ -262,7 +262,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - A bookmark in a section with several columns no longer turns the column layout off: `ahwp render`
   and the lines `ahwp` writes into an `.hwp` used the full text width for the whole section.
   Beside an inline picture or table that stands alone in its paragraph, a bookmark also leaves the
-  height of that line as it is
+  height of that line as it is. A paragraph that holds only a bookmark counts as blank in every
+  preview: it takes no list number and draws no marker
   ([#1038](https://github.com/STAIxBWLB/agent-hwp/issues/1038)).
 - `ahwp edit` keeps the column width and position of the lines it breaks again in a `.hwp` with equal
   columns. It stored them as wide as the page body. The text below a changed paragraph space or a

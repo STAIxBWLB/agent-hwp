@@ -3115,7 +3115,26 @@ fn bookmarks_leave_the_columns_as_they_are() {
                     .collect()
             })
             .collect();
-        (lines, [&hwpx, &hwp].map(|file| paragraph_boxes(&dir, file)))
+        // A box is empty where the host has no font for the text.
+        let boxes = [&hwpx, &hwp].map(|file| {
+            let layout = layout_rows(&dir, file);
+            let pages = layout["pages"].as_array().unwrap().iter();
+            let rows = pages.flat_map(|page| page["rows"].as_array().unwrap());
+            let rows = rows.filter(|row| row["kind"] == "para");
+            // The id starts with a hash of the content, which holds the bookmark.
+            let place = |row: &Value| {
+                row["id"]
+                    .as_str()
+                    .unwrap()
+                    .split_once('.')
+                    .unwrap()
+                    .1
+                    .to_string()
+            };
+            rows.map(|row| (place(row), row["box"].clone()))
+                .collect::<Vec<_>>()
+        });
+        (lines, boxes)
     };
     let expected = written("plain", &plain);
     let page = plain.sections[0].section_def().unwrap().page.as_ref();

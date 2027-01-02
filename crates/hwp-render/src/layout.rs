@@ -1325,6 +1325,7 @@ fn measured_two_column_switch(section: &Section) -> Option<(usize, f32)> {
                 para.controls.iter().any(|control| {
                     !matches!(control, Control::Picture(_))
                         && !matches!(control, Control::Generic(g) if g.column_def.is_some())
+                        && !is_bookmark(control)
                         // #789: treat-as-char tables and equations and footnotes are
                         // measured in a mid-page switched body only.
                         && !(mid_page && mid_page_switch_object(control))
@@ -1549,14 +1550,23 @@ fn switched_footnotes_stay_left(body: &[Paragraph]) -> bool {
     })
 }
 
-/// Whether a switched body holds no control but its column definition: the one body measured
+/// Whether a switched body holds no control but its column definition and bookmarks: the one body measured
 /// for a mid-page switch (#787) and for the switched divider (#780).
 fn switched_body_is_text_only(body: &[Paragraph]) -> bool {
     body.iter().all(|para| {
         para.controls
             .iter()
-            .all(|c| matches!(c, Control::Generic(g) if g.column_def.is_some()))
+            .all(|c| matches!(c, Control::Generic(g) if g.column_def.is_some()) || is_bookmark(c))
     })
+}
+
+fn is_bookmark(control: &Control) -> bool {
+    control.ctrl_id() == *b"bokm"
+}
+
+/// Whether a paragraph holds nothing, or only bookmarks, which draw nothing (#1038).
+fn is_blank(para: &Paragraph) -> bool {
+    (para.chars.iter()).all(|c| matches!(c, HwpChar::ExtCtrl { ctrl_id, .. } if ctrl_id == b"bokm"))
 }
 
 /// Whether a control's own text, at any depth (text-box paragraphs, table cells), holds an
@@ -1589,7 +1599,7 @@ fn body_marker(
     doc: &Document,
     para: &Paragraph,
 ) -> Option<String> {
-    if para.line_segs.is_empty() && para.chars.is_empty() {
+    if para.line_segs.is_empty() && is_blank(para) {
         None
     } else {
         state.marker_for_render(doc, para)
@@ -1610,8 +1620,7 @@ fn lays_out_empty(
     fits: bool,
     scope: crate::gso::Scope,
 ) -> bool {
-    para.chars.is_empty()
-        || (fits && marker.is_none() && crate::gso::only_floating_pictures(para, scope))
+    is_blank(para) || (fits && marker.is_none() && crate::gso::only_floating_pictures(para, scope))
 }
 
 fn keep_flags(doc: &Document, para: &Paragraph) -> (bool, bool) {
@@ -2776,7 +2785,7 @@ fn layout_document_pages(
                     // Space-after is left out on purpose: nothing here establishes that an empty
                     // paragraph's gap moves a following anchor, and the raw-vs-half spacing unit
                     // question belongs to #415.
-                    if !para.chars.is_empty() {
+                    if !is_blank(para) {
                         // Its fill and borders cover the line and its spacing, as they do for
                         // text without a line cache.
                         bg_slice_top = Some(line_top);
@@ -3638,7 +3647,7 @@ fn layout_document_pages(
                     .line_segs
                     .get(i + 1)
                     .map_or_else(|| para.wchar_len(), |next| next.text_start);
-                if line_end <= line_start {
+                if line_end <= line_start || is_blank(para) {
                     continue;
                 }
                 let note_end = para_foot_notes.partition_point(|&(offset, _)| offset < line_end);
@@ -10275,7 +10284,7 @@ fn layout_box_para_iter<'a>(
             }
         }
         // A header or footer draws these pictures from its box, so they leave the paragraph blank.
-        let blank = para.chars.is_empty()
+        let blank = is_blank(para)
             || (matches!(text_kind, BoxTextKind::Furniture { .. })
                 && crate::gso::only_pictures(para, |control| {
                     furniture_picture(doc, control, (0.0, 0.0), (0.0, 0.0, 0.0, 0.0)).is_some()
@@ -10474,7 +10483,7 @@ fn layout_box_para_iter<'a>(
                 }
                 BoxParaSelection::Empty => unreachable!("empty selections are skipped above"),
             };
-            if para.chars.is_empty() {
+            if is_blank(para) {
                 // An empty paragraph's cache carries the one line synthesis writes for it, but
                 // every segment of it is zero length, so the loop below skips it and the row
                 // measured as if the blank were not there: a trailing blank stopped adding its
@@ -10513,7 +10522,7 @@ fn layout_box_para_iter<'a>(
                 let line_end = line_segs
                     .get(i + 1)
                     .map_or_else(|| para.wchar_len(), |next| next.text_start);
-                if line_end <= line_start {
+                if line_end <= line_start || is_blank(para) {
                     continue;
                 }
                 let gap_pt = seg.baseline_gap as f32 / 100.0;
@@ -12216,6 +12225,101 @@ mod cached_equation_flow_tests {
                 "keep flags {flags:#x}, column break {column_break}"
             );
         }
+    }
+
+    /// #1038: a bookmark at the end of a paragraph, also of a blank one with a number, changes nothing
+    /// that is drawn: in one column, in two, in two that start below a title or on a new page, and in a cell.
+    #[test]
+    fn a_bookmark_draws_nothing_in_any_column_layout() {
+        let drawn = |columns: &str, blank: usize, marked: &[usize], cached: bool| {
+            let mut doc = hwp_convert::from_markdown("Title\n\n1. A\n2. B\n3. C\n\nText\n\nLast");
+            // Paragraphs with a background show how far each one reaches.
+            doc.header.border_fills.push(hwp_model::BorderFill {
+                bg_color: Some(0x00CC_CCCC),
+                ..Default::default()
+            });
+            let id = hwp_model::BorderFillId(doc.header.border_fills.len() as u16);
+            for shape in &mut doc.header.para_shapes {
+                shape.border_fill_id = id.0;
+            }
+            let paras = &mut doc.sections[0].paragraphs;
+            paras[blank].chars.clear();
+            let mut definition = |at: usize, count| {
+                let mut control = keep_columns(count);
+                control.divider = Some(hwp_model::BorderLine {
+                    line_type: 1,
+                    ..Default::default()
+                });
+                paras[at].controls.push(column_control(control));
+            };
+            match columns {
+                "one" | "cell" => {}
+                "two" => definition(0, 2),
+                _ => {
+                    definition(0, 1);
+                    definition(1, 2);
+                    paras[1].header.break_type |= if columns == "page" { 0x04 } else { 0x02 };
+                }
+            }
+            let Control::Generic(mut mark) = column_control(keep_columns(1)) else {
+                unreachable!()
+            };
+            (mark.ctrl_id, mark.column_def) = (*b"bokm", None);
+            for &at in marked {
+                let index = paras[at].controls.len() as u32;
+                paras[at].controls.push(Control::Generic(mark.clone()));
+                paras[at].chars.push(HwpChar::ExtCtrl {
+                    code: 22,
+                    ctrl_id: *b"bokm",
+                    payload: vec![0; 12],
+                    ctrl_index: Some(index),
+                });
+            }
+            if columns == "cell" {
+                let mut host = hwp_convert::from_markdown("| A |\n|---|");
+                let paras = std::mem::take(&mut doc.sections[0].paragraphs);
+                let tables = host.sections[0].paragraphs.iter_mut();
+                let table = tables
+                    .flat_map(|para| &mut para.controls)
+                    .find_map(|c| match c {
+                        Control::Table(table) => Some(table),
+                        _ => None,
+                    });
+                table.unwrap().cells[0].paragraphs = paras;
+                doc.sections = host.sections;
+            }
+            let mut fonts = crate::fonts::tests::isolated_layout_font(&mut doc);
+            if cached {
+                let mut warnings = RenderIssueAccumulator::new();
+                crate::lineseg::synthesize_linesegs(&mut doc, &mut fonts, &mut warnings);
+            }
+            let laid_out = layout_document(&doc, &mut fonts, &mut RenderIssueAccumulator::new());
+            let pages = laid_out.pages.iter().enumerate();
+            let items = pages.flat_map(|(at, page)| page.items.iter().map(move |item| (at, item)));
+            items
+                .map(|(page, item)| {
+                    let text = match item {
+                        Item::Glyphs { run, y, .. } => format!("{} at {y}", run.text),
+                        _ => String::new(),
+                    };
+                    format!("{page} {text} {:?}", crate::item_bounds(item))
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut wrong = vec![];
+        for columns in ["one", "two", "below", "page", "cell"] {
+            for cached in [false, true] {
+                for blank in 1..6 {
+                    let plain = drawn(columns, blank, &[], cached);
+                    for marked in [&[1][..], &[2], &[3], &[4], &[5], &[0, 1, 2, 3, 4, 5]] {
+                        if drawn(columns, blank, marked, cached) != plain {
+                            wrong.push((columns, cached, blank, marked));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{} {wrong:?}", wrong.len());
     }
 
     /// #880: a listed paragraph that holds only a floating picture takes its number with and
