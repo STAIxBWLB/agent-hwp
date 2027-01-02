@@ -1172,7 +1172,7 @@ pub fn column_paragraph_refusal(index: usize, para: &Paragraph, limit: i32) -> O
                 || (index == 0 && g.ctrl_id == *b"cold" && g.data.is_empty())
                 || matches!(
                     &g.ctrl_id,
-                    b"head" | b"foot" | b"pgnp" | b"nwno" | b"%hlk" | b"%clk"
+                    b"head" | b"foot" | b"pgnp" | b"nwno" | b"%hlk" | b"%clk" | b"bokm"
                 )
         }
         Control::Table(_) => {

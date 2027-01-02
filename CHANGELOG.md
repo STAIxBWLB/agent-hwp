@@ -231,6 +231,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   table on its new page also when it paints nothing. A table that moves to the next column starts
   at its top, without the space before its paragraph. A text paragraph whose first line opens the next page restarts the number on
   that page too.
+- A bookmark in a section with several columns no longer turns the column layout off: `ahwp render`
+  and the lines `ahwp` writes into an `.hwp` used the full text width for the whole section
+  ([#1038](https://github.com/STAIxBWLB/agent-hwp/issues/1038)).
 
 ## [2.9.0]
 

@@ -3081,6 +3081,51 @@ fn a_shape_picture_wider_than_its_column_is_refused() {
     }
 }
 
+/// #1038: a bookmark draws nothing, so a section with several columns breaks its lines and places
+/// its text as it does without one. The marks stand at the end of a paragraph: the line starts after
+/// one in the middle are #1009.
+#[test]
+fn bookmarks_leave_the_columns_as_they_are() {
+    let dir = workspace("bookmarks");
+    let long = |last: &str| para(&format!("{}{last}", "가".repeat(250)));
+    let mut input = spec(json!([long("앞"), para("끝"), long("뒤")]));
+    input["sections"][0]["columns"] = json!({"count":2,"gap_mm":8});
+    compose(&dir, &input, "plain.hwpx");
+    let mut edit = vec!["edit", "plain.hwpx", "-o", "marked.hwpx"];
+    for bookmark in ["앞=>first", "끝=>alone", "뒤=>second"] {
+        edit.extend(["--create-bookmark", bookmark]);
+    }
+    success(run(&dir, &edit));
+
+    let mut plain = Vec::new();
+    for name in ["plain", "marked"] {
+        let (hwpx, hwp) = (format!("{name}.hwpx"), format!("{name}.hwp"));
+        success(run(&dir, &["convert", &hwpx, "-o", &hwp]));
+        let document = hwp5::read_document(&dir.join(&hwp)).unwrap().document;
+        let lines: Vec<Vec<_>> = (document.sections[0].paragraphs[1..].iter())
+            .map(|paragraph| {
+                let mark = (paragraph.controls.iter()).any(|c| c.ctrl_id() == *b"bokm");
+                assert_eq!(
+                    mark,
+                    name == "marked",
+                    "setup: one bookmark in each paragraph"
+                );
+                (paragraph.line_segs.iter())
+                    .map(|line| (line.text_start, line.v_pos, line.col_start, line.seg_width))
+                    .collect()
+            })
+            .collect();
+        assert!(lines[0].len() > 2, "setup: {lines:?}");
+        let boxes = [&hwpx, &hwp].map(|file| paragraph_boxes(&dir, file));
+        if name == "plain" {
+            plain.push((lines, boxes));
+        } else {
+            assert_eq!(lines, plain[0].0, "saved lines");
+            assert_eq!(boxes, plain[0].1, "preview");
+        }
+    }
+}
+
 /// Converting `.hwpx` to `.hwp` marks the paragraphs that define columns as Hangul and compose do:
 /// both bits on the first paragraph of the section, `0x02` on the later ones (#1007).
 #[test]
