@@ -271,14 +271,30 @@ pub fn section_strip_heading(doc: &Document, para: &Paragraph) -> Option<(String
     Some((number.to_string(), title.to_string()))
 }
 
-/// The least width of a section strip: its title cell holds one letter as wide as it is high
-/// between its left and right margins. The unit line synthesis rounds a line to is 4.
-pub fn min_strip_width(doc: &Document) -> i32 {
+/// The number of letters in the longest part of `title` that no line can break: a line never breaks
+/// beside a no-break space.
+pub fn longest_unbroken_part(title: &str) -> usize {
+    let mut before = None;
+    let (mut longest, mut part) = (0, 0);
+    for letter in title.chars() {
+        let joined = letter == '\u{a0}' || before == Some('\u{a0}');
+        part = if joined { part + 1 } else { 1 };
+        longest = longest.max(part);
+        before = Some(letter);
+    }
+    longest
+}
+
+/// The least width of a section strip whose title cell holds `letters` letters as wide as they are
+/// high between its left and right margins. The unit line synthesis rounds a line to is 4.
+pub fn min_strip_width(doc: &Document, letters: usize) -> i32 {
     let letter = style_index(doc, "개요 3")
         .and_then(|i| doc.header.styles.get(usize::from(i)))
         .and_then(|s| doc.header.char_shapes.get(usize::from(s.char_shape.0)))
         .map_or(1000, |s| s.base_size);
-    NUMBER_WIDTH + GAP_WIDTH + 2 * i32::from(CELL_MARGIN) + letter.max(0) + 4
+    let letters = i32::try_from(letters).unwrap_or(i32::MAX);
+    (NUMBER_WIDTH + GAP_WIDTH + 2 * i32::from(CELL_MARGIN) + 4)
+        .saturating_add(letter.max(0).saturating_mul(letters))
 }
 
 /// Replaces every level-3 heading of the form `N. Title` with a 1x3 section strip. Returns how

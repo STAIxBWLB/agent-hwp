@@ -512,7 +512,8 @@ pub fn compile_spec_v2_with_fonts(
                 line.min(hwp_convert::report_blocks::STRIP_WIDTH)
             }
         };
-        refuse_strips_without_room(&document, &body_sources, &width).map_err(under_document)?;
+        refuse_strips_without_room(&document, &body_sources, &width, &in_columned_entry)
+            .map_err(under_document)?;
         hwp_convert::report_blocks::apply_section_strips_with(&mut document, width)
     };
     let body_toc = match body {
@@ -810,25 +811,41 @@ fn refuse_report_blocks_in_columns(
 }
 
 /// A strip has a number cell of a fixed width, so a narrow page or column leaves its title no room.
+/// Beside a column the letters that no-break spaces join have to fit on one line too: they would
+/// reach into the next column (#984).
 fn refuse_strips_without_room(
     document: &hwp_model::Document,
     sources: &document_spec::BodySources,
     width: &impl Fn(usize, usize) -> i32,
+    in_columns: &impl Fn(usize) -> bool,
 ) -> Result<(), ComposeError> {
-    let least = hwp_convert::report_blocks::min_strip_width(document);
+    use hwp_convert::report_blocks::{
+        longest_unbroken_part, min_strip_width, section_strip_heading,
+    };
     for (at, section) in document.sections.iter().enumerate() {
         for (index, paragraph) in section.paragraphs.iter().enumerate() {
-            let width = width(at, index);
-            if width < least
-                && hwp_convert::report_blocks::section_strip_heading(document, paragraph).is_some()
-            {
+            let Some((_, title)) = section_strip_heading(document, paragraph) else {
+                continue;
+            };
+            let joined = if in_columns(at) {
+                longest_unbroken_part(&title).max(1)
+            } else {
+                1
+            };
+            let (width, least) = (width(at, index), min_strip_width(document, joined));
+            if width < least {
                 let mm = |unit: i32| f64::from(unit) * 25.4 / 7200.;
                 return Err(compile_error(
                     sources.path(at, index),
                     format!(
-                        "a section strip needs a line of at least {:.3} mm, and a line there is {:.3} mm. Use a wider page, smaller side margins or fewer columns, or turn section_strips off",
+                        "a section strip needs a line of at least {:.3} mm, and a line there is {:.3} mm. Use {}a wider page, smaller side margins or fewer columns, or turn section_strips off",
                         mm(least),
-                        mm(width)
+                        mm(width),
+                        if joined > 1 {
+                            "ordinary spaces for the no-break spaces in the title, "
+                        } else {
+                            ""
+                        }
                     ),
                 ));
             }

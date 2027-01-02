@@ -1711,6 +1711,48 @@ fn a_section_strip_without_room_for_its_title_is_refused() {
     }
 }
 
+/// #984: a line never breaks beside a no-break space, so letters that such spaces join would reach
+/// into the next column. A document without columns keeps its strip of 150 mm.
+#[test]
+fn a_section_strip_title_joined_by_no_break_spaces_is_refused_in_a_narrow_column() {
+    let dir = workspace("strip-joined");
+    let input = |count: u32, width: u32, title: &str| {
+        let heading =
+            json!({"type":"paragraph","style":"개요 3","runs":[{"type":"text","text":title}]});
+        let blocks = match count {
+            1 => json!([heading]),
+            _ => json!([{"type":"columns","count":count,"gap_mm":5}, heading]),
+        };
+        let mut document = spec(blocks);
+        document["page"] =
+            json!({"width_mm":width,"height_mm":297,"margin_left_mm":20,"margin_right_mm":20});
+        document["styles"] = json!({"개요 3":{}});
+        json!({"version":"2.0","document":document,"report_blocks":{"section_strips":true}})
+    };
+    let joined = "1. 사\u{a0}업\u{a0}개\u{a0}요";
+    for file in ["joined.hwpx", "joined.hwp"] {
+        for expected in [
+            "$.document.sections[0].blocks[1]",
+            "Use ordinary spaces for the no-break spaces in the title",
+        ] {
+            refused(&dir, &input(2, 105, joined), file, expected);
+        }
+        compose(&dir, &input(2, 105, "1. 사 업 개 요"), file);
+        compose(&dir, &input(2, 148, joined), file);
+        for (width, strip) in [(210, 42520), (105, 18424)] {
+            let doc = compose(&dir, &input(1, width, joined), file);
+            let widths: Vec<i32> = (doc.sections[0].paragraphs.iter())
+                .flat_map(|p| &p.controls)
+                .filter_map(|c| match c {
+                    Control::Table(t) => Some(t.cells.iter().map(|c| c.width.0).sum()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(widths, [strip], "{file} {width}");
+        }
+    }
+}
+
 fn synthesized(mut doc: Document) -> Document {
     if doc.sections[0].paragraphs[0].line_segs.is_empty() {
         hwp_render::lineseg::synthesize_linesegs(
