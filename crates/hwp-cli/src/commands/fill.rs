@@ -1185,7 +1185,7 @@ fn write_ir_fill(
     let verify_staged = |staged: &Path, writer_report: &hwp_model::WriteReport| {
         crate::commands::reject_preservation_loss("fill", &writer_report.preservation)?;
         ensure_valid_document(staged)?;
-        crate::commands::edit::verify_document(staged, edited)?;
+        crate::commands::edit::verify_output(staged, Some(edited), Some(original))?;
         Ok(())
     };
     let hwp_source_and_output = original.meta.source_format == "hwp5"

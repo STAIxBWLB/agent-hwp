@@ -117,7 +117,7 @@ pub(super) fn execute(
                 )?,
             );
             crate::commands::reject_preservation_loss("apply_form_bindings", &report.preservation)?;
-            verify_bound_output(stage, prepared.document())?;
+            verify_bound_output(stage, prepared.document(), Some(&original))?;
             let bytes = std::fs::read(stage).context(
                 "staged_native_readback 실패: 게시 전 native 후보를 읽지 못했습니다. 출력을 게시하지 않았습니다. 출력 디렉터리의 읽기·쓰기 권한과 디스크 여유 공간을 확인한 뒤 다시 실행하세요",
             )?;
@@ -182,8 +182,12 @@ fn write_bound_output(
         .map_err(|error| native_failure(NativePhase::Write, &error))
 }
 
-fn verify_bound_output(output: &Path, expected: &hwp_model::Document) -> anyhow::Result<()> {
-    super::verify_output(output, Some(expected))
+fn verify_bound_output(
+    output: &Path,
+    expected: &hwp_model::Document,
+    original: Option<&hwp_model::Document>,
+) -> anyhow::Result<()> {
+    super::verify_output(output, Some(expected), original)
         .map_err(|error| native_failure(NativePhase::Verify, &error))
 }
 
@@ -391,7 +395,7 @@ mod tests {
         let actual = hwp_convert::from_markdown("original");
         hwpx::write_document(&actual, &output).unwrap();
         let expected = hwp_convert::from_markdown("PRIVATE_VALUE");
-        let error = verify_bound_output(&output, &expected).unwrap_err();
+        let error = verify_bound_output(&output, &expected, None).unwrap_err();
         let message = format!("{error:#}");
         assert!(
             message.contains("verify_semantic_mismatch"),
@@ -409,11 +413,11 @@ mod tests {
         let workspace = Workspace::new("readback");
         let output = workspace.0.join("PRIVATE_VALUE.hwpx");
         let expected = hwp_convert::from_markdown("PRIVATE_VALUE");
-        let missing = verify_bound_output(&output, &expected).unwrap_err();
+        let missing = verify_bound_output(&output, &expected, None).unwrap_err();
         assert!(missing.to_string().contains("verify_readback_io"));
         assert!(!format!("{missing:#}").contains("PRIVATE_VALUE"));
         std::fs::write(&output, b"PRIVATE_VALUE invalid package").unwrap();
-        let corrupt = verify_bound_output(&output, &expected).unwrap_err();
+        let corrupt = verify_bound_output(&output, &expected, None).unwrap_err();
         assert!(corrupt.to_string().contains("verify_readback_package"));
         assert!(!format!("{corrupt:#}").contains("PRIVATE_VALUE"));
     }

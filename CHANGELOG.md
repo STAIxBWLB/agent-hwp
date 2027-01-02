@@ -223,6 +223,11 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   nothing when it cannot tell what `current` serves; a destination that takes no new directory is
   refused with exit 2, and so is a `current` that cannot be looked up
   ([#1042](https://github.com/STAIxBWLB/agent-hwp/issues/1042)).
+- `scripts/hancom-regression.sh` refuses a destination inside the repository in any spelling, such as
+  another case on a volume that ignores case. It also refuses a name with a tab or a line break
+  and a path it cannot check, takes the directories it made away again when it refuses, and gives the same
+  answer with `CDPATH` set
+  ([#1066](https://github.com/STAIxBWLB/agent-hwp/issues/1066)).
 - Reading `.hwpx` skips elements inside a table's `hp:inMargin`, and keeps an empty paragraph that a
   table cell writes as a self-closing `hp:p`
   ([#991](https://github.com/STAIxBWLB/agent-hwp/issues/991)).
@@ -263,8 +268,15 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   and the lines `ahwp` writes into an `.hwp` used the full text width for the whole section.
   Beside an inline picture or table that stands alone in its paragraph, a bookmark also leaves the
   height of that line as it is. A paragraph that holds only a bookmark is drawn as a blank one
-  in every preview, without a list marker
-  ([#1038](https://github.com/STAIxBWLB/agent-hwp/issues/1038)).
+  in every preview, without a list marker. At the end of a cell, of a line or of its last empty
+  line it moves nothing either, and `ahwp edit --create-bookmark` keeps the saved lines of the
+  paragraph ([#1038](https://github.com/STAIxBWLB/agent-hwp/issues/1038)).
+- An edit of an `.hwp` gives a changed paragraph with a column definition its column bit when the
+  original lacked it, as Hangul and `ahwp compose` do. A paragraph that is only laid out
+  again keeps its header. `ahwp edit --verify`, `fill` and `redact --verify` notice when a changed
+  paragraph is written without the bit, except for the one that holds the section definition.
+  After paragraphs were added or removed, only the last one of the body is marked as the last
+  ([#1037](https://github.com/STAIxBWLB/agent-hwp/issues/1037)).
 - `ahwp edit` keeps the column width and position of the lines it breaks again in a `.hwp` with equal
   columns. It stored them as wide as the page body. The text below a changed paragraph space or a
   grown table moves with it there
