@@ -3139,6 +3139,11 @@ fn layout_document_pages(
                         if switched_columns {
                             para_top = Some(first.baseline + first_dy - first.ascent(max_size));
                         }
+                        // The objects of a paragraph go with its text below an earlier picture.
+                        if host_float.is_none() && push.is_some_and(|(at, _)| at == 0) {
+                            para_top = Some(top + first_dy);
+                            b20_anchor = b20_anchor.and(b20_anchor_at(top + first_dy, band));
+                        }
                     }
                     let text_bottom = (last_y + last_dy + descent + extra).max(grid_bottom);
                     if flowing {

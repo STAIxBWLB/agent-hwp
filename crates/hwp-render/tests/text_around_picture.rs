@@ -767,6 +767,44 @@ fn a_paragraph_with_a_picture_over_or_behind_it_stays_beside_the_picture() {
     }
 }
 
+/// A picture over or behind the text keeps its place in its paragraph when the picture above moves
+/// the whole paragraph down, and stays where it is when only later lines move.
+#[test]
+fn a_picture_over_or_behind_a_paragraph_goes_with_its_first_line() {
+    for (spacing, wrap, down) in [CORNER, PROBE].into_iter().flat_map(|spacing| {
+        [TextWrap::InFrontOfText, TextWrap::BehindText]
+            .into_iter()
+            .flat_map(move |wrap| [0, 700].map(|down| (spacing, wrap, down)))
+    }) {
+        let mut plain = document(&[3, 40, 3], spacing);
+        anchor(&mut plain, 1, picture(wrap, (5670, 5670), (30000, down)));
+        let before = draw(&plain);
+        let second = before.lines[1].top;
+        // Below the first paragraph, and below the first line of the second one.
+        for (at, moves) in [(second + 200, true), (second + 2000, false)] {
+            let what = format!("{spacing:?}, {wrap:?}, offset {down}, picture at {at}");
+            let mut doc = plain.clone();
+            anchor(
+                &mut doc,
+                0,
+                picture(TextWrap::TopAndBottom, (18000, 9000), (0, at)),
+            );
+            let drawn = draw(&doc);
+            let moved = drawn.lines[1].top - second;
+            assert_eq!(moved > 0, moves, "{what}: line moved by {moved}");
+            assert_ne!(tops(&drawn)[2], tops(&before)[2], "{what}: second line");
+            let stamp = |drawn: &Drawn| {
+                let wide = 5670;
+                let found = drawn.pictures.iter().find(|p| (p.3 - p.1 - wide).abs() < 3);
+                found
+                    .unwrap_or_else(|| panic!("{what}: no small picture"))
+                    .2
+            };
+            assert_near(&[stamp(&drawn)], &[stamp(&before) + moved], &what);
+        }
+    }
+}
+
 /// A tab stop keeps its distance from the edge of the column when the line starts beside a picture.
 #[test]
 fn a_tab_stop_beside_a_picture_is_measured_from_the_column() {

@@ -765,7 +765,8 @@ as at its sides, not only their advance. When a line beside a SQUARE picture wou
 wider than the room there (the list marker, or letters that no break may separate), the first line
 that meets the picture and every line after it start below the picture; lines above the picture stay
 where they are. Letters that no break may separate and that fit a line but not the rest of it move to
-the next line together.
+the next line together. The objects of a paragraph keep their distance from its first line when a
+picture of an earlier paragraph moves that line down on its page.
 
 Saved lines beside or below a picture are drawn where they are saved; when a line above them grew,
 they and the picture move down by the same distance. A later paragraph starts below the picture all
