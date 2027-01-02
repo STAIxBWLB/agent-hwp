@@ -1139,6 +1139,112 @@ fn saved_lines_pushed_onto_a_picture_go_below_it() {
     assert_near(&[last.top], &[5000 + 9000], "line top");
 }
 
+/// The height of the body of `doc`.
+fn body_height(doc: &Document) -> i32 {
+    let page = doc.sections[0].section_def().and_then(|def| def.page);
+    let page = page.expect("page definition");
+    let margins =
+        page.margin_top.0 + page.margin_header.0 + page.margin_bottom.0 + page.margin_footer.0;
+    page.height.0 - margins
+}
+
+/// No line has letters inside the picture on its page.
+fn assert_clear(drawn: &Drawn, what: i32) {
+    for &(page, left, top, right, bottom) in &drawn.pictures {
+        for line in drawn.lines.iter().filter(|line| line.page == page) {
+            let beside = line.start + 2 >= right || line.end <= left + 2;
+            let apart = line.top + 1000 <= top + 2 || line.top + 2 >= bottom;
+            assert!(
+                beside || apart,
+                "{what}: a line at {} over the picture at {top}..{bottom}",
+                line.top
+            );
+        }
+    }
+}
+
+/// After a line that grew, the first saved line below text without saved lines also keeps the space
+/// before its paragraph. The picture is tested against the line with that space.
+#[test]
+fn a_saved_line_pushed_down_by_its_space_before_clears_the_picture() {
+    for offset in (1000..12_000).step_by(100) {
+        let mut doc = document(&[1, 3, 3, 3], (1200, 0));
+        grow_line(&mut doc, 0);
+        let pic = picture(TextWrap::Square, (18000, 3000), (0, offset));
+        anchor(&mut doc, 1, pic);
+        save_lines(
+            &mut doc,
+            &[&[(0, 0, WIDTH, 0)], &[], &[(3200, 0, WIDTH, 0)], &[]],
+        );
+        assert_clear(&draw(&doc), offset);
+    }
+}
+
+/// A single saved line that is too short for its text is wrapped again, and the picture is tested
+/// against every line that makes.
+#[test]
+fn a_single_saved_line_that_wraps_again_clears_the_picture() {
+    for offset in (1600..14_000).step_by(200) {
+        let mut doc = document(&[3, 48], (0, 0));
+        let pic = picture(TextWrap::Square, (18000, 3000), (0, offset));
+        anchor(&mut doc, 0, pic);
+        save_lines(&mut doc, &[&[], &[(1600, 0, WIDTH, 0)]]);
+        let drawn = draw(&doc);
+        assert_eq!(drawn.lines.len(), 4, "{offset}");
+        assert_clear(&drawn, offset);
+    }
+}
+
+/// A saved line that goes below a picture near the end of the body moves to the next page when it
+/// does not fit under the picture.
+#[test]
+fn a_saved_line_below_a_picture_at_the_body_end_goes_to_the_next_page() {
+    for (short, page) in [(1000, 0), (900, 1), (0, 1)] {
+        let mut doc = document(&[3, 3], (0, 0));
+        let height = body_height(&doc) - 5000 - short;
+        let pic = picture(TextWrap::Square, (18000, height), (0, 5000));
+        anchor(&mut doc, 0, pic);
+        save_lines(&mut doc, &[&[], &[(6000, 0, WIDTH, 0)]]);
+        let drawn = draw(&doc);
+        let last = drawn.lines.last().expect("line");
+        assert_eq!(last.page, page, "{short}");
+        let top = if page == 0 { 5000 + height } else { 0 };
+        assert_near(&[last.top], &[top], "line top");
+    }
+}
+
+/// The last line of text beside a picture, or below one that leaves no room beside it, may end
+/// exactly at the end of the body.
+#[test]
+fn text_around_a_picture_may_end_exactly_at_the_body_end() {
+    for size in [(18000, 9000), (WIDTH - 500, 5000)] {
+        for paragraph_top in 0..60 {
+            let lines_of = |spare: Option<i32>| {
+                let mut doc = document(&[3, 48], (0, 0));
+                anchor(&mut doc, 0, picture(TextWrap::Square, size, (0, 0)));
+                let last = draw(&doc).lines.last().expect("line").top;
+                let cut = spare.map_or(0, |spare| body_height(&doc) - last - LINE - spare);
+                for control in &mut doc.sections[0].paragraphs[0].controls {
+                    if let Control::SectionDef(section) = control {
+                        let page = section.page.as_mut().expect("page definition");
+                        // Another sum of page top and line heights rounds differently.
+                        page.margin_top.0 += 7 * paragraph_top;
+                        page.height.0 += 7 * paragraph_top - cut;
+                    }
+                }
+                draw(&doc)
+            };
+            let what = format!("{size:?} {paragraph_top}");
+            let (roomy, exact, short) = (lines_of(None), lines_of(Some(0)), lines_of(Some(-3)));
+            assert!(exact.lines.iter().all(|line| line.page == 0), "{what}");
+            assert_near(&tops(&exact), &tops(&roomy), &what);
+            assert_eq!(starts(&exact), starts(&roomy), "{what}");
+            assert_eq!(short.lines.last().expect("line").page, 1, "{what}");
+            assert_clear(&short, paragraph_top);
+        }
+    }
+}
+
 /// An equation that grows its line moves the saved lines below it and the picture among them by the
 /// same distance, so the lines beside the picture stay beside it.
 #[test]

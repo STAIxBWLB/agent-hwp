@@ -1992,6 +1992,8 @@ fn layout_document_pages(
         let mut content_bottom = body_top;
         // The picture the text below keeps clear of (#989), while it is on the current page.
         let mut text_float: Option<WrapBox> = None;
+        // The page on which a picture pushed the flow down, so that saved lines can leave it.
+        let mut below_picture: Option<usize> = None;
         let mut skipped_controls = 0usize;
         let mut paras_on_page = 0usize;
 
@@ -2241,6 +2243,62 @@ fn layout_document_pages(
                     band: index,
                 }
             };
+            let marker = body_marker(&mut list_state, doc, para);
+            // The saved lines as the flow puts them, to test a picture against.
+            let (saved_lines, saved_origin, saved_top) = if text_float.is_some() {
+                let geom = para_geometry(doc, para);
+                let origin = band_origin_on(switch_top, pages.len());
+                let mut flow = equation_flow;
+                let top = para.line_segs.first().map_or(content_bottom, |seg| {
+                    flow.place(
+                        seg,
+                        seg.v_pos < prev_v_pos,
+                        true,
+                        origin + seg.v_pos as f32 / 100.0,
+                        content_bottom,
+                        geom.spacing_top,
+                    )
+                });
+                let mut lines = para.line_segs.clone();
+                if let [seg] = para.line_segs[..] {
+                    // The body wraps a single saved line again when its text is too wide for it.
+                    let mut drawn_lines = |slack: f32| {
+                        let mut trial = warnings.scratch();
+                        let wrap = wrap_body(
+                            store,
+                            doc,
+                            &page,
+                            para,
+                            (
+                                body_left + seg.col_start as f32 / 100.0 - geom.left,
+                                content_bottom,
+                            ),
+                            seg.seg_width as f32 / 100.0 * slack + geom.left + geom.right,
+                            marker.as_deref(),
+                            &notes,
+                            &page_numbers,
+                            section_measures_equations && !switched_columns,
+                            None,
+                            &crate::tab::tab_stops(doc, para),
+                            None,
+                            &mut trial,
+                        );
+                        warnings.absorb_budget(&trial);
+                        wrap.lines.len()
+                    };
+                    if drawn_lines(CACHE_OVERFLOW_TOLERANCE) > 1 {
+                        let step = seg.line_height + seg.line_spacing.max(0);
+                        lines.extend((1..drawn_lines(1.0) as i32).map(|n| hwp_model::LineSeg {
+                            v_pos: seg.v_pos + n * step,
+                            flags: seg.flags & !0x3,
+                            ..seg
+                        }));
+                    }
+                }
+                (lines, (body_left, origin + flow.shift), top)
+            } else {
+                (Vec::new(), (0.0, 0.0), 0.0)
+            };
             // Whether an object in the paragraph leaves the text its room: a picture or a drawing in
             // a layer, a picture without data, which is not drawn, or a table in a layer that fits
             // the page there (#989).
@@ -2275,14 +2333,7 @@ fn layout_document_pages(
             // object of its own that takes room and one that changes the columns start below it.
             if let Some(placed) = text_float
                 && (placed.page != pages.len()
-                    || placed.covers(
-                        &para.line_segs,
-                        (
-                            body_left,
-                            band_origin_on(switch_top, pages.len()) + equation_flow.shift,
-                        ),
-                        content_bottom,
-                    )
+                    || placed.covers(&saved_lines, saved_origin, saved_top)
                     || body_column_definition(para).is_some()
                     || para
                         .controls
@@ -2292,6 +2343,7 @@ fn layout_document_pages(
             {
                 if placed.page == pages.len() {
                     content_bottom = content_bottom.max(placed.bottom);
+                    below_picture = Some(pages.len());
                 }
                 text_float = None;
             }
@@ -2587,7 +2639,6 @@ fn layout_document_pages(
                 // Table-relative host-line placement and wrap mode are outside #570.
                 geom.spacing_top = 0.0;
             }
-            let marker = body_marker(&mut list_state, doc, para);
 
             // Top of this paragraph's first line, used as its table anchor.
             let mut para_top: Option<f32> = None;
@@ -2762,7 +2813,10 @@ fn layout_document_pages(
                         warnings.absorb_budget(&trial);
                         let down = wrap.push.map_or(0.0, |(_, down)| down);
                         if wrap.lines.last().is_some_and(|line| {
-                            line.baseline + down + line.descent(wrap.max_size) <= body_bottom
+                            !exceeds_in_units(
+                                line.baseline + down + line.descent(wrap.max_size),
+                                body_bottom,
+                            )
                         }) {
                             b20_anchor = Some(anchor);
                             host_float = Some(placed);
@@ -2840,8 +2894,10 @@ fn layout_document_pages(
                             dy = down;
                         }
                         let line_end = line.baseline + dy + line.descent(max_size);
-                        // The empty line of an inline table can end where the table does.
-                        let overflows = if lone_inline_table {
+                        // The empty line of an inline table can end where the table does. Lines
+                        // around a picture are compared as `wrap_body` compares them.
+                        let overflows = if lone_inline_table || host_float.or(text_float).is_some()
+                        {
                             exceeds_in_units(line_end, body_bottom)
                         } else {
                             line_end > body_bottom
@@ -3280,8 +3336,6 @@ fn layout_document_pages(
                 // and synthesized caches. Without either boundary flag, use
                 // the v_pos-reset heuristic.
                 let measured = measured_lines.get(i).copied().unwrap_or_default();
-                let gap =
-                    equation_flow.gap_before(seg, seg.v_pos < prev_v_pos, i == 0, geom.spacing_top);
                 let suppress_reset = equation_flow.active && seg.flags & 0x3 == 0;
                 // A one-column return can fit just one line on the first
                 // page. A second zero then starts a page without a flag. The cache
@@ -3325,28 +3379,25 @@ fn layout_document_pages(
                 let height = measured.height(seg);
                 let band_origin = band_origin_on(switch_top, pages.len());
                 let stored_top = band_origin + seg.v_pos as f32 / 100.0;
-                let suppressed = seg.v_pos < prev_v_pos && suppress_reset;
-                if suppressed {
-                    equation_flow.shift = content_bottom + gap - stored_top;
-                }
-                let flow_top = content_bottom
-                    + if equation_flow.active
-                        && equation_flow.after_cacheless
-                        && i == 0
-                        && !suppressed
-                    {
-                        geom.spacing_top
-                    } else {
-                        0.0
-                    };
+                let flow_top = equation_flow.place(
+                    seg,
+                    seg.v_pos < prev_v_pos,
+                    i == 0,
+                    stored_top,
+                    content_bottom,
+                    geom.spacing_top,
+                );
                 let shifted_top = if beside {
                     part_top
                 } else {
                     (stored_top + equation_flow.shift).max(flow_top)
                 };
                 let overflow = !saved_boundary
-                    && (equation_flow.active || measured.grows)
-                    && shifted_top + height > body_bottom;
+                    && ((equation_flow.active || measured.grows)
+                        && shifted_top + height > body_bottom
+                        || below_picture == Some(pages.len())
+                            && shifted_top > stored_top + 0.02
+                            && exceeds_in_units(shifted_top + height, body_bottom));
                 let is_boundary = saved_boundary || overflow;
                 let page_break = saved_page_break || overflow;
                 if is_boundary {
@@ -11555,7 +11606,7 @@ fn measure_cached_equation_lines(
 
 type ProjectedCellLines = Vec<Vec<hwp_model::LineSeg>>;
 
-#[derive(Default)]
+#[derive(Default, Clone, Copy)]
 struct CachedEquationFlow {
     active: bool,
     shift: f32,
@@ -11564,6 +11615,30 @@ struct CachedEquationFlow {
 }
 
 impl CachedEquationFlow {
+    /// Moves the flow when it suppresses the page start of `line`, and returns the height the
+    /// line cannot start above.
+    fn place(
+        &mut self,
+        line: &hwp_model::LineSeg,
+        reset: bool,
+        first: bool,
+        stored_top: f32,
+        content_bottom: f32,
+        paragraph_top: f32,
+    ) -> f32 {
+        let suppressed = reset && self.active && line.flags & 0x3 == 0;
+        if suppressed {
+            self.shift =
+                content_bottom + self.gap_before(line, true, first, paragraph_top) - stored_top;
+        }
+        content_bottom
+            + if self.active && self.after_cacheless && first && !suppressed {
+                paragraph_top
+            } else {
+                0.0
+            }
+    }
+
     fn finish_line(&mut self, line: &hwp_model::LineSeg, paragraph_bottom: f32) {
         self.after_cacheless = false;
         self.previous = Some((
