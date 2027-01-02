@@ -844,19 +844,44 @@ pub struct CellOrigin {
     source: Option<(u32, i32)>,
     /// From [`mark_cell_origins`] to [`drop_stale_cell_lines`].
     in_batch: bool,
-    before_column: Option<(std::sync::Arc<ColumnsBefore>, CellBefore)>,
+    steps: Option<std::sync::Arc<TableSteps>>,
 }
 
-/// The columns of a table before the first one was added to it in a batch.
+/// The changes of a table since a batch first added a column to it, so that they can be made again
+/// without one that was deleted later. A column keeps its number through them.
 #[derive(Debug, Clone)]
-struct ColumnsBefore {
-    /// The former place of each column of today, none for an added one.
-    places: Vec<Option<u16>>,
-    widths: Vec<i32>,
+pub struct TableSteps {
+    /// The table before them, its cells without text, with the columns `0..cols`.
+    pub start: Table,
+    /// The numbers of the columns the table has now.
+    pub columns: Vec<u32>,
+    pub next: u32,
+    pub steps: Vec<TableStep>,
 }
 
-/// The stored width, the column and the span a cell had with those columns.
-type CellBefore = (HwpUnit, u16, u16);
+#[derive(Debug, Clone)]
+pub enum TableStep {
+    AddRows {
+        at: Option<u16>,
+        count: usize,
+        template: Option<u16>,
+    },
+    DeleteRow(u16),
+    Merge {
+        rows: (u16, u16),
+        columns: Vec<u32>,
+    },
+    Split {
+        row: u16,
+        columns: Vec<u32>,
+    },
+    AddColumns {
+        /// The columns before the added ones.
+        left: Vec<u32>,
+        added: Vec<u32>,
+    },
+    DeleteColumn(u32),
+}
 
 impl CellOrigin {
     /// Whether the cell is part of an edit that ends with [`drop_stale_cell_lines`].
@@ -1002,86 +1027,20 @@ impl Table {
             .collect()
     }
 
-    /// Notes the cells before `count` columns are added at `at`, in a batch. Columns share the width of
-    /// the table in whole units, so deleting them again would leave the others some units off (#1069).
-    /// `widths` are those of the columns.
-    pub fn note_added_columns(&mut self, at: u16, count: u16, widths: Vec<i32>) {
-        if self.cells.iter().all(|c| c.origin.before_column.is_none()) {
-            if !self.cells.iter().any(|c| c.origin.in_batch) {
-                return;
-            }
-            let columns = std::sync::Arc::new(ColumnsBefore {
-                places: (0..self.cols).map(Some).collect(),
-                widths,
-            });
-            for cell in &mut self.cells {
-                let before = (cell.width, cell.col, cell.col_span);
-                cell.origin.before_column = Some((columns.clone(), before));
-            }
+    /// The steps of the batch that changes this table. Each cell holds them, because any of them can go;
+    /// this takes them from all.
+    pub fn take_steps(&mut self) -> Option<TableSteps> {
+        let mut found = None;
+        for cell in &mut self.cells {
+            found = cell.origin.steps.take().or(found);
         }
-        self.change_places(|places| {
-            places.splice(
-                usize::from(at)..usize::from(at),
-                vec![None; usize::from(count)],
-            );
-        });
+        found.map(std::sync::Arc::unwrap_or_clone)
     }
 
-    /// Notes that the column at `at` is gone. When it was the last of the added ones and no other
-    /// went, each cell gets its stored width back. A cell with other columns than then, or a new one,
-    /// takes the width of its columns.
-    pub fn note_deleted_column(&mut self, at: u16) {
-        let Some(columns) = self.change_places(|places| {
-            places.remove(usize::from(at));
-        }) else {
-            return;
-        };
-        let same = (columns.places.iter().zip(0..)).all(|(&place, now)| place == Some(now));
-        if !same || columns.places.len() != columns.widths.len() {
-            return;
-        }
-        let before = |cell: &Cell| {
-            let (_, (width, col, span)) = cell.origin.before_column.as_ref()?;
-            ((*col, *span) == (cell.col, cell.col_span)).then_some(*width)
-        };
-        let mut single = vec![None; columns.widths.len()];
-        for cell in self.cells.iter().filter(|cell| cell.col_span == 1) {
-            let column = &mut single[usize::from(cell.col)];
-            *column = before(cell).map(|width| width.0).max(*column);
-        }
+    pub fn set_steps(&mut self, steps: Option<TableSteps>) {
+        let steps = steps.map(std::sync::Arc::new);
         for cell in &mut self.cells {
-            cell.width = before(cell).unwrap_or_else(|| {
-                let columns = single.iter().zip(&columns.widths).skip(cell.col.into());
-                let widths = columns.take(cell.col_span.into());
-                HwpUnit(widths.map(|(single, width)| single.unwrap_or(*width)).sum())
-            });
-        }
-        self.forget_columns();
-    }
-
-    fn change_places(
-        &mut self,
-        change: impl FnOnce(&mut Vec<Option<u16>>),
-    ) -> Option<std::sync::Arc<ColumnsBefore>> {
-        let mut noted = self
-            .cells
-            .iter()
-            .filter_map(|c| c.origin.before_column.as_ref());
-        let mut columns = ColumnsBefore::clone(&noted.next()?.0);
-        change(&mut columns.places);
-        let columns = std::sync::Arc::new(columns);
-        for cell in &mut self.cells {
-            if let Some((noted, _)) = &mut cell.origin.before_column {
-                *noted = columns.clone();
-            }
-        }
-        Some(columns)
-    }
-
-    /// Forgets the noted columns: another change gave them new widths.
-    pub fn forget_columns(&mut self) {
-        for cell in &mut self.cells {
-            cell.origin.before_column = None;
+            cell.origin.steps = steps.clone();
         }
     }
 }
@@ -1097,7 +1056,7 @@ pub fn mark_cell_origins(doc: &mut crate::Document) {
                     cell.origin = CellOrigin {
                         source: Some((*next, width)),
                         in_batch: true,
-                        before_column: None,
+                        steps: None,
                     };
                     *next = next.saturating_add(1);
                 }
@@ -1124,7 +1083,7 @@ pub fn drop_stale_cell_lines(doc: &mut crate::Document) {
                 let widths = table.cell_text_widths();
                 for (cell, width) in table.cells.iter_mut().zip(widths) {
                     cell.origin.in_batch = false;
-                    cell.origin.before_column = None;
+                    cell.origin.steps = None;
                     if (cell.origin.source).is_some_and(|(_, before)| before != width) {
                         for para in &mut cell.paragraphs {
                             para.line_segs.clear();

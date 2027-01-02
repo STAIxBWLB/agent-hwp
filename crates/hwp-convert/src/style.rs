@@ -238,7 +238,7 @@ pub fn style_table(
     }
 
     let widths = column_widths(&weights, total_width, cols);
-    table.forget_columns();
+    table.set_steps(None);
     for cell in &mut table.cells {
         // A horizontally merged cell owns every column it spans, so its width is the SUM over
         // `col..col + col_span`. Assigning only `widths[col]` shrank a spanning header to its
