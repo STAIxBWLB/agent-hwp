@@ -129,6 +129,11 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   (#1070). In a two-column body a paragraph that holds only a picture took two or three, so the
   report of a large document ended earlier than it had to. Over the limit, the parts that open first in the document are kept and nothing
   after the first part that is left out; the order of the rows is as before.
+- `ahwp render --layout-json` no longer reports one box over both columns of a page for a paragraph
+  whose text is in one column and whose picture, chart or floating table is in the other. Each
+  column has its own row, and an object belongs to the column it is drawn in. A paragraph whose text
+  runs over the whole body keeps one row on a page. The letters of a chart in a body paragraph no
+  longer count as source characters of the paragraph. The drawn page does not change (#1071).
 - `ahwp render` paints the shading of a paragraph above every picture behind the text, as Hangul does
   (#992). A page with such a picture in its body used to move the shading of all its paragraphs below
   the behind-text pictures, those of the header and footer included, so the picture hid the shading.
@@ -201,7 +206,7 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   column, each with the characters drawn there (#1010). Without a gap between the columns, or when a
   file has no saved lines and the text moves to the next column inside a paragraph, it could report
   one box over both columns. A picture or table anchored in the paragraph belongs to the row of the
-  column it is anchored in, and the letters of its caption, of a chart or of an equation are not
+  column it is drawn in (#1071), and the letters of its caption, of a chart or of an equation are not
   counted as characters of a paragraph in columns. `source_chars` of a list item in the body no
   longer counts the characters of its number or bullet. A paragraph that holds only a chart now has
   a `para` segment in the segments output, so its layout row has an id to join to. The drawn page
