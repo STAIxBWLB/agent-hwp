@@ -84,8 +84,7 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - The layout report (`ahwp render --layout-json`) lists up to 100,000 parts of paragraphs, tables
   and cells. A part that draws nothing and is not listed no longer takes one of those places
   (#1070). In a two-column body a paragraph that holds only a picture took two or three, so the
-  report of a large document ended earlier than it had to, and so did a repeated header row whose
-  text draws nothing. Over the limit, the parts that open first in the document are kept and nothing
+  report of a large document ended earlier than it had to. Over the limit, the parts that open first in the document are kept and nothing
   after the first part that is left out; the order of the rows is as before.
 - `ahwp render` paints the shading of a paragraph above every picture behind the text, as Hangul does
   (#992). A page with such a picture in its body used to move the shading of all its paragraphs below
