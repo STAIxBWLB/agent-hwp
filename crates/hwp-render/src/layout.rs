@@ -2380,8 +2380,8 @@ fn layout_document_pages(
             };
             // At the top of a page a plain one stays there without that space, where it does not
             // fit below it: no page has more room (#987).
-            let opens_page = !flowing
-                && (explicit_page || (paras_on_page == 0 && content_bottom <= body_top))
+            let opens_page = (explicit_page
+                || (!flowing && paras_on_page == 0 && content_bottom <= body_top))
                 && plain_line.is_some_and(|line| {
                     let line = line.max(letters) as f32 / 100.0;
                     let space_before = para_geometry(doc, para).spacing_top;
@@ -2752,7 +2752,11 @@ fn layout_document_pages(
                             .map(|line| line.ascent(max_size) + line.descent(max_size))
                             .fold(line_advance, f32::max),
                     };
-                    if tallest_line > body_bottom - body_top {
+                    let too_tall = match table_line {
+                        Some(_) => exceeds_in_units(tallest_line, body_bottom - body_top),
+                        None => tallest_line > body_bottom - body_top,
+                    };
+                    if too_tall {
                         warnings.push_once(
                             RenderIssueCode::ParagraphLineContentOverflow,
                             format!("{:.0}", tallest_line - (body_bottom - body_top)),
@@ -2806,7 +2810,8 @@ fn layout_document_pages(
                         // Any other line is added in the order of `line_end` and compared without
                         // rounding.
                         let fits_next_column = match table_room {
-                            Some(_) => !past_body(region_top + room),
+                            // No page has more room than a column of the full height.
+                            Some(_) => region_top <= body_top || !past_body(region_top + room),
                             None => {
                                 region_top + line.ascent(max_size) + line.descent(max_size)
                                     <= body_bottom
@@ -18835,9 +18840,82 @@ mod inline_table_anchor_cursor_tests {
         assert!(wrong.is_empty(), "{}\n{}", wrong.len(), wrong.join("\n"));
     }
 
+    /// #987: the same in two columns that fill the page, where the second has as much room as a new
+    /// page: a table that fits in none of them goes there first, also with letters taller than the page.
+    #[test]
+    fn a_short_inline_table_in_full_columns_stands_where_its_synthesized_line_does() {
+        let (mut wrong, mut places) = (Vec::new(), std::collections::BTreeSet::new());
+        for (size, rows, space) in [500, 1000, 2000].into_iter().flat_map(|size| {
+            [500, 700]
+                .into_iter()
+                .flat_map(move |rows| [0, 700, 2200].map(|space| (size, rows, space)))
+        }) {
+            for (room, broken) in (700..5000)
+                .step_by(150)
+                .flat_map(|r| [(r, false), (r, true)])
+            {
+                let (mut doc, strip) = short_table_document(1);
+                let table = strip_table(&mut doc, strip);
+                table.cells[0].height.0 = rows;
+                table.placement.as_mut().expect("placement").height = rows;
+                for shape in &mut doc.header.para_shapes {
+                    (shape.spacing_top, shape.spacing_bottom) = (0, 0);
+                }
+                let (mut doc, _) = with_space_before((doc, strip), space);
+                for at in 0..doc.sections[0].paragraphs.len() {
+                    let mut letters = doc.header.char_shapes[0].clone();
+                    letters.base_size = if at == strip { size } else { 100 };
+                    doc.header.char_shapes.push(letters);
+                    let letters = hwp_model::CharShapeId(doc.header.char_shapes.len() as u16 - 1);
+                    doc.sections[0].paragraphs[at].char_shape_runs = vec![(0, letters)];
+                }
+                if broken {
+                    doc.sections[0].paragraphs[strip].header.break_type |= 0x04;
+                }
+                let (body, _) = synthesized_lines(&doc);
+                for control in &mut doc.sections[0].paragraphs[0].controls {
+                    if let Control::SectionDef(def) = control {
+                        def.page.as_mut().expect("page").margin_bottom.0 += body - room;
+                    }
+                }
+                let columns = super::cached_equation_flow_tests::keep_columns(2);
+                doc.sections[0].paragraphs[0]
+                    .controls
+                    .push(super::cached_equation_flow_tests::column_control(columns));
+                assert!(flowing_columns(&doc.sections[0], 425.0), "setup");
+                let mut store = crate::fonts::tests::isolated_layout_font(&mut doc);
+                let mut warnings = crate::RenderIssueAccumulator::new();
+                let mut saved = doc.clone();
+                crate::lineseg::synthesize_linesegs(&mut saved, &mut store, &mut warnings);
+                let [drawn, saved] = [doc, saved].map(|doc| {
+                    let (_, map) = layout_document_with_segments(&doc, &mut store, &mut warnings);
+                    let table = map.rows.iter().find(|row| row.kind == "table");
+                    let table = table.expect("a table");
+                    let b = table.bbox.expect("a box");
+                    (
+                        table.page,
+                        b.x0.round() as i32,
+                        (b.y0 * 100.0).round() as i32,
+                    )
+                });
+                places.insert((drawn.0, drawn.1));
+                if drawn != saved {
+                    wrong.push(format!(
+                        "{size} {rows} {space} {broken} {room}: {drawn:?}, saved {saved:?}"
+                    ));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}\n{}", wrong.len(), wrong.join("\n"));
+        assert_eq!(
+            places.len(),
+            3,
+            "both columns and the next page: {places:?}"
+        );
+    }
+
     /// #987: a floating table later in the section makes synthesis lay the body out first. The short
-    /// table keeps its line there, and so does one whose cells are too narrow for their text, which is
-    /// not plain and stays in the next column with room for its text line.
+    /// table keeps its line there, with rows as high as its object and with lower ones.
     #[test]
     fn a_floating_table_after_it_leaves_the_line_of_a_short_table() {
         for rows in [500, 800] {
