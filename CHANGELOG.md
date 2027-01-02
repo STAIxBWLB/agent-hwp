@@ -100,6 +100,12 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   cache, with or without a saved line, also for a table with hundreds of rows. A table whose own
   line is saved at the top of a page starts that page also when the paragraph before it is saved at the
   top of a page. It was drawn below that paragraph, for two full-page tables in a row outside the page.
+- `ahwp render` counts the stored height of a vertically merged cell that is taller than the rows it
+  covers, in an inline table whose cells hold no saved lines (#987). The rows kept their own heights,
+  so the next paragraph started higher in the preview than in the `.hwp` that `ahwp` writes. The
+  cell spacing of a table that outgrew its stored height was missing in the same way in a file with a
+  keep rule, also where the table is fitted to the page, and a heading kept with a table that ends
+  exactly at the page end moved to the next page.
 - The layout report (`ahwp render --layout-json`) lists up to 100,000 parts of paragraphs, tables
   and cells. A part that draws nothing and is not listed no longer takes one of those places
   (#1070). In a two-column body a paragraph that holds only a picture took two or three, so the

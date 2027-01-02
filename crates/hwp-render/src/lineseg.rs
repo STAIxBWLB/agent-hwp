@@ -462,9 +462,11 @@ pub(crate) fn inline_table_object_extent(table: &Table) -> Option<(i32, i32, i32
             placement.height
         } else {
             // The HWP5 writer's grid rule (`table_grid_totals`): the per-row maximum over
-            // every single-row cell, summed, so a merged column-0 cell cannot under-count.
+            // every single-row cell, summed, so a merged column-0 cell cannot under-count. A cell
+            // the renderer leaves out adds nothing.
             let mut rows = vec![0i32; usize::from(table.rows.max(1))];
-            for c in table.cells.iter().filter(|c| c.row_span == 1) {
+            let cells = table.cells.iter().filter(|c| in_columns(table, c));
+            for c in cells.filter(|c| c.row_span == 1) {
                 if let Some(h) = rows.get_mut(usize::from(c.row)) {
                     *h = (*h).max(c.height.0);
                 }
@@ -3737,6 +3739,22 @@ mod tests {
         // Spans and rows past the grid come from untrusted files.
         let wild = spanned_table(2, &[(0, u16::MAX, i32::MAX), (9, 2, 8000), (0, 1, 0)]);
         assert_eq!(table_height(&wild), i32::MAX);
+    }
+
+    /// The height an inline table gets from its rows when none is stored leaves out a cell outside
+    /// the columns, as the drawing does.
+    #[test]
+    fn a_cell_outside_the_columns_adds_no_object_height() {
+        let mut table = spanned_table(1, &[(0, 1, 0), (0, 1, 0)]);
+        table.placement = Some(hwp_model::control::GsoPlacement {
+            treat_as_char: true,
+            ..Default::default()
+        });
+        (table.cells[0].height.0, table.cells[1].height.0) = (1000, 90_000);
+        let height = |table: &Table| inline_table_object_extent(table).expect("inline").0;
+        assert_eq!(height(&table), 90_000);
+        table.cols = 1;
+        assert_eq!(height(&table), 1000);
     }
 
     #[test]
