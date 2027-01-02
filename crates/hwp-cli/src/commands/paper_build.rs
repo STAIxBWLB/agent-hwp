@@ -1303,7 +1303,7 @@ impl TableFitter<'_> {
                         }
                         TableFit::To(target) => {
                             let fitted = fit_generated_table(table, target, self.format);
-                            if !fitted && !nested && target < i32::from(table.cols) {
+                            if !nested && target < i32::from(table.cols) {
                                 anyhow::bail!(
                                     "템플릿의 단 폭이 너무 좁아 {}열 표를 맞출 수 없습니다. 표의 열 수나 템플릿의 단 개수와 단 간격을 확인하세요",
                                     table.cols
@@ -1361,9 +1361,9 @@ impl TableFitter<'_> {
     }
 }
 
-/// Fits `table` to `width` and returns whether it was narrowed or fills `width`. A table whose
-/// placement the writers synthesize (no placement, no object common data) gets an explicit placement
-/// then: the writers size a synthesized table's object from its single-span columns,
+/// Fits `table` to `width` and returns whether it was narrowed or needs its own placement. A table
+/// whose placement the writers synthesize (no placement, no object common data) gets an explicit one
+/// when it is narrowed, fills `width` or has a column of merged cells only: the writers size a synthesized table's object from its single-span columns,
 /// which misses a column every cell of which is merged, and give it a 283-unit outer margin on
 /// every side, which pushes a full-width grid past the column edge. The placement carries the
 /// fitted width, zero left and right outer margins, and otherwise the values the writer for
@@ -1377,12 +1377,18 @@ fn fit_generated_table(
     format: PaperOutputFormat,
 ) -> bool {
     let synthesized = table.placement.is_none() && table.common_data.is_empty();
-    // The margins the writers give a synthesized table do not fit beside one that fills `width`.
-    let fills = synthesized
-        && grid_width(table).is_some_and(|total| {
-            (i64::from(width) - 2 * 283 + 1..=i64::from(width)).contains(&total)
-        });
-    if !fit_table_to_width(table, width) && !fills {
+    // The margins the writers give a synthesized table do not fit beside one that fills `width`, and
+    // the writers find no width for a column without a cell of its own.
+    let needs_placement = synthesized
+        && grid_width(table)
+            .filter(|total| (1..=i64::from(width)).contains(total))
+            .is_some_and(|total| {
+                total > i64::from(width) - 2 * 283
+                    || (0..table.cols).any(|column| {
+                        !(table.cells.iter()).any(|cell| cell.col == column && cell.col_span <= 1)
+                    })
+            });
+    if !fit_table_to_width(table, width) && !needs_placement {
         return false;
     }
     let width = grid_width(table)
@@ -2505,6 +2511,25 @@ mod tests {
             );
             assert_eq!(super::grid_width(&fitted), Some(i64::from(total)));
         }
+        // The writers add up the cells of one column for the width of the object. Two cells over three
+        // columns each and three over two leave no such cell.
+        let document = hwp_convert::from_markdown(
+            "<table>\n<tr><td colspan=\"3\">A</td><td colspan=\"3\">B</td></tr>\n<tr><td colspan=\"2\">C</td><td colspan=\"2\">D</td><td colspan=\"2\">E</td></tr>\n</table>\n",
+        );
+        let mut merged = (document.sections[0].paragraphs.iter())
+            .flat_map(|paragraph| &paragraph.controls)
+            .find_map(|control| match control {
+                hwp_model::Control::Table(table) => Some(table.clone()),
+                _ => None,
+            })
+            .expect("a table");
+        let total = super::grid_width(&merged).expect("a grid") as i32;
+        assert!(super::fit_generated_table(
+            &mut merged,
+            total + 5000,
+            PaperOutputFormat::Hwp
+        ));
+        assert_eq!(merged.placement.expect("placement").width, total);
     }
 
     /// The import can round a column to nothing. It is set apart also when the table already fits.
