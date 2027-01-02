@@ -763,14 +763,20 @@ fn native_body_suffix_fits(
     source_boundary || synthesized_bottom <= i64::from(first.v_pos)
 }
 
-/// Whether the space before and after is the same. Edits only add paragraph shapes, so both ids are
-/// read from the edited header.
-fn same_spacing(header: &hwp_model::DocHeader, original: &Paragraph, current: &Paragraph) -> bool {
+/// Whether the lines stand where they were, with the same space before and after. Edits only add
+/// paragraph shapes, so both ids are read from the edited header.
+fn same_place(header: &hwp_model::DocHeader, original: &Paragraph, current: &Paragraph) -> bool {
     let spacing = |para: &Paragraph| {
         let shape = header.para_shapes.get(usize::from(para.para_shape.0));
         shape.map(|shape| (shape.spacing_top, shape.spacing_bottom))
     };
-    spacing(original) == spacing(current)
+    let places = |para: &Paragraph| {
+        para.line_segs
+            .iter()
+            .map(|line| line.v_pos)
+            .collect::<Vec<_>>()
+    };
+    spacing(original) == spacing(current) && places(original) == places(current)
 }
 
 fn native_body_height_neutral(original: &Paragraph, current: &Paragraph) -> bool {
@@ -866,7 +872,7 @@ impl ColumnPage {
         }
     }
 
-    // The B11 line keeps its stored object height after a cell grows.
+    // In one column the B11 line keeps its stored object height after a cell grows.
     // Both retained and rewritten anchors must clear the measured grid and
     // caption (#954), excluding line spacing, paragraph spacing and flow padding.
     fn record_line(&mut self, line: &LineSeg, table_height: Option<i32>) {
@@ -1206,11 +1212,20 @@ fn synthesize_linesegs_inner(
             // can be taller than the measured grid (fixed rows, a stored object height). Rule A
             // fits that line height at the body bottom, so test the larger of the two.
             // Without a native source no line was saved, so the rows decide the height (#954). In
-            // columns they also do for a table that an edit changed (#985).
+            // columns they also do for a table that an edit changed, and one that only moved keeps
+            // the height of its saved line (#985).
             let current = &doc.sections[si].paragraphs[pi];
-            let uncached_block = (native.is_none() || region.is_some() && !unchanged)
-                .then(|| uncached_inline_table_line_height(current, content_h))
-                .flatten();
+            let saved_block = source
+                .filter(|source| region.is_some() && source.unchanged)
+                .and_then(|source| source.original)
+                .filter(|original| inline_table_anchor(original).is_some())
+                .and_then(|original| original.line_segs.first())
+                .map(|line| line.line_height);
+            let uncached_block = saved_block.or_else(|| {
+                (native.is_none() || region.is_some())
+                    .then(|| uncached_inline_table_line_height(current, content_h))
+                    .flatten()
+            });
             let inline_fit = uncached_block.or_else(|| {
                 floating_source
                     .is_none()
@@ -1322,9 +1337,10 @@ fn synthesize_linesegs_inner(
                 // The line advance replaces the measured block (whose 566 padding the anchor line
                 // does not carry), except when the cell grid itself outgrew the object (an edited
                 // cell): then the flow still clears the grown table, as `saved_body_cursor` does.
-                // An uncached block already is the grid (#954).
+                // A block measured from the rows already is the grid (#954).
                 let grid = table_total.saturating_sub(TABLE_BLOCK_PADDING);
-                table_total = if uncached_block.is_none() && grid > block {
+                let stored = uncached_block.is_none() || saved_block.is_some();
+                table_total = if stored && grid > block {
                     table_total.max(line_cursor.saturating_sub(anchor_v))
                 } else {
                     0
@@ -1356,10 +1372,8 @@ fn synthesize_linesegs_inner(
             if let Some(page) = &mut region
                 && let Some(line) = segs.last()
             {
-                let height = uncached_block.or_else(|| {
-                    uncached_inline_table_line_height(&doc.sections[si].paragraphs[pi], content_h)
-                });
-                page.record_line(line, height);
+                let current = &doc.sections[si].paragraphs[pi];
+                page.record_line(line, uncached_inline_table_line_height(current, content_h));
             }
             doc.sections[si].paragraphs[pi].line_segs = segs;
             if keep_body_suffix {
@@ -1388,7 +1402,7 @@ fn synthesize_linesegs_inner(
                     keep_body_suffix = source.and_then(|s| s.original).is_some_and(|original| {
                         // ponytail: one column keeps the lines after a changed spacing where they
                         // were; drop the region test to move them there too (#985 AC3).
-                        (region.is_none() || same_spacing(&snap.header, original, current))
+                        (region.is_none() || same_place(&snap.header, original, current))
                             && native_body_height_neutral(original, current)
                             && native_body_suffix_fits(original, next, bottom)
                     });

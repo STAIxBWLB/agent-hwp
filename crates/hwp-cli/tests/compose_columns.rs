@@ -4254,3 +4254,76 @@ fn an_edit_moves_the_lines_below_a_changed_space_or_table() {
         }
     }
 }
+
+/// #985: an unchanged table below a changed space keeps the height of its rows, and a paragraph that
+/// an edit moves to the next page takes the ones below it along.
+#[test]
+fn an_edit_moves_what_stands_below_it_to_the_right_place() {
+    let dir = workspace("edit-below");
+    let edit = |original: &Value, args: &[&str], fresh: &Value| {
+        compose(&dir, original, "original.hwp");
+        let args = [&["edit", "original.hwp"], args, &["-o", "edited.hwp"]].concat();
+        success(run(&dir, &args));
+        let edited = hwp5::read_document(&dir.join("edited.hwp")).unwrap();
+        let fresh = compose(&dir, fresh, "fresh.hwp");
+        assert_eq!(
+            saved_lines(&edited.document),
+            saved_lines(&fresh),
+            "{args:?}"
+        );
+    };
+    let end = || json!({"type":"break","kind":"column"});
+
+    let blocks = |spaced: bool, last: &str| {
+        let mut runs = vec![json!({"type":"text","text":"A"})];
+        for letter in ["B", "C", "D"] {
+            runs.extend([
+                json!({"type":"line_break"}),
+                json!({"type":"text","text":letter}),
+            ]);
+        }
+        let mut grid = table(1, 40, 10);
+        grid["rows"][0]["cells"][0] = json!({"blocks":[{"type":"paragraph","runs":runs}]});
+        let mut first = para("First");
+        if spaced {
+            first["style"] = json!("spaced");
+        }
+        let blocks = json!([
+            para("Title"),
+            change(),
+            para("Left"),
+            end(),
+            first,
+            grid,
+            para(last)
+        ]);
+        let mut spec = spec(blocks);
+        spec["styles"] = json!({"spaced": {"spacing_after_pt": 36}});
+        spec
+    };
+    let args = ["--set-para", "First=>bottom:12.7", "--replace", "Last=>End"];
+    edit(&blocks(false, "Last"), &args, &blocks(true, "End"));
+
+    // Y opened the page before the edit, and X does after it.
+    let blocks = |large: bool, last: &str| {
+        let mut blocks = vec![change(), para("Left"), end()];
+        blocks.extend((0..35).map(|_| para("R")));
+        let mut x = para("X");
+        if large {
+            x["style"] = json!("large");
+        }
+        blocks.extend([x, para("Y"), para(last)]);
+        let mut spec = spec(Value::Array(blocks));
+        spec["page"] = json!({"width_mm":210,"height_mm":297,"margin_top_mm":18});
+        spec["styles"] = json!({"large": {"font_size_pt": 16, "line_height_percent": 100}});
+        spec
+    };
+    let args = [
+        "--set-format",
+        "X:size=16",
+        "--set-para",
+        "X=>line-spacing:100%",
+    ];
+    let args = [&args[..], &["--replace", "Z=>W"]].concat();
+    edit(&blocks(false, "Z"), &args, &blocks(true, "W"));
+}
