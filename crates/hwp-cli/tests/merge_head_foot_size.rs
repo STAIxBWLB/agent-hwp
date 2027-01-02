@@ -109,7 +109,12 @@ fn an_empty_list_has_a_paragraph_with_a_line() {
         assert_eq!(emptied, count, "{input}");
         hwpx::write_document(&document, &dir.join("empty.hwpx")).unwrap();
         ahwp(&dir, &["convert", "empty.hwpx", "-o", "empty.hwp"]);
-        ahwp(&dir, &["convert", "empty.hwpx", "-o", "empty.json"]);
+        // A document model from elsewhere can hold an empty list too, whatever the reader does.
+        ahwp(&dir, &["convert", input, "-o", "full.json"]);
+        let full = std::fs::read_to_string(dir.join("full.json")).unwrap();
+        let mut model = serde_json::from_str(&full).unwrap();
+        empty_lists(&mut model);
+        std::fs::write(dir.join("empty.json"), model.to_string()).unwrap();
         ahwp(&dir, &["new", "--from", "empty.json", "-o", "json.hwp"]);
         for output in ["empty.hwp", "json.hwp"] {
             let document = hwp5::read_document(&dir.join(output)).unwrap().document;
@@ -129,5 +134,23 @@ fn an_empty_list_has_a_paragraph_with_a_line() {
                 assert_eq!(made, [(1, 1)], "{input} {output}");
             }
         }
+    }
+}
+
+/// Takes the paragraphs out of every list of a control in a document model.
+fn empty_lists(model: &mut Value) {
+    match model {
+        Value::Object(fields) => {
+            for list in (fields.get_mut("paragraph_lists"))
+                .and_then(Value::as_array_mut)
+                .into_iter()
+                .flatten()
+            {
+                list["paragraphs"] = json!([]);
+            }
+            fields.values_mut().for_each(empty_lists);
+        }
+        Value::Array(items) => items.iter_mut().for_each(empty_lists),
+        _ => {}
     }
 }
