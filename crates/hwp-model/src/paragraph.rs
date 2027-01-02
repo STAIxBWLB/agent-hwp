@@ -210,14 +210,22 @@ impl Paragraph {
             .any(|control| matches!(control, Control::Generic(g) if g.column_def.is_some()))
     }
 
-    /// Whether `edited` is this paragraph with at most its lines laid out again. The saved lines,
-    /// also those of nested paragraphs, follow from the content, and the "last paragraph in the
-    /// list" flag follows from the list. The `.hwp` writer and its check both use this to tell
-    /// whether an edit changed a paragraph (#1037).
+    /// Whether `edited` is this paragraph with at most its lines laid out again. The saved lines and
+    /// the widths of the tabs, also those of nested paragraphs, follow from the content, and the
+    /// "last paragraph in the list" flag follows from the list. The bit for a column definition
+    /// (`0x02` of the break type) is left out too. The `.hwp` writer and its check both use this to
+    /// tell whether an edit changed a paragraph (#1037).
     pub fn same_but_for_layout(&self, edited: &Self) -> bool {
         fn strip(paragraph: &mut Paragraph) {
             paragraph.line_segs.clear();
             paragraph.header.chars_flags &= !0x80;
+            for ch in &mut paragraph.chars {
+                if let HwpChar::InlineCtrl { code, payload } = ch
+                    && *code == crate::ctrl_char::TAB
+                {
+                    payload.fill(0);
+                }
+            }
             for control in &mut paragraph.controls {
                 let caption = match control {
                     Control::Table(table) => {
@@ -240,8 +248,12 @@ impl Paragraph {
             }
         }
         let [mut original, mut edited] = [self.clone(), edited.clone()];
-        strip(&mut original);
-        strip(&mut edited);
+        for paragraph in [&mut original, &mut edited] {
+            strip(paragraph);
+            if paragraph.defines_columns() {
+                paragraph.header.break_type &= !0x02;
+            }
+        }
         original == edited
     }
 }

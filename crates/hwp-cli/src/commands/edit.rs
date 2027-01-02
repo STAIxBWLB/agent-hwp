@@ -7705,13 +7705,13 @@ fn state_column_definition_bits(
             let has_bit = (written.sections.get(index))
                 .and_then(|section| section.paragraphs.get(at))
                 .is_some_and(|paragraph| paragraph.header.break_type & 0x02 != 0);
-            let copied = original.is_some_and(|original| {
-                (original
-                    .sections
-                    .iter()
-                    .flat_map(|section| &section.paragraphs))
-                .any(|original| original.same_but_for_layout(paragraph))
-            });
+            // The writer copies from the same section only.
+            let copied = (original.and_then(|original| original.sections.get(index))).is_some_and(
+                |section| {
+                    (section.paragraphs.iter())
+                        .any(|original| original.same_but_for_layout(paragraph))
+                },
+            );
             if has_bit || !copied {
                 paragraph.header.break_type |= 0x02;
             }
@@ -8823,7 +8823,34 @@ mod tests {
         // The block that the column definition belongs to, the edit, and the bit after it. The
         // definition is in paragraph `at`.
         type Edit = fn(&mut Document, usize);
-        let edits: [(&str, serde_json::Value, Edit, u8); 7] = [
+        let edits: [(&str, serde_json::Value, Edit, u8); 10] = [
+            (
+                "more lines above a tab",
+                text("left"),
+                |d, at| {
+                    retype(
+                        &mut d.sections[0].paragraphs[at - 1],
+                        "above",
+                        &"x ".repeat(200),
+                    );
+                },
+                0,
+            ),
+            (
+                "one added above, last removed",
+                text("left"),
+                |d, _| {
+                    assert!(hwp_convert::insert_paragraph(d, "left", "intro", true));
+                    assert_eq!(hwp_convert::delete_paragraph(d, "more"), 1);
+                },
+                0,
+            ),
+            (
+                "one added below the last",
+                text("left"),
+                |d, _| assert!(hwp_convert::insert_paragraph(d, "more", "end", false)),
+                0,
+            ),
             (
                 "text",
                 text("left"),
@@ -8904,6 +8931,15 @@ mod tests {
                 .unwrap();
             assert!(at > 0, "setup: the first paragraph always has the bit");
             document.sections[0].paragraphs[at].header.break_type &= !0x02;
+            if name == "more lines above a tab" {
+                let chars = &mut document.sections[0].paragraphs[at].chars;
+                let after = chars.iter().rposition(|c| matches!(c, HwpChar::Text(_)));
+                let tab = HwpChar::InlineCtrl {
+                    code: hwp_model::ctrl_char::TAB,
+                    payload: vec![0; 12],
+                };
+                chars.insert(after.unwrap(), tab);
+            }
             if name == "text in a cell" {
                 // The cell gets a column definition of its own.
                 let mut nested = document.sections[0].paragraphs[at].clone();
@@ -8939,19 +8975,40 @@ mod tests {
             }
             hwp5::write_document(&document, &source, &hwp5::WriteOptions::default()).unwrap();
             let original = hwp5::read_document(&source).unwrap().document;
-            let bit =
-                |document: &Document| document.sections[0].paragraphs[at].header.break_type & 0x02;
+            let bit = |document: &Document| {
+                let mut paragraphs = document.sections[0].paragraphs.iter().rev();
+                let paragraph = paragraphs.find(|p| p.defines_columns()).unwrap();
+                paragraph.header.break_type & 0x02
+            };
             assert_eq!(bit(&original), 0, "setup: the source lacks the bit: {name}");
 
             let mut edited = original.clone();
             edit(&mut edited, at);
+            // `ahwp edit` lays the document out again when the paragraphs of a list change.
+            let structural = name.starts_with("one added") || name == "last below removed";
             crate::commands::convert::write_hwp_preserving_source(
-                &source, &original, &edited, &output, true, false,
+                &source,
+                &original,
+                &edited,
+                &output,
+                !structural,
+                structural,
             )
             .unwrap();
             verify_output(&output, Some(&edited), Some(&original))
                 .unwrap_or_else(|error| panic!("{name}: {error:#}"));
             let written = hwp5::read_document(&output).unwrap().document;
+            let at = (written.sections[0].paragraphs.iter())
+                .rposition(Paragraph::defines_columns)
+                .unwrap();
+            let flags = (written.sections[0].paragraphs.iter())
+                .map(|paragraph| paragraph.header.chars_flags & 0x80 != 0)
+                .collect::<Vec<_>>();
+            assert_eq!(
+                flags.iter().position(|last| *last),
+                Some(flags.len() - 1),
+                "the last paragraph of the list: {name}"
+            );
             let mut lost = written.clone();
             lost.sections[0].paragraphs[at].header.break_type &= !0x02;
             let checked = verify_loaded_output(&output, &lost, &edited, Some(&original));

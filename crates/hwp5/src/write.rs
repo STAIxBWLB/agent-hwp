@@ -720,13 +720,12 @@ fn merge_section_roots(
     }
 
     let matches = match_paragraphs(&original.paragraphs, &edited.paragraphs);
-    if original.extras == edited.extras
-        && source_paragraphs.len() == emitted_paragraphs.len()
+    let same_list = source_paragraphs.len() == emitted_paragraphs.len()
         && matches
             .iter()
             .enumerate()
-            .all(|(edited_index, matched)| *matched == Some(edited_index))
-    {
+            .all(|(edited_index, matched)| *matched == Some(edited_index));
+    if original.extras == edited.extras && same_list {
         let mut paragraph_index = 0usize;
         return Ok(source_roots
             .iter()
@@ -757,6 +756,15 @@ fn merge_section_roots(
             ));
         } else {
             roots.push((*emitted_node).clone());
+        }
+    }
+    // A copied paragraph has the "last in the list" bit (31 of nchars, rule B4) of its old place.
+    if !same_list {
+        let last = roots.len().saturating_sub(1);
+        for (at, root) in roots.iter_mut().enumerate() {
+            if let Some(flags) = root.data.get_mut(3) {
+                *flags = (*flags & 0x7F) | if at == last { 0x80 } else { 0 };
+            }
         }
     }
 
@@ -832,7 +840,7 @@ fn match_paragraphs(original: &[Paragraph], edited: &[Paragraph]) -> Vec<Option<
 /// [`merge_paragraph_node`] for a paragraph of the section body. One whose content an edit changed
 /// states its column definition as in every other document (#1007), also when the source did not
 /// (#1037). One that is only laid out again, or that holds a table whose cells are, keeps the bit it
-/// had.
+/// had: the synthesis before this step may have added it to the emitted record.
 fn merge_body_paragraph_node(
     source: &RecordNode,
     emitted: &RecordNode,
@@ -842,10 +850,11 @@ fn merge_body_paragraph_node(
     let mut merged = merge_paragraph_node(source, emitted, original, edited);
     // Byte 11 of PARA_HEADER is the break type.
     if edited.defines_columns()
-        && !original.same_but_for_layout(edited)
         && let Some(break_type) = merged.data.get_mut(11)
     {
-        *break_type |= 0x02;
+        let stated = source.data.get(11).is_some_and(|bits| bits & 0x02 != 0);
+        let changed = !original.same_but_for_layout(edited);
+        *break_type = (*break_type & !0x02) | if stated || changed { 0x02 } else { 0 };
     }
     merged
 }
