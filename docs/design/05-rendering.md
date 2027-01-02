@@ -97,8 +97,9 @@ Per paragraph, prepare `footnote::para_marks`/`para_notes` (collecting footnote 
   (`line_spacing_past_band`), except that tight text keeps the whole band next to shading, a border or
   an object in the flow (`next_paragraph_top`, #1005). A new column region opens 1136 HWPUNIT below
   the lowest line above it, without the line spacing and the space after (rule B22), which can be
-  inside that band. Plain text starts there; shading, a border or an object in
-  the flow starts below the band in every column of the region (`TightText::above`). The pass that
+  inside that band. Plain text starts there, and so does everything below a line of
+  160 percent or more. Below a tighter line, shading, a border or an object in the flow starts below
+  the band in every column of the region (`TightText::above`). The pass that
   decides saved positions takes the end of a paragraph from its synthesized lines (`saved_end`), so a
   keep rule changes no saved position. Two cases differ: the space after an empty paragraph (#422),
   and a table among letters whose lines are higher than the table. Center and right alignment are corrected
