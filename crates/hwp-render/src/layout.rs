@@ -2339,7 +2339,16 @@ fn layout_document_pages(
             let needed = if para.line_segs.is_empty()
                 && let Some(height) = region_object
             {
-                let height = height + para_geometry(doc, para).spacing_top;
+                // The line of a short table has room for the letters of its paragraph. Beside a list
+                // number it is a whole text line.
+                let letters = known_line.map_or(0.0, |_| {
+                    let size = crate::lineseg::paragraph_metrics(doc, para).height as f32 / 100.0;
+                    match body_marker(&mut list_state.clone(), doc, para) {
+                        Some(_) => size * 1.6,
+                        None => size,
+                    }
+                });
+                let height = height.max(letters) + para_geometry(doc, para).spacing_top;
                 if lone_inline_table && height >= needed {
                     exceeds = exceeds_in_units;
                 }
@@ -2354,7 +2363,14 @@ fn layout_document_pages(
             } else {
                 0.0
             };
+            // One that opens a region of columns stays there without that space, where it fits.
+            let opens_region = dropped > 0.0
+                && flowing
+                && (switch_here.is_some() || group_top <= band_origin_on(switch_top, pages.len()))
+                && exceeds(group_top + needed, body_bottom)
+                && !exceeds(needed - dropped, body_bottom - group_top);
             let moving_group = (needed > 0.0
+                && !opens_region
                 && (has_flow_in_current_band || (flowing && content_bottom > body_top))
                 && !explicit_page
                 && needed - dropped <= body_bottom - body_top + 0.001
@@ -2539,7 +2555,7 @@ fn layout_document_pages(
                 // Table-relative host-line placement and wrap mode are outside #570.
                 geom.spacing_top = 0.0;
             }
-            if body_overflow && dropped > 0.0 {
+            if (body_overflow || opens_region) && dropped > 0.0 {
                 geom.spacing_top = 0.0;
             }
             let marker = body_marker(&mut list_state, doc, para);
@@ -18554,6 +18570,123 @@ mod inline_table_anchor_cursor_tests {
             assert!((lower - 3.5).abs() < 0.01, "{room} {space}: {lower}");
             assert_eq!(drawn[0].0 > 0, page, "{room}: {drawn:?}");
         }
+    }
+
+    /// #987: a short table stands on the page and in the column of its synthesized line, and the next
+    /// paragraph starts where that line ends: first in the column region or below a line, with and
+    /// without space before, a list number and larger letters in its paragraph.
+    #[test]
+    fn a_short_inline_table_stands_where_its_synthesized_line_does() {
+        let mut wrong = Vec::new();
+        for numbered in [false, true] {
+            for first in [false, true] {
+                for size in [1000, 2000] {
+                    for space in [0, 709, 900, 1200] {
+                        for room in [
+                            700, 900, 1000, 1550, 1700, 1800, 2100, 2400, 3000, 3600, 4500,
+                        ] {
+                            let case = (numbered, first, size, space, room);
+                            let (mut doc, strip) = short_table_document(2);
+                            let opens = if first { strip } else { strip - 1 };
+                            for (at, count) in [(0, 1), (opens, 2)] {
+                                let columns =
+                                    super::cached_equation_flow_tests::keep_columns(count);
+                                doc.sections[0].paragraphs[at].controls.push(
+                                    super::cached_equation_flow_tests::column_control(columns),
+                                );
+                            }
+                            for shape in &mut doc.header.para_shapes {
+                                (shape.spacing_top, shape.spacing_bottom) = (0, 0);
+                            }
+                            doc = with_space_before((doc, strip), space).0;
+                            // Text beside the table asks for room as text does (1.6 times its size),
+                            // and its saved lines for less, so it is as small as it can be.
+                            let mut small = doc.header.char_shapes[0].clone();
+                            small.base_size = 100;
+                            doc.header.char_shapes.push(small);
+                            let small = doc.header.char_shapes.len() as u16 - 1;
+                            for at in [strip - 1, strip + 1] {
+                                doc.sections[0].paragraphs[at].char_shape_runs =
+                                    vec![(0, hwp_model::CharShapeId(small))];
+                            }
+                            let mut letters = doc.header.char_shapes[0].clone();
+                            letters.base_size = size;
+                            doc.header.char_shapes.push(letters);
+                            let letters = doc.header.char_shapes.len() as u16 - 1;
+                            doc.sections[0].paragraphs[strip].char_shape_runs =
+                                vec![(0, hwp_model::CharShapeId(letters))];
+                            if numbered {
+                                let id = doc.sections[0].paragraphs[strip].para_shape.0;
+                                doc.header.para_shapes[usize::from(id)].attr1 |= 2 << 23;
+                            }
+                            let (body, _) = synthesized_lines(&doc);
+                            // The region opens 1136 below the last line above it (rule B22).
+                            let region = if first {
+                                1600 + 100 + 1136
+                            } else {
+                                1000 + 1136
+                            };
+                            for control in &mut doc.sections[0].paragraphs[0].controls {
+                                if let Control::SectionDef(def) = control {
+                                    def.page.as_mut().expect("page").margin_bottom.0 +=
+                                        body - region - room;
+                                }
+                            }
+                            assert!(flowing_columns(&doc.sections[0], 425.0), "setup");
+                            let (mut drawn, mut saved) = (doc.clone(), doc);
+                            let mut store = crate::fonts::tests::isolated_layout_font(&mut drawn);
+                            crate::fonts::tests::isolated_layout_font(&mut saved);
+                            crate::lineseg::synthesize_linesegs(
+                                &mut saved,
+                                &mut store,
+                                &mut crate::RenderIssueAccumulator::new(),
+                            );
+                            let mut places = |doc: &Document| {
+                                let mut warnings = crate::RenderIssueAccumulator::new();
+                                let (_, map) =
+                                    layout_document_with_segments(doc, &mut store, &mut warnings);
+                                ["table", "para"].map(|kind| {
+                                    let id = format!(".0.{}", strip + 1);
+                                    let row = (map.rows.iter())
+                                        .find(|row| {
+                                            row.kind == kind
+                                                && (kind == "table" || row.id.ends_with(&id))
+                                        })
+                                        .expect("a row");
+                                    let b = row.bbox.expect("a box");
+                                    (row.page, b.x0.round(), b.y0)
+                                })
+                            };
+                            let (drawn, saved) = (places(&drawn), places(&saved));
+                            let same = |a: (usize, f32, f32), b: (usize, f32, f32), lower: f32| {
+                                (a.0, a.1) == (b.0, b.1) && (a.2 - b.2 - lower).abs() < 0.01
+                            };
+                            let differs = if numbered {
+                                // The line of the number is a whole text line.
+                                let line = size as f32 * 0.016;
+                                let (space, room) = (space as f32 / 100.0, room as f32 / 100.0);
+                                let (above, top) =
+                                    if first { (0.0, 126.51) } else { (1.6, 119.51) };
+                                let place = if above + space + line <= room {
+                                    (0, 85.0, top + above + space)
+                                } else if line > room {
+                                    (1, 85.0, 98.15)
+                                } else {
+                                    (0, if first { 85.0 } else { 302.0 }, top)
+                                };
+                                !same(drawn[0], place, 0.0)
+                            } else {
+                                !same(drawn[0], saved[0], 0.0) || !same(drawn[1], saved[1], 0.35)
+                            };
+                            if differs {
+                                wrong.push(format!("{case:?}: {drawn:?}, saved {saved:?}"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}\n{}", wrong.len(), wrong.join("\n"));
     }
 
     /// Two lines of 9 pt text, in columns exactly one line of 14.4 high, stand side by side.
