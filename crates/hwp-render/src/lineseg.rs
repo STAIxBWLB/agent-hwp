@@ -1016,9 +1016,19 @@ fn synthesize_linesegs_inner(
         // With 49324 HU available and a 2268 HU gap, both columns store seg_width
         // 23528 and col_start 0. The one-column return restores 49324. The journal
         // resave starts its switch at 150 HU, the new paragraph's space-before.
-        let mut region =
-            crate::layout::flowing_columns(&snap.sections[si], body_width as f32 / 100.0)
-                .then(ColumnPage::default);
+        let width = body_width as f32 / 100.0;
+        let flowing = match native.as_ref().and_then(|walk| walk.source.get(si)) {
+            // The lines after the edit are gone here, so the saved records decide (#985).
+            Some(source) => {
+                let saved = source
+                    .iter()
+                    .filter_map(|s| s.original.or(s.floating_original));
+                crate::layout::one_kind(saved.map(|p| !p.line_segs.is_empty()))
+                    && crate::layout::supported_columns(&snap.sections[si], width)
+            }
+            None => crate::layout::flowing_columns(&snap.sections[si], width),
+        };
+        let mut region = flowing.then(ColumnPage::default);
         let mut column_width = None;
         let mut v_pos = 0i32;
         let native_mode = native.is_some() && !use_fragment_flow;

@@ -198,6 +198,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   embedded `photo.png`. The same check covers the paths that `certify` and `corpus` manifests name.
 - `ahwp compose` names an unknown `section`, `paragraph`, `row` or `column` field and the fields allowed
   in its place (#983). It asked for an integer, even when the value was one.
+- `ahwp edit` keeps the column width and position of the lines it breaks again in a `.hwp` with equal
+  columns. It stored them as wide as the page body
+  ([#985](https://github.com/STAIxBWLB/agent-hwp/issues/985)).
 
 ## [2.9.0]
 

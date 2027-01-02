@@ -4049,3 +4049,85 @@ fn an_inline_picture_that_fits_an_empty_page_moves_there() {
         }
     }
 }
+
+/// #985: `ahwp edit` stores the lines it breaks again in the columns, as a fresh compose of the same
+/// text does, before, at and after an explicit column break, and also where the edit adds or removes
+/// lines or a paragraph.
+#[test]
+fn an_edit_of_a_native_file_keeps_the_columns() {
+    let dir = workspace("edit-columns");
+    let long = "가나다 라마바 ".repeat(40);
+    let texts = [
+        "Title",
+        "First left",
+        "Second left",
+        "First right",
+        "Second right",
+        "Last",
+    ];
+    let blocks = |texts: &[String], right: usize| {
+        let mut blocks: Vec<Value> = texts.iter().map(|text| para(text)).collect();
+        blocks.insert(right, json!({"type":"break","kind":"column"}));
+        blocks.insert(1, change());
+        spec(Value::Array(blocks))
+    };
+    let lines = |doc: &Document| -> Vec<Vec<(i32, i32, i32)>> {
+        let paras = doc.sections[0].paragraphs.iter();
+        paras
+            .map(|p| {
+                let lines = p.line_segs.iter();
+                lines.map(|l| (l.v_pos, l.col_start, l.seg_width)).collect()
+            })
+            .collect()
+    };
+    let texts = texts.map(String::from);
+    compose(&dir, &blocks(&texts, 3), "original.hwp");
+    // The text and its change: the letters of each paragraph, a new one after it, and its removal. A
+    // paragraph that carries a break, or the one the break is counted from, is not removed.
+    let mut edits = vec![];
+    for (at, old) in texts.iter().enumerate() {
+        for new in ["Changed", long.trim_end()] {
+            let mut want = texts.to_vec();
+            want[at] = new.into();
+            edits.push((["--replace".to_string(), format!("{old}=>{new}")], want, 3));
+        }
+        if at > 0 {
+            let right = if at < 3 { 4 } else { 3 };
+            let mut want = texts.to_vec();
+            want.insert(at + 1, "New".into());
+            let new = format!("{old}=>New");
+            edits.push((["--insert-para".to_string(), new], want, right));
+        }
+    }
+    for at in [2, 4, 5] {
+        let right = if at < 3 { 2 } else { 3 };
+        let mut want = texts.to_vec();
+        want.remove(at);
+        edits.push((
+            ["--delete-para".to_string(), texts[at].clone()],
+            want,
+            right,
+        ));
+    }
+    let mut wrong = vec![];
+    for ([flag, change], want, right) in edits {
+        let want = lines(&compose(&dir, &blocks(&want, right), "fresh.hwp"));
+        let args = ["edit", "original.hwp", &flag, &change, "-o", "edited.hwp"];
+        success(run(&dir, &args));
+        let edited = hwp5::read_document(&dir.join("edited.hwp")).unwrap();
+        let got = lines(&edited.document);
+        if got != want {
+            let i = (0..want.len()).find(|&i| got.get(i) != want.get(i));
+            let i = i.unwrap_or(0);
+            let first =
+                |lines: &[Vec<(i32, i32, i32)>]| lines.get(i).and_then(|p| p.first()).copied();
+            let change: String = change.chars().take(30).collect();
+            wrong.push(format!(
+                "{flag} {change}: paragraph {i} {:?}, not {:?}",
+                first(&got),
+                first(&want)
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
