@@ -271,30 +271,14 @@ pub fn section_strip_heading(doc: &Document, para: &Paragraph) -> Option<(String
     Some((number.to_string(), title.to_string()))
 }
 
-/// The width, in letters as wide as they are high, that one line of `title` needs: its widest letter,
-/// and with no-break spaces everything through the letter after the last one. A line never breaks
-/// beside such a space and does not go back to an earlier break either, so only a line that holds all
-/// of these is sure to end inside its cell.
-pub fn letters_on_one_line(title: &str) -> usize {
-    let joined = title.rfind('\u{a0}').map_or(0, |at| {
-        let after = title[at..].chars().take(2).map(letter_width);
-        title[..at].chars().map(letter_width).chain(after).sum()
-    });
-    let widest = title.chars().map(letter_width).max();
-    joined.max(widest.unwrap_or(1))
-}
-
-/// The most ems a font draws `letter` in.
-///
-/// ponytail: the letters that Unicode defines as wider than one em or as a whole phrase in one
-/// letter. A font can still draw another one wider; measure the title with the resolved font then.
-fn letter_width(letter: char) -> usize {
-    match letter {
-        '\u{2e3a}' => 2,
-        '\u{2e3b}' => 3,
-        '\u{fdf0}'..='\u{fdfd}' => 18,
-        _ => 1,
-    }
+/// The number of letters of `title` through the last one that a no-break space joins, 0 without
+/// such a space. A line never breaks beside one and does not go back to an earlier break either, so
+/// only a line that holds all of these is sure to end inside its cell.
+pub fn letters_through_last_joint(title: &str) -> usize {
+    title.rfind('\u{a0}').map_or(0, |at| {
+        let after = title[at..].chars().take(2).count();
+        title[..at].chars().count() + after
+    })
 }
 
 /// The least width of a section strip whose title cell holds `letters` letters as wide as they are

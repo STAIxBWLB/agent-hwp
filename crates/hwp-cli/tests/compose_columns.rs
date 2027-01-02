@@ -1711,6 +1711,62 @@ fn a_section_strip_without_room_for_its_title_is_refused() {
     }
 }
 
+/// #984: a letter can be wider than it is high. The title of a strip beside a column is measured with
+/// the fonts of the run, here only one, whose `A` is three times as wide as it is high.
+#[test]
+fn a_section_strip_title_wider_than_its_cell_in_the_font_is_refused_beside_a_column() {
+    use hwp_cli::document_spec::SpecInputFormat;
+    use hwp_cli::document_spec_v2::{compile_spec_v2_with_fonts, parse_spec_v2};
+    let dir = workspace("strip-measured");
+    let mut font = font::weight_font("HWP Layout Fixture", 400);
+    let advances = [0x02, 0x58, 0x00, 0x64, 0x02, 0x1c];
+    let at = font.windows(6).position(|bytes| bytes == advances);
+    let at = at.expect("the advance widths") + 4;
+    font[at..at + 2].copy_from_slice(&3000u16.to_be_bytes());
+    let file = dir.join("wide.ttf");
+    fs::write(&file, font).unwrap();
+    // The title is 13 pt high, and its cell 32.6, 49.6, 78.0 and 36.9 pt wide.
+    for (columns, width, title, fits) in [
+        (true, 98, "1. 가 A", false),
+        (true, 110, "1. 가 A", true),
+        (true, 110, "1. 가\u{a0}A", false),
+        (true, 130, "1. 가\u{a0}A", true),
+        (false, 68, "1. 가 A", true),
+    ] {
+        let heading =
+            json!({"type":"paragraph","style":"개요 3","runs":[{"type":"text","text":title}]});
+        let mut document = spec(if columns {
+            json!([{"type":"columns","count":2,"gap_mm":5}, heading])
+        } else {
+            json!([heading])
+        });
+        document["page"] =
+            json!({"width_mm":width,"height_mm":297,"margin_left_mm":20,"margin_right_mm":20});
+        document["styles"] = json!({"개요 3":{}});
+        let input =
+            json!({"version":"2.0","document":document,"report_blocks":{"section_strips":true}});
+        let input = parse_spec_v2(&input.to_string(), SpecInputFormat::Json).unwrap();
+        for (output, dry) in [("a.hwpx", true), ("a.hwpx", false), ("a.hwp", false)] {
+            let fonts = std::slice::from_ref(&file);
+            let done =
+                compile_spec_v2_with_fonts(&input, &dir, Path::new(output), dry, &[], Some(fonts));
+            let error = done.err().map(|error| format!("{error:?}"));
+            assert_eq!(
+                error.is_none(),
+                fits,
+                "{columns} {width} {title}: {error:?}"
+            );
+            if let Some(error) = error {
+                assert!(
+                    error.contains("$.document.sections[0].blocks[1]"),
+                    "{error}"
+                );
+                assert!(error.contains("wider than its cell"), "{error}");
+            }
+        }
+    }
+}
+
 /// #984: a line never breaks beside a no-break space, so letters that such spaces join can reach
 /// into the next column, also after a part of the title that breaks. A document without columns keeps its strip of 150 mm.
 #[test]
@@ -1743,17 +1799,6 @@ fn a_section_strip_title_joined_by_no_break_spaces_is_refused_in_a_narrow_column
         refused(&dir, &input(2, 148, late), file, "Use ordinary spaces");
         compose(&dir, &input(2, 210, late), file);
         compose(&dir, &input(2, 148, "1. 사업추진계획수립 및 평가"), file);
-        // A dash three letters wide counts as three, joined or not.
-        compose(&dir, &input(2, 150, "1. 사업추진계획\u{a0}및 평가"), file);
-        let dash = "1. 사업추진계획\u{a0}\u{2e3b} 평가";
-        refused(&dir, &input(2, 150, dash), file, "Use ordinary spaces");
-        compose(&dir, &input(2, 98, "1. 가 나"), file);
-        refused(
-            &dir,
-            &input(2, 98, "1. 가 \u{2e3b}"),
-            file,
-            "Use a wider page",
-        );
         for (width, strip) in [(210, 42520), (105, 18424)] {
             let doc = compose(&dir, &input(1, width, joined), file);
             let widths: Vec<i32> = (doc.sections[0].paragraphs.iter())

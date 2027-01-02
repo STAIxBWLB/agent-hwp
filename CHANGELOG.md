@@ -46,7 +46,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   the contents, also with `toc`, and the paragraphs inside native shapes of any DocumentSpec 2.x
   document. A dry run counts them too and warns when `toc` finds no heading to list.
 - Use `report_blocks.section_strips` in a DocumentSpec section with several columns (#984). A strip is
-  as wide as a line of the column it stands in, and a column with no room for a strip is refused.
+  as wide as a line of the column it stands in, and a column with no room for a strip or for the longest
+  unbreakable part of its title is refused.
   `toc` and `body_toc` still cannot be combined with such a section.
 - `ahwp render --receipt <path>` binds one PDF to its `--layout-json` and `--report` files (#971).
   The receipt records the length and SHA-256 of the input and the three files, with the page

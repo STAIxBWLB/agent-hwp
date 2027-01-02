@@ -514,7 +514,15 @@ pub fn compile_spec_v2_with_fonts(
         };
         refuse_strips_without_room(&document, &body_sources, &width, &in_columned_entry)
             .map_err(under_document)?;
-        hwp_convert::report_blocks::apply_section_strips_with(&mut document, width)
+        let count = hwp_convert::report_blocks::apply_section_strips_with(&mut document, width);
+        refuse_wide_strip_titles(
+            &document,
+            &body_sources,
+            &in_columned_entry,
+            &mut chart_fonts,
+        )
+        .map_err(under_document)?;
+        count
     };
     let body_toc = match body {
         Some(body) => {
@@ -812,21 +820,24 @@ fn refuse_report_blocks_in_columns(
 
 /// A strip has a number cell of a fixed width, so a narrow page or column leaves its title no room.
 /// Beside a column a title through the last letter that a no-break space joins has to fit on one
-/// line too, and so has its widest letter: they could reach into the next column (#984).
+/// line too: the joined letters could reach into the next column (#984). Each letter counts as wide as
+/// it is high, whatever the fonts here; [`refuse_wide_strip_titles`] measures the title itself.
 fn refuse_strips_without_room(
     document: &hwp_model::Document,
     sources: &document_spec::BodySources,
     width: &impl Fn(usize, usize) -> i32,
     in_columns: &impl Fn(usize) -> bool,
 ) -> Result<(), ComposeError> {
-    use hwp_convert::report_blocks::{letters_on_one_line, min_strip_width, section_strip_heading};
+    use hwp_convert::report_blocks::{
+        letters_through_last_joint, min_strip_width, section_strip_heading,
+    };
     for (at, section) in document.sections.iter().enumerate() {
         for (index, paragraph) in section.paragraphs.iter().enumerate() {
             let Some((_, title)) = section_strip_heading(document, paragraph) else {
                 continue;
             };
             let joined = if in_columns(at) {
-                letters_on_one_line(&title)
+                letters_through_last_joint(&title).max(1)
             } else {
                 1
             };
@@ -839,12 +850,45 @@ fn refuse_strips_without_room(
                         "a section strip needs a line of at least {:.3} mm, and a line there is {:.3} mm. Use {}a wider page, smaller side margins or fewer columns, or turn section_strips off",
                         mm(least),
                         mm(width),
-                        if joined > 1 && title.contains('\u{a0}') {
+                        if joined > 1 {
                             "ordinary spaces for the no-break spaces in the title, "
                         } else {
                             ""
                         }
                     ),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The strips in columns whose title, in the fonts the preview draws it with, has a line wider than
+/// its cell: a letter wider than it is high, or such letters that no-break spaces join (#984).
+fn refuse_wide_strip_titles(
+    document: &hwp_model::Document,
+    sources: &document_spec::BodySources,
+    in_columns: &impl Fn(usize) -> bool,
+    fonts: &mut hwp_render::ChartFonts<'_>,
+) -> Result<(), ComposeError> {
+    for (at, section) in document.sections.iter().enumerate() {
+        if !in_columns(at) {
+            continue;
+        }
+        for (index, paragraph) in section.paragraphs.iter().enumerate() {
+            let wide = paragraph.controls.iter().any(|control| match control {
+                hwp_model::Control::Table(table) => {
+                    hwp_convert::report_blocks::strip_heading(document, paragraph, table).is_some()
+                        && (table.cells.iter()).any(|cell| {
+                            hwp_render::cell_text_too_wide(document, table, cell, fonts)
+                        })
+                }
+                _ => false,
+            });
+            if wide {
+                return Err(compile_error(
+                    sources.path(at, index),
+                    "the title of this section strip has a line wider than its cell in the fonts of this computer. Use ordinary spaces for no-break spaces in the title, a narrower letter for its widest one, a wider page, smaller side margins or fewer columns, or turn section_strips off".to_string(),
                 ));
             }
         }
