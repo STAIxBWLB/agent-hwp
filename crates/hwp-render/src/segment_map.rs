@@ -135,9 +135,10 @@ use hwp_model::paragraph::{HwpChar, Paragraph};
 pub const MAX_SEGMENT_ROWS: usize = 100_000;
 
 /// Upper bound on the spans held for the section being laid out.
-// ponytail: a blank paragraph holds no span, one that only holds a picture up to three for its one
-// row, one of text at most two that draw nothing, and a paragraph of a repeated or split cell one for
-// all the places where it draws nothing, so four times the rows reach the row cap first.
+// ponytail: a blank body paragraph holds no span, one that only holds a picture up to three for its
+// one row, and one of text at most two that draw nothing, so four times the rows reach the row cap
+// first. Empty paragraphs in cells, as in a header row that repeats on every page, all count here:
+// #1080.
 const MAX_PENDING_SPANS: usize = 4 * MAX_SEGMENT_ROWS;
 
 /// `kind` values, matching the segment envelope's own kind strings.
@@ -390,13 +391,6 @@ pub(crate) struct SegmentRecorder {
     /// Ids of paragraphs the envelope always has a segment for (see [`always_has_para_segment`]),
     /// which `keep_rows` keeps one row for even when nothing was measured.
     segmented: std::collections::HashSet<String>,
-    /// Ids of the paragraphs in a cell or an object that hold an empty span from an earlier page.
-    /// A repeated header row lays its paragraphs out again on every page, and `keep_rows` lists one
-    /// row for one that never draws (#1070).
-    blank: std::collections::HashSet<String>,
-    /// The ones that hold an empty span on the page being filled, by column: the place of what the
-    /// paragraph draws there next. [`Self::page_pushed`] drops those that were not needed.
-    page_blank: std::collections::HashSet<(String, isize)>,
     /// Item ranges placed away from their span's contiguous range, in page order. Rule B20 (#633) queues a floating
     /// picture in a paint layer and places it when the page's body content ends, after later
     /// paragraphs or before the first one, so its items cannot sit inside its paragraph's index
@@ -442,8 +436,6 @@ impl SegmentRecorder {
             next_uid: 0,
             content_end: std::collections::HashMap::new(),
             segmented: std::collections::HashSet::new(),
-            blank: std::collections::HashSet::new(),
-            page_blank: std::collections::HashSet::new(),
             attached: Vec::new(),
             #[cfg(test)]
             visited: std::cell::Cell::new(0),
@@ -520,9 +512,6 @@ impl SegmentRecorder {
                 later.spans.push(span);
                 continue;
             };
-            if self.repeats_blank(&span) {
-                continue;
-            }
             if self.full() {
                 self.map.truncated = true;
                 continue;
@@ -571,9 +560,6 @@ impl SegmentRecorder {
     /// spans (including bookmarks) must take that page even without geometry.
     pub(crate) fn attach_carried(&mut self, carried: CarriedSegments, at: usize, count: usize) {
         for mut span in carried.spans {
-            if self.repeats_blank(&span) {
-                continue;
-            }
             if self.full() {
                 self.map.truncated = true;
                 continue;
@@ -832,39 +818,9 @@ impl SegmentRecorder {
     /// A page was pushed; the page being filled is the next one.
     pub(crate) fn page_pushed(&mut self) {
         if self.enabled {
-            self.drop_repeated_blanks();
             self.page += 1;
             self.page_starts = (self.spans.len(), self.attached.len());
         }
-    }
-
-    /// Drops the empty spans of the page being filled that add no row: the paragraph drew nothing
-    /// after them in that column, and holds an empty span already.
-    fn drop_repeated_blanks(&mut self) {
-        if self.page_blank.is_empty() {
-            return;
-        }
-        self.page_blank.clear();
-        let tail = self.spans.split_off(self.page_starts.0);
-        let mut drawn = std::collections::HashSet::new();
-        let mut needed: Vec<bool> = (tail.iter().rev())
-            .map(|span| {
-                let key = (span.id.as_str(), span.part.column);
-                if span.parent.is_some() && span.is_blank() {
-                    drawn.contains(&key)
-                } else {
-                    drawn.insert(key);
-                    true
-                }
-            })
-            .collect();
-        for (span, needed) in tail.iter().zip(needed.iter_mut().rev()) {
-            if span.parent.is_some() && span.is_blank() {
-                *needed |= self.blank.insert(span.id.clone());
-            }
-        }
-        let kept = tail.into_iter().zip(needed.into_iter().rev());
-        (self.spans).extend(kept.filter_map(|(span, needed)| needed.then_some(span)));
     }
 
     /// Whether nothing more is recorded: the section holds too many spans, or a part was dropped
@@ -1344,9 +1300,9 @@ impl SegmentRecorder {
             uid: open.uid,
             parent: open.parent,
         };
-        // A blank paragraph without a segment of its own is in no row (`keep_rows`), and takes no
-        // room here. What is placed after a paragraph closes belongs to one with an object.
-        if (span.is_blank() && !self.segmented.contains(&span.id)) || self.repeats_blank(&span) {
+        // A blank body paragraph without a segment of its own is in no row (`keep_rows`), and takes
+        // no room here. What is placed after a paragraph closes belongs to one with an object.
+        if span.parent.is_none() && span.is_blank() && !self.segmented.contains(&span.id) {
             return;
         }
         // Nor does a part for objects that drew nothing: the part of the text stands for it.
@@ -1355,15 +1311,6 @@ impl SegmentRecorder {
         }
         debug_assert!(self.spans.last().is_none_or(|s| s.end_page <= self.page));
         self.spans.push(span);
-    }
-
-    /// Whether `span` is one more empty span on the page and in the column of a paragraph in a cell
-    /// or an object, which adds no row to the report. Only a body paragraph gets items after it
-    /// closes. Call it once for a span that is about to be held.
-    fn repeats_blank(&mut self, span: &Span) -> bool {
-        span.parent.is_some()
-            && span.is_blank()
-            && !(self.page_blank).insert((span.id.clone(), span.part.column))
     }
 
     fn base_path(&self) -> &SegmentPath {
@@ -1586,12 +1533,12 @@ impl SegmentRecorder {
         let mut kept = std::collections::HashSet::new();
         let mut listed = Vec::new();
         // The place of an empty row, and its turn under the cap, go to the next row of its segment
-        // on the page and column.
+        // on the page and column. One after such a row has no place to give.
         let mut places = std::collections::HashMap::new();
         for ((uid, row), part) in opened.into_iter().zip(rows).zip(parts) {
             let key = (row.page, part.column, row.id.clone());
             if measured(&row) {
-                match places.remove(&key) {
+                match places.insert(key, None).flatten() {
                     Some((at, first)) => listed[at] = Some((first, row, part)),
                     None => listed.push(Some((uid, row, part))),
                 }
@@ -1601,7 +1548,7 @@ impl SegmentRecorder {
             {
                 listed.push(Some((uid, row, part)));
             } else {
-                places.entry(key).or_insert((listed.len(), uid));
+                places.entry(key).or_insert(Some((listed.len(), uid)));
                 listed.push(None);
             }
         }
@@ -1620,8 +1567,6 @@ impl SegmentRecorder {
             self.row_parts.push(part);
         }
         self.segmented.clear();
-        self.blank.clear();
-        self.page_blank.clear();
     }
 
     /// The rows recorded so far, coalesced.
@@ -3097,7 +3042,14 @@ mod tests {
     #[test]
     fn a_part_that_draws_nothing_takes_no_place_under_the_cap() {
         let picture = para_with_an_object();
-        for columns in 0..3 {
+        for (columns, deferred) in [
+            (0, false),
+            (1, false),
+            (2, false),
+            (0, true),
+            (1, true),
+            (2, true),
+        ] {
             for free in [1, 2] {
                 let mut rec = nearly_full(free);
                 for index in 0..3 {
@@ -3109,13 +3061,19 @@ mod tests {
                     rec.next_column(&page_with(0));
                 }
                 rec.objects_in_columns(&picture, &page_with(0), two_columns(), false);
-                rec.end_segment(&page_with(1));
-                rec.begin_paragraph(0, 4, &Paragraph::default(), &page_with(1));
-                rec.end_segment(&page_with(2));
+                // A picture in a paint layer is placed when the page ends.
+                let owner = if deferred { rec.claim() } else { None };
+                let drawn = usize::from(!deferred);
+                rec.end_segment(&page_with(drawn));
+                rec.begin_paragraph(0, 4, &Paragraph::default(), &page_with(drawn));
+                rec.end_segment(&page_with(drawn + 1));
+                if deferred {
+                    rec.items_inserted_for(owner, 0, 1);
+                }
                 rec.resolve(&[page_with(2)]);
                 let map = rec.finish();
                 let all = [("0.3".to_string(), 0, 1), ("0.4".to_string(), 0, 1)];
-                assert_eq!(added(&map), all[..free], "{columns} columns");
+                assert_eq!(added(&map), all[..free], "{columns} columns {deferred}");
                 assert_eq!(map.truncated, free == 1);
             }
         }
@@ -3141,49 +3099,6 @@ mod tests {
         let last = format!("0.{}", MAX_PENDING_SPANS + 1);
         assert_eq!(added(&map), [("0.0".to_string(), 0, 1), (last, 0, 1)]);
         assert!(!map.truncated);
-    }
-
-    /// A paragraph in a repeated header row that draws nothing on any page holds one span and one
-    /// more on the page being filled, in the recorder of the page and in the one of a table that
-    /// crosses a page, and has one row (#1070).
-    #[test]
-    fn a_repeated_cell_paragraph_that_draws_nothing_holds_one_span() {
-        let text = Paragraph {
-            chars: vec![HwpChar::Text('A')],
-            ..Default::default()
-        };
-        let repeat = |rec: &mut SegmentRecorder, page: &PageList| {
-            for index in 0..3 {
-                rec.begin_cell_paragraph(index, &text, page);
-                rec.end_segment(page);
-            }
-        };
-        let mut rec = nearly_full(5);
-        rec.begin_paragraph(0, 0, &text, &page_with(0));
-        for _ in 0..MAX_PENDING_SPANS / 3 {
-            repeat(&mut rec, &page_with(0));
-            rec.page_pushed();
-        }
-        for first in [None, Some((0, 0))] {
-            let mut fork = rec.fork();
-            repeat(&mut fork, &page_with(0));
-            let carried = rec.absorb(fork, first, (usize::from(first.is_some()), 0));
-            rec.attach_carried(carried, 0, 0);
-        }
-        assert_eq!(rec.spans.len(), 6);
-        rec.end_segment(&page_with(0));
-        rec.begin_paragraph(0, 1, &para_with_an_object(), &page_with(0));
-        rec.end_segment(&page_with(1));
-        let last = MAX_PENDING_SPANS / 3;
-        let pages: Vec<_> = (0..=last)
-            .map(|at| page_with(usize::from(at == last)))
-            .collect();
-        rec.resolve(&pages);
-        let map = rec.finish();
-        assert!(!map.truncated);
-        let rows = ["0.0.0", "0.0.1", "0.0.2", "0.0"].map(|id| (id.to_string(), 0, 0));
-        assert_eq!(added(&map)[..4], rows);
-        assert_eq!(added(&map)[4..], [("0.1".to_string(), last, 1)]);
     }
 
     /// An empty part on a later page keeps the place, and the turn under the cap, of what its
@@ -3224,6 +3139,69 @@ mod tests {
             assert_eq!(added(&map), rows, "{room}");
             assert_eq!(map.truncated, room == 4);
         }
+    }
+
+    /// An empty part after text of the same paragraph on the page and in the column does not move the
+    /// text that follows it in front of the cell beside it (#1070).
+    #[test]
+    fn an_empty_part_after_text_gives_its_place_to_nothing() {
+        let text = Paragraph {
+            chars: vec![HwpChar::Text('A')],
+            ..Default::default()
+        };
+        let mut rec = SegmentRecorder::new();
+        let mut page = page_with(0);
+        rec.begin_paragraph(0, 0, &text, &page);
+        for (index, y) in [(0, Some(0.0)), (0, None), (1, Some(0.0)), (0, Some(300.0))] {
+            rec.begin_cell_paragraph(index, &text, &page);
+            if let Some(y) = y {
+                let mut item = glyphs(0, "A");
+                if let Item::Glyphs { y: top, .. } = &mut item {
+                    *top += y;
+                }
+                page.items.push(item);
+            }
+            rec.end_segment(&page);
+        }
+        rec.end_segment(&page);
+        rec.resolve(&[page]);
+        let order = added(&rec.finish()).into_iter().map(|(id, ..)| id);
+        assert_eq!(
+            order.collect::<Vec<_>>(),
+            ["0.0.0", "0.0.1", "0.0.0", "0.0"]
+        );
+    }
+
+    /// The text of a cell that a change of columns carries to the next page is listed there with its
+    /// characters, also after an empty part of the same paragraph (#1070).
+    #[test]
+    fn carried_text_after_an_empty_part_keeps_its_row() {
+        let text = Paragraph {
+            chars: vec![HwpChar::Text('A')],
+            ..Default::default()
+        };
+        let mut rec = SegmentRecorder::new();
+        let mut page = page_with(0);
+        rec.begin_paragraph(0, 0, &text, &page);
+        let mut fork = rec.fork();
+        for drawn in [false, true] {
+            fork.begin_cell_paragraph(0, &text, &page);
+            if drawn {
+                page.items.push(glyphs(0, "A"));
+            }
+            fork.end_segment(&page);
+        }
+        let carried = rec.absorb(fork, None, (0, 1));
+        rec.page_pushed();
+        rec.attach_carried(carried, 0, 1);
+        rec.page_pushed();
+        rec.end_segment(&page_with(0));
+        rec.resolve(&[page_with(0), page, page_with(0)]);
+        let map = rec.finish();
+        let row = (map.rows.iter())
+            .find(|row| row.id.ends_with(".0.0.0") && row.page == 1)
+            .expect("the row of the carried text");
+        assert_eq!((row.item_count, row.chars.is_some()), (1, true));
     }
 
     /// A paragraph that closed an empty part on a page the budget then refused has no row there
