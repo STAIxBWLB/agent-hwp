@@ -1815,6 +1815,7 @@ impl KeepLookahead {
             let size = largest_text_size(doc, &seen, &leads).map(|_| tight_size);
             let shown = size.is_some() || needs_text_band(doc, &seen, keep_clear);
             let space_after = para_geometry(doc, para).spacing_bottom;
+            let loose = is_loosely_spaced(doc, para);
             for (text, cursor, lowest) in &mut tracks {
                 // The distance is exactly zero in the track of this page.
                 let off = *cursor - here;
@@ -1825,7 +1826,7 @@ impl KeepLookahead {
                 } else {
                     0.0
                 };
-                text.add(place, band_end, space_after, size);
+                text.add(place, band_end, space_after, size, loose);
                 *cursor = next + off;
             }
             if !continues {
@@ -3614,6 +3615,7 @@ fn layout_document_pages(
                     if tight && shown { content_bottom } else { 0.0 },
                     geom.spacing_bottom,
                     size.map(|_| if past_band < 0.0 { band_size } else { 0.0 }),
+                    tight && is_loosely_spaced(doc, para),
                 );
                 if spaced {
                     text_end = Some(content_bottom);
@@ -11305,6 +11307,18 @@ fn step_after(doc: &Document, para: &Paragraph, line_advance: f32, max_size: f32
     }
 }
 
+/// Whether the line spacing gives the letters 160 percent of their size or more. They can still be
+/// closer than their text band, where a relative size draws them larger than the size that the
+/// spacing counts.
+fn is_loosely_spaced(doc: &Document, para: &Paragraph) -> bool {
+    let sizes = drawn_text(doc, para, &[]).map(|(_, shape, _)| shape.base_size);
+    sizes.max().is_some_and(|size| {
+        let size = if size > 0 { size } else { 1000 };
+        // The spacing is cut to whole units.
+        crate::lineseg::paragraph_advance(doc, para, size) + 1 > size * 8 / 5
+    })
+}
+
 /// How far the line spacing carries a drawn paragraph without saved lines past its text band, which
 /// is 1.6 times the text size (negative: into it). A last line with an object keeps the band, so that
 /// tight text stays clear of the object; one whose object leaves the band ends where the object does.
@@ -11458,14 +11472,24 @@ impl TightText {
     }
 
     /// Adds a paragraph. `size` is `None` when it draws no text.
-    /// `space_after` is the part of `band_end` below its letters.
-    fn add(&mut self, place: (usize, usize), band_end: f32, space_after: f32, size: Option<f32>) {
+    /// `space_after` is the part of `band_end` below its letters. `loose` text
+    /// ([`is_loosely_spaced`]) bounds no column region below it.
+    fn add(
+        &mut self,
+        place: (usize, usize),
+        band_end: f32,
+        space_after: f32,
+        size: Option<f32>,
+        loose: bool,
+    ) {
         *self = self.at(place);
         self.band_end = self.band_end.max(band_end);
         if self.lowest.0 != place.0 {
             self.lowest = (place.0, 0.0);
         }
-        self.lowest.1 = self.lowest.1.max(band_end - space_after);
+        if !loose {
+            self.lowest.1 = self.lowest.1.max(band_end - space_after);
+        }
         self.size = size.unwrap_or(self.size);
     }
 
@@ -13865,7 +13889,7 @@ mod cached_equation_flow_tests {
                 .map(move |size| (size, percent))
         });
         for (size, relative) in sizes.chain(relative) {
-            let at = [160, 200].map(|percent| {
+            let at = [160, 200, 300].map(|percent| {
                 let mut doc = spaced_lines(4, 160, 500);
                 reshape(&mut doc, 0..1, |shape| shape.line_spacing = percent);
                 restyle(&mut doc, 0, |shape| {
@@ -13878,8 +13902,8 @@ mod cached_equation_flow_tests {
                 paras[3].header.break_type |= 0x08;
                 drawn_baselines(&mut doc)
             });
-            if at[0] != at[1] {
-                off.push((size, relative, at[0][1], at[1][1]));
+            if at[0] != at[1] || at[0] != at[2] {
+                off.push((size, relative, at.map(|at| at[1])));
             }
         }
         assert!(off.is_empty(), "{off:?}");
