@@ -2505,12 +2505,13 @@ fn layout_document_pages(
                 body_width
             };
             let mut anchor_band = col_band;
-            let body_columns = |band| BodyColumns {
+            // Text laid out over the whole body is in no column, and its objects stay with it.
+            let body_columns = |band, whole_body| BodyColumns {
                 left: body_left,
                 width: col_width,
                 gap: col_gap,
-                count: col_count,
-                band,
+                count: if whole_body { 1 } else { col_count },
+                band: if whole_body { 0 } else { band },
             };
             // Kept until the paragraph's first line has its page: the cacheless path below may
             // still find that the line opens the next one (#1001).
@@ -3039,16 +3040,8 @@ fn layout_document_pages(
                     switched_columns.then_some(std::ptr::from_ref(para) as usize);
                 let text_owner = (col_count > 1)
                     .then(|| {
-                        rec.objects_in_columns(
-                            para,
-                            &page,
-                            body_columns(if switched_columns {
-                                *split_ctx.col_band
-                            } else {
-                                0
-                            }),
-                            !switched_columns,
-                        )
+                        let band = *split_ctx.col_band;
+                        rec.objects_in_columns(para, &page, body_columns(band, !switched_columns))
                     })
                     .flatten();
                 let mut grid_growth = 0.0;
@@ -3611,8 +3604,11 @@ fn layout_document_pages(
 
             page_notes.extend(para_foot_notes.drain(..).map(|(_, note)| note));
             store.switched_top_para = switched_columns.then_some(std::ptr::from_ref(para) as usize);
+            // A file can hold lines over the whole body, as cache synthesis writes them.
+            let whole_body =
+                (para.line_segs.iter()).any(|seg| seg.seg_width as f32 / 100.0 > col_width + 0.05);
             let text_owner = (col_count > 1)
-                .then(|| rec.objects_in_columns(para, &page, body_columns(col_band), false))
+                .then(|| rec.objects_in_columns(para, &page, body_columns(col_band, whole_body)))
                 .flatten();
             let (objects_bottom, objects_split, _, row_growth) = layout_para_objects(
                 doc,
@@ -12509,8 +12505,9 @@ mod cached_equation_flow_tests {
                         .then_some(x0 >= right - 0.01)
                 });
                 let columns: std::collections::HashSet<bool> = inside.collect();
-                if columns.len() > 1 {
-                    joined.push((gap, saved, text, object));
+                // Without saved lines the text runs over the whole body and is in no column.
+                if columns.len() > 1 && saved {
+                    joined.push((gap, text, object));
                 }
             }
             assert!(drawn > 0, "{gap} {saved} {text} {object:?}");
@@ -12600,54 +12597,57 @@ mod cached_equation_flow_tests {
             .collect()
     }
 
-    /// Text without saved lines runs over the whole body here. A word that the alignment puts in
-    /// the right column shares a row with a chart there, and one on the left does not (#1071).
+    /// Text without saved lines runs over the whole body here, and so do the lines that cache
+    /// synthesis saves for it. It is in no column, so the paragraph keeps one row on each page, with
+    /// its list number and its chart, wherever they are drawn (#1071).
     #[test]
-    fn a_word_over_the_whole_body_is_in_the_column_it_is_drawn_in() {
-        for (align, horz_offset, count) in
-            [(2, 35000, 1), (1, 35000, 2), (2, 10000, 2), (1, 10000, 1)]
-        {
-            let mut control = chart_control("chart");
-            if let Control::Generic(generic) = &mut control {
-                let placement = &mut generic.chart.as_mut().expect("a chart").placement;
-                placement.treat_as_char = false;
-                placement.horz_offset = horz_offset;
+    fn a_paragraph_over_the_whole_body_has_one_row_on_a_page() {
+        let whole = two_columns_from_the_start().sections[0].paragraphs[1]
+            .chars
+            .len();
+        for (align, horz_offset) in [(2, 35000), (1, 35000), (2, 10000), (1, 10000)] {
+            for (numbered, length, saved) in [
+                (false, 2, false),
+                (true, 2, false),
+                (true, whole, false),
+                (false, 2, true),
+                (true, 2, true),
+            ] {
+                let mut control = chart_control("chart");
+                if let Control::Generic(generic) = &mut control {
+                    let placement = &mut generic.chart.as_mut().expect("a chart").placement;
+                    placement.treat_as_char = false;
+                    placement.horz_offset = horz_offset;
+                }
+                let mut doc = side_by_side(two_columns_from_the_start(), control);
+                let mut shape = doc.header.para_shapes[0].clone();
+                shape.attr1 = (shape.attr1 & !(7 << 2)) | (align << 2);
+                shape.attr1 |= if numbered { 2 << 23 } else { 0 };
+                doc.header.para_shapes.push(shape);
+                let para = &mut doc.sections[0].paragraphs[1];
+                para.para_shape = hwp_model::ParaShapeId(doc.header.para_shapes.len() as u16 - 1);
+                para.chars.truncate(length);
+                for para in &mut doc.sections[0].paragraphs {
+                    para.line_segs.clear();
+                }
+                let mut fonts = crate::fonts::tests::isolated_layout_font(&mut doc);
+                let mut warnings = RenderIssueAccumulator::new();
+                if saved {
+                    crate::lineseg::synthesize_linesegs(&mut doc, &mut fonts, &mut warnings);
+                }
+                let (_, map) = layout_document_with_segments(&doc, &mut fonts, &mut warnings);
+                let rows: Vec<_> = (map.rows.iter())
+                    .filter(|row| {
+                        row.kind == crate::segment_map::kind::PARA && row.id.ends_with(".0.1")
+                    })
+                    .collect();
+                let what = format!("{align} {horz_offset} {numbered} {length} {saved}");
+                let pages: std::collections::BTreeSet<_> =
+                    rows.iter().map(|row| row.page).collect();
+                assert_eq!(rows.len(), pages.len(), "{what}");
+                assert_eq!(pages.len() > 1, length == whole, "{what}");
+                assert!(rows.iter().all(|row| row.chars.is_some()), "{what}");
             }
-            let mut doc = side_by_side(two_columns_from_the_start(), control);
-            let mut shape = doc.header.para_shapes[0].clone();
-            shape.attr1 = (shape.attr1 & !(7 << 2)) | (align << 2);
-            doc.header.para_shapes.push(shape);
-            let para = &mut doc.sections[0].paragraphs[1];
-            para.para_shape = hwp_model::ParaShapeId(doc.header.para_shapes.len() as u16 - 1);
-            para.chars.truncate(2);
-            para.line_segs.clear();
-            let rows = second_paragraph_rows(&mut doc);
-            assert_eq!(rows.len(), count, "{align} {horz_offset}: {rows:?}");
-
-            // A list number stays at the left margin, in a row without characters where the word
-            // is in the other column.
-            doc.header.para_shapes.last_mut().unwrap().attr1 |= 2 << 23;
-            let mut fonts = crate::fonts::tests::isolated_layout_font(&mut doc);
-            let mut warnings = RenderIssueAccumulator::new();
-            let (_, map) = layout_document_with_segments(&doc, &mut fonts, &mut warnings);
-            let mut rows: Vec<_> = (map.rows.iter())
-                .filter(|row| {
-                    row.kind == crate::segment_map::kind::PARA && row.id.ends_with(".0.1")
-                })
-                .map(|row| {
-                    (
-                        row.bbox.expect("a drawn part").x0 > 290.0,
-                        row.chars.is_some(),
-                    )
-                })
-                .collect();
-            rows.sort_unstable();
-            let right = align == 2;
-            let mut expected = vec![(false, !right)];
-            if right || horz_offset == 35000 {
-                expected.push((true, right));
-            }
-            assert_eq!(rows, expected, "{align} {horz_offset}");
         }
     }
 
@@ -12686,7 +12686,8 @@ mod cached_equation_flow_tests {
     }
 
     /// The table of a shaded paragraph goes to the next page, into the right column, and the shading
-    /// starts at the top of the left one there. Each has a row of its own (#1071).
+    /// starts at the top of the left one there. Each has a row of its own where the text is in columns
+    /// (#1071).
     #[test]
     fn a_shading_that_follows_a_moved_table_has_its_own_row() {
         let mut table = doc_table();
@@ -12737,8 +12738,13 @@ mod cached_equation_flow_tests {
             let rows = second_paragraph_rows(&mut doc);
             let mut next: Vec<_> = rows.iter().filter(|row| row.0 == 1).collect();
             next.sort_by(|a, b| a.1.x0.total_cmp(&b.1.x0));
-            assert_eq!(next.len(), 2, "{rows:?}");
-            assert!(next[1].1.x0 > 300.0, "saved={saved}: {rows:?}");
+            if saved {
+                assert_eq!(next.len(), 2, "{rows:?}");
+                assert!(next[1].1.x0 > 300.0, "{rows:?}");
+            } else {
+                // The text runs over the whole body, so its table is in no column either.
+                assert_eq!(next.len(), 1, "{rows:?}");
+            }
         }
     }
 

@@ -972,14 +972,13 @@ impl SegmentRecorder {
     /// another one of `columns`. When `para` has one, opens the paragraph's
     /// part there for them, so that no letter of a caption, a chart or an equation counts as text
     /// of the paragraph, and returns the span of the text, which still owns the background and
-    /// the borders drawn after them. Text laid out over the whole body (`whole_body`) belongs to
-    /// the column it is drawn in, as an object does.
+    /// the borders drawn after them. Text laid out over the whole body is in no column:
+    /// its `columns` are one, and its objects stay in the row of the text.
     pub(crate) fn objects_in_columns(
         &mut self,
         para: &Paragraph,
         page: &PageList,
         columns: BodyColumns,
-        whole_body: bool,
     ) -> Option<usize> {
         if !para.controls.iter().any(crate::gso::is_laid_object) {
             return None;
@@ -987,63 +986,11 @@ impl SegmentRecorder {
         let text = self.current_owner();
         let first = self.column - columns.band as isize;
         self.columns = Some((columns, first));
-        if whole_body {
-            self.place_text(page, columns, first);
-        }
         self.reopen_paragraph(self.anchor, page);
         if let Some(open) = self.open.last_mut() {
             open.part.resumed = true;
         }
         text
-    }
-
-    /// Gives the open text of a body paragraph the column it is drawn in on this page. A list marker
-    /// stays at the left margin where the alignment moves the text, and becomes a part of its own,
-    /// without characters, when that is another column.
-    fn place_text(&mut self, page: &PageList, columns: BodyColumns, first: isize) {
-        let full = self.full();
-        let Some(open) = self.open.last_mut() else {
-            return;
-        };
-        let here = open.start_page == self.page;
-        let start = if here { open.start_item } else { 0 };
-        let marker = open.marker_ends.last().filter(|end| end.0 == self.page);
-        let text_start = marker.map_or(start, |end| end.1.max(start));
-        let column = |from: usize, to: usize| {
-            let drawn = union_bounds(page.items.get(from..to).unwrap_or(&[]))?;
-            Some(first + columns.index_at(drawn.x0) as isize)
-        };
-        let marker = column(start, text_start);
-        let text = column(text_start, page.items.len());
-        if let Some(column) = text.or(marker) {
-            open.part.column = column;
-        }
-        let (Some(marker), Some(_)) = (marker.filter(|_| here && marker != text), text) else {
-            return;
-        };
-        if full {
-            self.map.truncated = true;
-            return;
-        }
-        open.start_item = text_start;
-        open.marker_ends.clear();
-        self.spans.push(Span {
-            part: Part {
-                column: marker,
-                resumed: true,
-            },
-            kind: open.kind,
-            id: open.id.clone(),
-            start_page: self.page,
-            start_item: start,
-            marker_ends: Vec::new(),
-            end_page: self.page,
-            end_item: text_start,
-            chars: None,
-            uid: self.next_uid,
-            parent: open.parent,
-        });
-        self.next_uid += 1;
     }
 
     /// The next object of the paragraph [`Self::objects_in_columns`] opened is drawn at `left`.
@@ -3086,7 +3033,7 @@ mod tests {
             let mut rec = SegmentRecorder::new();
             rec.begin_paragraph(0, 0, &para, &page_with(0));
             rec.next_column(&page_with(1));
-            rec.objects_in_columns(&para, &page_with(2), two_columns(), false);
+            rec.objects_in_columns(&para, &page_with(2), two_columns());
             rec.end_segment(&page_with(3));
             assert_eq!(rec.spans.len(), parts);
         }
@@ -3100,7 +3047,7 @@ mod tests {
         for (claimed, parts) in [(false, 1), (true, 2)] {
             let mut rec = SegmentRecorder::new();
             rec.begin_paragraph(0, 0, &para, &page_with(0));
-            rec.objects_in_columns(&para, &page_with(1), two_columns(), false);
+            rec.objects_in_columns(&para, &page_with(1), two_columns());
             for left in [150.0, 0.0, 150.0] {
                 rec.object_column(|| left, &page_with(1));
             }
@@ -3121,7 +3068,7 @@ mod tests {
         for (count, free) in [(0, 2), (1, 1)] {
             let mut rec = SegmentRecorder::new();
             rec.begin_paragraph(0, 0, &para, &page_with(0));
-            rec.objects_in_columns(&para, &page_with(0), two_columns(), false);
+            rec.objects_in_columns(&para, &page_with(0), two_columns());
             rec.carried += rec.room() - 2;
             let part = rec.part_to_come(0.0);
             assert!(part.is_some());
@@ -3189,7 +3136,7 @@ mod tests {
                 for _ in 0..columns {
                     rec.next_column(&page_with(0));
                 }
-                rec.objects_in_columns(&picture, &page_with(0), two_columns(), false);
+                rec.objects_in_columns(&picture, &page_with(0), two_columns());
                 // A picture in a paint layer is placed when the page ends.
                 let owner = if deferred { rec.claim() } else { None };
                 let drawn = usize::from(!deferred);
@@ -3221,7 +3168,7 @@ mod tests {
             rec.end_segment(&page_with(1));
         }
         rec.begin_paragraph(0, MAX_PENDING_SPANS + 1, &picture, &page_with(1));
-        rec.objects_in_columns(&picture, &page_with(1), two_columns(), false);
+        rec.objects_in_columns(&picture, &page_with(1), two_columns());
         rec.end_segment(&page_with(2));
         rec.resolve(&[page_with(2)]);
         let map = rec.finish();
@@ -3362,7 +3309,7 @@ mod tests {
             let mut rec = nearly_full(free);
             rec.begin_paragraph(0, 0, &picture, &page_with(0));
             rec.next_column(&page_with(0));
-            rec.objects_in_columns(&picture, &page_with(1), two_columns(), false);
+            rec.objects_in_columns(&picture, &page_with(1), two_columns());
             rec.end_segment(&page_with(2));
             rec.resolve(&[page_with(2)]);
             let map = rec.finish();
@@ -3467,7 +3414,7 @@ mod tests {
             if index + 1 >= MAX_SEGMENT_ROWS {
                 rec.next_column(&page);
             }
-            rec.objects_in_columns(&picture, &page, two_columns(), false);
+            rec.objects_in_columns(&picture, &page, two_columns());
             page.items.append(&mut page_with(1).items);
             rec.end_segment(&page);
         }
@@ -3574,20 +3521,14 @@ mod tests {
         let para = para_with_an_object();
         for mut rec in [SegmentRecorder::new(), SegmentRecorder::disabled()] {
             rec.next_column(&page);
-            assert_eq!(
-                rec.objects_in_columns(&para, &page, two_columns(), false),
-                None
-            );
+            assert_eq!(rec.objects_in_columns(&para, &page, two_columns()), None);
             assert!(rec.open.is_empty() && rec.spans.is_empty());
         }
         let mut rec = SegmentRecorder::new();
         rec.map.truncated = true;
         rec.begin_paragraph(0, 0, &para, &page);
         rec.next_column(&page);
-        assert_eq!(
-            rec.objects_in_columns(&para, &page, two_columns(), false),
-            None
-        );
+        assert_eq!(rec.objects_in_columns(&para, &page, two_columns()), None);
         assert_eq!(rec.open.len(), 1, "the paragraph's own span stays open");
         rec.end_segment(&page);
         assert!(rec.spans.is_empty() && rec.open.is_empty());

@@ -107,9 +107,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   after the first part that is left out; the order of the rows is as before.
 - `ahwp render --layout-json` no longer reports one box over both columns of a page for a paragraph
   whose text is in one column and whose picture, chart or floating table is in the other. Each
-  column has its own row, and an object belongs to the column it is drawn in. The letters of a chart
-  in a body paragraph no longer count as source characters of the paragraph. The drawn page does not
-  change (#1071).
+  column has its own row, and an object belongs to the column it is drawn in. A paragraph whose text
+  runs over the whole body keeps one row on a page. The letters of a chart in a body paragraph no
+  longer count as source characters of the paragraph. The drawn page does not change (#1071).
 - `ahwp render` paints the shading of a paragraph above every picture behind the text, as Hangul does
   (#992). A page with such a picture in its body used to move the shading of all its paragraphs below
   the behind-text pictures, those of the header and footer included, so the picture hid the shading.
