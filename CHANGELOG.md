@@ -43,6 +43,21 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   them at the left margin. `examples/document-spec-v2/chapter-tabs.json` has a cover and two chapters.
   The page-hiding control does not hide them yet, and the order of pictures with different wraps in
   one header is not verified against Hangul (#1032).
+- Put the table of contents of a DocumentSpec 2.1 document after its cover with
+  `report_blocks.body_toc` (#885). It names the first and the last body section, lists only the
+  headings between them and starts the page numbers at 1 on the first body page. `report_blocks.toc`
+  keeps its output, except that a tab or line break in a listed heading becomes a space. Wrong
+  section ids, a body without headings and conflicting page numbers are refused. When a heading
+  holds only an object, even a dry run identifies the paragraph and asks for a text label.
+  The page before the body must be wide enough for both columns. Before publishing a file,
+  compose checks that the title and table fit on one page and that labels do not cross the
+  divider into the page numbers. A section strip keeps a tab or line break inside its title.
+  On a page with less than 150 mm of text the strip is as wide as that text. A page with
+  no room for a strip is refused. With `toc` a strip stays 150 mm wide. A column break that
+  ends the section before the contents becomes a page break, so no blank page precedes them.
+  The compose report counts the tables and paragraphs of the strips and of
+  the contents, also with `toc`, and the paragraphs inside native shapes of any DocumentSpec 2.x
+  document. A dry run counts them too and warns when `toc` finds no heading to list.
 - `ahwp render --receipt <path>` binds one PDF to its `--layout-json` and `--report` files (#971).
   The receipt records the length and SHA-256 of the input and the three files, with the page
   selection, DPI, renderer version, font coverage and font outcomes. A layout from another render is
@@ -166,6 +181,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   longer counts the characters of its number or bullet. A paragraph that holds only a chart now has
   a `para` segment in the segments output, so its layout row has an id to join to. The drawn page
   does not change.
+- The segment schema says that a paragraph holding only a chart has a point segment, and that its layout
+  row has no box when the chart is not drawn and the paragraph draws nothing else (#1039).
 - Columns of unequal width keep their widths, the gaps between them and the divider when a document
   is converted between `.hwpx` and `.hwp` or a `.hwpx` file is saved again. Before, the output had
   equal columns. `ahwp render` draws saved lines, paragraph backgrounds and the divider at those
