@@ -15,6 +15,7 @@
 //!   incomplete files only have overlapping content moved down.
 //! - Paragraphs without linesegs use fallback layout at the body width.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 
 use hwp_model::{
@@ -904,12 +905,87 @@ pub fn layout_document(
     warnings: &mut RenderIssueAccumulator,
 ) -> DisplayList {
     layout_document_inner(
-        doc,
+        &without_undrawn_sizes(doc),
         store,
         warnings,
         &mut SegmentRecorder::disabled(),
         BodyPass::Draw,
     )
+}
+
+/// `doc` with the cells outside the grid of a table, which are not drawn, taking no room in the
+/// tables without saved lines (#1013). They stay in the table, so that they are reported and the
+/// other cells keep their indices. A table with a saved line, in its own paragraph or in a drawn
+/// cell, is laid out as it always was.
+fn without_undrawn_sizes(doc: &Document) -> Cow<'_, Document> {
+    let sections = || doc.sections.iter();
+    if !sections().any(|section| has_undrawn_sizes(&section.paragraphs)) {
+        return Cow::Borrowed(doc);
+    }
+    let mut doc = doc.clone();
+    for section in &mut doc.sections {
+        clear_undrawn_sizes(&mut section.paragraphs);
+    }
+    Cow::Owned(doc)
+}
+
+/// Whether neither the paragraph of `table` nor a drawn cell of it has a saved line.
+fn is_cacheless(anchor: &[hwp_model::LineSeg], table: &Table) -> bool {
+    let mut cells = table.cells.iter().filter(|cell| in_grid(table, cell));
+    anchor.is_empty()
+        && cells.all(|cell| {
+            let mut paragraphs = cell.paragraphs.iter();
+            paragraphs.all(|para| para.line_segs.is_empty())
+        })
+}
+
+fn has_undrawn_sizes(paragraphs: &[Paragraph]) -> bool {
+    let sized = |para: &Paragraph, control: &Control| {
+        matches!(control, Control::Table(table)
+            if is_cacheless(&para.line_segs, table)
+                && table.cells.iter().any(|cell| !in_grid(table, cell) && !takes_no_room(table, cell)))
+    };
+    paragraphs.iter().any(|para| {
+        para.controls.iter().any(|control| {
+            sized(para, control)
+                || hwp_model::memo::nested_paragraph_lists(control)
+                    .into_iter()
+                    .any(has_undrawn_sizes)
+        })
+    })
+}
+
+fn clear_undrawn_sizes(paragraphs: &mut [Paragraph]) {
+    for para in paragraphs {
+        for control in &mut para.controls {
+            for list in hwp_model::memo::nested_paragraph_lists_mut(control) {
+                clear_undrawn_sizes(list);
+            }
+            let Control::Table(table) = control else {
+                continue;
+            };
+            if !is_cacheless(&para.line_segs, table) {
+                continue;
+            }
+            let (rows, cols) = (table.rows.max(1), table.cols.max(1));
+            let cells = table.cells.iter_mut();
+            for cell in cells.filter(|cell| cell.col >= cols || cell.row >= rows) {
+                (cell.width.0, cell.height.0) = (0, 0);
+                (cell.col_span, cell.row_span) = (1, 1);
+            }
+        }
+    }
+}
+
+/// Whether `cell` starts inside the grid of `table`. The renderer draws no other cell.
+fn in_grid(table: &Table, cell: &hwp_model::Cell) -> bool {
+    cell.col < table.cols.max(1) && cell.row < table.rows.max(1)
+}
+
+/// Whether `cell` is one that [`without_undrawn_sizes`] left without a size.
+pub(crate) fn takes_no_room(table: &Table, cell: &hwp_model::Cell) -> bool {
+    !in_grid(table, cell)
+        && (cell.width.0, cell.height.0, cell.col_span, cell.row_span) == (0, 0, 1, 1)
 }
 
 /// Lays the document out **and** records where each source segment landed, as the
@@ -925,7 +1001,13 @@ pub fn layout_document_with_segments(
     warnings: &mut RenderIssueAccumulator,
 ) -> (DisplayList, SegmentMap) {
     let mut rec = SegmentRecorder::new();
-    let list = layout_document_inner(doc, store, warnings, &mut rec, BodyPass::Draw);
+    let list = layout_document_inner(
+        &without_undrawn_sizes(doc),
+        store,
+        warnings,
+        &mut rec,
+        BodyPass::Draw,
+    );
     (list, rec.finish())
 }
 
@@ -5939,7 +6021,7 @@ pub(crate) fn inline_table_advance_hu(table: &Table) -> Option<u32> {
     let width = if width > 0 {
         width as u32
     } else {
-        (table_true_width(&width_cells(table)) * 100.0).round() as u32
+        (table_true_width(table) * 100.0).round() as u32
     };
     (width > 0).then(|| {
         width
@@ -5984,17 +6066,19 @@ fn inline_table_in_text<'a>(
                 _ => None,
             });
     let (index, table) = tables.next()?;
-    let cells = width_cells(table);
+    let mut cells = table
+        .cells
+        .iter()
+        .filter(|cell| !takes_no_room(table, cell));
     if tables.next().is_some()
         || table.caption.is_some()
         || crate::shape::has_unsized_inline_equation(para)
         || table.rows != 1
-        || cells.is_empty()
-        // Saved lines were laid out with the table as a block (#1013).
-        || (!saved_lines.is_empty() && cells.len() < table.cells.len())
-        || cells.iter().any(|cell| {
+        || table.cells.is_empty()
+        || cells.any(|cell| {
             cell.row_span != 1
-                || !in_grid(table, cell)
+                || cell.row != 0
+                || cell.col >= table.cols.max(1)
                 || cell
                     .paragraphs
                     .iter()
@@ -6038,8 +6122,10 @@ fn inline_table_in_text<'a>(
     if advance > width - geom.left - geom.right {
         return None;
     }
-    let row_height = cells
+    let row_height = table
+        .cells
         .iter()
+        .filter(|cell| cell.row == 0)
         .map(|cell| cell.height.to_pt() as f32)
         .fold(0.0, f32::max);
     let (grid_heights, _, _) = measure_table_rows(
@@ -6179,48 +6265,17 @@ fn hwp5_text_box_margins(header: &[u8]) -> Option<[u16; 4]> {
     Some([at(8)?, at(10)?, at(12)?, at(14)?])
 }
 
-/// Whether `cell` starts inside the grid of `table`. The renderer draws no other cell.
-pub(crate) fn in_grid(table: &Table, cell: &hwp_model::Cell) -> bool {
-    crate::lineseg::in_columns(table, cell) && cell.row < table.rows.max(1)
-}
-
-/// The cells that decide the column widths: those the renderer draws (#1013). Where a drawn cell
-/// has saved lines, every cell counts as before, so that a saved document keeps its borders.
-fn width_cells(table: &Table) -> Vec<&hwp_model::Cell> {
-    let has_lines = |cell: &hwp_model::Cell| {
-        let mut paragraphs = cell.paragraphs.iter();
-        paragraphs.any(|para| !para.line_segs.is_empty())
-    };
-    let mut cells = table.cells.iter();
-    let saved = cells.any(|cell| in_grid(table, cell) && has_lines(cell));
-    if saved {
-        return table.cells.iter().collect();
-    }
-    drawn_cells(table)
-}
-
-/// The cells of `table` that the renderer draws.
-pub(crate) fn drawn_cells(table: &Table) -> Vec<&hwp_model::Cell> {
-    let cells = table.cells.iter();
-    cells.filter(|cell| in_grid(table, cell)).collect()
-}
-
 /// Column widths in pt exactly as `layout_table` draws them: the widest span-1 cell of each
 /// column over every row, then `derive_col_widths` for columns only spans or nothing define.
 pub(crate) fn table_col_widths(table: &Table, cols: usize, avail_width: f32) -> Vec<f32> {
-    col_widths(&width_cells(table), cols, avail_width)
-}
-
-/// [`table_col_widths`] from the given cells of the table.
-pub(crate) fn col_widths(cells: &[&hwp_model::Cell], cols: usize, avail_width: f32) -> Vec<f32> {
     let mut col_w = vec![0.0f32; cols];
-    for cell in cells {
+    for cell in &table.cells {
         let c = cell.col as usize;
         if cell.col_span == 1 && c < cols {
             col_w[c] = col_w[c].max(cell.width.to_pt() as f32);
         }
     }
-    derive_col_widths(&mut col_w, cells, avail_width);
+    derive_col_widths(&mut col_w, table, avail_width);
     col_w
 }
 
@@ -11001,11 +11056,12 @@ fn layout_box_para_iter<'a>(
 /// Each cell says that its right border lies its width after its left border. Following those
 /// relations from the left edge of the table places the borders; one that no cell uses is spread
 /// equally between its neighbours, as no saved width tells where it lies.
-fn agreed_col_widths(cells: &[&hwp_model::Cell], cols: usize) -> Option<Vec<f32>> {
+fn agreed_col_widths(table: &Table, cols: usize) -> Option<Vec<f32>> {
     /// Saved widths are whole HWPUNITs, so the sums of two rows may miss each other by a few.
     const ROUNDING: i64 = 4;
     let mut links: Vec<Vec<(usize, i64)>> = vec![Vec::new(); cols + 1];
-    for cell in cells {
+    let cells = table.cells.iter();
+    for cell in cells.filter(|cell| !takes_no_room(table, cell)) {
         let left = cell.col as usize;
         let right = left + (cell.col_span as usize).max(1);
         let width = i64::from(cell.width.0);
@@ -11055,16 +11111,16 @@ fn agreed_col_widths(cells: &[&hwp_model::Cell], cols: usize) -> Option<Vec<f32>
 /// Scale widths to the table's actual width, the maximum sum of cell widths in any row.
 /// If that exceeds avail_width (body/cell width), shrink to fit, matching Hangul.
 /// This fixes merged tables overflowing pages under average fallback; normal tables retain s~1.
-fn derive_col_widths(col_w: &mut [f32], cells: &[&hwp_model::Cell], avail_width: f32) {
+fn derive_col_widths(col_w: &mut [f32], table: &Table, avail_width: f32) {
     let cols = col_w.len();
     // 0) Where every cell agrees on one set of borders, those borders are the answer (#978).
     if col_w.iter().any(|w| *w <= 0.0)
-        && let Some(widths) = agreed_col_widths(cells, cols)
+        && let Some(widths) = agreed_col_widths(table, cols)
     {
         col_w.copy_from_slice(&widths);
     }
     // 1) Derive unknown columns from merged cells, processing smaller spans before larger spans.
-    let mut spanning: Vec<_> = cells.iter().filter(|c| c.col_span > 1).collect();
+    let mut spanning: Vec<_> = table.cells.iter().filter(|c| c.col_span > 1).collect();
     spanning.sort_by_key(|c| c.col_span);
     for cell in spanning {
         let c = cell.col as usize;
@@ -11086,7 +11142,7 @@ fn derive_col_widths(col_w: &mut [f32], cells: &[&hwp_model::Cell], avail_width:
     fill_unknown(col_w, 60.0);
     // 3) Target the actual table width to correct derivation residuals, bounded by available width
     // to match Hangul's shrinking behavior. Normal tables have sum==table_width<=avail and s=1.
-    let mut target = table_true_width(cells);
+    let mut target = table_true_width(table);
     if avail_width > 0.0 && target > avail_width {
         target = avail_width;
     }
@@ -11100,9 +11156,9 @@ fn derive_col_widths(col_w: &mut [f32], cells: &[&hwp_model::Cell], avail_width:
 }
 
 /// Actual table width in pt: maximum sum of cell widths per row, covering every column.
-fn table_true_width(cells: &[&hwp_model::Cell]) -> f32 {
+fn table_true_width(table: &Table) -> f32 {
     let mut by_row: std::collections::HashMap<u16, f32> = std::collections::HashMap::new();
-    for cell in cells {
+    for cell in &table.cells {
         *by_row.entry(cell.row).or_default() += cell.width.to_pt() as f32;
     }
     by_row.values().copied().fold(0.0, f32::max)
@@ -16792,7 +16848,7 @@ mod table_width_tests {
         }
         assert_eq!(col_w, vec![80.0, 0.0, 100.0]); // col1 is unknown.
 
-        derive_col_widths(&mut col_w, &width_cells(&t), f32::MAX); // Do not trigger the cap.
+        derive_col_widths(&mut col_w, &t, f32::MAX); // Do not trigger the cap.
         assert!((col_w[1] - 120.0).abs() < 0.01, "col1 유도값: {col_w:?}");
         assert!(col_w.iter().all(|w| *w > 0.0), "미지 열 없어야: {col_w:?}");
         assert!(
@@ -16820,18 +16876,12 @@ mod table_width_tests {
         };
         let borders = |t: &Table| {
             let mut col_w = vec![0.0f32; 6];
-            derive_col_widths(&mut col_w, &width_cells(t), f32::MAX);
+            derive_col_widths(&mut col_w, t, f32::MAX);
             prefix_sums(&col_w, 0.0)
         };
         let drawn = borders(&rows(9000));
         for (border, at) in [(0, 0.0), (2, 40.0), (3, 90.0), (4, 100.0), (6, 140.0)] {
             assert!((drawn[border] - at).abs() < 0.01, "{border}: {drawn:?}");
-        }
-        // A cell that is not drawn says nothing about the borders, beside or below the grid (#1013).
-        for (col, row) in [(6, 1), (0, 2)] {
-            let mut omitted = rows(9000);
-            omitted.cells.push(cell(col, row, 1, 30000));
-            assert_eq!(borders(&omitted), drawn, "{col} {row}");
         }
         // Rounding of a saved width does not break the agreement.
         let mut rounded = rows(9000);
@@ -16845,7 +16895,7 @@ mod table_width_tests {
         conflict.cells[4].width = HwpUnit(8000);
         let halves: Vec<f32> = {
             let mut col_w = vec![0.0f32; 6];
-            derive_col_widths(&mut col_w, &width_cells(&conflict), f32::MAX);
+            derive_col_widths(&mut col_w, &conflict, f32::MAX);
             col_w
         };
         assert!((halves[2] - halves[3]).abs() < 0.01, "{halves:?}");
@@ -16861,7 +16911,7 @@ mod table_width_tests {
         ];
         let t = table(1, 3, cells);
         let mut col_w = vec![100.0f32, 150.0, 50.0];
-        derive_col_widths(&mut col_w, &width_cells(&t), f32::MAX); // Do not trigger the cap.
+        derive_col_widths(&mut col_w, &t, f32::MAX); // Do not trigger the cap.
         assert_eq!(col_w, vec![100.0, 150.0, 50.0]);
     }
 
@@ -16875,7 +16925,7 @@ mod table_width_tests {
         ];
         let t = table(1, 3, cells); // Actual width is 300pt.
         let mut col_w = vec![100.0f32, 150.0, 50.0];
-        derive_col_widths(&mut col_w, &width_cells(&t), 150.0);
+        derive_col_widths(&mut col_w, &t, 150.0);
         let sum: f32 = col_w.iter().sum();
         assert!((sum - 150.0).abs() < 0.5, "가용 폭 150pt로 축소: {col_w:?}");
         // Preserve relative proportions 2:3:1.
@@ -21184,15 +21234,12 @@ mod inline_table_anchor_cursor_tests {
         table.cells.push(below);
         let line = |doc: &Document| {
             let para = &doc.sections[0].paragraphs[strip];
-            assert!(crate::lineseg::is_plain_inline_table(doc, para));
-            crate::lineseg::known_inline_table_line(
-                doc,
-                para,
-                42520,
-                70000,
+            let (store, warnings) = (
                 &mut FontStore::new_isolated(),
                 &mut RenderIssueAccumulator::new(),
-            )
+            );
+            assert!(crate::lineseg::is_plain_inline_table(doc, para));
+            crate::lineseg::known_inline_table_line(doc, para, 42520, 70000, store, warnings)
         };
         let plain = line(&doc);
         assert!(plain.is_some());
@@ -21200,11 +21247,64 @@ mod inline_table_anchor_cursor_tests {
         for (col, row) in [(1, 0), (0, 2)] {
             let mut doc = doc.clone();
             let table = strip_table(&mut doc, strip);
-            let mut omitted = table.cells[0].clone();
-            (omitted.col, omitted.row) = (col, row);
-            (omitted.width.0, omitted.height.0) = (9000, 20000);
-            table.cells.push(omitted);
-            assert_eq!(line(&doc), plain, "{col} {row}");
+            table.cells.push(omitted_cell(table, col, row));
+            assert_eq!(line(&without_undrawn_sizes(&doc)), plain, "{col} {row}");
+        }
+    }
+
+    /// A wide and high cell at a place outside the grid of `table`.
+    fn omitted_cell(table: &Table, col: u16, row: u16) -> hwp_model::Cell {
+        let mut cell = table.cells[0].clone();
+        (cell.col, cell.row, cell.col_span, cell.row_span) = (col, row, 2, 2);
+        (cell.width.0, cell.height.0) = (9000, 20000);
+        cell
+    }
+
+    /// #1013: an omitted cell takes no room in a table without saved lines, and stays as it is in
+    /// one with a saved line in its own paragraph or in a drawn cell.
+    #[test]
+    fn only_a_table_without_saved_lines_drops_the_sizes_of_omitted_cells() {
+        let (mut doc, strip) = short_table_document(1);
+        doc.sections[0].paragraphs[strip].line_segs.clear();
+        let table = strip_table(&mut doc, strip);
+        for para in &mut table.cells[0].paragraphs {
+            para.line_segs.clear();
+        }
+        let whole = |doc: &Document| matches!(without_undrawn_sizes(doc), Cow::Borrowed(_));
+        assert!(whole(&doc), "no omitted cell");
+        let table = strip_table(&mut doc, strip);
+        table.cells.push(omitted_cell(table, 1, 0));
+        table.cells.push(omitted_cell(table, 0, 1));
+        let mut small = without_undrawn_sizes(&doc).into_owned();
+        let cells = &strip_table(&mut small, strip).cells;
+        let drawn = strip_table(&mut doc, strip).cells[0].width;
+        assert_eq!((cells[0].width, cells.len()), (drawn, 3));
+        for cell in &cells[1..] {
+            assert_eq!((cell.width.0, cell.height.0), (0, 0));
+            assert_eq!((cell.col_span, cell.row_span), (1, 1));
+        }
+        assert!(whole(&small), "nothing is left to change");
+
+        let line = vec![hwp_model::LineSeg {
+            text_start: 0,
+            v_pos: 0,
+            line_height: 1000,
+            text_height: 1000,
+            baseline_gap: 850,
+            line_spacing: 0,
+            col_start: 0,
+            seg_width: 2000,
+            flags: 0,
+        }];
+        for at in ["paragraph", "drawn cell", "omitted cell"] {
+            let mut saved = doc.clone();
+            let cells = &mut strip_table(&mut saved, strip).cells;
+            match at {
+                "paragraph" => saved.sections[0].paragraphs[strip].line_segs = line.clone(),
+                "drawn cell" => cells[0].paragraphs[0].line_segs = line.clone(),
+                _ => cells[1].paragraphs[0].line_segs = line.clone(),
+            }
+            assert_eq!(whole(&saved), at != "omitted cell", "{at}");
         }
     }
 
@@ -23313,24 +23413,6 @@ mod merged_cell_growth_tests {
         table.cells[3].col = table.cols;
         assert_ne!(saved.last(), Some(&9000), "setup: the saved line counts");
         assert_eq!(drawn(&table).last(), Some(&9000));
-    }
-
-    /// #1013: such a cell does not widen the drawn ones, and it does not raise the line of a table
-    /// without a stored height either.
-    #[test]
-    fn a_cell_outside_the_columns_changes_no_width_and_no_line() {
-        let mut table = inline_table(1, &[(0, 1, 3000)], &[]);
-        table.cells[0].width = HwpUnit(2000);
-        let size = |table: &Table| {
-            let extent = crate::lineseg::inline_table_object_extent(table);
-            (extent, inline_table_advance_hu(table))
-        };
-        assert_eq!(size(&table), (Some((3000, 0, 0)), Some(2000)));
-        let mut outside = table.cells[0].clone();
-        outside.col = table.cols;
-        (outside.width, outside.height) = (HwpUnit(9000), HwpUnit(20000));
-        table.cells.push(outside);
-        assert_eq!(size(&table), (Some((3000, 0, 0)), Some(2000)));
     }
 
     /// A row is sized by merged cells only when no other cell starts there and one of them stores

@@ -219,10 +219,7 @@ pub(crate) fn is_plain_inline_table(doc: &Document, para: &Paragraph) -> bool {
     };
     let silent = |ch: &HwpChar| matches!(ch, HwpChar::ExtCtrl { .. } | HwpChar::CharCtrl(13));
     let mut rows = vec![0i64; usize::from(table.rows)];
-    // A cell that is not drawn says nothing about the table (#1013).
-    let in_grid = |cell: &hwp_model::Cell| crate::layout::in_grid(table, cell);
-    let single = |cell: &&hwp_model::Cell| cell.row_span <= 1 && in_grid(cell);
-    for cell in table.cells.iter().filter(single) {
+    for cell in table.cells.iter().filter(|cell| cell.row_span <= 1) {
         if let Some(row) = rows.get_mut(usize::from(cell.row)) {
             *row = i64::from(cell.height.0).max(*row);
         }
@@ -253,7 +250,7 @@ pub(crate) fn is_plain_inline_table(doc: &Document, para: &Paragraph) -> bool {
     para.chars.iter().all(silent)
         && rows.iter().all(|row| *row > 0)
         && (table.cells.iter().zip(table.cell_text_widths()))
-            .filter(|(cell, _)| in_grid(cell))
+            .filter(|(cell, _)| !crate::layout::takes_no_room(table, cell))
             .all(|(cell, width)| stated(cell) && roomy(cell, width))
         && table
             .placement
@@ -261,18 +258,16 @@ pub(crate) fn is_plain_inline_table(doc: &Document, para: &Paragraph) -> bool {
             .is_some_and(|placement| i64::from(placement.height) == rows.iter().sum::<i64>())
 }
 
-/// Whether every drawn cell is painted at the width its text is measured with, [`Table::cell_widths`].
+/// Whether every cell is painted at the width its text is measured with, [`Table::cell_widths`].
 ///
 /// ponytail: the preview scales the columns to the widest row
 /// ([`crate::layout::table_col_widths`]), which files saved by Hangul do not show, so a table whose
 /// rows have different widths can break its text differently from its measured height. Remove this
 /// check once the preview takes the columns unscaled.
 fn paints_what_it_measures(table: &Table) -> bool {
-    // The lines of its cells are synthesized ones here, so only the drawn cells count (#1013).
-    let drawn = crate::layout::drawn_cells(table);
-    let painted = crate::layout::col_widths(&drawn, table.cols.max(1).into(), 0.0);
+    let painted = crate::layout::table_col_widths(table, table.cols.max(1).into(), 0.0);
     let cells = table.cells.iter().zip(table.cell_widths());
-    let mut cells = cells.filter(|(cell, _)| crate::layout::in_grid(table, cell));
+    let mut cells = cells.filter(|(cell, _)| in_columns(table, cell));
     cells.all(|(cell, measured)| {
         let columns = painted.iter().skip(cell.col.into());
         let width: f32 = columns.take(cell.col_span.into()).sum();
@@ -2232,7 +2227,7 @@ fn covered_rows(table: &Table) -> Vec<bool> {
 
 /// Whether the renderer draws `cell`: one that starts outside the table's columns is left out, so
 /// it sizes no row either.
-pub(crate) fn in_columns(table: &Table, cell: &hwp_model::Cell) -> bool {
+fn in_columns(table: &Table, cell: &hwp_model::Cell) -> bool {
     cell.col < table.cols.max(1)
 }
 

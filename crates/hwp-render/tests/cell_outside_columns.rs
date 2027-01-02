@@ -5,7 +5,7 @@ mod font;
 #[path = "../../hwp-cli/tests/common/temp_path.rs"]
 mod temp_path;
 
-use hwp_model::{Control, Document, HwpChar, HwpUnit, LineSeg, Paragraph, Table};
+use hwp_model::{Control, Document, HwpChar, HwpUnit, Paragraph, Table};
 use hwp_render::{FontStore, RenderIssueAccumulator};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -184,7 +184,6 @@ fn an_omitted_cell_changes_nothing_around_a_short_inline_table() {
             let mut doc = hwp_convert::from_markdown("A\n\nA\n");
             let para = &mut doc.sections[0].paragraphs[0];
             para.chars = text.chars().map(HwpChar::Text).collect();
-            let at_control = para.controls.len();
             let cells = [(2000, "AAAAAA", nested), (4000, "A", false)];
             let mut table = inline_table(4000, &cells);
             table.placement.as_mut().unwrap().height = stored;
@@ -195,39 +194,30 @@ fn an_omitted_cell_changes_nothing_around_a_short_inline_table() {
                 "{name}, {cell}, {stored}: {:?}",
                 changes(&doc)
             );
-            // Saved lines, of the paragraph or of a cell, keep the table as it was drawn.
-            let mut saved = doc.clone();
-            let para = &mut saved.sections[0].paragraphs[0];
-            if at > 0 {
-                para.line_segs = vec![LineSeg {
-                    line_height: 30000,
-                    ..SAVED
-                }];
-                let changed = changes(&saved);
-                assert!(changed.contains(&"right"), "{name}, {cell}, {stored}: line");
-            }
-            let Control::Table(table) = &mut para_of(&mut doc).controls[at_control] else {
-                unreachable!("the table anchored above")
-            };
-            table.cells[1].paragraphs[0].line_segs = vec![SAVED];
-            let changed = changes(&doc);
-            assert!(changed.contains(&"right"), "{name}, {cell}, {stored}: cell");
         }
     }
 }
 
-fn para_of(doc: &mut Document) -> &mut Paragraph {
-    &mut doc.sections[0].paragraphs[0]
+/// Merged cells that agree about the border between them only without the omitted cell (#978).
+#[test]
+fn an_omitted_cell_moves_no_border_of_merged_cells() {
+    let mut table = inline_table(1000, &[(4000, "A", false); 6]);
+    let template = table.cells[0].clone();
+    let spans = [
+        (0, 0, 2, 4000),
+        (0, 2, 2, 6000),
+        (0, 4, 2, 4000),
+        (1, 0, 3, 9000),
+        (1, 3, 3, 5000),
+    ];
+    let cells = spans.map(|(row, col, col_span, width)| {
+        let mut cell = template.clone();
+        (cell.row, cell.col, cell.col_span, cell.width) = (row, col, col_span, HwpUnit(width));
+        cell
+    });
+    (table.rows, table.row_cell_counts, table.cells) = (2, vec![3, 2], cells.into());
+    let mut doc = hwp_convert::from_markdown("A\n\nA\n");
+    anchor(&mut doc.sections[0].paragraphs[0], 0, table);
+    prepare(&mut doc);
+    assert!(changes(&doc).is_empty(), "{:?}", changes(&doc));
 }
-
-const SAVED: LineSeg = LineSeg {
-    text_start: 0,
-    v_pos: 0,
-    line_height: 1000,
-    text_height: 1000,
-    baseline_gap: 850,
-    line_spacing: 600,
-    col_start: 0,
-    seg_width: 4000,
-    flags: 0,
-};
