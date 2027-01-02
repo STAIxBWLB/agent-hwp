@@ -726,11 +726,19 @@ status=0
 env HWP_BIN="$STUB_HWP" HWP_REGRESSION_GENERATOR="$STUB_GEN" "${shell_env[@]}" \
   HWP_REGRESSION_REPO="$ROOT/case-repo" bash "$GATE" "$ROOT/CASE-REPO/out" \
   >"$ROOT/case-repo.log" 2>&1 || status=$?
-if [[ "$status" == '2' && ! -e "$ROOT/CASE-REPO/out" ]] \
-  && grep -F 'outside the repository' "$ROOT/case-repo.log" >/dev/null; then
-  pass 'nocasematch still refuses the repository in another case'
+# Where case counts, it is another directory (#1066), and the run goes on to the generator.
+refused=no
+if grep -F 'outside the repository' "$ROOT/case-repo.log" >/dev/null; then refused=yes; fi
+if [[ "$ROOT/case-repo" -ef "$ROOT/CASE-REPO" ]]; then
+  if [[ "$status" == '2' && "$refused" == yes && ! -e "$ROOT/CASE-REPO/out" ]]; then
+    pass 'nocasematch still refuses the repository in another case'
+  else
+    fail 'repository in another case' "expected exit 2, got $status"
+  fi
+elif [[ "$refused" == no && -d "$ROOT/CASE-REPO/out" ]]; then
+  pass 'nocasematch does not refuse another directory whose name differs in case'
 else
-  fail 'repository in another case' "expected exit 2, got $status"
+  fail 'directory whose name differs in case' "refused=$refused status=$status"
 fi
 printf '%s\n' 'shopt -s failglob' >"$ROOT/shell-env"
 # Series O comes from the real generator: its own globs match nothing on a first run either.
