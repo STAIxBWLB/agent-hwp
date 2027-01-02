@@ -305,19 +305,6 @@ pub(crate) struct CarriedSegments {
     attached: Vec<AttachedItems>,
 }
 
-impl CarriedSegments {
-    /// Adds `part` ([`SegmentRecorder::part_to_come`]), which holds all `count` items of the piece.
-    pub(crate) fn add_part(&mut self, part: Option<Span>, count: usize) {
-        if count > 0 {
-            let whole = |part| Span {
-                end_item: count,
-                ..part
-            };
-            self.spans.extend(part.map(whole));
-        }
-    }
-}
-
 /// The equal columns of a page, in points: `count` of them, each `width` wide and `gap` apart, the
 /// first one at `left`. The text of the open paragraph has ended in the one with index `band`.
 /// Unequal columns are placed only when the section holds no object.
@@ -567,6 +554,26 @@ impl SegmentRecorder {
             self.spans.push(span);
         }
         later
+    }
+
+    /// Adds `part` ([`Self::part_to_come`]), which holds all `count` items of the piece, to `carried`.
+    pub(crate) fn add_part(
+        &mut self,
+        carried: &mut CarriedSegments,
+        part: Option<Span>,
+        count: usize,
+    ) {
+        let Some(part) = part else {
+            return;
+        };
+        if count == 0 {
+            self.carried -= 1;
+            return;
+        }
+        carried.spans.push(Span {
+            end_item: count,
+            ..part
+        });
     }
 
     /// Registers a carried piece after it has reached its actual page. Empty
@@ -980,12 +987,8 @@ impl SegmentRecorder {
         let text = self.current_owner();
         let first = self.column - columns.band as isize;
         self.columns = Some((columns, first));
-        if whole_body && let Some(open) = self.open.last_mut() {
-            let start = (open.start_page == self.page).then_some(open.start_item);
-            let drawn = union_bounds(page.items.get(start.unwrap_or(0)..).unwrap_or(&[]));
-            if let Some(drawn) = drawn {
-                open.part.column = first + columns.index_at(drawn.x0) as isize;
-            }
+        if whole_body {
+            self.place_text(page, columns, first);
         }
         self.reopen_paragraph(self.anchor, page);
         if let Some(open) = self.open.last_mut() {
@@ -994,18 +997,66 @@ impl SegmentRecorder {
         text
     }
 
-    /// The next object of the paragraph [`Self::objects_in_columns`] opened is drawn at `left`
-    /// when it has a position of its own on the page, else at the anchor the text reached. Opens
-    /// the part there when it is another one; does nothing, and asks nothing, inside a cell or an
-    /// object or for a paragraph without such a part.
-    pub(crate) fn object_column(&mut self, left: impl FnOnce() -> Option<f32>, page: &PageList) {
+    /// Gives the open text of a body paragraph the column it is drawn in on this page. A list marker
+    /// stays at the left margin where the alignment moves the text, and becomes a part of its own,
+    /// without characters, when that is another column.
+    fn place_text(&mut self, page: &PageList, columns: BodyColumns, first: isize) {
+        let full = self.full();
+        let Some(open) = self.open.last_mut() else {
+            return;
+        };
+        let here = open.start_page == self.page;
+        let start = if here { open.start_item } else { 0 };
+        let marker = open.marker_ends.last().filter(|end| end.0 == self.page);
+        let text_start = marker.map_or(start, |end| end.1.max(start));
+        let column = |from: usize, to: usize| {
+            let drawn = union_bounds(page.items.get(from..to).unwrap_or(&[]))?;
+            Some(first + columns.index_at(drawn.x0) as isize)
+        };
+        let marker = column(start, text_start);
+        let text = column(text_start, page.items.len());
+        if let Some(column) = text.or(marker) {
+            open.part.column = column;
+        }
+        let (Some(marker), Some(_)) = (marker.filter(|_| here && marker != text), text) else {
+            return;
+        };
+        if full {
+            self.map.truncated = true;
+            return;
+        }
+        open.start_item = text_start;
+        open.marker_ends.clear();
+        self.spans.push(Span {
+            part: Part {
+                column: marker,
+                resumed: true,
+            },
+            kind: open.kind,
+            id: open.id.clone(),
+            start_page: self.page,
+            start_item: start,
+            marker_ends: Vec::new(),
+            end_page: self.page,
+            end_item: text_start,
+            chars: None,
+            uid: self.next_uid,
+            parent: open.parent,
+        });
+        self.next_uid += 1;
+    }
+
+    /// The next object of the paragraph [`Self::objects_in_columns`] opened is drawn at `left`.
+    /// Opens the part there when it is another one; does nothing, and asks nothing, inside a cell
+    /// or an object or for a paragraph without such a part.
+    pub(crate) fn object_column(&mut self, left: impl FnOnce() -> f32, page: &PageList) {
         if !self.open.last().is_some_and(|open| open.part.resumed) {
             return;
         }
-        let column = match (left(), &self.columns) {
-            (Some(left), Some((columns, first))) => first + columns.index_at(left) as isize,
-            _ => self.anchor,
+        let Some((columns, first)) = &self.columns else {
+            return;
         };
+        let column = first + columns.index_at(left()) as isize;
         if self.column == column {
             return;
         }
@@ -1018,15 +1069,22 @@ impl SegmentRecorder {
     /// The span that owns what is drawn for the open body paragraph at `left` on this page after
     /// its objects went on to it.
     pub(crate) fn owner_at(&mut self, left: f32, page: &PageList) -> Option<usize> {
-        self.object_column(|| Some(left), page);
+        self.object_column(|| left, page);
         self.claim()
     }
 
     /// The part of the open body paragraph for the piece of its next object that goes to a later
-    /// page, at `left` there. Ask before the object opens its own spans, which own its items.
+    /// page, at `left` there. It takes its room now, until [`Self::add_part`] and
+    /// [`Self::attach_carried`]. Ask before the object opens its own spans, which own its items.
     pub(crate) fn part_to_come(&mut self, left: f32) -> Option<Span> {
         let (columns, first) = self.columns?;
+        let full = self.full();
         let open = self.open.last().filter(|open| open.part.resumed)?;
+        if full {
+            self.map.truncated = true;
+            return None;
+        }
+        self.carried += 1;
         let uid = self.next_uid;
         self.next_uid += 1;
         Some(Span {
@@ -3044,7 +3102,7 @@ mod tests {
             rec.begin_paragraph(0, 0, &para, &page_with(0));
             rec.objects_in_columns(&para, &page_with(1), two_columns(), false);
             for left in [150.0, 0.0, 150.0] {
-                rec.object_column(|| Some(left), &page_with(1));
+                rec.object_column(|| left, &page_with(1));
             }
             let owner = if claimed { rec.claim() } else { None };
             rec.end_segment(&page_with(1));
@@ -3052,6 +3110,31 @@ mod tests {
             rec.items_attached(owner, 1, 1);
             rec.resolve(&[page_with(2)]);
             assert_eq!(rec.finish().rows.len(), parts);
+        }
+    }
+
+    /// The piece that goes to a later page takes its room when it is announced, and has none after
+    /// a part was dropped, so that no row follows a missing one (#1071).
+    #[test]
+    fn a_part_to_come_takes_room_before_its_page() {
+        let para = para_with_an_object();
+        for (count, free) in [(0, 2), (1, 1)] {
+            let mut rec = SegmentRecorder::new();
+            rec.begin_paragraph(0, 0, &para, &page_with(0));
+            rec.objects_in_columns(&para, &page_with(0), two_columns(), false);
+            rec.carried += rec.room() - 2;
+            let part = rec.part_to_come(0.0);
+            assert!(part.is_some());
+            assert_eq!(rec.room(), 1);
+            let mut carried = CarriedSegments::default();
+            rec.add_part(&mut carried, part, count);
+            assert_eq!(rec.room(), free);
+            assert_eq!(carried.spans.len(), count);
+            rec.attach_carried(carried, 0, count);
+            assert_eq!(rec.room(), free);
+
+            rec.map.truncated = true;
+            assert!(rec.part_to_come(0.0).is_none());
         }
     }
 

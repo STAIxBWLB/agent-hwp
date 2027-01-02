@@ -3167,6 +3167,12 @@ fn layout_document_pages(
                     } else {
                         (bg_slice_insert, top, bg_first_slice, bg_slice_col_x)
                     };
+                    // Before the slice is drawn: this closes the span of a table that moved here.
+                    let owner = if objects_split {
+                        rec.owner_at(body_left + slice_col_x, &page)
+                    } else {
+                        text_owner
+                    };
                     let before = page.items.len();
                     let inserted = draw_para_bg_slice(
                         doc,
@@ -3181,11 +3187,6 @@ fn layout_document_pages(
                         true,
                         warnings,
                     );
-                    let owner = if objects_split {
-                        rec.owner_at(body_left + slice_col_x, &page)
-                    } else {
-                        text_owner
-                    };
                     rec.items_inserted_for(owner, slice_insert, inserted);
                     rec.items_attached(
                         owner,
@@ -3674,6 +3675,12 @@ fn layout_document_pages(
                 } else {
                     (bg_slice_insert, top, bg_first_slice)
                 };
+                // Before the slice is drawn: this closes the span of a table that moved here.
+                let owner = if objects_split {
+                    rec.owner_at(body_left + bg_slice_col_x, &page)
+                } else {
+                    text_owner
+                };
                 let before = page.items.len();
                 let inserted = draw_para_bg_slice(
                     doc,
@@ -3688,11 +3695,6 @@ fn layout_document_pages(
                     true,
                     warnings,
                 );
-                let owner = if objects_split {
-                    rec.owner_at(body_left + bg_slice_col_x, &page)
-                } else {
-                    text_owner
-                };
                 rec.items_inserted_for(owner, slice_insert, inserted);
                 rec.items_attached(
                     owner,
@@ -6130,7 +6132,7 @@ fn place_b23_crossing<'s>(
     let placed = first.as_ref().map(|items| (offset, items.len()));
     let rest_page = usize::from(placed.is_some());
     let mut carried = rec.absorb(fork, placed, (rest_page, rest.len()));
-    carried.add_part(part, rest.len());
+    rec.add_part(&mut carried, part, rest.len());
     if let Some(items) = first {
         page.items.extend(items);
     }
@@ -6537,6 +6539,7 @@ fn layout_para_objects<'s>(
                             _ => plan.left(),
                         })
                         .or_else(|| paper_left(control))
+                        .unwrap_or(x)
                 },
                 page,
             );
@@ -6641,7 +6644,7 @@ fn layout_para_objects<'s>(
                 if let Some(cross) = anchor.and(crossings.get(control_index).copied().flatten())
                     && let Some(ctx) = split.as_deref_mut()
                 {
-                    rec.object_column(|| Some(cross.origin.0), page);
+                    rec.object_column(|| cross.origin.0, page);
                     let part = rec.part_to_come(cross.rest.0);
                     rec.begin_table(control_index, table, page);
                     if !ctx.layers.carry.is_empty()
@@ -6679,7 +6682,7 @@ fn layout_para_objects<'s>(
                 }
                 let (table_x, table_y) =
                     b20_origin.unwrap_or((x + margin_dx, object_y + margin_dy));
-                rec.object_column(|| Some(table_x), page);
+                rec.object_column(|| table_x, page);
                 rec.begin_table(control_index, table, page);
                 let measure_table_equations = measure_equations
                     && (split.is_some() || keep_height.is_some())
@@ -11942,6 +11945,32 @@ mod cached_equation_flow_tests {
         );
     }
 
+    /// A rectangle without a size, a place, a fill or a border.
+    fn plain_shape() -> hwp_model::ShapeGeom {
+        hwp_model::ShapeGeom {
+            placement: None,
+            kind: hwp_model::ShapeKind::Rect,
+            x: 0,
+            y: 0,
+            w: 0,
+            h: 0,
+            points: Vec::new(),
+            fill: u32::MAX,
+            fill_gradient: None,
+            border_color: 0,
+            border_width: 0,
+            round_ratio: 0,
+            border_style: 0,
+            arrow_start: 0,
+            arrow_end: 0,
+            anchored: false,
+            description: None,
+            image_fill_dropped: false,
+            text_margins: None,
+            text_vert_align: None,
+        }
+    }
+
     fn keep_columns(count: u16) -> hwp_model::ColumnDef {
         hwp_model::ColumnDef {
             count,
@@ -12594,6 +12623,31 @@ mod cached_equation_flow_tests {
             para.line_segs.clear();
             let rows = second_paragraph_rows(&mut doc);
             assert_eq!(rows.len(), count, "{align} {horz_offset}: {rows:?}");
+
+            // A list number stays at the left margin, in a row without characters where the word
+            // is in the other column.
+            doc.header.para_shapes.last_mut().unwrap().attr1 |= 2 << 23;
+            let mut fonts = crate::fonts::tests::isolated_layout_font(&mut doc);
+            let mut warnings = RenderIssueAccumulator::new();
+            let (_, map) = layout_document_with_segments(&doc, &mut fonts, &mut warnings);
+            let mut rows: Vec<_> = (map.rows.iter())
+                .filter(|row| {
+                    row.kind == crate::segment_map::kind::PARA && row.id.ends_with(".0.1")
+                })
+                .map(|row| {
+                    (
+                        row.bbox.expect("a drawn part").x0 > 290.0,
+                        row.chars.is_some(),
+                    )
+                })
+                .collect();
+            rows.sort_unstable();
+            let right = align == 2;
+            let mut expected = vec![(false, !right)];
+            if right || horz_offset == 35000 {
+                expected.push((true, right));
+            }
+            assert_eq!(rows, expected, "{align} {horz_offset}");
         }
     }
 
@@ -12618,25 +12672,11 @@ mod cached_equation_flow_tests {
                     text_wrap: hwp_model::TextWrap::InFrontOfText,
                     ..Default::default()
                 }),
-                kind: hwp_model::ShapeKind::Rect,
                 x: offset,
-                y: 0,
                 w: 5669,
                 h: 3000,
-                points: Vec::new(),
                 fill: 0x00CC_CCCC,
-                fill_gradient: None,
-                border_color: 0,
-                border_width: 0,
-                round_ratio: 0,
-                border_style: 0,
-                arrow_start: 0,
-                arrow_end: 0,
-                anchored: false,
-                description: None,
-                image_fill_dropped: false,
-                text_margins: None,
-                text_vert_align: None,
+                ..plain_shape()
             }];
             let mut doc = side_by_side(measured_switch(), Control::Generic(control));
             doc.sections[0].paragraphs[1].chars.truncate(2);
@@ -12675,9 +12715,31 @@ mod cached_equation_flow_tests {
         paras[1].chars.truncate(2);
         paras[0].line_segs = vec![keep_saved_line(0, 20000, 0)];
         paras[1].line_segs = vec![keep_saved_line(body - 3000, 20000, 0)];
-        let rows = second_paragraph_rows(&mut doc);
-        let next: Vec<_> = rows.iter().filter(|row| row.0 == 1).collect();
-        assert_eq!(next.len(), 2, "{rows:?}");
+        // A word below, in the left column of the next page.
+        let after = Paragraph {
+            chars: vec![HwpChar::Text('B')],
+            controls: Vec::new(),
+            para_shape: paras[0].para_shape,
+            line_segs: vec![keep_saved_line(body - 1400, 20000, 0)],
+            ..paras[1].clone()
+        };
+        paras.push(after);
+        for saved in [true, false] {
+            if !saved {
+                let paras = &mut doc.sections[0].paragraphs;
+                let lines = (0..body / 1600 - 2).flat_map(|_| ['A', '\n']);
+                paras[0].chars.extend(lines.map(|c| match c {
+                    '\n' => HwpChar::CharCtrl(10),
+                    c => HwpChar::Text(c),
+                }));
+                paras.iter_mut().for_each(|para| para.line_segs.clear());
+            }
+            let rows = second_paragraph_rows(&mut doc);
+            let mut next: Vec<_> = rows.iter().filter(|row| row.0 == 1).collect();
+            next.sort_by(|a, b| a.1.x0.total_cmp(&b.1.x0));
+            assert_eq!(next.len(), 2, "{rows:?}");
+            assert!(next[1].1.x0 > 300.0, "saved={saved}: {rows:?}");
+        }
     }
 
     /// The only line of a paragraph goes to the next page and its chart cannot be drawn: the row
@@ -13263,6 +13325,48 @@ mod cached_equation_flow_tests {
                 left.2,
                 right.2
             );
+            // A rectangle with a position on the page is in the left column there (#1071).
+            let mut shape = column_control(keep_columns(1));
+            if let Control::Generic(control) = &mut shape {
+                (control.ctrl_id, control.column_def) = (*b"rect", None);
+                control.gso_shapes = vec![hwp_model::ShapeGeom {
+                    placement: Some(hwp_model::GsoPlacement {
+                        width: 3000,
+                        height: 3000,
+                        vert_rel_to: 2,
+                        horz_rel_to: 2,
+                        horz_offset: 10000,
+                        text_wrap: hwp_model::TextWrap::InFrontOfText,
+                        ..Default::default()
+                    }),
+                    x: 10000,
+                    w: 3000,
+                    h: 3000,
+                    fill: 0x00CC_CCCC,
+                    ..plain_shape()
+                }];
+            }
+            let para = doc.sections[0].paragraphs.last_mut().unwrap();
+            let mut object = para.chars[0].clone();
+            if let HwpChar::ExtCtrl { ctrl_index, .. } = &mut object {
+                *ctrl_index = Some(1);
+            }
+            para.chars.insert(1, object);
+            para.controls.push(shape);
+            para.line_segs[1].text_start += 8;
+            let mut fonts = crate::fonts::tests::isolated_layout_font(&mut doc);
+            let mut warnings = RenderIssueAccumulator::new();
+            let (_, map) = layout_document_with_segments(&doc, &mut fonts, &mut warnings);
+            let boxes: Vec<_> = (map.rows.iter())
+                .filter(|row| {
+                    row.kind == crate::segment_map::kind::PARA
+                        && row.id.ends_with(".0.2")
+                        && row.page == at
+                })
+                .map(|row| row.bbox.expect("a drawn part"))
+                .collect();
+            let count = if empty { 2 } else { 1 };
+            assert_eq!(boxes.len(), count, "empty={empty}: {boxes:?}");
         }
     }
 
