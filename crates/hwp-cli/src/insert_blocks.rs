@@ -1397,6 +1397,54 @@ mod tests {
         }
     }
 
+    /// A table in a cell of the same inserted blocks is measured as one put into a cell of the
+    /// document: seven columns of 16.23 mm are stored 32207 wide, and 32205 fit. Across the body the
+    /// stored total may pass the width by its rounding (#996).
+    #[test]
+    fn a_table_inside_an_inserted_table_fits_the_cell_as_stored() {
+        let dir = scratch("nested-stored");
+        let assets = AssetContext {
+            base_dir: Some(&dir),
+            roots: &[],
+        };
+        let (doc, at) = target();
+        let table = |count: usize, width: f32, cells: serde_json::Value| {
+            serde_json::json!({"type": "table",
+                "columns": vec![serde_json::json!({"width_mm": width}); count],
+                "rows": [{"cells": cells}]})
+        };
+        let plain = |count: usize, width: f32| {
+            table(
+                count,
+                width,
+                vec![serde_json::json!({"blocks": []}); count].into(),
+            )
+        };
+        let inside =
+            |block: serde_json::Value| serde_json::json!([{"col_span": 4, "blocks": [block]}]);
+        let insert = |blocks: serde_json::Value| {
+            let request = serde_json::json!({"position": "after", "blocks": blocks});
+            let request = serde_json::from_value(request).expect("request");
+            apply(&mut doc.clone(), &at, &request, false, &assets)
+        };
+        let error = insert(serde_json::json!([table(4, 29.3, inside(plain(7, 16.23)))]))
+            .expect_err("the table reaches out of the cell");
+        assert!(error.contains("stores the total as 32207"), "{error}");
+        let margin = |mm: f32| {
+            let mut block = plain(7, 16.2);
+            block["outer_margin_mm"] = serde_json::json!([mm, mm, 0.0, 0.0]);
+            insert(serde_json::json!([table(4, 29.3, inside(block))]))
+        };
+        margin(0.0).expect("it fits");
+        margin(0.2).expect_err("its margins reach out of the cell");
+        // The cell leaves the blocks after the table as they were.
+        insert(serde_json::json!([
+            table(4, 29.3, inside(plain(7, 16.2))),
+            plain(15, 10.0)
+        ]))
+        .expect("the rounding stays in the page margin");
+    }
+
     /// A document whose first table has one cell of the given width and margins, and whose table
     /// states the given inner margins; the cell's first paragraph is `[0, control, 0, 0]`.
     fn doc_with_cell(

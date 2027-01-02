@@ -2992,6 +2992,9 @@ impl Validator<'_> {
                 } else {
                     body_width_mm
                 };
+                // In inserted blocks a cell ends at its margin as a text column ends at the next one,
+                // as where the blocks go into a cell of the document (#996).
+                self.beside_a_column |= self.body_width_override.is_some();
                 self.validate_blocks(
                     &cell.blocks,
                     &format!("{cell_path}.blocks"),
@@ -2999,6 +3002,7 @@ impl Validator<'_> {
                     None,
                     content_width_mm,
                 );
+                self.beside_a_column = beside_a_column;
                 cursor = col_end;
             }
             if occupied[row_index].iter().any(|occupied| !occupied) {
