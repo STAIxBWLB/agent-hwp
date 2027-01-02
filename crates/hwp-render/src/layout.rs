@@ -1912,7 +1912,8 @@ fn kept_bottom(
         if whole {
             let bottom = wrap.last_y + wrap.max_size * 0.4 + wrap.extra;
             past_band = if keep_clear {
-                line_spacing_past_band(&wrap.lines, wrap.line_advance, wrap.max_size)
+                let step = step_after(doc, para, wrap.line_advance, wrap.max_size);
+                line_spacing_past_band(&wrap.lines, step, wrap.max_size)
             } else {
                 saved_end(doc, store, para, &[], top, band.column.1, warnings) - bottom
             };
@@ -2222,17 +2223,13 @@ fn layout_document_pages(
         for (para_index, para) in section.paragraphs.iter().enumerate() {
             text_end = None;
             let place = (pages.len(), col_band);
-            let seen = if para
-                .chars
-                .iter()
-                .any(|ch| matches!(ch, HwpChar::ExtCtrl { code: 18, .. }))
-            {
-                let mut numbers = page_numbers.clone();
-                numbers.apply_controls(para, &mut warnings.scratch());
-                without_hidden_number(para, &numbers)
-            } else {
-                Cow::Borrowed(para)
-            };
+            // The number as this paragraph's own controls leave it, which its text is drawn with.
+            let mut numbers = Cow::Borrowed(&page_numbers);
+            if (para.chars.iter()).any(|ch| matches!(ch, HwpChar::ExtCtrl { code: 18, .. })) {
+                let scratch = &mut warnings.scratch();
+                numbers.to_mut().apply_controls(para, scratch);
+            }
+            let seen = without_hidden_number(para, &numbers);
             let marker = body_marker(&mut list_state, doc, para);
             // Where the tabs go matters only below tight text.
             let leads = if content_bottom < tight_text.at(place).band_end {
@@ -2244,7 +2241,7 @@ fn layout_document_pages(
                     (body_left, col_width),
                     marker.as_deref(),
                     &notes,
-                    &page_numbers,
+                    &numbers,
                     warnings,
                 )
             } else {
@@ -3115,7 +3112,8 @@ fn layout_document_pages(
                     // leaves the band.
                     if para.line_segs.is_empty() {
                         past_band = if keep_clear {
-                            line_spacing_past_band(&lines, line_advance, max_size)
+                            let step = step_after(doc, para, line_advance, max_size);
+                            line_spacing_past_band(&lines, step, max_size)
                         } else {
                             // The first line since the last page or column break inside the
                             // paragraph.
@@ -10827,6 +10825,27 @@ struct ParaGeom {
     spacing_bottom: f32,
 }
 
+/// The step from the last line of a drawn paragraph without saved lines to the next paragraph. Saved
+/// lines take it from the size of the first character without its relative size, and so does this
+/// where the letters differ in their relative size or their raised position alone (#1005). Text of
+/// several sizes keeps the step of the largest (#1014).
+fn step_after(doc: &Document, para: &Paragraph, line_advance: f32, max_size: f32) -> f32 {
+    let saved = crate::lineseg::paragraph_metrics(doc, para);
+    let one_size = drawn_text(doc, para, &[]).all(|(_, shape, _)| {
+        saved.height
+            == if shape.base_size > 0 {
+                shape.base_size
+            } else {
+                1000
+            }
+    });
+    if one_size && (max_size - saved.height as f32 / 100.0).abs() > 0.005 {
+        saved.advance as f32 / 100.0
+    } else {
+        line_advance
+    }
+}
+
 /// How far the line spacing carries a drawn paragraph without saved lines past its text band, which
 /// is 1.6 times the text size (negative: into it). A last line with an object keeps the band, so that
 /// tight text stays clear of the object; one whose object leaves the band ends where the object does.
@@ -13625,11 +13644,19 @@ mod cached_equation_flow_tests {
     #[test]
     fn a_rule_without_letters_stays_below_a_tight_heading() {
         type Change = fn(&mut Document);
-        let changes: [Change; 4] = [
+        let changes: [Change; 5] = [
             |doc| lone_tab(doc, &[1]),
             |doc| {
                 lone_tab(doc, &[1]);
                 page_field(doc, true);
+            },
+            // The same with the control that hides the number in the paragraph of the field.
+            |doc| {
+                lone_tab(doc, &[1]);
+                page_field(doc, true);
+                let paras = &mut doc.sections[0].paragraphs;
+                let hide = paras[0].controls.pop().unwrap();
+                paras[1].controls.push(hide);
             },
             // The margin passes the first stop, which counts from the edge of the column.
             |doc| {
@@ -13668,6 +13695,43 @@ mod cached_equation_flow_tests {
             code: hwp_model::ctrl_char::TAB,
             payload: vec![0; 12],
         }];
+    }
+
+    /// The saved lines take their step from the size without its relative size, and so do paragraphs
+    /// without saved lines, whatever part of the letters the relative size changes (#1005).
+    #[test]
+    fn a_relative_size_does_not_change_the_step_between_paragraphs() {
+        for relative in [50, 80, 100, 125, 150] {
+            for scripts in [0..7, 1..2] {
+                for percent in [100, 130, 160, 200] {
+                    for raised in [0, 1 << 15] {
+                        let mut doc = spaced_lines(4, percent, 500);
+                        for at in 0..4 {
+                            restyle(&mut doc, at, |shape| {
+                                shape.rel_sizes[scripts.clone()].fill(relative);
+                                shape.attr |= raised;
+                            });
+                        }
+                        let drawn = drawn_baselines(&mut doc);
+                        let mut store = crate::fonts::tests::isolated_layout_font(&mut doc);
+                        let mut warnings = crate::RenderIssueAccumulator::new();
+                        crate::lineseg::synthesize_linesegs(&mut doc, &mut store, &mut warnings);
+                        let saved = doc.sections[0].paragraphs.iter();
+                        let saved: Vec<_> = saved.map(|para| para.line_segs[0].v_pos).collect();
+                        for (drawn, saved) in drawn.windows(2).zip(saved.windows(2)) {
+                            let steps = [
+                                drawn[1].1 - drawn[0].1,
+                                (saved[1] - saved[0]) as f32 / 100.0,
+                            ];
+                            assert!(
+                                (steps[0] - steps[1]).abs() < 0.1,
+                                "{relative} {scripts:?} {percent} {raised}: {steps:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// A tab draws only the leader of the stop it goes to, also after blanks. One of another stop
