@@ -502,13 +502,27 @@ pub fn compile_spec_v2_with_fonts(
         // The output of `toc` stays as it was, also on a narrow page.
         hwp_convert::report_blocks::apply_section_strips(&mut document)
     } else {
-        // A strip stays inside a page narrower than the one it is made for.
+        // A strip stays inside a page narrower than the one it is made for, and beside a column it
+        // is as wide as a line there (#984).
         let width = |section: usize, paragraph: usize| {
             let line = body_sources.line_width(section, paragraph);
-            line.min(hwp_convert::report_blocks::STRIP_WIDTH)
+            if in_columned_entry(section) {
+                line
+            } else {
+                line.min(hwp_convert::report_blocks::STRIP_WIDTH)
+            }
         };
-        refuse_strips_without_room(&document, &body_sources, &width).map_err(under_document)?;
-        hwp_convert::report_blocks::apply_section_strips_with(&mut document, width)
+        refuse_strips_without_room(&document, &body_sources, &width, &in_columned_entry)
+            .map_err(under_document)?;
+        let count = hwp_convert::report_blocks::apply_section_strips_with(&mut document, width);
+        refuse_wide_strip_titles(
+            &document,
+            &body_sources,
+            &in_columned_entry,
+            &mut chart_fonts,
+        )
+        .map_err(under_document)?;
+        count
     };
     let body_toc = match body {
         Some(body) => {
@@ -781,8 +795,9 @@ fn has_columns(section: &hwp_model::Section) -> bool {
         })
 }
 
-/// The table of contents and the section strips insert tables that a section with columns does
-/// not place yet (#984). A definition anywhere in the section counts, not only the first.
+/// A table of contents does not go into a section with columns yet (#984): its page break would
+/// land on a paragraph that can also change the columns. A definition anywhere in the section
+/// counts, not only the first.
 fn refuse_report_blocks_in_columns(
     blocks: &ReportBlocksSpec,
     document: &hwp_model::Document,
@@ -790,11 +805,7 @@ fn refuse_report_blocks_in_columns(
     if !document.sections.iter().any(has_columns) {
         return Ok(());
     }
-    for (on, name) in [
-        (blocks.toc, "toc"),
-        (blocks.body_toc.is_some(), "body_toc"),
-        (blocks.section_strips, "section_strips"),
-    ] {
+    for (on, name) in [(blocks.toc, "toc"), (blocks.body_toc.is_some(), "body_toc")] {
         if on {
             return Err(compile_error(
                 format!("$.report_blocks.{name}"),
@@ -807,27 +818,77 @@ fn refuse_report_blocks_in_columns(
     Ok(())
 }
 
-/// A strip has a number cell of a fixed width, so a narrow page leaves its title no room.
+/// A strip has a number cell of a fixed width, so a narrow page or column leaves its title no room.
+/// Beside a column a title through the last letter that a no-break space joins has to fit on one
+/// line too: the joined letters could reach into the next column (#984). Each letter counts as wide as
+/// it is high, whatever the fonts here; [`refuse_wide_strip_titles`] measures the title itself.
 fn refuse_strips_without_room(
     document: &hwp_model::Document,
     sources: &document_spec::BodySources,
     width: &impl Fn(usize, usize) -> i32,
+    in_columns: &impl Fn(usize) -> bool,
 ) -> Result<(), ComposeError> {
-    let least = hwp_convert::report_blocks::min_strip_width(document);
+    use hwp_convert::report_blocks::{
+        letters_through_last_joint, min_strip_width, section_strip_heading,
+    };
     for (at, section) in document.sections.iter().enumerate() {
         for (index, paragraph) in section.paragraphs.iter().enumerate() {
-            let width = width(at, index);
-            if width < least
-                && hwp_convert::report_blocks::section_strip_heading(document, paragraph).is_some()
-            {
+            let Some((_, title)) = section_strip_heading(document, paragraph) else {
+                continue;
+            };
+            let joined = if in_columns(at) {
+                letters_through_last_joint(&title).max(1)
+            } else {
+                1
+            };
+            let (width, least) = (width(at, index), min_strip_width(document, joined));
+            if width < least {
                 let mm = |unit: i32| f64::from(unit) * 25.4 / 7200.;
                 return Err(compile_error(
                     sources.path(at, index),
                     format!(
-                        "a section strip needs a line of at least {:.3} mm, and this page gives {:.3} mm. Use a wider page or smaller side margins, or turn section_strips off",
+                        "a section strip needs a line of at least {:.3} mm, and a line there is {:.3} mm. Use {}a wider page, smaller side margins or fewer columns, or turn section_strips off",
                         mm(least),
-                        mm(width)
+                        mm(width),
+                        if joined > 1 {
+                            "ordinary spaces for the no-break spaces in the title, "
+                        } else {
+                            ""
+                        }
                     ),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The strips in columns whose title, in the fonts the preview draws it with, has a line wider than
+/// its cell: a letter wider than it is high, or such letters that no-break spaces join (#984).
+fn refuse_wide_strip_titles(
+    document: &hwp_model::Document,
+    sources: &document_spec::BodySources,
+    in_columns: &impl Fn(usize) -> bool,
+    fonts: &mut hwp_render::ChartFonts<'_>,
+) -> Result<(), ComposeError> {
+    for (at, section) in document.sections.iter().enumerate() {
+        if !in_columns(at) {
+            continue;
+        }
+        for (index, paragraph) in section.paragraphs.iter().enumerate() {
+            let wide = paragraph.controls.iter().any(|control| match control {
+                hwp_model::Control::Table(table) => {
+                    hwp_convert::report_blocks::strip_heading(document, paragraph, table).is_some()
+                        && (table.cells.iter()).any(|cell| {
+                            hwp_render::cell_text_too_wide(document, table, cell, fonts)
+                        })
+                }
+                _ => false,
+            });
+            if wide {
+                return Err(compile_error(
+                    sources.path(at, index),
+                    "the title of this section strip has a line wider than its cell in the fonts of this computer. Use ordinary spaces for no-break spaces in the title, a narrower letter for its widest one, a wider page, smaller side margins or fewer columns, or turn section_strips off".to_string(),
                 ));
             }
         }
