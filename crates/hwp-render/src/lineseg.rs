@@ -347,6 +347,37 @@ fn store_uncached_object_height(para: &mut Paragraph, body_height: i32) {
 /// The table of a paragraph that holds nothing but one inline table, with its object extent
 /// ([`inline_table_object_extent`]).
 pub(crate) fn inline_table_anchor(para: &Paragraph) -> Option<(&Table, (i32, i32, i32))> {
+    sole_inline_table(para, |id| matches!(id, b"cold" | b"pgnp" | b"nwno"))
+}
+
+/// Whether the paragraph's one line is its inline table, so that the line moves with a table that
+/// opens the next page (#1001). Every control that prints nothing in the line may stand beside the
+/// table. That is wider than [`inline_table_anchor`], whose line height was measured with fewer.
+/// A field (`%...`, a memo too) prints only the text between its two ends, and a paragraph with text
+/// is not such a line. What prints by itself is left out: objects, numbers, note marks, overlapped
+/// characters and ruby text. So is a character that prints, such as a hyphen or a space.
+/// The HWPX reader names a control it has no HWP id for after the first four letters of its
+/// element: `inde` is an index mark (`idxm` in HWP), `hidd` a hidden comment (`tcmt`) and `page`
+/// the odd and even page control (`pgct`).
+/// Only a stored placement counts, because only such a table never splits between rows.
+pub(crate) fn is_inline_table_line(para: &Paragraph) -> bool {
+    const SILENT: [&[u8; 4]; 13] = [
+        b"cold", b"pgnp", b"nwno", b"pghd", b"pgct", b"head", b"foot", b"bokm", b"idxm", b"inde",
+        b"tcmt", b"hidd", b"page",
+    ];
+    let silent = |id: &[u8; 4]| SILENT.contains(&id) || id[0] == b'%';
+    sole_inline_table(para, silent).is_some_and(|(table, _)| table.placement.is_some())
+        && !para.chars.iter().any(|c| {
+            matches!(c, hwp_model::HwpChar::CharCtrl(code) if *code != hwp_model::ctrl_char::PARA_BREAK)
+        })
+}
+
+/// The one inline table of a paragraph without text, beside nothing but its section definition
+/// and the controls that `beside` accepts.
+fn sole_inline_table(
+    para: &Paragraph,
+    beside: impl Fn(&[u8; 4]) -> bool,
+) -> Option<(&Table, (i32, i32, i32))> {
     let mut tables = para.controls.iter().filter_map(|c| match c {
         Control::Table(t) => Some(t),
         _ => None,
@@ -362,8 +393,7 @@ pub(crate) fn inline_table_anchor(para: &Paragraph) -> Option<(&Table, (i32, i32
             _ => false,
         })
         || para.controls.iter().any(|c| {
-            !matches!(c, Control::Table(_) | Control::SectionDef(_))
-                && !matches!(&c.ctrl_id(), b"cold" | b"pgnp" | b"nwno")
+            !matches!(c, Control::Table(_) | Control::SectionDef(_)) && !beside(&c.ctrl_id())
         })
     {
         return None;
