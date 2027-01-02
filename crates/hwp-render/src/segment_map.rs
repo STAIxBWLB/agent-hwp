@@ -136,9 +136,8 @@ pub const MAX_SEGMENT_ROWS: usize = 100_000;
 
 /// Upper bound on the spans held for the section being laid out.
 // ponytail: a blank paragraph holds no span, one that only holds a picture up to three for its one
-// row, and a paragraph of a repeated or split cell one for all the places where it draws nothing, so
-// four times the rows reach the row cap first. A body paragraph whose text draws nothing in more
-// columns than that can still be cut early; to be exact, hold one empty part for it too.
+// row, one of text at most two that draw nothing, and a paragraph of a repeated or split cell one for
+// all the places where it draws nothing, so four times the rows reach the row cap first.
 const MAX_PENDING_SPANS: usize = 4 * MAX_SEGMENT_ROWS;
 
 /// `kind` values, matching the segment envelope's own kind strings.
@@ -862,9 +861,21 @@ impl SegmentRecorder {
         self.begin_para(self.para_path.clone(), para, page);
     }
 
-    /// The open body paragraph goes on in the next column of the page.
+    /// The open body paragraph goes on in the next column of the page. A part that drew nothing is
+    /// kept only in the columns where its objects can be placed; elsewhere it adds no row and moves
+    /// on with the paragraph.
     pub(crate) fn next_column(&mut self, page: &PageList) {
-        self.reopen_paragraph(self.column + 1, page);
+        let next = self.column + 1;
+        let end = (self.page, page.items.len());
+        if let Some(open) = self.open.last_mut()
+            && ![0, self.anchor].contains(&self.column)
+            && (open.start_page, open.start_item) == end
+        {
+            self.column = next;
+            open.part.column = next;
+            return;
+        }
+        self.reopen_paragraph(next, page);
     }
 
     /// The first line of the open body paragraph went to a new page, so the paragraph has no part
@@ -3118,6 +3129,37 @@ mod tests {
         assert!(map.rows.iter().all(|row| row.item_count == 1));
         let last = format!(".0.{}", MAX_SEGMENT_ROWS - 1);
         assert!(map.rows[MAX_SEGMENT_ROWS - 1].id.ends_with(&last));
+    }
+
+    /// A paragraph whose text starts after empty columns holds a part only where it draws and where
+    /// its objects can go, and has the row of its text in that column (#1010, #1070).
+    #[test]
+    fn empty_columns_before_the_text_hold_no_parts() {
+        let para = Paragraph {
+            chars: vec![hwp_model::HwpChar::Text('A')],
+            ..Default::default()
+        };
+        for first_line_moved in [false, true] {
+            let mut rec = SegmentRecorder::new();
+            let mut page = page_with(0);
+            rec.begin_paragraph(0, 0, &para, &page);
+            for column in 1..8 {
+                rec.next_column(&page);
+                if first_line_moved && column == 1 {
+                    rec.anchor_here();
+                }
+            }
+            page.items.push(glyphs(7, "A"));
+            rec.end_segment(&page);
+            assert_eq!(rec.spans.len(), if first_line_moved { 3 } else { 2 });
+            rec.resolve(&[page]);
+            assert_eq!(rec.row_parts.len(), 1);
+            assert_eq!(rec.row_parts[0].column, 7);
+            let map = rec.finish();
+            assert!(!map.truncated);
+            let chars = map.rows[0].chars.expect("the text of the row");
+            assert_eq!((chars.start, chars.end), (7, 8));
+        }
     }
 
     /// After a dropped part nothing is recorded, in later sections either, so the rows are a prefix
