@@ -2821,7 +2821,7 @@ fn layout_document_pages(
                             bg_first_slice = false;
                         }
                         if band != col_band && opens_page.is_none() {
-                            rec.next_column(para, &page);
+                            rec.next_column(&page);
                             if i == 0 {
                                 // An object without a B20 anchor follows the first line.
                                 rec.anchor_here();
@@ -3304,7 +3304,7 @@ fn layout_document_pages(
                         bg_first_slice = false;
                     }
                     if col_count > 1 && !page_break && i > 0 {
-                        rec.next_column(para, &page);
+                        rec.next_column(&page);
                     }
                     if page_break {
                         // A page starts in band zero, and no row on it belongs to a band of the
