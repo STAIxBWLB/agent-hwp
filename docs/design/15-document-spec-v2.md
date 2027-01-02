@@ -62,7 +62,9 @@ prove:
 - inline chart visuals starting in 2.1;
 - native inline shapes and shape groups in HWPX starting in 2.1;
 - inline images at table cell paragraphs starting in 2.1;
-- floating pictures at a stated place in the body, a header or a footer starting in 2.1.
+- floating pictures at a stated place in the body, a header or a footer starting in 2.1;
+- a one-page table of contents after a cover, over a stated range of body sections
+  (`report_blocks.body_toc`), starting in 2.1.
 
 Automatic diagram layout, connectors, freeform curves, shape rotation and opacity, native
 floating shapes, SVG text, and any implicit visual fallback are outside this version. They require a later schema
@@ -275,7 +277,8 @@ page its header or footer shows on, such as a chapter tab:
   is shown on odd and even pages alike. That is the `default` one of a section without an `odd` or `even`
   one of the same kind. A body visual anchored to its paragraph is not compared with either.
 - A header belongs to one section, so give each chapter its own section. `page_number.start` is stated
-  for each section. Adding a page to one chapter does not renumber the next.
+  for each section, so adding a page to one chapter does not renumber the next. The body sections of
+  `report_blocks.body_toc` are the exception: their numbers run on from the first one.
 
 `ahwp render` paints in the same order. One pair is not measured in Hangul yet: `ahwp render` draws
 header and footer text after an `in_front_of_text` body picture, so the text stays visible on top of
