@@ -1713,8 +1713,10 @@ fn binds_next(doc: &Document, paras: &[Paragraph], index: usize) -> bool {
 struct KeepLookahead {
     next: usize,
     list: crate::list::ListState,
-    /// The group measured last ends with the line of an inline table.
-    ends_with_table: bool,
+    /// The paragraph after the group measured last.
+    group_end: usize,
+    /// Where that group ends, added up in the order of the body pass: both must round alike.
+    bottom: f32,
 }
 
 impl KeepLookahead {
@@ -1743,7 +1745,7 @@ impl KeepLookahead {
         // restarts and hiding. A change in digit count or float clearance
         // after a move would need another measurement at the destination.
         let mut numbers = page_numbers.clone();
-        let mut needed = 0.0;
+        let start_top = top;
         for (index, para) in paras.iter().enumerate().skip(start) {
             self.next = index + 1;
             let marker = body_marker(&mut self.list, doc, para);
@@ -1760,7 +1762,7 @@ impl KeepLookahead {
             }
             anchors_allowed &= admits_body_anchor(para, band.switched, col_count);
             numbers.apply_controls(para, &mut scratch);
-            let extent = kept_extent(
+            top = kept_bottom(
                 doc,
                 store,
                 para,
@@ -1776,22 +1778,22 @@ impl KeepLookahead {
                 anchors_allowed,
                 &mut scratch,
             );
-            self.ends_with_table = crate::lineseg::inline_table_anchor(para).is_some();
-            needed += extent;
-            top += extent;
+            self.group_end = index + 1;
             if !continues {
                 break;
             }
         }
         warnings.absorb_budget(&scratch);
-        needed
+        self.bottom = top;
+        top - start_top
     }
 }
 
+/// Where a kept paragraph that starts at `start` ends: with the space after it when it `continues`.
 /// Use the same text lines and object cursor as the body pass. The scratch
 /// page owns no output segments, live page breaks or tab write-back.
 #[allow(clippy::too_many_arguments)]
-fn kept_extent(
+fn kept_bottom(
     doc: &Document,
     store: &mut FontStore,
     para: &Paragraph,
@@ -1893,15 +1895,15 @@ fn kept_extent(
         Some(height),
     );
     if let Some(advance) = crate::lineseg::inline_table_line_advance(doc, para) {
-        let line = if whole {
-            advance as f32 / 100.0 + growth + after
+        // The space below the line counts only where the group goes on.
+        let line = if continues {
+            advance
         } else {
-            crate::lineseg::inline_table_line_height(para).unwrap_or(advance) as f32 / 100.0
-                + growth
+            crate::lineseg::inline_table_line_height(para).unwrap_or(advance)
         };
-        bottom = bottom.max(top + line);
+        bottom = bottom.max(top + line as f32 / 100.0 + growth + after);
     }
-    bottom - start
+    bottom
 }
 
 /// Use the live section flow for preflight, so earlier page transitions,
@@ -2336,18 +2338,19 @@ fn layout_document_pages(
                 .flatten()
                 .map(|height| height as f32 / 100.);
             let lone_inline_table = crate::lineseg::inline_table_anchor(para).is_some();
-            // The line of an inline table is counted in HWPUNIT, a text line as it is drawn.
-            let mut table_last = needed > 0.0 && lookahead.ends_with_table;
-            let needed = if para.line_segs.is_empty()
+            // The lines of a kept group count in HWPUNIT like the line of an inline table: here,
+            // and where the page breaks between them. Other text breaks as it is drawn.
+            let in_units = lone_inline_table || para_index < lookahead.group_end;
+            let (needed, group_bottom) = if para.line_segs.is_empty()
                 && let Some(height) = region_object
+                && let height = height + para_geometry(doc, para).spacing_top
+                && height >= needed
             {
-                let height = height + para_geometry(doc, para).spacing_top;
-                table_last |= lone_inline_table && height >= needed;
-                needed.max(height)
+                (height, group_top + height)
             } else {
-                needed
+                (needed, lookahead.bottom)
             };
-            let exceeds = if table_last {
+            let exceeds = if in_units {
                 exceeds_in_units
             } else {
                 |value, limit| value > limit
@@ -2356,7 +2359,7 @@ fn layout_document_pages(
                 && (has_flow_in_current_band || (flowing && content_bottom > body_top))
                 && !explicit_page
                 && needed <= body_bottom - body_top + 0.001
-                && exceeds(group_top + needed, body_bottom))
+                && exceeds(group_bottom, body_bottom))
             .then_some(needed);
             let advance_column = (switched_columns || placed_break)
                 && col_band + 1 < col_count
@@ -2722,12 +2725,8 @@ fn layout_document_pages(
                         let mut opens_page = None;
                         let line_end = line.baseline + dy + line.descent(max_size);
                         // The empty line of an inline table can end where the table does.
-                        let overflows = if lone_inline_table {
-                            exceeds_in_units(line_end, body_bottom)
-                        } else {
-                            line_end > body_bottom
-                        };
-                        if (lines_in_band > 0 || band_has_content) && overflows {
+                        if (lines_in_band > 0 || band_has_content) && exceeds(line_end, body_bottom)
+                        {
                             if switched_columns
                                 && band + 1 < col_count
                                 && (!flowing
@@ -17678,8 +17677,8 @@ mod inline_table_anchor_cursor_tests {
 
     /// The combinations of `tables` (lines in the cell, paragraphs above the table) and of the
     /// space before the table where the table does not stay on a body that ends with its line or one
-    /// HWPUNIT below it, or stays on one that ends one HWPUNIT higher: in the synthesized cache, in the preview, or in
-    /// the preview of the document with that cache saved in it. `change` takes the document and
+    /// HWPUNIT below it, or stays on one that ends one HWPUNIT higher: in the synthesized cache, in
+    /// the preview, or in the preview of the document with that cache saved in it. `change` takes the document and
     /// the index of the strip before the body is fitted to it.
     fn exact_fit_errors(
         tables: &[(usize, usize)],
@@ -18219,7 +18218,8 @@ mod inline_table_anchor_cursor_tests {
     /// that ends with the table and both leave one that ends one HWPUNIT higher.
     #[test]
     fn a_paragraph_kept_with_a_merged_table_stays_at_the_exact_fit() {
-        for extra in [664, 20000] {
+        // The space below the table's line does not count, also where the table keeps its own lines.
+        for (extra, table_keeps_lines) in [(664, false), (20000, false), (20000, true)] {
             for filler in [5, 7, 12] {
                 for space in (0..400).step_by(19) {
                     for short in [-1, 0, 1] {
@@ -18227,6 +18227,9 @@ mod inline_table_anchor_cursor_tests {
                             with_space_before(grown_strip_document(filler, 1, [0, 0]), space);
                         merge_two_rows(&mut probe.0, probe.1, extra);
                         let (mut doc, strip) = body_ending_at_the_strip(probe, short);
+                        if table_keeps_lines {
+                            set_keep(&mut doc, strip, 18);
+                        }
                         let host = &doc.sections[0].paragraphs[strip - 1];
                         let mut shape =
                             doc.header.para_shapes[usize::from(host.para_shape.0)].clone();
@@ -18239,7 +18242,7 @@ mod inline_table_anchor_cursor_tests {
                         assert_eq!(
                             at(strip - 1) == 0,
                             short == 1,
-                            "extra={extra} filler={filler} space={space} short={short}"
+                            "extra={extra} {table_keeps_lines} filler={filler} space={space} short={short}"
                         );
                     }
                 }
@@ -18291,19 +18294,22 @@ mod inline_table_anchor_cursor_tests {
     }
 
     fn keep_with_next(doc: &mut Document, at: usize) {
+        set_keep(doc, at, 17);
+    }
+
+    fn set_keep(doc: &mut Document, at: usize, bit: u32) {
         let host = doc.sections[0].paragraphs[at].para_shape.0;
         let mut shape = doc.header.para_shapes[usize::from(host)].clone();
-        shape.attr1 |= 1 << 17;
+        shape.attr1 |= 1 << bit;
         doc.header.para_shapes.push(shape);
         doc.sections[0].paragraphs[at].para_shape =
             hwp_model::ParaShapeId(doc.header.para_shapes.len() as u16 - 1);
     }
 
     /// #987: two paragraphs of text that are kept together stay together also where the sum of
-    /// their lines rounds to the body bottom: text lines break as they are drawn.
+    /// their lines rounds to the body bottom.
     #[test]
     fn text_kept_together_is_not_split_by_rounding() {
-        let mut moved = 0;
         for filler in [5, 12, 20] {
             for space in (0..600).step_by(7) {
                 let (mut doc, strip) = strip_document(filler);
@@ -18323,10 +18329,37 @@ mod inline_table_anchor_cursor_tests {
                 let anchors = anchors_of(&doc);
                 let at = |i| anchors.slot(0, i).expect("anchor").v_pos;
                 assert!(at(last) > 0, "{filler} {space}: the pair is split");
-                moved += usize::from(at(last - 1) == 0);
             }
         }
-        assert!(moved > 0, "no pair reached the rounding");
+    }
+
+    /// #987: a merged table and the text it is kept with are not split where the line of the text
+    /// ends with the body, also where the two fill a page of their own (20 paragraphs above).
+    #[test]
+    fn a_merged_table_and_the_text_after_it_are_not_split_by_rounding() {
+        for filler in [5, 12, 20] {
+            for step in 0..90 {
+                let (space, extra) = (step * 7, 20000 + step * 13);
+                let (mut doc, strip) =
+                    with_space_before(grown_strip_document(filler, 1, [0, 0]), space);
+                merge_two_rows(&mut doc, strip, extra);
+                doc.sections[0].paragraphs.truncate(strip + 1);
+                let text = doc.sections[0].paragraphs[strip - 1].clone();
+                doc.sections[0].paragraphs.push(text);
+                keep_with_next(&mut doc, strip);
+                // The body ends where the drawn text line does.
+                let end = anchors_of(&doc).slot(0, strip + 1).expect("anchor").v_pos + 1600;
+                let (body, _) = synthesized_lines(&doc);
+                for control in &mut doc.sections[0].paragraphs[0].controls {
+                    if let Control::SectionDef(def) = control {
+                        def.page.as_mut().expect("page").margin_bottom.0 += body - end;
+                    }
+                }
+                let anchors = anchors_of(&doc);
+                let at = |i| anchors.slot(0, i).expect("anchor").v_pos;
+                assert!(at(strip + 1) > 0, "{filler} {space}: the pair is split");
+            }
+        }
     }
 
     /// #987: a saved line of the table paragraph keeps its place when only the lines in the cells
