@@ -4784,6 +4784,13 @@ fn test_column_def(count: u16, gap: i32) -> hwp_model::Control {
 /// parts of 32768 and saves lines 13416 and 26837 wide.
 #[test]
 fn unequal_columns_place_saved_lines_backgrounds_and_the_divider() {
+    for marked in [false, true] {
+        check_unequal_columns(marked);
+    }
+}
+
+/// With `marked`, a bookmark ends the paragraph, which draws nothing (#1038).
+fn check_unequal_columns(marked: bool) {
     use hwp_model::{BorderFill, BorderLine, Control, HwpUnit, LineSeg, ParaShapeId};
     use hwp_render::display::{Item, PathCmd};
 
@@ -4836,6 +4843,19 @@ fn unequal_columns_place_saved_lines_backgrounds_and_the_divider() {
             seg_width,
             flags,
         });
+    }
+    if marked {
+        let mut mark = test_column_def(1, 0);
+        if let Control::Generic(control) = &mut mark {
+            (control.ctrl_id, control.column_def) = (*b"bokm", None);
+        }
+        paragraph.chars.push(hwp_model::HwpChar::ExtCtrl {
+            code: hwp_model::ctrl_char::BOOKMARK,
+            ctrl_id: *b"bokm",
+            payload: [0; 12].into(),
+            ctrl_index: Some(paragraph.controls.len() as u32),
+        });
+        paragraph.controls.push(mark);
     }
     let mut shape = doc.header.para_shapes[paragraph.para_shape.0 as usize].clone();
     doc.header.border_fills.push(BorderFill {

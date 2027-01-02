@@ -180,8 +180,38 @@ fn create_bookmark_in_para(para: &mut Paragraph, anchor: &str, name: &str) -> bo
     adjust_runs(&mut para.char_shape_runs, iw, 0, inserted_w);
     relink_ctrl_index(para);
     para.header.ctrl_mask = 0; // The writer recalculates ctrl_mask from chars, including BOOKMARK bit22.
-    para.line_segs.clear();
+    // A bookmark takes no room, so the saved lines hold; those after it start later (#1038).
+    for line in &mut para.line_segs {
+        if line.text_start > iw {
+            line.text_start += inserted_w;
+        }
+    }
     true
+}
+
+/// Whether two paragraphs are the same but for their bookmarks, saved lines and the "last
+/// paragraph" bit, which no edit of the paragraph itself sets (#509).
+pub fn same_but_for_bookmarks(a: &Paragraph, b: &Paragraph) -> bool {
+    fn bare(para: &Paragraph) -> Paragraph {
+        let mut bare = para.clone();
+        let mut at = 0;
+        bare.chars.clear();
+        for ch in &para.chars {
+            if matches!(ch, HwpChar::ExtCtrl { ctrl_id, .. } if *ctrl_id == BOKM) {
+                adjust_runs(&mut bare.char_shape_runs, at, ch.wchar_width(), 0);
+            } else {
+                at += ch.wchar_width();
+                bare.chars.push(ch.clone());
+            }
+        }
+        bare.controls.retain(|control| control.ctrl_id() != BOKM);
+        relink_ctrl_index(&mut bare);
+        bare.line_segs.clear();
+        bare.header.ctrl_mask = 0;
+        bare.header.chars_flags &= !0x80;
+        bare
+    }
+    bare(a) == bare(b)
 }
 
 /// Recursively inserts at the first anchor match in body, table-cell or text-box paragraphs.
@@ -262,6 +292,43 @@ mod tests {
         );
         // Truncated data returns None without panicking.
         assert_eq!(decode_bokm_name(&FIXTURE_CTRL_DATA[..8]), None);
+    }
+
+    /// #1038: a bookmark takes no room, so the lines of its paragraph stay and those after it start
+    /// one control later.
+    #[test]
+    fn a_new_bookmark_moves_the_starts_of_the_lines_after_it_only() {
+        let lines = |para: &Paragraph| para.line_segs.iter().map(|s| s.text_start).collect();
+        for (anchor, want) in [
+            ("ab", [0, 2, 12]),
+            ("abc", [0, 2, 12]),
+            ("abcdef", [0, 2, 4]),
+        ] {
+            let mut para = Paragraph {
+                chars: "abcdef".chars().map(HwpChar::Text).collect(),
+                char_shape_runs: vec![(0, CharShapeId(0)), (3, CharShapeId(1))],
+                ..Default::default()
+            };
+            let line = |text_start| hwp_model::LineSeg {
+                text_start,
+                v_pos: 0,
+                line_height: 1000,
+                text_height: 1000,
+                baseline_gap: 850,
+                line_spacing: 600,
+                col_start: 0,
+                seg_width: 9000,
+                flags: 0,
+            };
+            para.line_segs = [0, 2, 4].map(line).to_vec();
+            let before = para.clone();
+            assert!(create_bookmark_in_para(&mut para, anchor, "mark"));
+            let got: Vec<u32> = lines(&para);
+            assert_eq!(got, want, "{anchor}");
+            assert!(same_but_for_bookmarks(&before, &para), "{anchor}");
+            para.chars[0] = HwpChar::Text('x');
+            assert!(!same_but_for_bookmarks(&before, &para), "{anchor}");
+        }
     }
 
     #[test]

@@ -3077,6 +3077,123 @@ fn a_shape_picture_wider_than_its_column_is_refused() {
     }
 }
 
+/// #1038: a bookmark draws nothing, so a section with several columns breaks its lines and places
+/// its text, pictures and tables as it does without one. The marks stand at the end of a paragraph:
+/// the line starts after one in the middle are #1009.
+#[test]
+fn bookmarks_leave_the_columns_as_they_are() {
+    let dir = workspace("bookmarks");
+    image::RgbImage::new(14, 1)
+        .save(dir.join("band.png"))
+        .unwrap();
+    let long = || para(&"가".repeat(250));
+    let picture = json!({"type":"image","path":"band.png","width_mm":30,"height_mm":20});
+    let table = json!({"type":"table","placement":"inline","columns":[{"width_mm":40}],
+        "rows":[{"height_mm":15,"cells":[{"blocks":[para("칸")]}]}]});
+    let mut input = spec(json!([long(), para("끝"), picture, table, long()]));
+    input["sections"][0]["columns"] = json!({"count":2,"gap_mm":8});
+    compose(&dir, &input, "plain.hwpx");
+    let plain = hwpx::read_document(&dir.join("plain.hwpx"))
+        .unwrap()
+        .document;
+    let written = |name: &str, document: &Document| {
+        let [hwpx, hwp] = ["hwpx", "hwp"].map(|extension| format!("{name}.{extension}"));
+        hwpx::write_document(document, &dir.join(&hwpx)).unwrap();
+        success(run(&dir, &["convert", &hwpx, "-o", &hwp]));
+        let saved = hwp5::read_document(&dir.join(&hwp)).unwrap().document;
+        let lines: Vec<Vec<_>> = (saved.sections[0].paragraphs.iter())
+            .map(|paragraph| {
+                (paragraph.line_segs.iter())
+                    .map(|line| {
+                        (
+                            line.text_start,
+                            line.v_pos,
+                            line.line_height,
+                            line.seg_width,
+                        )
+                    })
+                    .collect()
+            })
+            .collect();
+        // A box is empty where the host has no font for the text.
+        let boxes = [&hwpx, &hwp].map(|file| {
+            let layout = layout_rows(&dir, file);
+            let pages = layout["pages"].as_array().unwrap().iter();
+            let rows = pages.flat_map(|page| page["rows"].as_array().unwrap());
+            let rows = rows.filter(|row| row["kind"] == "para");
+            // The id starts with a hash of the content, which holds the bookmark.
+            let place = |row: &Value| {
+                row["id"]
+                    .as_str()
+                    .unwrap()
+                    .split_once('.')
+                    .unwrap()
+                    .1
+                    .to_string()
+            };
+            rows.map(|row| (place(row), row["box"].clone()))
+                .collect::<Vec<_>>()
+        });
+        (lines, boxes)
+    };
+    let expected = written("plain", &plain);
+    let page = plain.sections[0].section_def().unwrap().page.as_ref();
+    let column = page.unwrap().body_width() / 2;
+    for line in expected.0.iter().flatten() {
+        assert!(line.3 < column, "setup: {line:?}");
+    }
+
+    // One bookmark as the command makes it, put at the end of the other paragraphs too.
+    success(run(
+        &dir,
+        &[
+            "edit",
+            "plain.hwpx",
+            "-o",
+            "edited.hwpx",
+            "--create-bookmark",
+            "끝=>mark",
+        ],
+    ));
+    let edited = hwpx::read_document(&dir.join("edited.hwpx"))
+        .unwrap()
+        .document;
+    let source = (edited.sections[0].paragraphs.iter())
+        .find(|paragraph| paragraph.controls.iter().any(is_bookmark))
+        .unwrap();
+    let at = source.controls.iter().position(is_bookmark).unwrap();
+    let mark = source.controls[at].clone();
+    let character = (source.chars.iter())
+        .find(|c| matches!(c, HwpChar::ExtCtrl { ctrl_index: Some(i), .. } if *i == at as u32))
+        .unwrap();
+    let paragraphs = plain.sections[0].paragraphs.len();
+    let marked = |chosen: &[usize]| {
+        let mut document = plain.clone();
+        for &index in chosen {
+            let paragraph = &mut document.sections[0].paragraphs[index];
+            let mut character = character.clone();
+            if let HwpChar::ExtCtrl { ctrl_index, .. } = &mut character {
+                *ctrl_index = Some(paragraph.controls.len() as u32);
+            }
+            let end = (paragraph.chars.iter())
+                .rposition(|c| !matches!(c, HwpChar::CharCtrl(_)))
+                .map_or(0, |last| last + 1);
+            paragraph.chars.insert(end, character);
+            paragraph.controls.push(mark.clone());
+        }
+        document
+    };
+    for index in 1..paragraphs {
+        assert_eq!(written("one", &marked(&[index])), expected, "{index}");
+    }
+    let all: Vec<_> = (1..paragraphs).collect();
+    assert_eq!(written("all", &marked(&all)), expected, "all");
+}
+
+fn is_bookmark(control: &Control) -> bool {
+    control.ctrl_id() == *b"bokm"
+}
+
 /// Converting `.hwpx` to `.hwp` marks the paragraphs that define columns as Hangul and compose do:
 /// both bits on the first paragraph of the section, `0x02` on the later ones (#1007).
 #[test]
@@ -4366,6 +4483,89 @@ fn an_edit_of_a_native_file_keeps_the_columns() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// #1038: an edit that adds a bookmark to a native file with columns keeps every saved line, and the
+/// next edit of a paragraph with or beside the bookmark breaks its lines in the columns too.
+#[test]
+fn an_edit_of_a_native_file_with_a_bookmark_keeps_the_columns() {
+    let dir = workspace("edit-bookmark");
+    let long = "가나다 라마바 ".repeat(40);
+    let long = long.trim_end();
+    let compose_texts = |texts: [&str; 4], name: &str| {
+        let mut blocks: Vec<Value> = texts.iter().map(|text| para(text)).collect();
+        blocks.insert(1, change());
+        saved_lines(&compose(&dir, &spec(Value::Array(blocks)), name))
+    };
+    let texts = ["Title", "First", long, "Last"];
+    let original = compose_texts(texts, "original.hwp");
+    for anchor in ["First", "Last"] {
+        let mark = format!("{anchor}=>mark");
+        let args = ["edit", "original.hwp", "--create-bookmark", &mark];
+        success(run(&dir, &[&args[..], &["-o", "marked.hwp"]].concat()));
+        let read = |name: &str| hwp5::read_document(&dir.join(name)).unwrap().document;
+        let marked = read("marked.hwp");
+        let mut controls = marked.sections[0]
+            .paragraphs
+            .iter()
+            .flat_map(|p| &p.controls);
+        assert!(controls.any(is_bookmark), "setup: {anchor}");
+        assert_eq!(saved_lines(&marked), original, "{anchor}");
+        for at in [1, 3] {
+            let mut want = texts;
+            want[at] = long;
+            let want = compose_texts(want, "fresh.hwp");
+            let change = format!("{}=>{long}", texts[at]);
+            let args = [
+                "edit",
+                "marked.hwp",
+                "--replace",
+                &change,
+                "-o",
+                "edited.hwp",
+            ];
+            success(run(&dir, &args));
+            assert_eq!(saved_lines(&read("edited.hwp")), want, "{anchor}, {at}");
+        }
+    }
+}
+
+/// #1038: a bookmark leaves the saved lines of every paragraph of a native file, also below a switch
+/// of columns in the middle of a page with a footnote, which an edit does not break again.
+#[test]
+fn a_new_bookmark_keeps_the_lines_of_a_native_file() {
+    let dir = workspace("bookmark-native");
+    let sample =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/samples/journal-template.hwp");
+    let before = hwp5::read_document(&sample).unwrap().document;
+    let paragraphs = &before.sections[0].paragraphs;
+    let texts: Vec<String> = paragraphs.iter().map(|p| p.plain_text()).collect();
+    let all = texts.join("\n");
+    let mut checked = 0;
+    for (at, text) in texts.iter().enumerate().skip(16) {
+        let ending: Vec<char> = text.trim_end().chars().rev().take(12).collect();
+        let anchor: String = ending.into_iter().rev().collect();
+        let plain = paragraphs[at].controls.is_empty() && paragraphs[at].line_segs.len() > 1;
+        if !plain || all.matches(&anchor).count() != 1 {
+            continue;
+        }
+        let args = ["--create-bookmark", &format!("{anchor}=>mark"), "-o"];
+        let input = sample.to_str().unwrap();
+        success(run(
+            &dir,
+            &[&["edit", input], &args[..], &["marked.hwp"]].concat(),
+        ));
+        let after = hwp5::read_document(&dir.join("marked.hwp"))
+            .unwrap()
+            .document;
+        let marked = &after.sections[0].paragraphs;
+        assert!(marked[at].controls.iter().any(is_bookmark), "setup: {at}");
+        for (old, new) in paragraphs.iter().zip(marked) {
+            assert_eq!(old.line_segs, new.line_segs, "{at}");
+        }
+        checked += 1;
+    }
+    assert!(checked > 3, "{checked}");
 }
 
 /// #985: the second edit of a file that had no saved lines keeps the columns, although the first one

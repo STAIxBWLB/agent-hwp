@@ -264,6 +264,13 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   table on its new page also when it paints nothing. A table that moves to the next column starts
   at its top, without the space before its paragraph. A text paragraph whose first line opens the next page restarts the number on
   that page too.
+- A bookmark in a section with several columns no longer turns the column layout off: `ahwp render`
+  and the lines `ahwp` writes into an `.hwp` used the full text width for the whole section.
+  Beside an inline picture or table that stands alone in its paragraph, a bookmark also leaves the
+  height of that line as it is. A paragraph that holds only a bookmark is drawn as a blank one
+  in every preview, without a list marker. At the end of a cell, of a line or of its last empty
+  line it moves nothing either, and `ahwp edit --create-bookmark` keeps the saved lines of the
+  paragraph ([#1038](https://github.com/STAIxBWLB/agent-hwp/issues/1038)).
 - An edit of an `.hwp` gives a changed paragraph with a column definition its column bit when the
   original lacked it, as Hangul and `ahwp compose` do. A paragraph that is only laid out
   again keeps its header. `ahwp edit --verify`, `fill` and `redact --verify` notice when a changed
