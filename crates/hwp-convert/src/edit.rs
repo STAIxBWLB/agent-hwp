@@ -1268,7 +1268,7 @@ fn split_cell_in_table(table: &mut hwp_model::Table, row: u16, col: u16) -> Resu
         a.width = hwp_model::HwpUnit(col_w(0));
         a.height = hwp_model::HwpUnit(row_h(0));
         // A batch decides about the lines after its last edit.
-        if !a.origin.is_marked() {
+        if !a.origin.in_batch() {
             for p in &mut a.paragraphs {
                 p.line_segs.clear();
             }
@@ -1337,7 +1337,8 @@ pub fn add_table_columns(
             ));
         }
         let mut work = t.clone();
-        work.note_widths_before_column();
+        let widths = column_widths(&work);
+        work.note_added_columns(at, count, widths);
         add_table_column_in_table(&mut work, at, count)?;
         *t = work;
         Ok(())
@@ -1432,16 +1433,14 @@ fn add_table_column_in_table(
                 continue;
             }
             next_inst = next_inst.wrapping_add(1);
-            let mut cell = blank_cell(
+            table.cells.push(blank_cell(
                 r,
                 at_col + k,
                 new_w as i32,
                 rowh[r as usize],
                 &tmpl,
                 next_inst,
-            );
-            cell.origin = hwp_model::control::CellOrigin::ADDED_COLUMN;
-            table.cells.push(cell);
+            ));
         }
     }
     table.cols += count;
@@ -1509,7 +1508,7 @@ fn add_col_append_uniform(table: &mut hwp_model::Table, count: u16) -> Result<()
             let mut nc = new_cells[new_cells.len() - 1].clone();
             nc.col = cols + k;
             nc.width = hwp_model::HwpUnit(new_w as i32);
-            nc.origin = hwp_model::control::CellOrigin::ADDED_COLUMN;
+            nc.origin = Default::default();
             // The cloned LIST_HEADER tail embeds the donor width; the new cell
             // gets a fresh width, so let the writer re-synthesize the tail.
             nc.header_tail = Vec::new();
@@ -1582,7 +1581,7 @@ fn delete_table_column_in_table(table: &mut hwp_model::Table, col: u16) -> Resul
             .sum();
         c.width = hwp_model::HwpUnit(s.max(1) as i32);
     }
-    table.restore_widths_before_column();
+    table.note_deleted_column(col);
     sort_cells_row_major(table);
     recount_rows(table);
     validate_table_invariants(table)
@@ -2183,7 +2182,19 @@ fn is_clean_row(table: &hwp_model::Table, r: u16) -> bool {
 /// (row_cell_counts==cols). Rows covered by vertical merges have fewer cells than columns and are
 /// excluded automatically.
 fn clean_template_row(table: &hwp_model::Table) -> Option<u16> {
-    (0..table.rows).rev().find(|&r| is_clean_row(table, r))
+    let mut clean: Vec<bool> = (0..usize::from(table.rows))
+        .map(|r| table.row_cell_counts.get(r) == Some(&table.cols))
+        .collect();
+    for cell in table
+        .cells
+        .iter()
+        .filter(|c| c.col_span != 1 || c.row_span != 1)
+    {
+        if let Some(row) = clean.get_mut(usize::from(cell.row)) {
+            *row = false;
+        }
+    }
+    clean.iter().rposition(|&clean| clean).map(|r| r as u16)
 }
 
 pub(crate) fn utf16_len(s: &str) -> u32 {
@@ -5175,19 +5186,100 @@ mod tests {
             }
         }
 
-        // The added column stays and the last one before it goes: the cells left share the table.
+        // Another change in between, or before both, leaves what it leaves without the column, but for
+        // the widths of the cells it makes.
+        type Change = (&'static str, fn(&mut Document) -> Result<(), String>);
+        let between: [Change; 8] = [
+            ("split", |doc| split_cell(doc, 0, 1, 1)),
+            ("split at the top", |doc| split_cell(doc, 0, 0, 0)),
+            ("merge rows", |doc| merge_cells(doc, 0, 0, 0, 1, 0)),
+            ("merge columns", |doc| merge_cells(doc, 0, 0, 1, 0, 2)),
+            ("add a row", |doc| add_rows_at(doc, 0, Some(1), 1, None)),
+            ("append a row", |doc| add_rows(doc, 0, None, 1)),
+            ("delete the first row", |doc| delete_table_row(doc, 0, 0)),
+            ("delete the last row", |doc| delete_table_row(doc, 0, 2)),
+        ];
+        let mut compared = 0;
+        for (i, original) in tables.iter().enumerate().skip(1) {
+            let mut original = original.clone();
+            for (id, cell) in first_table_mut(&mut original).cells.iter_mut().enumerate() {
+                cell.border_fill = hwp_model::BorderFillId(100 + id as u16);
+            }
+            hwp_model::control::mark_cell_origins(&mut original);
+            let old = first_table(&original).cell_text_widths();
+            for (name, change) in &between {
+                let mut alone = original.clone();
+                if change(&mut alone).is_err() {
+                    continue;
+                }
+                let kept = |doc: &Document| -> Vec<(u16, u16, u16)> {
+                    let table = first_table(doc);
+                    let cells = table.cells.iter().zip(table.cell_text_widths());
+                    cells
+                        .filter(|(cell, width)| {
+                            has_text(&cell.paragraphs[0])
+                                && old[usize::from(cell.border_fill.0) - 100] == *width
+                        })
+                        .map(|(cell, _)| (cell.border_fill.0, cell.row, cell.col))
+                        .collect()
+                };
+                for first in [false, true] {
+                    for count in 1..=2 {
+                        let mut doc = original.clone();
+                        if first {
+                            change(&mut doc).unwrap();
+                        }
+                        add_table_columns(&mut doc, 0, None, count).unwrap();
+                        if !first {
+                            change(&mut doc).unwrap();
+                        }
+                        for _ in 0..count {
+                            delete_table_column(&mut doc, 0, 3).unwrap();
+                        }
+                        let name = format!("table {i}: {name}, first {first}, {count}");
+                        if first {
+                            assert_eq!(first_table(&doc), first_table(&alone), "{name}");
+                        }
+                        // Parts of a split cell can be wider than their column when it is split alone.
+                        let after = kept(&doc);
+                        let lost: Vec<_> = kept(&alone)
+                            .into_iter()
+                            .filter(|cell| !after.contains(cell))
+                            .collect();
+                        assert_eq!(lost, [], "{name}");
+                        compared += 1;
+                    }
+                }
+            }
+        }
+        assert!(compared > 70, "{compared}");
+
+        // The added column stays and the last one before it goes: the cells left share the table, as
+        // they do outside a batch.
         for merged in [false, true] {
             let mut doc = width_table(&[&[3000, 6000, 9000], &[3000, 6000, 9000]]);
             if merged {
                 merge_cells(&mut doc, 0, 0, 0, 1, 0).unwrap();
             }
+            let mut alone = doc.clone();
             hwp_model::control::mark_cell_origins(&mut doc);
-            add_table_columns(&mut doc, 0, None, 1).unwrap();
-            delete_table_column(&mut doc, 0, 2).unwrap();
-            let cells = first_table(&doc).cells.iter();
-            let row: i32 = cells.filter(|c| c.row == 0).map(|c| c.width.0).sum();
-            assert_eq!(row, 18000, "merged {merged}");
+            for doc in [&mut doc, &mut alone] {
+                add_table_columns(doc, 0, None, 1).unwrap();
+                delete_table_column(doc, 0, 2).unwrap();
+            }
+            assert_eq!(first_table(&doc), first_table(&alone), "merged {merged}");
         }
+
+        // Without a batch nothing is noted: the caller can set widths of its own in between.
+        let mut doc = width_table(small);
+        add_table_columns(&mut doc, 0, None, 1).unwrap();
+        for cell in &mut first_table_mut(&mut doc).cells {
+            cell.width.0 *= 2;
+        }
+        delete_table_column(&mut doc, 0, 3).unwrap();
+        let cells = first_table(&doc).cells.iter();
+        let row: i32 = cells.filter(|c| c.row == 1).map(|c| c.width.0).sum();
+        assert!(row > 20000, "{row}");
 
         // Another change of the widths in between is not undone.
         let mut doc = tables[0].clone();
@@ -5239,8 +5331,18 @@ mod tests {
         first_table_mut(&mut doc).cells[2].width.0 += 3000;
         crate::style::style_tables(&mut doc);
         let after = lines(&doc);
+        assert_eq!(after[0], (styled[0].0, 0), "a cell of the same column");
         assert_eq!(after[2], (styled[2].0, 0), "the cell with another width");
         assert_eq!(after[3], styled[3]);
+
+        // A batch that ended does not wait for another last step.
+        let mut doc = width_table(&[&[6000, 4000], &[6000, 4000]]);
+        merge_cells(&mut doc, 0, 0, 0, 0, 1).unwrap();
+        save(&mut doc);
+        hwp_model::control::mark_cell_origins(&mut doc);
+        hwp_model::control::drop_stale_cell_lines(&mut doc);
+        split_cell(&mut doc, 0, 0, 0).unwrap();
+        assert_eq!(lines(&doc)[0].1, 0, "a split after a batch");
     }
 
     /// #1069: after every change of rows, columns or merges a cell keeps its saved lines exactly when

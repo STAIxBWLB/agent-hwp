@@ -238,7 +238,7 @@ pub fn style_table(
     }
 
     let widths = column_widths(&weights, total_width, cols);
-    table.forget_widths_before_column();
+    table.forget_columns();
     for cell in &mut table.cells {
         // A horizontally merged cell owns every column it spans, so its width is the SUM over
         // `col..col + col_span`. Assigning only `widths[col]` shrank a spanning header to its
@@ -398,6 +398,7 @@ fn style_tables_in_para(
                     // application even though the styled VALUES are already stable.
                     let before: Vec<CellStyleSnapshot> =
                         t.cells.iter().map(CellStyleSnapshot::of).collect();
+                    let text_widths = t.cell_text_widths();
                     let processed = style_table(
                         t,
                         1,
@@ -410,14 +411,18 @@ fn style_tables_in_para(
                     );
                     if processed {
                         styled += 1;
-                        for (cell, before_cell) in t.cells.iter_mut().zip(before.iter()) {
-                            let mut styled = CellStyleSnapshot::of(cell);
+                        let widths = text_widths.iter().zip(t.cell_text_widths());
+                        for ((cell, before_cell), (old, new)) in
+                            t.cells.iter_mut().zip(before.iter()).zip(widths)
+                        {
+                            let styled = CellStyleSnapshot {
+                                width: before_cell.width,
+                                ..CellStyleSnapshot::of(cell)
+                            };
                             // In a batch `drop_stale_cell_lines` compares the widths at the end: a
                             // later or an earlier edit can undo the change of one (#1069).
-                            if cell.origin.is_marked() {
-                                styled.width = before_cell.width;
-                            }
-                            if styled != *before_cell {
+                            let resized = !cell.origin.in_batch() && *old != new;
+                            if resized || styled != *before_cell {
                                 for p in &mut cell.paragraphs {
                                     p.line_segs.clear();
                                 }

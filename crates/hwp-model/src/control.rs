@@ -838,34 +838,30 @@ pub struct Cell {
 /// The cell of the document before an edit that a cell comes from, and the width its text had there
 /// (#1069). An edit moves cells to other places, and equal text does not tell two of them apart. It
 /// follows a cell through the edit, is never written, and no comparison of two cells sees it.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct CellOrigin {
     /// The number of the source cell and the width of its text.
     source: Option<(u32, i32)>,
-    before_column: Option<BeforeColumn>,
+    /// From [`mark_cell_origins`] to [`drop_stale_cell_lines`].
+    in_batch: bool,
+    before_column: Option<(std::sync::Arc<ColumnsBefore>, CellBefore)>,
 }
 
-/// A cell before the first column was added to its table in this edit.
-#[derive(Debug, Clone, Copy)]
-struct BeforeColumn {
-    width: HwpUnit,
-    /// The column and the span of the cell, and the columns of the table.
-    place: (u16, u16, u16),
+/// The columns of a table before the first one was added to it in a batch.
+#[derive(Debug, Clone)]
+struct ColumnsBefore {
+    /// The former place of each column of today, none for an added one.
+    places: Vec<Option<u16>>,
+    widths: Vec<i32>,
 }
+
+/// The stored width, the column and the span a cell had with those columns.
+type CellBefore = (HwpUnit, u16, u16);
 
 impl CellOrigin {
-    /// The mark of a cell in a column that an edit adds. It is at no place the table had before.
-    pub const ADDED_COLUMN: Self = Self {
-        source: None,
-        before_column: Some(BeforeColumn {
-            width: HwpUnit(0),
-            place: (u16::MAX, 0, 0),
-        }),
-    };
-
     /// Whether the cell is part of an edit that ends with [`drop_stale_cell_lines`].
-    pub fn is_marked(&self) -> bool {
-        self.source.is_some()
+    pub fn in_batch(&self) -> bool {
+        self.in_batch
     }
 }
 
@@ -1006,44 +1002,84 @@ impl Table {
             .collect()
     }
 
-    /// Notes the stored widths before a column is added, in an edit that marked the cells. Columns
-    /// share the width of the table in whole units, so deleting the column again would leave the
-    /// others some units off (#1069).
-    pub fn note_widths_before_column(&mut self) {
-        if self.cells.iter().any(|c| c.origin.before_column.is_some()) {
-            return;
-        }
-        for cell in self.cells.iter_mut().filter(|c| c.origin.is_marked()) {
-            cell.origin.before_column = Some(BeforeColumn {
-                width: cell.width,
-                place: (cell.col, cell.col_span, self.cols),
+    /// Notes the cells before `count` columns are added at `at`, in a batch. Columns share the width of
+    /// the table in whole units, so deleting them again would leave the others some units off (#1069).
+    /// `widths` are those of the columns.
+    pub fn note_added_columns(&mut self, at: u16, count: u16, widths: Vec<i32>) {
+        if self.cells.iter().all(|c| c.origin.before_column.is_none()) {
+            if !self.cells.iter().any(|c| c.origin.in_batch) {
+                return;
+            }
+            let columns = std::sync::Arc::new(ColumnsBefore {
+                places: (0..self.cols).map(Some).collect(),
+                widths,
             });
-        }
-    }
-
-    /// Gives the cells the widths of [`Self::note_widths_before_column`] back once the table has the
-    /// columns it had then. A cell of a row added since takes the width of one in the same columns.
-    pub fn restore_widths_before_column(&mut self) {
-        let mut widths = std::collections::HashMap::new();
-        for cell in &self.cells {
-            let place = (cell.col, cell.col_span, self.cols);
-            match cell.origin.before_column {
-                Some(before) if before.place != place => return,
-                Some(before) => _ = widths.entry(place).or_insert(before.width),
-                None => {}
+            for cell in &mut self.cells {
+                let before = (cell.width, cell.col, cell.col_span);
+                cell.origin.before_column = Some((columns.clone(), before));
             }
         }
-        for cell in &mut self.cells {
-            let place = (cell.col, cell.col_span, self.cols);
-            cell.width = match cell.origin.before_column.take() {
-                Some(before) => before.width,
-                None => widths.get(&place).copied().unwrap_or(cell.width),
-            };
-        }
+        self.change_places(|places| {
+            places.splice(
+                usize::from(at)..usize::from(at),
+                vec![None; usize::from(count)],
+            );
+        });
     }
 
-    /// Forgets those widths: another change gave the columns new ones.
-    pub fn forget_widths_before_column(&mut self) {
+    /// Notes that the column at `at` is gone. When it was the last of the added ones and no other
+    /// went, each cell gets its stored width back. A cell with other columns than then, or a new one,
+    /// takes the width of its columns.
+    pub fn note_deleted_column(&mut self, at: u16) {
+        let Some(columns) = self.change_places(|places| {
+            places.remove(usize::from(at));
+        }) else {
+            return;
+        };
+        let same = (columns.places.iter().zip(0..)).all(|(&place, now)| place == Some(now));
+        if !same || columns.places.len() != columns.widths.len() {
+            return;
+        }
+        let before = |cell: &Cell| {
+            let (_, (width, col, span)) = cell.origin.before_column.as_ref()?;
+            ((*col, *span) == (cell.col, cell.col_span)).then_some(*width)
+        };
+        let mut single = vec![None; columns.widths.len()];
+        for cell in self.cells.iter().filter(|cell| cell.col_span == 1) {
+            let column = &mut single[usize::from(cell.col)];
+            *column = before(cell).map(|width| width.0).max(*column);
+        }
+        for cell in &mut self.cells {
+            cell.width = before(cell).unwrap_or_else(|| {
+                let columns = single.iter().zip(&columns.widths).skip(cell.col.into());
+                let widths = columns.take(cell.col_span.into());
+                HwpUnit(widths.map(|(single, width)| single.unwrap_or(*width)).sum())
+            });
+        }
+        self.forget_columns();
+    }
+
+    fn change_places(
+        &mut self,
+        change: impl FnOnce(&mut Vec<Option<u16>>),
+    ) -> Option<std::sync::Arc<ColumnsBefore>> {
+        let mut noted = self
+            .cells
+            .iter()
+            .filter_map(|c| c.origin.before_column.as_ref());
+        let mut columns = ColumnsBefore::clone(&noted.next()?.0);
+        change(&mut columns.places);
+        let columns = std::sync::Arc::new(columns);
+        for cell in &mut self.cells {
+            if let Some((noted, _)) = &mut cell.origin.before_column {
+                *noted = columns.clone();
+            }
+        }
+        Some(columns)
+    }
+
+    /// Forgets the noted columns: another change gave them new widths.
+    pub fn forget_columns(&mut self) {
         for cell in &mut self.cells {
             cell.origin.before_column = None;
         }
@@ -1060,6 +1096,7 @@ pub fn mark_cell_origins(doc: &mut crate::Document) {
                 for (cell, width) in table.cells.iter_mut().zip(widths) {
                     cell.origin = CellOrigin {
                         source: Some((*next, width)),
+                        in_batch: true,
                         before_column: None,
                     };
                     *next = next.saturating_add(1);
@@ -1079,18 +1116,16 @@ pub fn mark_cell_origins(doc: &mut crate::Document) {
 /// Drops the saved lines of each marked cell whose text has another width than before the edit
 /// (#1069). A change of rows, columns or styles does that to cells it does not touch, because the
 /// widest cell of a column sets its width. Call it once after the last edit of a batch: a later edit
-/// can give a cell its first width back.
+/// can give a cell its first width back. The batch ends here; the cells keep their sources.
 pub fn drop_stale_cell_lines(doc: &mut crate::Document) {
     fn drop_lines(paragraphs: &mut [Paragraph]) {
         for control in paragraphs.iter_mut().flat_map(|para| &mut para.controls) {
             if let Control::Table(table) = control {
                 let widths = table.cell_text_widths();
                 for (cell, width) in table.cells.iter_mut().zip(widths) {
-                    if cell
-                        .origin
-                        .source
-                        .is_some_and(|(_, before)| before != width)
-                    {
+                    cell.origin.in_batch = false;
+                    cell.origin.before_column = None;
+                    if (cell.origin.source).is_some_and(|(_, before)| before != width) {
                         for para in &mut cell.paragraphs {
                             para.line_segs.clear();
                         }
