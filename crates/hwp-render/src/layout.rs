@@ -1812,7 +1812,10 @@ impl KeepLookahead {
                 &mut scratch,
             );
             self.group_end = index + 1;
-            let size = largest_text_size(doc, &seen, &leads).map(|_| tight_size);
+            let size = largest_text_size(doc, &seen, &leads).map(|size| TextSize {
+                drawn: tight_size,
+                ..size
+            });
             let shown = size.is_some() || needs_text_band(doc, &seen, keep_clear);
             let space_after = para_geometry(doc, para).spacing_bottom;
             let loose = is_loosely_spaced(doc, para);
@@ -3591,7 +3594,7 @@ fn layout_document_pages(
                 // Nothing in the section asks for the text size of its last paragraph, nor for that
                 // of one that is not set tight after others that are not.
                 let leads = if para_index + 1 < section.paragraphs.len()
-                    && (tight || tight_text.size > 0.0)
+                    && (tight || tight_text.size.drawn > 0.0)
                 {
                     tab_leads(
                         doc,
@@ -3614,7 +3617,10 @@ fn layout_document_pages(
                     (pages.len(), col_band),
                     if tight && shown { content_bottom } else { 0.0 },
                     geom.spacing_bottom,
-                    size.map(|_| if past_band < 0.0 { band_size } else { 0.0 }),
+                    size.map(|size| TextSize {
+                        drawn: if past_band < 0.0 { band_size } else { 0.0 },
+                        ..size
+                    }),
                     tight && is_loosely_spaced(doc, para),
                 );
                 if spaced {
@@ -11429,6 +11435,15 @@ fn next_paragraph_top(
     }
 }
 
+/// The size of the largest text of a paragraph, in points.
+#[derive(Clone, Copy, Default)]
+struct TextSize {
+    /// As drawn. The preview puts the first baseline 1.2 times this below the top of the line.
+    drawn: f32,
+    /// Without its relative size. Saved lines put the baseline 0.85 times this below the top.
+    stored: f32,
+}
+
 /// The text that a line spacing below 160 percent lets the next paragraphs run into (#1005).
 #[derive(Clone, Copy, Default)]
 struct TightText {
@@ -11436,8 +11451,8 @@ struct TightText {
     place: (usize, usize),
     /// The lowest end of a text band there, with the space after its paragraph.
     band_end: f32,
-    /// The text size of the last paragraph that draws text, 0 when it is not set tight.
-    size: f32,
+    /// The text size of the last paragraph that draws text, `drawn` 0 when it is not set tight.
+    size: TextSize,
     /// A page and the lowest end there of a text band in any column, without the space after its
     /// paragraph.
     lowest: (usize, f32),
@@ -11479,7 +11494,7 @@ impl TightText {
         place: (usize, usize),
         band_end: f32,
         space_after: f32,
-        size: Option<f32>,
+        size: Option<TextSize>,
         loose: bool,
     ) {
         *self = self.at(place);
@@ -11499,8 +11514,8 @@ impl TightText {
 
     /// Where `para` starts when the line spacing puts it at `top`. What paints over the letters
     /// above starts below their band. Smaller text starts lower by the part of the size difference
-    /// that the preview puts above its first baseline (1.2 times the size) and saved lines do not
-    /// (0.85 times), so the two baselines are as far apart as in saved lines.
+    /// that the preview puts above its first baseline and saved lines do not ([`TextSize`]), so the
+    /// two baselines are as far apart as in saved lines.
     fn next_top(
         &self,
         doc: &Document,
@@ -11527,8 +11542,10 @@ impl TightText {
             return top;
         }
         match largest_text_size(doc, para, leads) {
-            Some(size) if size < text.size => {
-                (top + (text.size - size) * (1.2 - 0.85)).min(text.band_end)
+            Some(size) if text.size.drawn > 0.0 => {
+                let lower =
+                    (text.size.drawn - size.drawn) * 1.2 - (text.size.stored - size.stored) * 0.85;
+                (top + lower.max(0.0)).min(text.band_end)
             }
             _ => top,
         }
@@ -11560,7 +11577,17 @@ fn needs_text_band(doc: &Document, para: &Paragraph, keep_clear: bool) -> bool {
     };
     (keep_clear && (boxed() || shades_letters(doc, para)))
         || ((keep_clear || crate::lineseg::hosts_floating_body_object(para))
-            && para.controls.iter().any(crate::gso::takes_flow_space))
+            && para.controls.iter().any(crate::gso::takes_flow_space)
+            && !(keep_clear && omits_its_picture(doc, para)))
+}
+
+/// Whether the only object of `para` is a picture that text is laid around and whose data is missing:
+/// nothing is drawn for it, and it takes no room (#989).
+fn omits_its_picture(doc: &Document, para: &Paragraph) -> bool {
+    crate::gso::text_float(para).is_some_and(|float| {
+        matches!(&para.controls[float.control_index], Control::Picture(picture)
+            if doc.resolve_bin(&picture.bin_ref).is_none())
+    })
 }
 
 /// For each tab of `para`, whether it goes to a stop with a leader when the text is wrapped in
@@ -11677,7 +11704,7 @@ fn shades_letters(doc: &Document, para: &Paragraph) -> bool {
 
 /// The size in points that the first baseline of a paragraph follows, its largest text, or `None`
 /// for a paragraph that shows none. A tab leader and the line under or through spaces show.
-fn largest_text_size(doc: &Document, para: &Paragraph, leads: &[bool]) -> Option<f32> {
+fn largest_text_size(doc: &Document, para: &Paragraph, leads: &[bool]) -> Option<TextSize> {
     let blank = |ch: &HwpChar| match ch {
         HwpChar::Text(c) => c.is_whitespace(),
         HwpChar::CharCtrl(code) => *code != hwp_model::ctrl_char::HYPHEN,
@@ -11701,10 +11728,20 @@ fn largest_text_size(doc: &Document, para: &Paragraph, leads: &[bool]) -> Option
             } else {
                 1.0
             };
-            base as f32 / 100.0 * (f32::from(shape.rel_sizes[script].max(1)) / 100.0) * raised
+            let stored = base as f32 / 100.0;
+            TextSize {
+                drawn: stored * (f32::from(shape.rel_sizes[script].max(1)) / 100.0) * raised,
+                stored,
+            }
         })
-        .reduce(f32::max)
-        .or_else(|| Some(crate::lineseg::paragraph_metrics(doc, para).height as f32 / 100.0))
+        .reduce(|a, b| if b.drawn > a.drawn { b } else { a })
+        .or_else(|| {
+            let own = crate::lineseg::paragraph_metrics(doc, para).height as f32 / 100.0;
+            Some(TextSize {
+                drawn: own,
+                stored: own,
+            })
+        })
 }
 
 /// Draw one page fragment of a paragraph background/border (ParaShape.border_fill_id -> BorderFill).
@@ -14331,6 +14368,57 @@ mod cached_equation_flow_tests {
                 }
             }
         }
+    }
+
+    /// Two paragraphs of other sizes, relative ones included: the baselines are as far apart as in the
+    /// saved lines, unless the text band of the first ends the difference.
+    #[test]
+    fn relative_sizes_keep_the_distance_of_two_baselines() {
+        let mut compared = 0;
+        for (first, relative) in [
+            (4000, 125),
+            (4000, 100),
+            (4000, 80),
+            (1000, 125),
+            (1000, 50),
+        ] {
+            for (second, below) in [
+                (1000, 100),
+                (1000, 130),
+                (1250, 100),
+                (2000, 50),
+                (3000, 100),
+            ] {
+                for percent in [100, 130, 150, 160, 200] {
+                    let mut doc = spaced_lines(2, 160, 500);
+                    reshape(&mut doc, 0..1, |shape| shape.line_spacing = percent);
+                    for (at, size, relative) in [(0, first, relative), (1, second, below)] {
+                        restyle(&mut doc, at, |shape| {
+                            (shape.base_size, shape.rel_sizes) = (size, [relative; 7]);
+                        });
+                    }
+                    let drawn = drawn_baselines(&mut doc);
+                    let drawn = drawn[1].1 - drawn[0].1;
+                    let step = (first * percent / 100) as f32 / 100.0;
+                    let size = |base: i32, relative: u8| (base * i32::from(relative)) as f32 / 1e4;
+                    let (upper, lower) = (size(first, relative), size(second, below));
+                    let saved = step + (second - first) as f32 / 100.0 * 0.85;
+                    // Where the preview puts the baseline of text at the plain step, and below the band.
+                    let [plain, band] = [step, upper * 1.6].map(|top| top + (lower - upper) * 1.2);
+                    let want = if step < upper * 1.6 - 0.02 {
+                        compared += usize::from(plain < saved && saved < band);
+                        saved.max(plain).min(band.max(plain))
+                    } else {
+                        plain
+                    };
+                    assert!(
+                        (drawn - want).abs() < 0.05,
+                        "{first} {relative} {second} {below} {percent}: {drawn}, not {want}"
+                    );
+                }
+            }
+        }
+        assert!(compared > 10, "setup: {compared}");
     }
 
     /// A tab draws only the leader of the stop it goes to, also after blanks. One of another stop
