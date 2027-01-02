@@ -30,6 +30,21 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   them at the left margin. `examples/document-spec-v2/chapter-tabs.json` has a cover and two chapters.
   The page-hiding control does not hide them yet, and the order of pictures with different wraps in
   one header is not verified against Hangul (#1032).
+- Put the table of contents of a DocumentSpec 2.1 document after its cover with
+  `report_blocks.body_toc` (#885). It names the first and the last body section, lists only the
+  headings between them and starts the page numbers at 1 on the first body page. `report_blocks.toc`
+  keeps its output, except that a tab or line break in a listed heading becomes a space. Wrong
+  section ids, a body without headings and conflicting page numbers are refused. When a heading
+  holds only an object, even a dry run identifies the paragraph and asks for a text label.
+  The page before the body must be wide enough for both columns. Before publishing a file,
+  compose checks that the title and table fit on one page and that labels do not cross the
+  divider into the page numbers. A section strip keeps a tab or line break inside its title.
+  On a page with less than 150 mm of text the strip is as wide as that text. A page with
+  no room for a strip is refused. With `toc` a strip stays 150 mm wide. A column break that
+  ends the section before the contents becomes a page break, so no blank page precedes them.
+  The compose report counts the tables and paragraphs of the strips and of
+  the contents, also with `toc`, and the paragraphs inside native shapes of any DocumentSpec 2.x
+  document. A dry run counts them too and warns when `toc` finds no heading to list.
 - `ahwp render --receipt <path>` binds one PDF to its `--layout-json` and `--report` files (#971).
   The receipt records the length and SHA-256 of the input and the three files, with the page
   selection, DPI, renderer version, font coverage and font outcomes. A layout from another render is
@@ -193,6 +208,15 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   embedded `photo.png`. The same check covers the paths that `certify` and `corpus` manifests name.
 - `ahwp compose` names an unknown `section`, `paragraph`, `row` or `column` field and the fields allowed
   in its place (#983). It asked for an integer, even when the value was one.
+- `ahwp render` of a file without saved lines moves the whole paragraph when its only content is
+  an inline table that does not fit the page (#1001). The list marker and the page number controls
+  (a restart, a hidden number) of the paragraph stayed on the page before, and the paragraph's
+  border had no top edge on the page with the table. A bookmark, an index mark, a hidden comment,
+  a memo, an odd or even page control or another field beside the table does not keep the line
+  back, the next paragraph starts below the whole moved line, and the layout report lists the
+  table on its new page also when it paints nothing. A table that moves to the next column starts
+  at its top, without the space before its paragraph. A text paragraph whose first line opens the next page restarts the number on
+  that page too.
 
 ## [2.9.0]
 
