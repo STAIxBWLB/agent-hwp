@@ -99,6 +99,7 @@ fn text_paragraph(text: &str, char_shape: CharShapeId, style: StyleId) -> Paragr
 
 fn cell(col: u16, width: i32, border_fill: u16, paragraph: Paragraph) -> Cell {
     Cell {
+        origin: Default::default(),
         list_attr: CELL_VALIGN_CENTER,
         col,
         row: 0,

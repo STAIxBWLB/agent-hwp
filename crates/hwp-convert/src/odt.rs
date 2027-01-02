@@ -665,6 +665,7 @@ mod tests {
     fn cell(row: u16, col: u16, col_span: u16, row_span: u16, text: &str) -> hwp_model::Cell {
         use hwp_model::{BorderFillId, HwpUnit};
         hwp_model::Cell {
+            origin: Default::default(),
             list_attr: 0,
             col,
             row,

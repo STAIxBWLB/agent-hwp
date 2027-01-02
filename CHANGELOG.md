@@ -284,6 +284,11 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   columns. It stored them as wide as the page body. The text below a changed paragraph space or a
   grown table moves with it there
   ([#985](https://github.com/STAIxBWLB/agent-hwp/issues/985)).
+- An edit of a table drops the saved lines of the cells whose text got another width, as when the row
+  that made a column wide is deleted or a column is added. They kept lines too wide or too narrow for
+  the cell. The other cells keep their lines, also in an edited native `.hwp` where they moved to
+  another row. A column added and deleted again in one command gives every cell its own width back
+  ([#1069](https://github.com/STAIxBWLB/agent-hwp/issues/1069)).
 
 ## [2.9.0]
 

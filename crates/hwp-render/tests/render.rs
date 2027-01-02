@@ -1824,6 +1824,7 @@ fn 표_분할_문서(
         ..Default::default()
     }); // fill_base + 2: header cells.
     let cell = |row: u16, header: bool| hwp_model::Cell {
+        origin: Default::default(),
         list_attr: if header { 1 << 18 } else { 0 },
         col: 0,
         row,
@@ -2536,6 +2537,7 @@ fn cached_cell_fragments_preserve_text_nested_object_and_continuation_borders() 
         border_fill: hwp_model::BorderFillId(nested_fill),
         table_tail: Vec::new(),
         cells: vec![hwp_model::Cell {
+            origin: Default::default(),
             list_attr: 0,
             col: 0,
             row: 0,
@@ -2934,6 +2936,7 @@ fn 이열_셀_표_문서() -> (hwp_model::Document, u16, u16) {
 
 fn 이열_셀(row: u16, col: u16, row_span: u16, height_pt: i32, fill: u16) -> hwp_model::Cell {
     hwp_model::Cell {
+        origin: Default::default(),
         list_attr: 0,
         col,
         row,
@@ -3317,6 +3320,7 @@ fn uncached_cell_in_second_fragmented_row_stays_fail_closed() {
         border_fill: hwp_model::BorderFillId(nested_fill),
         table_tail: Vec::new(),
         cells: vec![hwp_model::Cell {
+            origin: Default::default(),
             list_attr: 0,
             col: 0,
             row: 0,

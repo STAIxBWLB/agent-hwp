@@ -3400,6 +3400,7 @@ mod tests {
     fn cell_with(blocks: &[i32]) -> Cell {
         // blocks[i] is paragraph i's final line v_pos; line_height is fixed at 1000.
         Cell {
+            origin: Default::default(),
             list_attr: 0,
             col: 0,
             row: 0,
@@ -4048,6 +4049,7 @@ mod anchor_prepass_tests {
     fn floating_table(rows: u16, row_height: i32) -> Table {
         let cells = (0..rows)
             .map(|row| Cell {
+                origin: Default::default(),
                 list_attr: 0,
                 col: 0,
                 row,

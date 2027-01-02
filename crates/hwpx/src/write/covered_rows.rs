@@ -239,6 +239,7 @@ mod tests {
 
     fn cell(row: u16, row_span: u16, height: i32) -> Cell {
         Cell {
+            origin: Default::default(),
             list_attr: 0,
             col: 0,
             row,

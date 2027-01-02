@@ -2768,6 +2768,7 @@ mod tests {
             cols: 1,
             row_cell_counts: vec![1],
             cells: vec![Cell {
+                origin: Default::default(),
                 list_attr: 0,
                 col: 0,
                 row: 0,
@@ -2978,6 +2979,7 @@ mod tests {
     fn 병합셀_html_표() {
         use hwp_model::{BorderFillId, Cell, HwpUnit, Table};
         let cell = |row: u16, col: u16, cs: u16, rs: u16, txt: &str| Cell {
+            origin: Default::default(),
             list_attr: 0,
             col,
             row,
@@ -3379,6 +3381,7 @@ mod tests {
     fn merged_table() -> Table {
         use hwp_model::{BorderFillId, HwpUnit};
         let cell = |row: u16, col: u16, cs: u16, rs: u16, txt: &str| Cell {
+            origin: Default::default(),
             list_attr: 0,
             col,
             row,
@@ -3791,6 +3794,7 @@ mod tests {
             table_tail: vec![],
             caption: None,
             cells: vec![Cell {
+                origin: Default::default(),
                 list_attr: 0,
                 col: 0,
                 row: 0,

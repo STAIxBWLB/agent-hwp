@@ -830,6 +830,70 @@ pub struct Cell {
     #[serde(with = "hex_bytes")]
     pub header_tail: Vec<u8>,
     pub paragraphs: Vec<Paragraph>,
+    /// Set for the time of an edit only.
+    #[serde(skip)]
+    pub origin: CellOrigin,
+}
+
+/// The cell of the document before an edit that a cell comes from, and the width its text had there
+/// (#1069). An edit moves cells to other places, and equal text does not tell two of them apart. It
+/// follows a cell through the edit, is never written, and no comparison of two cells sees it.
+#[derive(Debug, Clone, Default)]
+pub struct CellOrigin {
+    /// The number of the source cell and the width of its text.
+    source: Option<(u32, i32)>,
+    /// From [`mark_cell_origins`] to [`drop_stale_cell_lines`].
+    in_batch: bool,
+    steps: Option<std::sync::Arc<TableSteps>>,
+}
+
+/// The changes of a table since a batch first added a column to it, so that they can be made again
+/// without one that was deleted later. A column keeps its number through them.
+#[derive(Debug, Clone)]
+pub struct TableSteps {
+    /// The table before them, its cells without text, with the columns `0..cols`.
+    pub start: Table,
+    /// The numbers of the columns the table has now.
+    pub columns: Vec<u32>,
+    pub next: u32,
+    pub steps: Vec<TableStep>,
+}
+
+#[derive(Debug, Clone)]
+pub enum TableStep {
+    AddRows {
+        at: Option<u16>,
+        count: usize,
+        template: Option<u16>,
+    },
+    DeleteRow(u16),
+    Merge {
+        rows: (u16, u16),
+        columns: Vec<u32>,
+    },
+    Split {
+        row: u16,
+        columns: Vec<u32>,
+    },
+    AddColumns {
+        /// The columns before the added ones.
+        left: Vec<u32>,
+        added: Vec<u32>,
+    },
+    DeleteColumn(u32),
+}
+
+impl CellOrigin {
+    /// Whether the cell is part of an edit that ends with [`drop_stale_cell_lines`].
+    pub fn in_batch(&self) -> bool {
+        self.in_batch
+    }
+}
+
+impl PartialEq for CellOrigin {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 /// Table page-break policy (`Table.attr` bits 0-1, HWPX `pageBreak`).
@@ -943,6 +1007,97 @@ impl Table {
                     .max(1)
             })
             .collect()
+    }
+
+    /// For each cell of `edited`, the cell of this table it comes from and whether its text has the
+    /// same width in both. The cells of a document without [`mark_cell_origins`] are paired by
+    /// position.
+    pub fn sources_of(&self, edited: &Table) -> Vec<Option<(&Cell, bool)>> {
+        let first = self.cells.first().and_then(|cell| cell.origin.source);
+        let widths = self.cell_text_widths();
+        (edited.cells.iter().zip(edited.cell_text_widths()))
+            .enumerate()
+            .map(|(at, (cell, width))| {
+                let at = match (first, cell.origin.source) {
+                    (Some((first, _)), origin) => origin?.0.checked_sub(first)? as usize,
+                    (None, _) => at,
+                };
+                Some((self.cells.get(at)?, widths[at] == width))
+            })
+            .collect()
+    }
+
+    /// The steps of the batch that changes this table. Each cell holds them, because any of them can go;
+    /// this takes them from all.
+    pub fn take_steps(&mut self) -> Option<TableSteps> {
+        let mut found = None;
+        for cell in &mut self.cells {
+            found = cell.origin.steps.take().or(found);
+        }
+        found.map(std::sync::Arc::unwrap_or_clone)
+    }
+
+    pub fn set_steps(&mut self, steps: Option<TableSteps>) {
+        let steps = steps.map(std::sync::Arc::new);
+        for cell in &mut self.cells {
+            cell.origin.steps = steps.clone();
+        }
+    }
+}
+
+/// Marks every cell with its place and the width of its text, before the first edit of a batch. The
+/// cells of one table get consecutive numbers.
+pub fn mark_cell_origins(doc: &mut crate::Document) {
+    fn mark(paragraphs: &mut [Paragraph], next: &mut u32) {
+        for control in paragraphs.iter_mut().flat_map(|para| &mut para.controls) {
+            if let Control::Table(table) = control {
+                let widths = table.cell_text_widths();
+                for (cell, width) in table.cells.iter_mut().zip(widths) {
+                    cell.origin = CellOrigin {
+                        source: Some((*next, width)),
+                        in_batch: true,
+                        steps: None,
+                    };
+                    *next = next.saturating_add(1);
+                }
+            }
+            for list in crate::memo::nested_paragraph_lists_mut(control) {
+                mark(list, next);
+            }
+        }
+    }
+    let mut next = 0;
+    for section in &mut doc.sections {
+        mark(&mut section.paragraphs, &mut next);
+    }
+}
+
+/// Drops the saved lines of each marked cell whose text has another width than before the edit
+/// (#1069). A change of rows, columns or styles does that to cells it does not touch, because the
+/// widest cell of a column sets its width. Call it once after the last edit of a batch: a later edit
+/// can give a cell its first width back. The batch ends here; the cells keep their sources.
+pub fn drop_stale_cell_lines(doc: &mut crate::Document) {
+    fn drop_lines(paragraphs: &mut [Paragraph]) {
+        for control in paragraphs.iter_mut().flat_map(|para| &mut para.controls) {
+            if let Control::Table(table) = control {
+                let widths = table.cell_text_widths();
+                for (cell, width) in table.cells.iter_mut().zip(widths) {
+                    cell.origin.in_batch = false;
+                    cell.origin.steps = None;
+                    if (cell.origin.source).is_some_and(|(_, before)| before != width) {
+                        for para in &mut cell.paragraphs {
+                            para.line_segs.clear();
+                        }
+                    }
+                }
+            }
+            for list in crate::memo::nested_paragraph_lists_mut(control) {
+                drop_lines(list);
+            }
+        }
+    }
+    for section in &mut doc.sections {
+        drop_lines(&mut section.paragraphs);
     }
 }
 
@@ -1790,6 +1945,7 @@ mod tests {
         assert!(table(0b101).repeat_header());
 
         let cell = |list_attr: u32| Cell {
+            origin: Default::default(),
             list_attr,
             col: 0,
             row: 0,
@@ -1864,6 +2020,7 @@ mod tests {
     #[test]
     fn a_merged_cell_is_as_wide_as_its_known_columns() {
         let cell = |col, col_span, width| Cell {
+            origin: Default::default(),
             col,
             col_span,
             width: HwpUnit(width),
@@ -1932,6 +2089,7 @@ mod tests {
 
     fn margin_cell(margins: [u16; 4]) -> Cell {
         Cell {
+            origin: Default::default(),
             list_attr: if margins == [0; 4] {
                 0
             } else {

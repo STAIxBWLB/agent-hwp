@@ -233,6 +233,7 @@ fn table_container() -> hwp_model::Table {
         border_fill: hwp_model::BorderFillId(0),
         table_tail: vec![],
         cells: vec![hwp_model::Cell {
+            origin: Default::default(),
             list_attr: 0,
             col: 0,
             row: 0,

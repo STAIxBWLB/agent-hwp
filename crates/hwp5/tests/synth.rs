@@ -1172,6 +1172,7 @@ fn official_hwp5_rejects_sixteenth_level_two_item_in_writer_visible_subtrees() {
             caption: None,
             extras: Vec::new(),
             cells: vec![hwp_model::Cell {
+                origin: Default::default(),
                 list_attr: 0,
                 col: 0,
                 row: 0,

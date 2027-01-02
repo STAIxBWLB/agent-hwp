@@ -238,6 +238,7 @@ pub fn style_table(
     }
 
     let widths = column_widths(&weights, total_width, cols);
+    table.set_steps(None);
     for cell in &mut table.cells {
         // A horizontally merged cell owns every column it spans, so its width is the SUM over
         // `col..col + col_span`. Assigning only `widths[col]` shrank a spanning header to its
@@ -397,6 +398,7 @@ fn style_tables_in_para(
                     // application even though the styled VALUES are already stable.
                     let before: Vec<CellStyleSnapshot> =
                         t.cells.iter().map(CellStyleSnapshot::of).collect();
+                    let text_widths = t.cell_text_widths();
                     let processed = style_table(
                         t,
                         1,
@@ -409,8 +411,18 @@ fn style_tables_in_para(
                     );
                     if processed {
                         styled += 1;
-                        for (cell, before_cell) in t.cells.iter_mut().zip(before.iter()) {
-                            if CellStyleSnapshot::of(cell) != *before_cell {
+                        let widths = text_widths.iter().zip(t.cell_text_widths());
+                        for ((cell, before_cell), (old, new)) in
+                            t.cells.iter_mut().zip(before.iter()).zip(widths)
+                        {
+                            let styled = CellStyleSnapshot {
+                                width: before_cell.width,
+                                ..CellStyleSnapshot::of(cell)
+                            };
+                            // In a batch `drop_stale_cell_lines` compares the widths at the end: a
+                            // later or an earlier edit can undo the change of one (#1069).
+                            let resized = !cell.origin.in_batch() && *old != new;
+                            if resized || styled != *before_cell {
                                 for p in &mut cell.paragraphs {
                                     p.line_segs.clear();
                                 }
@@ -540,6 +552,7 @@ mod tests {
     /// from "untouched" cells apart from an accidental match with a default value.
     fn cell_with_text(text: &str, col: u16, row: u16) -> Cell {
         Cell {
+            origin: Default::default(),
             list_attr: 0,
             col,
             row,
@@ -1058,6 +1071,62 @@ mod tests {
         assert!(
             !style_table(&mut table, 1, 40000, &mut ps, 0, &mut bf, 0, &mut cs),
             "re-styling an already-styled table changes nothing and must say so"
+        );
+    }
+
+    /// #1069: styling narrows one wide cell back to its column. The other cells of that column keep
+    /// their stored width, but the width their text has shrinks with it, so their saved lines go.
+    #[test]
+    fn style_tables_drops_the_lines_of_a_cell_whose_column_got_narrower() {
+        let mut table = make_table(&[
+            &["이름", "소속"],
+            &["김철수", "교무처"],
+            &["홍길동", "총무처"],
+        ]);
+        for cell in &mut table.cells {
+            cell.width = HwpUnit(20000);
+        }
+        let mut doc = Document::default();
+        let mut section = hwp_model::Section::default();
+        section.paragraphs.push(Paragraph {
+            controls: vec![Control::Table(table)],
+            ..Paragraph::default()
+        });
+        doc.sections.push(section);
+        assert_eq!(style_tables(&mut doc), (1, 1), "the first pass styles it");
+
+        fn cells(doc: &mut Document) -> &mut Vec<Cell> {
+            let Control::Table(table) = &mut doc.sections[0].paragraphs[0].controls[0] else {
+                unreachable!("the table built above")
+            };
+            &mut table.cells
+        }
+        for cell in cells(&mut doc).iter_mut() {
+            cell.paragraphs[0].line_segs = vec![hwp_model::LineSeg {
+                text_start: 0,
+                v_pos: 0,
+                line_height: 1000,
+                text_height: 1000,
+                baseline_gap: 850,
+                line_spacing: 600,
+                col_start: 0,
+                seg_width: 20000,
+                flags: 0,
+            }];
+        }
+        cells(&mut doc)[2].width = HwpUnit(30000);
+        hwp_model::control::mark_cell_origins(&mut doc);
+        assert_eq!(style_tables(&mut doc), (1, 1), "the wide cell is narrowed");
+        hwp_model::control::drop_stale_cell_lines(&mut doc);
+
+        let kept: Vec<_> = cells(&mut doc)
+            .iter()
+            .map(|cell| (cell.width.0, cell.paragraphs[0].line_segs.len()))
+            .collect();
+        assert_eq!(
+            kept,
+            [0, 1, 0, 1, 0, 1].map(|lines| (20000, lines)),
+            "the lines of the first column go, those of the second stay"
         );
     }
 }

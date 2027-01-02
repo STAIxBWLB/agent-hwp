@@ -1742,6 +1742,7 @@ fn execute_with_policy(
         covered_row_operation(plan),
         None,
     )?;
+    hwp_model::control::mark_cell_origins(&mut doc);
     let original_doc = doc.clone();
     // Label lookup is a preflight, not another mutation primitive: every request
     // observes the original document and errors before a staged output exists.
@@ -2748,6 +2749,8 @@ fn execute_with_policy(
         }
         .into());
     }
+    // After the last edit, so that a batch that restores a width keeps the lines of its cells (#1069).
+    hwp_model::control::drop_stale_cell_lines(&mut doc);
     // Table styling/placement and named apply_style may legitimately produce zero edits
     // and an unchanged document. Publish these idempotent requests so identical repetition
     // succeeds; other operations still have to change something to earn an output.

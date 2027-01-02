@@ -1821,6 +1821,7 @@ mod tests {
             .push(HwpChar::CharCtrl(ctrl_char::PARA_BREAK));
         let label_para = text_para(&["입금 계좌"], &[0]);
         let mk_cell = |row, col, p: Paragraph| Cell {
+            origin: Default::default(),
             list_attr: 0,
             col,
             row,

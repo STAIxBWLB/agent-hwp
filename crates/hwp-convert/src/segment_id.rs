@@ -471,6 +471,7 @@ mod tests {
     fn every_envelope_kind_has_an_entry_point() {
         let at = path(0, &[0]);
         let cell = Cell {
+            origin: Default::default(),
             list_attr: 0,
             col: 0,
             row: 0,

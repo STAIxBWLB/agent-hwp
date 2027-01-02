@@ -155,6 +155,7 @@ fn doc_with_row_cells(n: usize) -> hwp_model::Document {
 
 fn empty_cell(row: u16, col: u16) -> hwp_model::Cell {
     hwp_model::Cell {
+        origin: Default::default(),
         list_attr: 0,
         col,
         row,

@@ -7,6 +7,7 @@
 //! synthesized writer path (HWP5 WriteOptions.edited=true) for Hangul acceptance. This module
 //! changes only the IR; the writer restores invariants.
 
+use hwp_model::control::{TableStep, TableSteps};
 use hwp_model::{CharShapeId, Control, Document, HwpChar, Paragraph};
 
 use crate::segment_id::SegmentPath;
@@ -805,7 +806,13 @@ pub fn add_rows_at(
         return Ok(());
     }
     with_nth_table(doc, table_index, |t| {
-        add_rows_in_table(t, at, count, template_row)
+        add_rows_in_table(t, at, count, template_row)?;
+        note_step(t, |_| TableStep::AddRows {
+            at,
+            count,
+            template: template_row,
+        });
+        Ok(())
     })
     .unwrap_or_else(|| Err(format!("표 #{table_index}를 찾을 수 없습니다")))
 }
@@ -820,8 +827,12 @@ pub fn table_dims(doc: &mut Document, table_index: usize) -> Option<(u16, u16)> 
 /// row_cell_counts. Refuses merged cells or rows covered by vertical merges to avoid breaking the
 /// grid.
 pub fn delete_table_row(doc: &mut Document, table_index: usize, row: u16) -> Result<(), String> {
-    with_nth_table(doc, table_index, |t| delete_row_in_table(t, row))
-        .unwrap_or_else(|| Err(format!("표 #{table_index}를 찾을 수 없습니다")))
+    with_nth_table(doc, table_index, |t| {
+        delete_row_in_table(t, row)?;
+        note_step(t, |_| TableStep::DeleteRow(row));
+        Ok(())
+    })
+    .unwrap_or_else(|| Err(format!("표 #{table_index}를 찾을 수 없습니다")))
 }
 
 fn delete_row_in_table(table: &mut hwp_model::Table, row: u16) -> Result<(), String> {
@@ -1033,6 +1044,7 @@ fn blank_cell(
     let mut p = blank_para_like(tmpl.paragraphs.first());
     p.header.instance_id = inst;
     hwp_model::Cell {
+        origin: Default::default(),
         list_attr: tmpl.list_attr,
         col,
         row,
@@ -1112,7 +1124,12 @@ pub fn merge_cells(
     c2: u16,
 ) -> Result<(), String> {
     with_nth_table(doc, table_index, |t| {
-        merge_cells_in_table(t, r1, c1, r2, c2)
+        merge_cells_in_table(t, r1, c1, r2, c2)?;
+        note_step(t, |columns| TableStep::Merge {
+            rows: (r1, r2),
+            columns: columns[usize::from(c1.min(c2))..=usize::from(c1.max(c2))].to_vec(),
+        });
+        Ok(())
     })
     .unwrap_or_else(|| Err(format!("표 #{table_index}를 찾을 수 없습니다")))
 }
@@ -1216,8 +1233,17 @@ pub fn split_cell(
     row: u16,
     col: u16,
 ) -> Result<(), String> {
-    with_nth_table(doc, table_index, |t| split_cell_in_table(t, row, col))
-        .unwrap_or_else(|| Err(format!("표 #{table_index}를 찾을 수 없습니다")))
+    with_nth_table(doc, table_index, |t| {
+        let anchor = t.cells.iter().find(|c| c.row == row && c.col == col);
+        let span = anchor.map_or(1, |c| c.col_span);
+        split_cell_in_table(t, row, col)?;
+        note_step(t, |columns| TableStep::Split {
+            row,
+            columns: columns[usize::from(col)..usize::from(col + span)].to_vec(),
+        });
+        Ok(())
+    })
+    .unwrap_or_else(|| Err(format!("표 #{table_index}를 찾을 수 없습니다")))
 }
 
 fn split_cell_in_table(table: &mut hwp_model::Table, row: u16, col: u16) -> Result<(), String> {
@@ -1266,8 +1292,11 @@ fn split_cell_in_table(table: &mut hwp_model::Table, row: u16, col: u16) -> Resu
         a.row_span = 1;
         a.width = hwp_model::HwpUnit(col_w(0));
         a.height = hwp_model::HwpUnit(row_h(0));
-        for p in &mut a.paragraphs {
-            p.line_segs.clear();
+        // A batch decides about the lines after its last edit.
+        if !a.origin.in_batch() {
+            for p in &mut a.paragraphs {
+                p.line_segs.clear();
+            }
         }
         fixup_last_para_flag(&mut a.paragraphs);
     }
@@ -1290,6 +1319,128 @@ fn split_cell_in_table(table: &mut hwp_model::Table, row: u16, col: u16) -> Resu
     sort_cells_row_major(table);
     recount_rows(table);
     validate_table_invariants(table)
+}
+
+/// The cells of a table without their text, to follow its widths through a batch (#1069).
+fn bare_table(table: &hwp_model::Table) -> hwp_model::Table {
+    let bare = |cell: &hwp_model::Cell| hwp_model::Cell {
+        origin: Default::default(),
+        header_tail: Vec::new(),
+        paragraphs: Vec::new(),
+        ..*cell
+    };
+    hwp_model::Table {
+        common_data: Vec::new(),
+        instance_id: None,
+        placement: None,
+        row_cell_counts: table.row_cell_counts.clone(),
+        table_tail: Vec::new(),
+        cells: table.cells.iter().map(bare).collect(),
+        caption: None,
+        extras: Vec::new(),
+        ..*table
+    }
+}
+
+/// Notes a change of a table that has noted ones, given the numbers of its columns.
+fn note_step(table: &mut hwp_model::Table, step: impl FnOnce(&[u32]) -> TableStep) {
+    if let Some(mut noted) = table.take_steps() {
+        noted.steps.push(step(&noted.columns));
+        table.set_steps(Some(noted));
+    }
+}
+
+/// Columns share the width of a table in whole units, so deleting an added one leaves the others some
+/// units off. Once all columns of a step are gone, the cells get the widths they have without that step
+/// (#1069). Returns the steps to keep then, which are none when no other column was added.
+fn restore_without_column(
+    table: &mut hwp_model::Table,
+    noted: &TableSteps,
+    gone: u32,
+) -> Option<Option<TableSteps>> {
+    let added = noted.steps.iter().find_map(|step| match step {
+        TableStep::AddColumns { added, .. } if added.contains(&gone) => Some(added),
+        _ => None,
+    })?;
+    if added.iter().any(|id| noted.columns.contains(id)) {
+        return None;
+    }
+    let mut noted = noted.clone();
+    let added = added.clone();
+    noted.steps.retain(|step| match step {
+        TableStep::AddColumns { added: other, .. } => *other != added,
+        TableStep::DeleteColumn(id) => !added.contains(id),
+        _ => true,
+    });
+    let (without, adds) = replay(&noted).ok()?;
+    let place = |c: &hwp_model::Cell| (c.row, c.col, c.row_span, c.col_span);
+    // A merged cell can have taken up another added column only because this one was there.
+    if !(without.cells.iter().map(place)).eq(table.cells.iter().map(place)) {
+        return None;
+    }
+    for (cell, without) in table.cells.iter_mut().zip(&without.cells) {
+        cell.width = without.width;
+    }
+    Some(adds.then_some(noted))
+}
+
+/// Makes the noted steps again. Returns the table and whether one of them still adds columns.
+fn replay(noted: &TableSteps) -> Result<(hwp_model::Table, bool), String> {
+    let mut table = noted.start.clone();
+    let mut columns: Vec<u32> = (0..table.cols.into()).collect();
+    let mut adds = false;
+    // The first and the last of the given columns that are there.
+    let range = |columns: &[u32], wanted: &[u32]| {
+        let wanted = |id: &u32| wanted.contains(id);
+        let first = columns.iter().position(wanted)?;
+        Some((first as u16, columns.iter().rposition(wanted)? as u16))
+    };
+    for step in &noted.steps {
+        match step {
+            TableStep::AddRows {
+                at,
+                count,
+                template,
+            } => add_rows_in_table(&mut table, *at, *count, *template)?,
+            TableStep::DeleteRow(row) => delete_row_in_table(&mut table, *row)?,
+            TableStep::Merge {
+                rows: (r1, r2),
+                columns: merged,
+            } => {
+                if let Some((c1, c2)) = range(&columns, merged)
+                    && (r1, c1) != (r2, c2)
+                {
+                    merge_cells_in_table(&mut table, *r1, c1, *r2, c2)?;
+                }
+            }
+            TableStep::Split {
+                row,
+                columns: split,
+            } => {
+                if let Some((col, _)) = range(&columns, split)
+                    && !table
+                        .cells
+                        .iter()
+                        .any(|c| (c.row, c.col, c.row_span, c.col_span) == (*row, col, 1, 1))
+                {
+                    split_cell_in_table(&mut table, *row, col)?;
+                }
+            }
+            TableStep::AddColumns { left, added } => {
+                let at = columns.iter().filter(|id| left.contains(id)).count();
+                add_table_column_in_table(&mut table, at as u16, added.len() as u16)?;
+                columns.splice(at..at, added.iter().copied());
+                adds = true;
+            }
+            TableStep::DeleteColumn(id) => {
+                let at = columns.iter().position(|other| other == id);
+                let at = at.ok_or("no such column")?;
+                delete_table_column_in_table(&mut table, at as u16)?;
+                columns.remove(at);
+            }
+        }
+    }
+    Ok((table, adds))
 }
 
 /// Appends one column to zero-based table_index, retaining MCP/legacy CLI compatibility.
@@ -1333,7 +1484,27 @@ pub fn add_table_columns(
             ));
         }
         let mut work = t.clone();
+        let mut steps = work.take_steps();
+        if steps.is_none() && work.cells.iter().any(|c| c.origin.in_batch()) {
+            steps = Some(TableSteps {
+                start: bare_table(&work),
+                columns: (0..cols.into()).collect(),
+                next: cols.into(),
+                steps: Vec::new(),
+            });
+        }
         add_table_column_in_table(&mut work, at, count)?;
+        if let Some(steps) = &mut steps {
+            let at = usize::from(at);
+            let added: Vec<u32> = (steps.next..).take(count.into()).collect();
+            steps.next += u32::from(count);
+            steps.steps.push(TableStep::AddColumns {
+                left: steps.columns[..at].to_vec(),
+                added: added.clone(),
+            });
+            steps.columns.splice(at..at, added);
+        }
+        work.set_steps(steps);
         *t = work;
         Ok(())
     })
@@ -1462,9 +1633,13 @@ fn add_col_append_uniform(table: &mut hwp_model::Table, count: u16) -> Result<()
     let mut next_inst = max_instance_id(table);
     let mut new_cells =
         Vec::with_capacity(table.cells.len() + table.rows as usize * count as usize);
-    for r in 0..table.rows {
-        let mut row_cells: Vec<hwp_model::Cell> =
-            table.cells.iter().filter(|c| c.row == r).cloned().collect();
+    let mut rows = vec![Vec::new(); table.rows.into()];
+    for cell in &table.cells {
+        if let Some(row) = rows.get_mut(usize::from(cell.row)) {
+            row.push(cell.clone());
+        }
+    }
+    for (r, mut row_cells) in rows.into_iter().enumerate() {
         row_cells.sort_by_key(|c| c.col);
         let row_total: i64 = row_cells.iter().map(|c| i64::from(c.width.0)).sum();
         if row_total <= 0 {
@@ -1498,6 +1673,7 @@ fn add_col_append_uniform(table: &mut hwp_model::Table, count: u16) -> Result<()
             let mut nc = new_cells[new_cells.len() - 1].clone();
             nc.col = cols + k;
             nc.width = hwp_model::HwpUnit(new_w as i32);
+            nc.origin = Default::default();
             // The cloned LIST_HEADER tail embeds the donor width; the new cell
             // gets a fresh width, so let the writer re-synthesize the tail.
             nc.header_tail = Vec::new();
@@ -1520,8 +1696,17 @@ fn add_col_append_uniform(table: &mut hwp_model::Table, count: u16) -> Result<()
 /// solely in that column are removed. Preserve total table width by redistributing the removed
 /// width proportionally. Refuse deletion of the last remaining column.
 pub fn delete_table_column(doc: &mut Document, table_index: usize, col: u16) -> Result<(), String> {
-    with_nth_table(doc, table_index, |t| delete_table_column_in_table(t, col))
-        .unwrap_or_else(|| Err(format!("표 #{table_index}를 찾을 수 없습니다")))
+    with_nth_table(doc, table_index, |t| {
+        delete_table_column_in_table(t, col)?;
+        if let Some(mut noted) = t.take_steps() {
+            let gone = noted.columns.remove(col.into());
+            noted.steps.push(TableStep::DeleteColumn(gone));
+            let steps = restore_without_column(t, &noted, gone);
+            t.set_steps(steps.unwrap_or(Some(noted)));
+        }
+        Ok(())
+    })
+    .unwrap_or_else(|| Err(format!("표 #{table_index}를 찾을 수 없습니다")))
 }
 
 fn delete_table_column_in_table(table: &mut hwp_model::Table, col: u16) -> Result<(), String> {
@@ -1536,22 +1721,17 @@ fn delete_table_column_in_table(table: &mut hwp_model::Table, col: u16) -> Resul
     let total: i64 = colw.iter().map(|&w| i64::from(w)).sum();
     let remain_total = total - i64::from(colw[col as usize]);
     // Move, shrink or remove cells.
-    let mut to_remove: Vec<usize> = Vec::new();
-    for (i, c) in table.cells.iter_mut().enumerate() {
+    table.cells.retain(|c| c.col != col || c.col_span > 1);
+    for c in &mut table.cells {
         let ac = c.col;
         let ec = c.col + c.col_span; // exclusive
         if ac > col {
             c.col -= 1;
         } else if ec <= col {
             // Left of the removed column: unchanged.
-        } else if c.col_span > 1 {
-            c.col_span -= 1;
         } else {
-            to_remove.push(i);
+            c.col_span -= 1;
         }
-    }
-    for &i in to_remove.iter().rev() {
-        table.cells.remove(i);
     }
     table.cols -= 1;
     // Remaining columns absorb the removed column's width proportionally, retaining total width.
@@ -2121,6 +2301,7 @@ fn add_rows_in_table_inner(
             nc.col = c;
             nc.col_span = 1;
             nc.row_span = 1;
+            nc.origin = Default::default();
             // A 1x1 donor keeps its own width/height (identical to legacy append).
             // A merged donor holds the whole region's extent, so project to the
             // column width / template row height instead.
@@ -2174,7 +2355,19 @@ fn is_clean_row(table: &hwp_model::Table, r: u16) -> bool {
 /// (row_cell_counts==cols). Rows covered by vertical merges have fewer cells than columns and are
 /// excluded automatically.
 fn clean_template_row(table: &hwp_model::Table) -> Option<u16> {
-    (0..table.rows).rev().find(|&r| is_clean_row(table, r))
+    let mut clean: Vec<bool> = (0..usize::from(table.rows))
+        .map(|r| table.row_cell_counts.get(r) == Some(&table.cols))
+        .collect();
+    for cell in table
+        .cells
+        .iter()
+        .filter(|c| c.col_span != 1 || c.row_span != 1)
+    {
+        if let Some(row) = clean.get_mut(usize::from(cell.row)) {
+            *row = false;
+        }
+    }
+    clean.iter().rposition(|&clean| clean).map(|r| r as u16)
 }
 
 pub(crate) fn utf16_len(s: &str) -> u32 {
@@ -2202,6 +2395,7 @@ pub fn add_table(doc: &mut Document, anchor: &str, rows: &[Vec<String>]) -> Resu
         for c in 0..cols {
             let text = row.get(c as usize).cloned().unwrap_or_default();
             cells.push(Cell {
+                origin: Default::default(),
                 list_attr: CELL_VALIGN_CENTER,
                 col: c,
                 row: r as u16,
@@ -5117,6 +5311,322 @@ mod tests {
         let mut doc2 = table_2x2();
         assert!(merge_cells(&mut doc2, 0, 0, 0, 5, 5).is_err(), "범위 밖");
         assert!(merge_cells(&mut doc2, 0, 1, 1, 1, 1).is_err(), "1셀 영역");
+    }
+
+    /// #1069: columns share the width of the table in whole units. A column added and deleted again in
+    /// one edit gives every cell its own width back, also where no cell shows the width of a column.
+    #[test]
+    fn a_column_added_and_deleted_again_leaves_the_table_as_it_was() {
+        let wide: Vec<Vec<i32>> = vec![vec![1276; 52]; 2];
+        let wide: Vec<&[i32]> = wide.iter().map(Vec::as_slice).collect();
+        let mut tables = vec![width_table(&wide)];
+        let small: &[&[i32]] = &[&[6001, 3998, 3003], &[4001, 4003, 6998], &[4999; 3]];
+        for merges in [
+            vec![],
+            vec![(0, 0, 0, 2)],
+            vec![(1, 1, 2, 2)],
+            vec![(0, 0, 0, 1), (1, 1, 2, 2)],
+        ] {
+            let mut doc = width_table(small);
+            for (r1, c1, r2, c2) in merges {
+                merge_cells(&mut doc, 0, r1, c1, r2, c2).unwrap();
+            }
+            // Stored widths that do not add up, as Hangul leaves them.
+            first_table_mut(&mut doc).cells[0].width.0 += 777;
+            tables.push(doc);
+        }
+        for (i, original) in tables.iter().enumerate() {
+            let cols = first_table(original).cols;
+            for at in 0..=cols {
+                for count in 1..=2 {
+                    for rows in [false, true] {
+                        let name = format!("table {i}: {count} at {at}, rows {rows}");
+                        let mut doc = original.clone();
+                        hwp_model::control::mark_cell_origins(&mut doc);
+                        add_table_columns(&mut doc, 0, Some(at), count).unwrap();
+                        if rows {
+                            add_rows_at(&mut doc, 0, Some(1), 1, None).unwrap();
+                        }
+                        for _ in 0..count {
+                            delete_table_column(&mut doc, 0, at).unwrap();
+                        }
+                        if rows {
+                            delete_table_row(&mut doc, 0, 1).unwrap();
+                        }
+                        assert_eq!(first_table(&doc), first_table(original), "{name}");
+                    }
+                }
+            }
+        }
+
+        // Two other changes before, in between or both leave what they leave without the column. The
+        // second argument is the number of columns added before those of the table.
+        type Change = (&'static str, fn(&mut Document, u16) -> Result<(), String>);
+        let others: [Change; 13] = [
+            ("nothing", |_, _| Ok(())),
+            ("split", |doc, n| split_cell(doc, 0, 1, 1 + n)),
+            ("split at the top", |doc, n| split_cell(doc, 0, 0, n)),
+            ("merge rows", |doc, n| merge_cells(doc, 0, 0, n, 1, n)),
+            ("merge lower rows", |doc, n| {
+                merge_cells(doc, 0, 2, 2 + n, 1, 2 + n)
+            }),
+            ("merge columns", |doc, n| {
+                merge_cells(doc, 0, 0, 1 + n, 0, 2 + n)
+            }),
+            ("add a row", |doc, _| add_rows_at(doc, 0, Some(1), 1, None)),
+            ("append a row", |doc, _| add_rows(doc, 0, None, 1)),
+            ("delete the first row", |doc, _| delete_table_row(doc, 0, 0)),
+            ("delete the last row", |doc, _| delete_table_row(doc, 0, 2)),
+            ("delete a column", |doc, n| {
+                delete_table_column(doc, 0, 1 + n)
+            }),
+            ("add a column", |doc, n| {
+                add_table_columns(doc, 0, Some(1 + n), 1)
+            }),
+            ("replace a column", |doc, n| {
+                add_table_columns(doc, 0, Some(2 + n), 1)?;
+                delete_table_column(doc, 0, 1 + n)
+            }),
+        ];
+        let shape = |doc: &Document| -> Vec<_> {
+            let cells = first_table(doc).cells.iter();
+            cells
+                .map(|c| (c.row, c.col, c.row_span, c.col_span, c.width.0))
+                .collect()
+        };
+        let mut compared = 0;
+        tables.push(width_table(&[&[4000, 6000], &[6000, 4000], &[4000, 6000]]));
+        for (i, original) in tables.iter().enumerate().skip(1) {
+            let mut original = original.clone();
+            hwp_model::control::mark_cell_origins(&mut original);
+            for (first, one) in &others {
+                for (second, two) in &others {
+                    let mut alone = original.clone();
+                    if one(&mut alone, 0).is_err() || two(&mut alone, 0).is_err() {
+                        continue;
+                    }
+                    for (at, count) in [(0, 1), (0, 2), (u16::MAX, 1), (u16::MAX, 2)] {
+                        for before in [0, 1, 2] {
+                            let name = format!(
+                                "table {i}: {first}, {second}, {count} at {at} after {before}"
+                            );
+                            let mut doc = original.clone();
+                            let shift = |now| if at == 0 && now { count } else { 0 };
+                            let add = |doc: &mut Document| {
+                                let at = at.min(first_table(doc).cols);
+                                add_table_columns(doc, 0, Some(at), count).unwrap();
+                            };
+                            if before == 0 {
+                                add(&mut doc);
+                            }
+                            one(&mut doc, shift(before == 0)).expect(&name);
+                            if before == 1 {
+                                add(&mut doc);
+                            }
+                            two(&mut doc, shift(before < 2)).expect(&name);
+                            if before == 2 {
+                                add(&mut doc);
+                            }
+                            for _ in 0..count {
+                                let last = first_table(&doc).cols - 1;
+                                delete_table_column(&mut doc, 0, at.min(last)).unwrap();
+                            }
+                            assert_eq!(shape(&doc), shape(&alone), "{name}");
+                            compared += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(compared > 5000, "{compared}");
+
+        // The added column stays and the last one before it goes: the cells left share the table, as
+        // they do outside a batch.
+        for merged in [false, true] {
+            let mut doc = width_table(&[&[3000, 6000, 9000], &[3000, 6000, 9000]]);
+            if merged {
+                merge_cells(&mut doc, 0, 0, 0, 1, 0).unwrap();
+            }
+            let mut alone = doc.clone();
+            hwp_model::control::mark_cell_origins(&mut doc);
+            for doc in [&mut doc, &mut alone] {
+                add_table_columns(doc, 0, None, 1).unwrap();
+                delete_table_column(doc, 0, 2).unwrap();
+            }
+            assert_eq!(first_table(&doc), first_table(&alone), "merged {merged}");
+        }
+
+        // Without a batch nothing is noted: the caller can set widths of its own in between.
+        let mut doc = width_table(small);
+        add_table_columns(&mut doc, 0, None, 1).unwrap();
+        for cell in &mut first_table_mut(&mut doc).cells {
+            cell.width.0 *= 2;
+        }
+        delete_table_column(&mut doc, 0, 3).unwrap();
+        let cells = first_table(&doc).cells.iter();
+        let row: i32 = cells.filter(|c| c.row == 1).map(|c| c.width.0).sum();
+        assert!(row > 20000, "{row}");
+
+        // Another change of the widths in between is not undone.
+        let mut doc = tables[0].clone();
+        hwp_model::control::mark_cell_origins(&mut doc);
+        add_table_columns(&mut doc, 0, Some(0), 1).unwrap();
+        crate::style::style_tables(&mut doc);
+        let styled = first_table(&doc).cells[1].width;
+        delete_table_column(&mut doc, 0, 0).unwrap();
+        let width = first_table(&doc).cells[0].width;
+        assert!(styled.0 != 1276 && width.0 != 1276, "{styled:?} {width:?}");
+    }
+
+    /// #1069: a caller that changes a document without marking its cells has no last step that drops
+    /// lines, so the split and the style drop those of the cells they make narrower.
+    #[test]
+    fn a_change_without_a_batch_drops_the_lines_itself() {
+        let line = hwp_model::LineSeg {
+            text_start: 0,
+            v_pos: 0,
+            line_height: 1000,
+            text_height: 1000,
+            baseline_gap: 850,
+            line_spacing: 600,
+            col_start: 0,
+            seg_width: 6000,
+            flags: 0x60000,
+        };
+        let lines = |doc: &Document| -> Vec<(i32, usize)> {
+            let cells = first_table(doc).cells.iter();
+            cells
+                .map(|cell| (cell.width.0, cell.paragraphs[0].line_segs.len()))
+                .collect()
+        };
+        let save = |doc: &mut Document| {
+            for cell in &mut first_table_mut(doc).cells {
+                cell.paragraphs[0].line_segs = vec![line];
+            }
+        };
+        let mut doc = width_table(&[&[6000, 4000], &[6000, 4000]]);
+        merge_cells(&mut doc, 0, 0, 0, 0, 1).unwrap();
+        save(&mut doc);
+        split_cell(&mut doc, 0, 0, 0).unwrap();
+        assert_eq!(lines(&doc)[0].1, 0, "the cell that was split");
+        assert_eq!(lines(&doc)[2..], [(6000, 1), (4000, 1)]);
+
+        crate::style::style_tables(&mut doc);
+        save(&mut doc);
+        let styled = lines(&doc);
+        first_table_mut(&mut doc).cells[2].width.0 += 3000;
+        crate::style::style_tables(&mut doc);
+        let after = lines(&doc);
+        assert_eq!(after[0], (styled[0].0, 0), "a cell of the same column");
+        assert_eq!(after[2], (styled[2].0, 0), "the cell with another width");
+        assert_eq!(after[3], styled[3]);
+
+        // A batch that ended does not wait for another last step.
+        let mut doc = width_table(&[&[6000, 4000], &[6000, 4000]]);
+        merge_cells(&mut doc, 0, 0, 0, 0, 1).unwrap();
+        save(&mut doc);
+        hwp_model::control::mark_cell_origins(&mut doc);
+        hwp_model::control::drop_stale_cell_lines(&mut doc);
+        split_cell(&mut doc, 0, 0, 0).unwrap();
+        assert_eq!(lines(&doc)[0].1, 0, "a split after a batch");
+    }
+
+    /// #1069: after every change of rows, columns or merges a cell keeps its saved lines exactly when
+    /// its own text width stayed the same, wherever it moved. The border fill tells the cells apart:
+    /// their text and their lines are equal.
+    #[test]
+    fn a_table_change_keeps_the_lines_of_the_cells_that_keep_their_width() {
+        /// The name of a change, the cell it merges into, and the change itself.
+        type Change = (
+            String,
+            Option<(u16, u16)>,
+            Box<dyn Fn(&mut Document) -> Result<(), String>>,
+        );
+        let mut changes: Vec<Change> = Vec::new();
+        for i in 0..=3u16 {
+            for count in 1..=2u16 {
+                let rows =
+                    move |doc: &mut Document| add_rows_at(doc, 0, Some(i), count.into(), None);
+                changes.push((format!("add {count} rows at {i}"), None, Box::new(rows)));
+                let cols = move |doc: &mut Document| add_table_columns(doc, 0, Some(i), count);
+                changes.push((format!("add {count} columns at {i}"), None, Box::new(cols)));
+            }
+            let row = move |doc: &mut Document| delete_table_row(doc, 0, i);
+            changes.push((format!("delete row {i}"), None, Box::new(row)));
+            let col = move |doc: &mut Document| delete_table_column(doc, 0, i);
+            changes.push((format!("delete column {i}"), None, Box::new(col)));
+            for j in 0..3u16 {
+                let split = move |doc: &mut Document| split_cell(doc, 0, i, j);
+                changes.push((format!("split {i},{j}"), None, Box::new(split)));
+                for (r, c) in (i..3).flat_map(|r| (j..3).map(move |c| (r, c))) {
+                    let merge = move |doc: &mut Document| merge_cells(doc, 0, i, j, r, c);
+                    let name = format!("merge {i},{j} to {r},{c}");
+                    changes.push((name, Some((i, j)), Box::new(merge)));
+                }
+            }
+        }
+        let rows = |doc: &mut Document| add_rows(doc, 0, None, 1);
+        changes.push(("append a row".into(), None, Box::new(rows)));
+        let cols = |doc: &mut Document| add_col(doc, 0);
+        changes.push(("append a column".into(), None, Box::new(cols)));
+
+        let line = hwp_model::LineSeg {
+            text_start: 0,
+            v_pos: 0,
+            line_height: 1000,
+            text_height: 1000,
+            baseline_gap: 850,
+            line_spacing: 600,
+            col_start: 0,
+            seg_width: 6000,
+            flags: 0x60000,
+        };
+        // No merge, a merge across all columns, one that starts in the middle and one of rows only.
+        for merge in [
+            None,
+            Some((0, 0, 0, 2)),
+            Some((1, 1, 2, 2)),
+            Some((0, 0, 1, 0)),
+        ] {
+            let (mut kept, mut dropped) = (0, 0);
+            for (name, anchor, change) in &changes {
+                let mut doc = width_table(&[&[6000, 4000, 3000], &[4000, 4000, 7000], &[4000; 3]]);
+                if let Some((r1, c1, r2, c2)) = merge {
+                    merge_cells(&mut doc, 0, r1, c1, r2, c2).unwrap();
+                }
+                let table = first_table_mut(&mut doc);
+                for (i, cell) in table.cells.iter_mut().enumerate() {
+                    cell.border_fill = hwp_model::BorderFillId(100 + i as u16);
+                    cell.paragraphs.truncate(1);
+                    cell.paragraphs[0].line_segs = vec![line];
+                }
+                let before = table.cell_text_widths();
+                hwp_model::control::mark_cell_origins(&mut doc);
+                if change(&mut doc).is_err() {
+                    continue;
+                }
+                hwp_model::control::drop_stale_cell_lines(&mut doc);
+                let table = first_table(&doc);
+                for (cell, width) in table.cells.iter().zip(table.cell_text_widths()) {
+                    let lines = !cell.paragraphs[0].line_segs.is_empty();
+                    let old = before[usize::from(cell.border_fill.0) - 100];
+                    let changed =
+                        *anchor == Some((cell.row, cell.col)) || !has_text(&cell.paragraphs[0]);
+                    let position = (cell.row, cell.col);
+                    assert_eq!(
+                        lines,
+                        !changed && old == width,
+                        "{merge:?} {name} {position:?}"
+                    );
+                    kept += usize::from(lines);
+                    dropped += usize::from(!changed && old != width);
+                }
+            }
+            assert!(
+                kept > 0 && dropped > 0,
+                "{merge:?}: {kept} kept, {dropped} dropped"
+            );
+        }
     }
 
     #[test]

@@ -835,6 +835,7 @@ fn parse_cell_header(data: &[u8]) -> Result<Cell> {
     let margins = r.read_u16_array::<4>()?;
     let border_fill = hwp_model::BorderFillId(r.read_u16()?);
     Ok(Cell {
+        origin: Default::default(),
         list_attr,
         col,
         row,
