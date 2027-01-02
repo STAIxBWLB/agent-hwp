@@ -312,7 +312,7 @@ fn picture_caption_nested_in_table_caption_keeps_its_own_cursor() {
     );
 }
 
-/// `container` is the cell width minus the cell margins that apply. The sample's paragraph margins
+/// The cell states its own margins. `container` is the cell width minus those that apply. The sample's paragraph margins
 /// take 3000 from it, and a line narrower than 1440 falls back to 1440 (#912).
 fn assert_native_cell_width(cell_margins: [u16; 4], table_margins: [u16; 4], container: i32) {
     let width = container / 4 * 4 - 3000;
@@ -321,6 +321,7 @@ fn assert_native_cell_width(cell_margins: [u16; 4], table_margins: [u16; 4], con
     let mut object = table(paragraphs(&doc));
     object.inner_margins = table_margins;
     object.cells[0].margins = cell_margins;
+    object.cells[0].list_attr = Cell::OWN_MARGIN;
     doc.sections[0].paragraphs[0]
         .controls
         .push(Control::Table(object));
@@ -361,9 +362,10 @@ fn native_cell_margin_sentinel_inherits_explicit_zero_table_margins() {
     assert_native_cell_width([u16::MAX, u16::MAX, 100, 100], [0; 4], CELL_WIDTH);
 }
 
+/// A `0xffff` side of the table itself has the default margin, 510 on the right (#893).
 #[test]
-fn native_cell_and_table_margin_sentinels_keep_base_raw_width() {
-    assert_native_cell_width([0, u16::MAX, 100, 100], [u16::MAX; 4], 1);
+fn native_cell_and_table_margin_sentinels_take_the_default_margin() {
+    assert_native_cell_width([0, u16::MAX, 100, 100], [u16::MAX; 4], CELL_WIDTH - 510);
 }
 
 fn header(paragraphs: Vec<Paragraph>) -> GenericControl {

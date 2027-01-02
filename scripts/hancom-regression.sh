@@ -60,8 +60,10 @@
 #   4  unknown: the finished set is in the destination, but the run could not
 #      confirm which generation `current` serves. No generation was removed.
 set -uo pipefail
+# A reader of the output that has gone away must not replace an exit status below with 141.
+trap '' PIPE
 # Under pipefail, `printf ... | grep -q` can read a match as a miss: grep -q exits on the
-# first match, printf still writing gets SIGPIPE (141), and the pipeline fails (#368).
+# first match, printf still writing loses its reader, and the pipeline fails (#368).
 # Membership tests below let grep read all of its input (`grep ... >/dev/null`) instead.
 
 # HWP_REGRESSION_REPO is a seam for scripts/tests/hancom-regression.sh only: it
@@ -155,6 +157,12 @@ is_excluded() {
   return 1
 }
 
+# A line that cannot be written must not replace the status.
+refuse() {
+  printf '%s\n' "$@" >&2 || true
+  exit 2
+}
+
 # The regenerated set is private evidence. Resolve both paths before creating
 # the destination so repository paths and symlink aliases are rejected before
 # anything can be written, moved or deleted there.
@@ -165,14 +173,25 @@ command -v python3 >/dev/null 2>&1 || {
 REPO_REAL="$(python3 -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve(strict=False))' "$REPO")"
 DEST_REAL="$(python3 -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).expanduser().resolve(strict=False))' "$DEST")"
 if [[ "$DEST_REAL" == "$REPO_REAL" || "$DEST_REAL" == "$REPO_REAL/"* ]]; then
-  echo "regression destination must be outside the repository: $DEST_REAL" >&2
-  exit 2
+  refuse "regression destination must be outside the repository: $DEST_REAL"
 fi
+# BASHOPTS or BASH_ENV can turn these on. The generation names below need exact matches and a
+# scan that may find none; the comparison above only refuses more with them, so it comes first.
+shopt -u nocasematch nocaseglob failglob
+
+# Progress for whoever reads the output. A reader that has gone away must not end the run.
+# Not the echo builtin: bash 3.2 keeps text it could not write and puts it into the next $(...).
+progress() {
+  env printf '%s\n' "$1" || true
+}
+# The same for a warning after which the run goes on.
+warn() {
+  env printf '%s\n' "$@" >&2 || true
+}
 DEST="$DEST_REAL"
 if ! mkdir -p "$DEST" || [[ ! -d "$DEST" ]]; then
-  echo "the destination is not a directory this run can create or use: $DEST" >&2
-  echo "Choose a directory you can write to." >&2
-  exit 2
+  refuse "the destination is not a directory this run can create or use: $DEST" \
+    "Choose a directory you can write to."
 fi
 
 # --- binary resolution -------------------------------------------------------
@@ -194,7 +213,7 @@ else
       echo "  $BUILD_CMD" >&2
       exit 2
     fi
-    echo "Building the release binary: $BUILD_CMD"
+    progress "Building the release binary: $BUILD_CMD"
     # shellcheck disable=SC2086  # BUILD_CMD is script-authored, word splitting is intended
     $BUILD_CMD -q || { echo "release build failed: $BUILD_CMD" >&2; exit 2; }
   fi
@@ -240,9 +259,9 @@ print(json.dumps({
 # One run at a time per destination, or one run could prune what another has just
 # published. The lock belongs to descriptor 9, so it leaves no file behind and the
 # kernel drops it once this run and every command it started have ended.
-exec 9<"$DEST" || {
-  echo "the destination cannot be read: $DEST. Check its permissions, then run again." >&2
-  exit 2
+# `command` keeps a failed open from ending the shell itself in POSIX mode.
+command exec 9<"$DEST" || {
+  refuse "the destination cannot be read: $DEST. Check its permissions, then run again."
 }
 python3 -I -c '
 import fcntl
@@ -259,7 +278,6 @@ except OSError as error:
 ' "$DEST" || exit 2
 
 set -e
-WORK="$(mktemp -d)"
 
 # --- generation directory and publish target ---------------------------------
 # The whole bundle is built inside one fresh generation directory and published
@@ -276,35 +294,66 @@ GEN_FINAL=""
 # either absent or a relative symlink to a gen-* directory beside it; anything
 # else (a real directory, a symlink aimed somewhere else) is refused rather
 # than absorbed, so a rerun can never merge into unmanaged contents.
-if [[ -L "$CURRENT" ]]; then
+# A false -L or -e is also what a failed lookup gives, so absence needs its own proof.
+current_kind="$(python3 -I -c '
+import os
+import stat
+import sys
+
+try:
+    found = os.lstat(os.path.join(sys.argv[1], sys.argv[2]))
+    print("link" if stat.S_ISLNK(found.st_mode) else "other")
+except FileNotFoundError:
+    print("absent")
+' "$DEST" "${CURRENT##*/}")" || {
+  refuse "$CURRENT could not be checked." \
+    "Check the permissions of the destination, or choose an empty destination."
+}
+if [[ "$current_kind" == link ]]; then
   current_target="$(readlink "$CURRENT")" || {
-    echo "$CURRENT could not be read." >&2
-    echo "Check the link and its permissions, or choose an empty destination." >&2
-    exit 2
+    refuse "$CURRENT could not be read." \
+      "Check the link and its permissions, or choose an empty destination."
   }
   # One name beside the link: a path through a generation is not a generation.
   if [[ "${current_target%/}" != gen-* || "${current_target%/}" == */* ]]; then
-    echo "$CURRENT is a symlink to '$current_target', which this script does not manage." >&2
-    echo "Move it aside, or choose an empty destination." >&2
-    exit 2
+    refuse "$CURRENT is a symlink to '$current_target', which this script does not manage." \
+      "Move it aside, or choose an empty destination."
   fi
-elif [[ -e "$CURRENT" ]]; then
-  echo "$CURRENT exists and is not a symlink managed by this script." >&2
-  echo "Move it aside, or choose an empty destination." >&2
-  exit 2
+elif [[ "$current_kind" != absent ]]; then
+  refuse "$CURRENT exists and is not a symlink managed by this script." \
+    "Move it aside, or choose an empty destination."
 fi
 
-mkdir "$GEN"   # no -p: a colliding generation directory is an error, not a merge
+# No -p: a colliding generation directory is an error, not a merge.
+collides=false
+[[ ! -e "$GEN" && ! -L "$GEN" ]] || collides=true
+mkdir "$GEN" || {
+  # A mkdir that failed after it made the directory: nothing else removes it yet.
+  "$collides" || rmdir "$GEN" 2>/dev/null || true
+  refuse "no directory can be created in the destination: $DEST" \
+    "Check its permissions and the free space, or choose a directory you can write to."
+}
+WORK=""
 STAGE="$GEN"   # every artifact is generated straight into the new generation
 
 # Does `current` serve generation $1? 0: yes. 1: proven not to. 2: cannot tell.
-# A generation is deleted on the answer 1, so that one needs proof: `current` is absent,
-# or it resolves to a directory of another name. A false -ef alone also means a failed lookup.
+# A generation is deleted on the answer 1, so that one needs proof: the destination lists no
+# `current`, or it resolves to a directory of another name. A false -ef, -L or -e is no proof,
+# because a failed lookup reads the same. `ls` may color or quote a name, so Python lists them.
+# A volume that ignores case serves `Current` as `current`, so that spelling is no absence either.
 serves() {
-  local target
+  local target listed
   [[ -d "$1" ]] || return 2
   [[ "$CURRENT" -ef "$1" ]] && return 0
-  [[ ! -L "$CURRENT" && ! -e "$CURRENT" ]] && return 1
+  listed="$(python3 -I -c '
+import os
+import sys
+
+names = [name.casefold() for name in os.listdir(sys.argv[1])]
+print("listed" if sys.argv[2].casefold() in names else "absent")
+' "$DEST" "${CURRENT##*/}" 2>/dev/null)" || return 2
+  [[ "$listed" != absent ]] || return 1
+  [[ "$listed" == listed ]] || return 2
   target="$(cd -P "$CURRENT/" 2>/dev/null && pwd -P)" || return 2
   [[ -n "$target" && "${target##*/}" != "${1##*/}" ]] && return 1
   return 2
@@ -313,6 +362,8 @@ serves() {
 # shellcheck disable=SC2329  # invoked by the EXIT trap below
 cleanup() {
   # A failure in here must not replace the status the run already has.
+  # With the staging directory still here, the directory of the final name is another run's.
+  [[ ! -e "$GEN" ]] || GEN_FINAL=""
   rm -rf "$WORK" "$GEN" || true
   # A generation renamed into place but never linked from `current` is an
   # orphan. Remove it so the destination only ever holds published sets.
@@ -323,6 +374,11 @@ cleanup() {
   fi
 }
 trap cleanup EXIT
+# After the trap, so that no exit leaves it behind.
+WORK="$(mktemp -d)" && [[ -n "$WORK" ]] || {
+  refuse "no temporary directory can be created." \
+    "Check the free space and the permissions at the path mktemp names above; TMPDIR moves it on Linux."
+}
 
 # --- certification font set --------------------------------------------------
 # certify renders only with the font files its policy pins in
@@ -373,11 +429,11 @@ if not manifest:
     raise SystemExit("HWP_CERT_FONT_DIR holds no .ttf/.otf/.ttc file: " + source)
 print(json.dumps(manifest, ensure_ascii=False))
 PY
-)" || { echo "HWP_CERT_FONT_DIR could not be pinned; nothing was generated." >&2; exit 2; }
+)" || refuse "HWP_CERT_FONT_DIR could not be pinned; nothing was generated."
 else
-  echo 'WARNING: HWP_CERT_FONT_DIR is not set. The generated policies pin no font' >&2
-  echo 'manifest, so ahwp certify resolves every face as missing and the fonts rule' >&2
-  echo 'fails. The index records "font_manifest": "none".' >&2
+  warn 'WARNING: HWP_CERT_FONT_DIR is not set. The generated policies pin no font' \
+    'manifest, so ahwp certify resolves every face as missing and the fonts rule' \
+    'fails. The index records "font_manifest": "none".'
 fi
 
 FAILED=0
@@ -582,8 +638,8 @@ emit() {
   record "$series" "$out" "$cmd"
 }
 
-echo "Destination: $DEST"
-echo "Binary: $HWP_PATH ($HWP_VERSION, sha256 ${HWP_SHA256:0:12}..., explicit=$HWP_EXPLICIT)"
+progress "Destination: $DEST"
+progress "Binary: $HWP_PATH ($HWP_VERSION, sha256 ${HWP_SHA256:0:12}..., explicit=$HWP_EXPLICIT)"
 
 # --- delegated generation ----------------------------------------------------
 # Series A, B, C, D, H, I, J, K and L come from the rounds 13-23 generator, which
@@ -595,7 +651,7 @@ LEGACY_DIR="$WORK/legacy"
 LEGACY_LOG="$WORK/legacy.log"
 LEGACY_CMD="tools/gen_verification_set.sh --legacy <destination>"
 mkdir -p "$LEGACY_DIR"
-echo "Delegating series A-L to tools/gen_verification_set.sh --legacy"
+progress "Delegating series A-L to tools/gen_verification_set.sh --legacy"
 LEGACY_STATUS=0
 HWP_BIN="$HWP" bash "$GENERATOR" --legacy "$LEGACY_DIR" \
   >"$LEGACY_LOG" 2>&1 || LEGACY_STATUS=$?
@@ -705,7 +761,7 @@ fi
 O_DIR="$WORK/phase-02.2"
 O_CMD="tools/gen_verification_set.sh <destination>"
 mkdir -p "$O_DIR"
-echo "Delegating series O to tools/gen_verification_set.sh (phase-02.2 mode)"
+progress "Delegating series O to tools/gen_verification_set.sh (phase-02.2 mode)"
 if HWP_BIN="$HWP" bash "$GENERATOR" "$O_DIR" >"$WORK/phase-02.2.log" 2>&1; then
   while IFS=$'\t' read -r profile format digest _rest; do
     [[ "$profile" == 'profile' || -z "$profile" ]] && continue
@@ -799,9 +855,9 @@ fi
 # GA-2 distribution-document read. The source is a genuine corpus document; it is
 # never copied into the destination and its path never reaches the index.
 if [[ -n "${HWP_CORPUS_DIR:-}" && -d "${HWP_CORPUS_DIR:-}" ]]; then
-  # head -1 can SIGPIPE sort, and find fails on an unreadable directory; under set -e and
-  # pipefail either would abort the run with 141 or 1 instead of choosing no document.
-  distdoc="$(find "$HWP_CORPUS_DIR" -type f -name 'dist-*.hwp' 2>/dev/null | sort | head -1 || true)"
+  # find fails on an unreadable directory; under set -e and pipefail that would abort the run
+  # instead of choosing no document. sed reads all of its input, so sort never loses its reader.
+  distdoc="$(find "$HWP_CORPUS_DIR" -type f -name 'dist-*.hwp' 2>/dev/null | sort | sed -n 1p || true)"
   if [[ -n "$distdoc" ]]; then
     emit P4_distdoc_read "$STAGE/P4_distdoc.hwpx" \
       "$HWP" convert "$distdoc" -o "$STAGE/P4_distdoc.hwpx"
@@ -1136,18 +1192,28 @@ if [[ -e "$DEST/$GEN_NAME" || -L "$DEST/$GEN_NAME" ]]; then
   exit 1
 fi
 
+# Only what this script itself published: a real directory with a name it makes. A symlink
+# beside it can serve the same directory, and would follow `current` after the swap. `find -P`
+# does not follow the link, `command` passes over a shell function that could. Status 2: the
+# lookup failed, so nobody knows.
+is_generation() {
+  local found
+  [[ "${1##*/}" =~ ^gen-[0-9]{8}T[0-9]{6}Z$ ]] || return 1
+  found="$(command find -P "$1" -prune -type d 2>/dev/null)" || return 2
+  [[ -n "$found" ]]
+}
+
 # Pruning keeps the generation `current` serves now, so find it before the swap.
 PREVIOUS=""
 for candidate in "$DEST"/gen-*; do
-  if [[ -d "$candidate" && "$CURRENT" -ef "$candidate" ]]; then
+  if is_generation "$candidate" && [[ "$CURRENT" -ef "$candidate" ]]; then
     PREVIOUS="$candidate"
   fi
 done
 
 # From here on the exit status says what `current` serves, so every exit names its status:
-# a failing command must not end the run, nor a reader of its output that has gone away.
+# a failing command must not end the run.
 set +e
-trap '' PIPE
 # A signal between the two renames would run cleanup while the helper is still at work.
 trap '' INT TERM HUP
 GEN_FINAL="$DEST/$GEN_NAME"
@@ -1169,6 +1235,13 @@ trap - INT TERM HUP
 served=0
 serves "$GEN_FINAL" || served=$?
 if [[ "$served" -eq 1 ]] || [[ ! -e "$GEN_FINAL" && -d "$GEN" ]]; then
+  if [[ "$served" -eq 1 ]]; then
+    # Remove it on this proof: a second look in cleanup could fail and leave it behind.
+    # While the staging directory is here the rename did not happen: the other one is not ours.
+    [[ -e "$GEN" ]] || rm -rf "$GEN_FINAL" \
+      || warn "warning: the unpublished $GEN_FINAL could not be removed; remove it by hand."
+    GEN_FINAL=""
+  fi
   echo "$CURRENT could not be switched; nothing was published." >&2
   echo "Check the free space and the permissions of $DEST, then run again." >&2
   exit 1
@@ -1181,7 +1254,7 @@ if [[ "$served" -ne 0 || ! -f "$CURRENT/$INDEX_NAME" ]]; then
 fi
 GEN_FINAL=""   # published: no longer an orphan, whatever a later look at `current` says
 [[ "$swap_status" -eq 0 ]] \
-  || echo "warning: the switch reported status $swap_status, but $CURRENT serves the new generation." >&2
+  || warn "warning: the switch reported status $swap_status, but $CURRENT serves the new generation."
 
 # Keep the generation `current` points at plus the one before it: the owner may
 # have written receipts into the previous generation, and losing those to a
@@ -1189,7 +1262,13 @@ GEN_FINAL=""   # published: no longer an orphan, whatever a later look at `curre
 # destination never accumulates orphan artifacts.
 # Without a generation before it, any of the others may be the one with the receipts.
 unpruned=0
+unknown=0
+prunable=()
 for stale in "$DEST"/gen-*; do
+  kind=0
+  is_generation "$stale" || kind=$?
+  [[ "$kind" -ne 2 ]] || unknown=$((unknown + 1))
+  [[ "$kind" -eq 0 ]] || continue
   [[ "$stale" != "$DEST/$GEN_NAME" ]] || continue
   if [[ -z "$PREVIOUS" ]]; then
     unpruned=$((unpruned + 1))
@@ -1199,13 +1278,25 @@ for stale in "$DEST"/gen-*; do
   [[ -d "$PREVIOUS" && "$stale" != "$PREVIOUS" && ! "$stale" -ef "$PREVIOUS" ]] || continue
   state=0
   serves "$stale" || state=$?
-  [[ "$state" -eq 1 ]] || continue
-  rm -rf "$stale" \
-    || echo "warning: the old generation $stale could not be removed; remove it by hand." >&2
+  if [[ "$state" -ne 1 ]]; then
+    echo "cannot confirm that $CURRENT does not serve $stale; the new one is $DEST/$GEN_NAME." >&2
+    echo 'No generation was removed. Check the link by hand before using the set.' >&2
+    exit 4
+  fi
+  prunable+=("$stale")
 done
+# Only now, when every answer is known. The bash 3.2 of macOS takes an empty array for unset.
+for stale in ${prunable[@]+"${prunable[@]}"}; do
+  rm -rf "$stale" \
+    || warn "warning: the old generation $stale could not be removed; remove it by hand."
+done
+if [[ "$unknown" -gt 0 ]]; then
+  warn "warning: the type of $unknown gen-* entries in $DEST could not be checked; they were kept." \
+    "Check the permissions of $DEST. Look for receipts in the entries before removing any by hand."
+fi
 if [[ "$unpruned" -gt 0 ]]; then
-  echo "warning: $CURRENT served no generation this run could find, so no old generation was removed." >&2
-  echo "Remove the ones you do not need by hand; look for receipts in them first." >&2
+  warn "warning: $CURRENT served no generation this run could find, so no old generation was removed." \
+    "Remove the ones you do not need by hand; look for receipts in them first."
 fi
 
 echo
