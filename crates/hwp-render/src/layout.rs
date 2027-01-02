@@ -9538,10 +9538,6 @@ fn layout_box_para_iter<'a>(
     let synthesize_uncached = (cell_paragraphs
         || matches!(text_kind, BoxTextKind::Furniture { measured: true }))
         && paras.clone().all(|(para, _)| para.line_segs.is_empty());
-    let rebroken = cell_paragraphs
-        && adjusted_cache.is_none()
-        && narrower_than_its_lines(store, doc, paras.clone(), width, warnings);
-    let synthesize_uncached = synthesize_uncached || rebroken;
     // Enumerated before the `Empty` skip: the index is the paragraph's own position in the
     // cell, which is what the envelope's path component for it is.
     for (para_index, (para, selection)) in paras.enumerate() {
@@ -9563,12 +9559,7 @@ fn layout_box_para_iter<'a>(
                     furniture_picture(doc, control, (0.0, 0.0), (0.0, 0.0, 0.0, 0.0)).is_some()
                 }));
         let projected_lines = adjusted_cache.and_then(|lines| lines.get(para_index));
-        let cached_lines = if rebroken {
-            &[]
-        } else {
-            para.line_segs.as_slice()
-        };
-        let saved_lines = projected_lines.map_or(cached_lines, Vec::as_slice);
+        let saved_lines = projected_lines.map_or(para.line_segs.as_slice(), Vec::as_slice);
         let inline_table = match text_kind {
             BoxTextKind::Cell | BoxTextKind::TextBox => inline_table_in_text(
                 doc,
@@ -9584,7 +9575,7 @@ fn layout_box_para_iter<'a>(
         };
         let inline_shape = inline_table.as_ref().map(InlineTable::shape);
         let mut synthesized;
-        let was_uncached = cached_lines.is_empty();
+        let was_uncached = para.line_segs.is_empty();
         // Keep the stored geometry of text boxes when measuring equations.
         let measure_equations = measure_equations && (cell_paragraphs || was_uncached);
         let line_segs = if let Some(lines) = projected_lines {
@@ -9616,7 +9607,7 @@ fn layout_box_para_iter<'a>(
             uncached_next_v = v;
             synthesized.as_slice()
         } else {
-            cached_lines
+            para.line_segs.as_slice()
         };
         let mut para_top: Option<f32> = None;
         let marks = footnote::para_marks(notes, para);
@@ -10465,33 +10456,6 @@ fn cached_line_width(
         trim_trailing_spaces(visible);
     }
     items_width(visible, tabs, inset)
-}
-
-/// Whether a cell is painted `width` pt wide and a saved line that fits the width it was broken at
-/// does not fit there: the preview scales the columns of some tables and saved lines do not know it
-/// (#1022). Such a cell is broken again at its painted width, or its text would reach into the next
-/// one.
-fn narrower_than_its_lines<'a>(
-    store: &mut FontStore,
-    doc: &Document,
-    mut paras: impl Iterator<Item = (&'a Paragraph, BoxParaSelection)> + Clone,
-    width: f32,
-    warnings: &mut RenderIssueAccumulator,
-) -> bool {
-    let width = (width * 100.0).round() as i32;
-    let mut all = paras.clone();
-    all.all(|(_, selection)| matches!(selection, BoxParaSelection::All))
-        && paras.any(|(para, _)| {
-            let mut leaves = |width| {
-                let mut trial = warnings.scratch();
-                let leaves = text_leaves_list_sideways(store, doc, para, width, &mut trial);
-                warnings.absorb_budget(&trial);
-                leaves
-            };
-            para.line_segs.iter().any(|seg| seg.seg_width > width)
-                && leaves(width)
-                && !leaves(i32::MAX)
-        })
 }
 
 /// Whether a line of `para` is wider than a list `width` HWPUNIT wide leaves for it. Line breaking
@@ -17745,42 +17709,6 @@ mod inline_table_anchor_cursor_tests {
             let (doc, strip) = document(2000);
             let (same, _) = document(painted);
             assert_follows_rule(name, &doc, &same, strip);
-        }
-    }
-
-    /// #1022: saved lines are broken at the widths synthesis measures. Where the preview paints a
-    /// column narrower, here 5000 instead of 6000, the text of its cells is broken again there.
-    #[test]
-    fn saved_lines_wider_than_a_scaled_column_stay_in_their_cell() {
-        for letters in [3, 8, 10, 14, 30] {
-            let (mut doc, strip) = one_cell_document(1, (4000, 0), [0, 0], &[&"A".repeat(letters)]);
-            let table = strip_table(&mut doc, strip);
-            (table.rows, table.cols, table.inner_margins) = (2, 2, [0; 4]);
-            let mut cell = table.cells[0].clone();
-            cell.margins = [0; 4];
-            table.cells = [(0, 0, 4000), (0, 1, 6000), (1, 0, 6000), (1, 1, 4000)]
-                .map(|(row, col, width)| {
-                    let mut cell = cell.clone();
-                    (cell.row, cell.col, cell.width.0) = (row, col, width);
-                    cell
-                })
-                .into();
-            let mut store = crate::fonts::tests::isolated_layout_font(&mut doc);
-            let mut warnings = crate::RenderIssueAccumulator::new();
-            crate::lineseg::synthesize_linesegs(&mut doc, &mut store, &mut warnings);
-            let list = layout_document(&doc, &mut store, &mut warnings);
-            let ends: Vec<f32> = (list.pages.iter())
-                .flat_map(|page| &page.items)
-                .filter_map(|item| match item {
-                    Item::Glyphs { x, run, .. } => Some((*x, x + run.width_pt)),
-                    _ => None,
-                })
-                .filter(|(x, _)| *x < 85.0 + 49.0)
-                .map(|(_, end)| end)
-                .collect();
-            assert!(!ends.is_empty(), "setup");
-            let right = ends.iter().copied().fold(0.0, f32::max);
-            assert!(right <= 85.05 + 50.0, "{letters}: a line ends at {right}");
         }
     }
 
