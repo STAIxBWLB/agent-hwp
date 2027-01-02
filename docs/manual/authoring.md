@@ -222,7 +222,32 @@ remaining space is too small.
 ahwp compose examples/document-spec-v1/official-reply.json -o reply.hwp
 ahwp compose examples/document-spec-v1/minutes.json -o minutes.hwpx
 ahwp render minutes.hwpx -o minutes.pdf --layout-json minutes-layout.json
+ahwp render minutes.hwpx -o minutes.pdf --layout-json minutes-layout.json \
+  --report minutes-report.json --receipt minutes-receipt.json
 ```
+
+Add `--receipt` when the PDF, its layout and its report travel together. It needs a PDF output,
+`--layout-json` and `--report`. The receipt records the length and SHA-256 of the input and of all
+three files, the selected pages, the DPI and the renderer version. `font_coverage` repeats the
+report's verdict on the document's fonts; `font_outcomes` counts the font records of the report by
+outcome, including fallbacks for single characters that `font_coverage` can leave out. It counts
+records, not characters, and covers only part of them when `font_resolution_complete` is false.
+
+To check a set, hash each file and compare it with the receipt. A layout from another render fails
+when its bytes differ, even if the page count is the same. The same pages rendered at another DPI
+have the same layout bytes, so that layout still matches.
+
+The receipt path must be free. An earlier receipt, any other file, an empty file, a directory or a
+link there is refused before the document is read, and the run changes no file. To render again,
+give the receipt a new name or delete the old one yourself. The PDF, layout and report are replaced
+as in any other render. An earlier receipt stops matching them only when their bytes change: a run
+that writes the same bytes again still matches it, and the two runs cannot be told apart.
+
+The receipt is written last, and appears at its path only when it is complete. A run that fails
+leaves none there. Give each run its own output paths, and check the files when you use them: the receipt cannot stop another process from replacing
+a file later. It says which files belong together, not how closely the PDF matches Hangul. The
+format is
+[`render-receipt-v1.schema.json`](../../schemas/render-receipt-v1.schema.json).
 
 ### Native table formatting
 
@@ -491,11 +516,33 @@ ahwp new --from report.md -o report.hwpx --preset report --toc --section-strips 
   Pagination depends on fonts: give the document's fonts with `--font-dir` or `HWP_FONT_DIR`,
   otherwise a warning reports the substitutions and Hangul may break pages differently.
 - In DocumentSpec v2: `"report_blocks": {"toc": true, "section_strips": true}`. Headings are
-  paragraphs whose style is named `개요 2` or `개요 3`. Neither works with a multi-column section
-  yet: compose refuses the pair, so turn the block off or keep every section in one column.
-- Limits: the TOC must fit in the first page's body area, above the bottom and footer margins
-  (an inline table never splits); a longer one is refused
-  with a next step. Only the first section's headings are listed. A DocumentSpec `page_number.start` other
+  paragraphs whose style is named `개요 2` or `개요 3`. The contents do not work with a
+  multi-column section yet: compose refuses the pair, so turn `toc` off or keep every section in one
+  column. A strip is 150 mm wide, or as wide as the text of a narrower page, and in a multi-column
+  section as wide as its column. A page or column too narrow for a strip is refused, and in a
+  multi-column section so is a title with no-break spaces when its text through the letter after the
+  last of them does not fit on one line. Every letter counts as wide as it is high there, so a title
+  that would just fit can be refused too. A title with a line that is wider than its cell in the
+  fonts of the computer is refused as well. With `toc` a strip is 150 mm wide on every page.
+- Contents after a cover (DocumentSpec 2.1): instead of `toc`, give the ids of the first and last body
+  section, for example
+  `"report_blocks": {"body_toc": {"first_section": "chapter-1", "last_section": "chapter-2"}}`.
+  The contents start on a new page at the end of the section before `first_section` and list only the
+  headings of the body sections, in document order. A column break that ends that section becomes a
+  page break, so no blank page comes before the contents. The first body page is page 1, also when it is
+  blank because the section starts with a page break, and the numbers run
+  on through `last_section`. `body_toc` cannot be combined with `toc`, with a multi-column section, with
+  `page_number` in a section before the body, or with a `page_number.start` other than 1 in the body.
+  Use valid ids in document order and include at least one heading in the body. If a heading
+  contains only an object, such as an equation, add a text label to the same paragraph. Even
+  `--dry-run` reports the path of a heading that needs a label.
+  When writing the file, compose also checks that the title and table fit on one page and that
+  labels stay on their side of the page-number divider. If a label crosses it, shorten the title,
+  replace nonbreaking spaces with ordinary spaces or widen the text area before the body.
+- Limits: the TOC table must fit in one page's body area, above the bottom and footer margins
+  (an inline table never splits); a longer one is refused with a next step. With `body_toc` its title
+  must fit on that page too, and the page must be wide enough for both columns. `toc` takes its page from the first section and lists only that section's headings;
+  `body_toc` takes it from the section before the body. A DocumentSpec `page_number.start` other
   than 1 conflicts with the TOC's restart at 1, so leave it unset with `toc`.
   With `new --toc`, the same font directories feed line-cache synthesis. HWPX output saves
   the synthesized breaks for wrapped plain body paragraphs. `cat --format markdown` reads

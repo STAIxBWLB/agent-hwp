@@ -22,6 +22,11 @@
 //! (`nwno`, page 1) on the first body paragraph, so body pages count from 1. The returned
 //! [`TocPlan`] records, per row, where its heading paragraph ends up; the caller maps those
 //! paragraphs to pages and passes the numbers to [`fill_toc`].
+//!
+//! [`insert_body_toc`] builds the same title and table for a range of body sections and puts
+//! them after the front matter, at the end of the section before the range.
+
+use std::ops::Range;
 
 use hwp_model::{
     BorderFill, BorderFillId, BorderLine, Cell, CharShape, CharShapeId, Control, Document,
@@ -37,6 +42,8 @@ const WHITE: u32 = 0x00FF_FFFF;
 /// Number and spacer cell widths: 12 mm and 2 mm in HWPUNIT (1 mm = 283.465 HWPUNIT).
 const NUMBER_WIDTH: i32 = 3402;
 const GAP_WIDTH: i32 = 567;
+/// The width of a section strip: the body of an A4 page with the default margins.
+pub const STRIP_WIDTH: i32 = BODY_WIDTH;
 const STRIP_HEIGHT: i32 = 2268;
 /// The placeholder a TOC page cell holds until [`fill_toc`] runs.
 pub const TOC_PLACEHOLDER: &str = "0";
@@ -76,11 +83,15 @@ fn split_numbered(text: &str) -> Option<(&str, &str)> {
     (!title.is_empty()).then_some((number, title))
 }
 
+/// The margin inside a generated cell, on each side.
+const CELL_MARGIN: u16 = 141;
+
 fn text_paragraph(text: &str, char_shape: CharShapeId, style: StyleId) -> Paragraph {
     Paragraph {
         para_shape: ParaShapeId(0),
         style,
-        chars: text.chars().map(HwpChar::Text).collect(),
+        // A tab or a line break in a strip title is a control in the file, not a character.
+        chars: crate::edit::replacement_chars(text),
         char_shape_runs: vec![(0, char_shape)],
         ..Paragraph::default()
     }
@@ -95,7 +106,7 @@ fn cell(col: u16, width: i32, border_fill: u16, paragraph: Paragraph) -> Cell {
         row_span: 1,
         width: HwpUnit(width),
         height: HwpUnit(STRIP_HEIGHT),
-        margins: [141, 141, 141, 141],
+        margins: [CELL_MARGIN; 4],
         border_fill: BorderFillId(border_fill),
         header_tail: Vec::new(),
         paragraphs: vec![paragraph],
@@ -260,10 +271,38 @@ pub fn section_strip_heading(doc: &Document, para: &Paragraph) -> Option<(String
     Some((number.to_string(), title.to_string()))
 }
 
+/// The number of letters of `title` through the last one that a no-break space joins, 0 without
+/// such a space. A line never breaks beside one and does not go back to an earlier break either, so
+/// only a line that holds all of these is sure to end inside its cell.
+pub fn letters_through_last_joint(title: &str) -> usize {
+    title.rfind('\u{a0}').map_or(0, |at| {
+        let after = title[at..].chars().take(2).count();
+        title[..at].chars().count() + after
+    })
+}
+
+/// The least width of a section strip whose title cell holds `letters` letters as wide as they are
+/// high between its left and right margins. The unit line synthesis rounds a line to is 4.
+pub fn min_strip_width(doc: &Document, letters: usize) -> i32 {
+    let letter = style_index(doc, "개요 3")
+        .and_then(|i| doc.header.styles.get(usize::from(i)))
+        .and_then(|s| doc.header.char_shapes.get(usize::from(s.char_shape.0)))
+        .map_or(1000, |s| s.base_size);
+    let letters = i32::try_from(letters).unwrap_or(i32::MAX);
+    (NUMBER_WIDTH + GAP_WIDTH + 2 * i32::from(CELL_MARGIN) + 4)
+        .saturating_add(letter.max(0).saturating_mul(letters))
+}
+
 /// Replaces every level-3 heading of the form `N. Title` with a 1x3 section strip. Returns how
 /// many headings became strips. Headings without a leading number, and headings in nested
-/// lists, stay as they are.
+/// lists, stay as they are. A strip is [`STRIP_WIDTH`] wide.
 pub fn apply_section_strips(doc: &mut Document) -> usize {
+    apply_section_strips_with(doc, |_, _| STRIP_WIDTH)
+}
+
+/// [`apply_section_strips`] with the width of the strip that replaces a paragraph, by section and
+/// paragraph index. The caller keeps it at [`min_strip_width`] or more.
+pub fn apply_section_strips_with(doc: &mut Document, width: impl Fn(usize, usize) -> i32) -> usize {
     let Some(h3) = style_index(doc, "개요 3") else {
         return 0;
     };
@@ -282,7 +321,7 @@ pub fn apply_section_strips(doc: &mut Document) -> usize {
             };
             let s = shapes.get_or_insert_with(|| strip_shapes(doc, heading_shape));
             let style = StyleId(h3);
-            let title_width = BODY_WIDTH - NUMBER_WIDTH - GAP_WIDTH;
+            let title_width = width(si, pi) - NUMBER_WIDTH - GAP_WIDTH;
             let cells = vec![
                 cell(
                     0,
@@ -350,29 +389,41 @@ pub fn strip_heading(doc: &Document, para: &Paragraph, table: &Table) -> Option<
 pub struct TocEntry {
     pub level: u8,
     pub title: String,
-    /// Section and top-level paragraph index of the heading, in the document after
-    /// [`insert_toc`].
+    /// Section and top-level paragraph index of the heading, in the document after the
+    /// insertion.
     pub section: usize,
     pub paragraph: usize,
 }
 
-/// What [`insert_toc`] built: its rows, in document order, and the TOC table's location.
+/// What [`insert_toc`] or [`insert_body_toc`] built: its rows, in document order, and the TOC
+/// table's location.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TocPlan {
     pub entries: Vec<TocEntry>,
-    /// Top-level paragraph index (section 0) of the paragraph anchoring the TOC table.
+    /// Section holding the TOC.
+    pub table_section: usize,
+    /// Top-level paragraph index (in `table_section`) of the paragraph anchoring the TOC table.
     pub table_paragraph: usize,
-    /// Top-level paragraph index (section 0) where the body starts: the first paragraph with
-    /// content after the TOC, which carries the page break and the page-number restart.
+    /// Section the numbered body starts in.
+    pub body_section: usize,
+    /// Top-level paragraph index (in `body_section`) that carries the page-number restart: with
+    /// [`insert_toc`] the first paragraph with content after the TOC, with [`insert_body_toc`] the
+    /// one that opens the section.
     pub body_start: usize,
-    /// How many paragraphs [`insert_toc`] inserted (the TOC title and table). The section's
-    /// paragraph count grows by this minus one when the old first paragraph held only the
-    /// definitions and was dropped.
+    /// How many paragraphs were inserted (the TOC title and table). With [`insert_toc`] the
+    /// section's paragraph count grows by this minus one when the old first paragraph held only
+    /// the definitions and was dropped.
     pub front_paragraphs: usize,
 }
 
-/// The text a heading lists in the TOC: its own text, or a strip's `N. Title`.
+/// The text a heading lists in the TOC: its own text, or a strip's `N. Title`. A tab or a line
+/// break in it becomes a space: a TOC row is one line of plain text.
 fn heading_title(doc: &Document, para: &Paragraph) -> String {
+    let title = heading_text(doc, para);
+    title.replace(|c: char| c.is_control(), " ")
+}
+
+fn heading_text(doc: &Document, para: &Paragraph) -> String {
     for control in &para.controls {
         if let Control::Table(t) = control
             && let Some((n, title)) = strip_heading(doc, para, t)
@@ -506,47 +557,82 @@ fn move_controls(from: &mut Paragraph, to: &mut Paragraph, lead: usize) {
 /// The TOC rows' minimum height (the builder's original fixed row height).
 const TOC_MIN_ROW_HEIGHT: i32 = 1700;
 
-/// Builds a front TOC listing every level-2 and level-3 heading (strips included) of the first
-/// section and inserts it at the front, followed by a page break and a page-number restart on
-/// the first body paragraph. The section and column definitions move to the TOC's first
-/// paragraph, because they must stay in the section's first paragraph. Returns `None`, leaving the document
-/// untouched, when there is no heading to list.
-pub fn insert_toc(doc: &mut Document) -> Option<TocPlan> {
-    let section = doc.sections.first()?;
-    let listed: Vec<(usize, u8, String)> = section
-        .paragraphs
-        .iter()
-        .enumerate()
-        .filter_map(|(i, p)| {
-            let level = heading_level(doc, p)?;
-            (2..=3)
-                .contains(&level)
-                .then(|| (i, level, heading_title(doc, p)))
-        })
-        .filter(|(_, _, t)| !t.is_empty())
-        .collect();
-    if listed.is_empty() || u16::try_from(listed.len()).is_err() {
-        // A TOC table holds at most u16::MAX rows (HWP5 TABLE row count).
-        return None;
+/// A level-2 or level-3 heading a TOC lists.
+struct Heading {
+    section: usize,
+    paragraph: usize,
+    level: u8,
+    title: String,
+}
+
+/// Why a required body TOC could not be inserted.
+#[derive(Debug, thiserror::Error)]
+pub enum BodyTocError {
+    #[error("{0}")]
+    Invalid(&'static str),
+    #[error(
+        "This heading contains an object but no text for the contents. Add a text label to the heading paragraph."
+    )]
+    MissingLabel { section: usize, paragraph: usize },
+}
+
+/// Every level-2 and level-3 heading (strips included) of `sections`, in document order.
+fn toc_headings(
+    doc: &Document,
+    sections: Range<usize>,
+    require_labels: bool,
+) -> Result<Vec<Heading>, BodyTocError> {
+    let mut listed = Vec::new();
+    for section in sections {
+        for (paragraph, p) in doc.sections[section].paragraphs.iter().enumerate() {
+            let Some(level @ 2..=3) = heading_level(doc, p) else {
+                continue;
+            };
+            let title = heading_title(doc, p);
+            if title.is_empty() {
+                // A strip already supplied its label through heading_title. A picture or
+                // equation has no such text, even when there are other valid headings.
+                if require_labels
+                    && p.chars.iter().any(|ch| {
+                        matches!(ch, HwpChar::ExtCtrl { code, .. } if *code == ctrl_char::OBJECT)
+                    })
+                {
+                    return Err(BodyTocError::MissingLabel { section, paragraph });
+                }
+            } else {
+                listed.push(Heading {
+                    section,
+                    paragraph,
+                    level,
+                    title,
+                });
+            }
+        }
     }
+    Ok(listed)
+}
+
+/// The TOC's title paragraph and the paragraph anchoring its table, `width` HWPUNIT wide, with
+/// placeholder page numbers. `None` when there is nothing to list, or more than a table holds.
+fn toc_front(doc: &Document, listed: &[Heading], width: i32) -> Option<[Paragraph; 2]> {
+    // A TOC table holds at most u16::MAX rows (HWP5 TABLE row count).
+    let rows = u16::try_from(listed.len()).ok().filter(|&n| n > 0)?;
     let title_shape = style_index(doc, "개요 1")
         .and_then(|i| doc.header.styles.get(usize::from(i)))
         .map_or(CharShapeId(0), |s| s.char_shape);
     let indent = "    ";
-    let page_width = 4252;
-    let cells: Vec<Cell> = listed
-        .iter()
-        .enumerate()
-        .flat_map(|(row, (_, level, title))| {
+    let page_width = 4252.min(width / 2);
+    let cells: Vec<Cell> = (0..rows)
+        .zip(listed)
+        .flat_map(|(row, Heading { level, title, .. })| {
             let label = if *level == 3 {
                 format!("{indent}{title}")
             } else {
                 title.clone()
             };
-            let row = u16::try_from(row).unwrap_or(u16::MAX);
             let mut left = cell(
                 0,
-                BODY_WIDTH - page_width,
+                width - page_width,
                 TABLE_BORDER_FILL,
                 text_paragraph(&label, CharShapeId(0), StyleId(0)),
             );
@@ -570,12 +656,27 @@ pub fn insert_toc(doc: &mut Document) -> Option<TocPlan> {
             [left, right]
         })
         .collect();
-    let rows = u16::try_from(listed.len()).ok()?;
-    let toc_table = table(rows, 2, cells);
     let mut toc_title = text_paragraph(TOC_TITLE, title_shape, StyleId(0));
     toc_title
         .chars
         .push(HwpChar::CharCtrl(ctrl_char::PARA_BREAK));
+    Some([
+        toc_title,
+        table_paragraph(table(rows, 2, cells), StyleId(0)),
+    ])
+}
+
+/// Builds a front TOC listing every level-2 and level-3 heading (strips included) of the first
+/// section and inserts it at the front, followed by a page break and a page-number restart on
+/// the first body paragraph. The section and column definitions move to the TOC's first
+/// paragraph, because they must stay in the section's first paragraph. Returns `None`, leaving the document
+/// untouched, when there is no heading to list.
+pub fn insert_toc(doc: &mut Document) -> Option<TocPlan> {
+    if doc.sections.is_empty() {
+        return None;
+    }
+    let listed = toc_headings(doc, 0..1, false).ok()?;
+    let [mut toc_title, toc_para] = toc_front(doc, &listed, BODY_WIDTH)?;
     move_leading_definitions(&mut doc.sections[0].paragraphs[0], &mut toc_title);
     // The section/column break bits (0x03) belong to the paragraph that carries the
     // definitions (from_markdown sets them there): move them with the definitions, so the old
@@ -603,7 +704,6 @@ pub fn insert_toc(doc: &mut Document) -> Option<TocPlan> {
     if dropped_first {
         doc.sections[0].paragraphs.remove(0);
     }
-    let toc_para = table_paragraph(toc_table, StyleId(0));
     let front = [toc_title, toc_para];
     let front_paragraphs = front.len();
 
@@ -626,15 +726,99 @@ pub fn insert_toc(doc: &mut Document) -> Option<TocPlan> {
     Some(TocPlan {
         entries: listed
             .into_iter()
-            .map(|(i, level, title)| TocEntry {
-                level,
-                title,
-                section: 0,
-                paragraph: shift(i),
+            .map(|h| TocEntry {
+                level: h.level,
+                title: h.title,
+                section: h.section,
+                paragraph: shift(h.paragraph),
             })
             .collect(),
+        table_section: 0,
         table_paragraph: insert_at + 1,
+        body_section: 0,
         body_start,
+        front_paragraphs,
+    })
+}
+
+/// Lists the level-2 and level-3 headings (strips included) of the sections `body` in a TOC at
+/// the end of the section before them, on a page of its own, and restarts page numbering at 1
+/// where the first body section opens, blank pages at its start included. The TOC takes the width
+/// of the page it stands on, and no existing paragraph changes its index. A column break that ends
+/// the section before the TOC becomes a page break. An error leaves the document untouched.
+///
+/// `body` must start after the first section and end inside the document. An object-only
+/// heading without a text label is reported at its section and paragraph before insertion.
+pub fn insert_body_toc(doc: &mut Document, body: Range<usize>) -> Result<TocPlan, BodyTocError> {
+    use BodyTocError::Invalid;
+    let host = body
+        .start
+        .checked_sub(1)
+        .filter(|_| body.start < body.end && body.end <= doc.sections.len())
+        .ok_or(Invalid(
+            "there is no section before the body to put the contents in",
+        ))?;
+    let body_section = body.start;
+    let listed = toc_headings(doc, body, true)?;
+    if listed.is_empty() {
+        return Err(Invalid(
+            "no 개요 2 or 개요 3 heading in the body sections to list. Give the chapter headings one of these styles",
+        ));
+    }
+    if doc.sections[body_section].paragraphs.is_empty() {
+        return Err(Invalid(
+            "the first body section has no paragraph to start page 1 on. Add one to it",
+        ));
+    }
+    let width = doc.sections[host]
+        .section_def()
+        .and_then(|d| d.page)
+        .map_or(BODY_WIDTH, |page| page.body_width());
+    // The page column is at most half as wide, and must hold one letter between its margins.
+    let letter = doc.header.char_shapes.first().map_or(1000, |s| s.base_size);
+    if width / 2 < 2 * i32::from(CELL_MARGIN) + letter {
+        return Err(Invalid(
+            "the page of the section before the body is too narrow for the contents. Make that page wider or its side margins smaller",
+        ));
+    }
+    let [mut toc_title, toc_para] = toc_front(doc, &listed, width).ok_or(Invalid(
+        "the body has more headings than one table can list",
+    ))?;
+    let paragraphs = &mut doc.sections[host].paragraphs;
+    // A section with nothing on its page yet, or one that ends with a break, gives the TOC a
+    // fresh page; a second break would leave a blank one. A column break opens a page here only
+    // when the layout follows it, so the final one becomes a page break.
+    let mut fresh_page = !paragraphs.iter().any(paragraph_has_content);
+    if !fresh_page
+        && let Some(last) = paragraphs.last_mut()
+        && last.header.break_type & 0x0C != 0
+        && !paragraph_has_content(last)
+    {
+        last.header.break_type = last.header.break_type & !0x08 | 0x04;
+        fresh_page = true;
+    }
+    if !fresh_page {
+        toc_title.header.break_type |= 0x04;
+    }
+    let front = [toc_title, toc_para];
+    let front_paragraphs = front.len();
+    paragraphs.extend(front);
+    let table_paragraph = paragraphs.len() - 1;
+    prepend_page_restart(&mut doc.sections[body_section].paragraphs[0]);
+    Ok(TocPlan {
+        entries: listed
+            .into_iter()
+            .map(|h| TocEntry {
+                level: h.level,
+                title: h.title,
+                section: h.section,
+                paragraph: h.paragraph,
+            })
+            .collect(),
+        table_section: host,
+        table_paragraph,
+        body_section,
+        body_start: 0,
         front_paragraphs,
     })
 }
@@ -671,7 +855,7 @@ pub fn fill_toc(doc: &mut Document, plan: &TocPlan, pages: &[u32]) -> Result<(),
     }
     let para = doc
         .sections
-        .first_mut()
+        .get_mut(plan.table_section)
         .and_then(|s| s.paragraphs.get_mut(plan.table_paragraph))
         .ok_or("목차 표 문단이 없습니다")?;
     let Some(Control::Table(table)) = para.controls.first_mut() else {
@@ -912,5 +1096,129 @@ mod tests {
         let before = d.clone();
         assert!(insert_toc(&mut d).is_none());
         assert_eq!(d, before);
+    }
+
+    /// A document whose sections are the ones of `sources`, in order.
+    fn sections(sources: &[&str]) -> Document {
+        let mut sources = sources.iter();
+        let mut d = doc(sources.next().expect("a section"));
+        d.sections.extend(sources.flat_map(|md| doc(md).sections));
+        d
+    }
+
+    fn has_restart(p: &Paragraph) -> bool {
+        p.controls.iter().any(|c| c.ctrl_id() == *b"nwno")
+    }
+
+    #[test]
+    fn a_body_toc_lists_its_range_only_and_leaves_the_other_sections() {
+        let mut d = sections(&[
+            "## 표지\n\n기관\n",
+            "## 개요\n\n본문\n\n### 세부\n",
+            "## 개요\n\n본문\n",
+            "## 부록\n",
+        ]);
+        let before = d.clone();
+        let plan = insert_body_toc(&mut d, 1..3).expect("headings in the range");
+        let listed: Vec<_> = plan
+            .entries
+            .iter()
+            .map(|e| (e.section, e.title.as_str()))
+            .collect();
+        // The markdown import numbers the headings of each document from 1.
+        assert_eq!(
+            listed,
+            [(1, "1-1. 개요"), (1, "1-1-1. 세부"), (2, "1-1. 개요")]
+        );
+        assert_eq!((plan.table_section, plan.body_section), (0, 1));
+
+        // The contents follow the cover on a page of their own.
+        let kept = before.sections[0].paragraphs.len();
+        let cover = &d.sections[0].paragraphs;
+        assert_eq!(cover[..kept], before.sections[0].paragraphs[..]);
+        assert_eq!(cover.len(), kept + plan.front_paragraphs);
+        assert_eq!(cover[kept].header.break_type & 0x04, 0x04);
+        assert_eq!(plan.table_paragraph, cover.len() - 1);
+
+        // Only the first body paragraph restarts the numbers.
+        let restarts: Vec<_> = d
+            .sections
+            .iter()
+            .enumerate()
+            .flat_map(|(s, section)| {
+                let at = section.paragraphs.iter().enumerate();
+                at.filter(|(_, p)| has_restart(p)).map(move |(p, _)| (s, p))
+            })
+            .collect();
+        assert_eq!(restarts, [(1, 0)]);
+        assert_eq!(plan.body_start, 0);
+        assert_eq!(d.sections[2..], before.sections[2..]);
+    }
+
+    #[test]
+    fn a_body_toc_adds_no_blank_page_after_a_page_break_or_an_empty_section() {
+        let mut broken = sections(&["표지\n", "## 개요\n"]);
+        let mut page_break = Paragraph::default();
+        page_break.header.break_type = 0x04;
+        broken.sections[0].paragraphs.push(page_break);
+        let mut column = broken.clone();
+        column.sections[0]
+            .paragraphs
+            .last_mut()
+            .unwrap()
+            .header
+            .break_type = 0x08;
+        let mut empty = sections(&["표지\n", "## 개요\n"]);
+        for p in &mut empty.sections[0].paragraphs {
+            p.chars.retain(|c| !matches!(c, HwpChar::Text(_)));
+        }
+        for (name, last, mut d) in [
+            ("page break", 0x04, broken),
+            ("column break", 0x04, column),
+            ("empty", 0, empty),
+        ] {
+            let at = d.sections[0].paragraphs.len();
+            insert_body_toc(&mut d, 1..2).expect("a heading in the range");
+            let title = &d.sections[0].paragraphs[at];
+            assert_eq!(title.header.break_type & 0x04, 0, "{name}");
+            let before = &d.sections[0].paragraphs[at - 1];
+            assert_eq!(before.header.break_type & 0x0C, last, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_refused_body_toc_leaves_the_document_as_it_was() {
+        let d = sections(&["## 표지\n", "본문만 있다\n", "## 개요\n"]);
+        for (body, reason) in [
+            (0..1, "no section before the body"),
+            (2..2, "no section before the body"),
+            (2..4, "no section before the body"),
+            (1..2, "no 개요 2 or 개요 3 heading"),
+        ] {
+            let mut changed = d.clone();
+            let error = insert_body_toc(&mut changed, body.clone()).expect_err(reason);
+            assert!(error.to_string().contains(reason), "{body:?}: {error}");
+            assert_eq!(changed, d, "{body:?}");
+        }
+        // Two cells of a page this narrow have no room for a letter between their margins.
+        let mut narrow = sections(&["표지\n", "## 개요\n"]);
+        let page = narrow.sections[0]
+            .paragraphs
+            .iter_mut()
+            .flat_map(|p| &mut p.controls);
+        let page = page.filter_map(|c| match c {
+            Control::SectionDef(def) => def.page.as_mut(),
+            _ => None,
+        });
+        for page in page {
+            page.width = HwpUnit(page.width.0 - page.body_width() + 2400);
+        }
+        let before = narrow.clone();
+        let error = insert_body_toc(&mut narrow, 1..2).expect_err("too narrow");
+        assert!(
+            error.to_string().contains("too narrow for the contents"),
+            "{error}"
+        );
+        assert_eq!(narrow, before);
     }
 }

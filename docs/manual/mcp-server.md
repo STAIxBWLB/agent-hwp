@@ -78,10 +78,11 @@ any `--root` the server keeps the old unrestricted behavior and prints a one-lin
 at startup.
 
 `hwp_compose` takes `spec` as a JSON object or as a JSON/YAML string; a YAML string needs `format` set
-to `yaml`. The numbers of an object are read with the JSON-RPC message, in double precision, so a cell
-index written `1.0000000000000001` arrives as `1` and is accepted. Send the spec as a string or a file
-to have a fraction in an integer field, such as a cell index, refused as it is written. Fields that take
-decimals are read in double precision either way.
+to `yaml`. The numbers of an object are read with the JSON-RPC message: a number written with a decimal
+point or an exponent is read in double precision, so a cell index written `1.0000000000000001` arrives
+as `1` and is accepted, and a whole number in range stays whole. Send the spec as a string or a file to
+have a fraction in an integer field, such as a cell index, refused as it is written. Either way, the
+`width_mm` and `height_mm` of a visual are rounded to single precision before their limits are checked.
 
 ### The read → edit → rewrite loop
 

@@ -380,7 +380,7 @@ pub(super) fn resolve(
                 "layout_overflow",
                 format!("{path}.placement.{name}"),
                 format!(
-                    "the box runs from {:.2} to {:.2} mm and leaves {area_name}, which is {:.2} mm. Change the position or the size",
+                    "the box runs from {:.3} to {:.3} mm and leaves {area_name}, which is {:.3} mm. Change the position or the size",
                     hwp_to_mm(start),
                     hwp_to_mm(end),
                     hwp_to_mm(limit)
@@ -625,8 +625,15 @@ pub(super) fn validate_anchor_paragraphs(
         } else if from_page(visual) && (shared.contains(at) || holds_object(paragraph)) {
             (
                 "placement.anchor",
-                "a paper or page anchor needs a paragraph without a table, an inline object or a \
-                 visual anchored to the paragraph. Name another paragraph for one of them",
+                if in_columned_entry(at.0) {
+                    "a paper or page anchor needs a paragraph without a table, an inline object or \
+                     a visual anchored to the paragraph. No other paragraph of an entry with \
+                     several columns takes it, so move the visual to a separate sections[] entry \
+                     with one column"
+                } else {
+                    "a paper or page anchor needs a paragraph without a table, an inline object or \
+                     a visual anchored to the paragraph. Name another paragraph for one of them"
+                },
             )
         } else {
             continue;

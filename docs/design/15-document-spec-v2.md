@@ -23,7 +23,8 @@ application stamp nor the source format establishes layout geometry.
 Retained native paragraphs replay their column definitions, breaks and saved line positions
 before an edited suffix is measured. Hyperlinks and click-here fields flow with their display
 text. Compose checks the controls again after inserting v2 visuals. It refuses a table of
-contents or section strips together with a multi-column section (#984). It also refuses line
+contents together with a multi-column section (#984). A section strip there is as wide as a line of
+its column, and a column too narrow for a strip is refused. Compose also refuses line
 spacing below 100 percent there, because the start of the next region does not count it (#881), and
 table and image captions, because their width and lines are not measured (#1004), and tab
 characters in the text, because the place a tab reaches is not measured and the leader of a stop past
@@ -63,7 +64,9 @@ prove:
 - inline chart visuals starting in 2.1;
 - native inline shapes and shape groups in HWPX starting in 2.1;
 - inline images at table cell paragraphs starting in 2.1;
-- floating pictures at a stated place in the body, a header or a footer starting in 2.1.
+- floating pictures at a stated place in the body, a header or a footer starting in 2.1;
+- a one-page table of contents after a cover, over a stated range of body sections
+  (`report_blocks.body_toc`), starting in 2.1.
 
 Automatic diagram layout, connectors, freeform curves, shape rotation and opacity, native
 floating shapes, SVG text, and any implicit visual fallback are outside this version. They require a later schema
@@ -268,20 +271,20 @@ page its header or footer shows on, such as a chapter tab:
 - Offsets are measured as in the table above. The file stores them from the corner of the header or
   footer box instead, because Hangul measures both anchors from there, so `ahwp cat --format json` reports
   the stored distances.
-- Hangul paints the body's `behind_text` pictures first, then the header's, then the footer's, and all
-  text above them. `z_order` orders only the pictures of one of the three. A full-page
+- Hangul paints the body's `behind_text` pictures first, then the header's, then the footer's, then
+  paragraph shading, and all text above them. `z_order` orders only the pictures of one of the three. A full-page
   `behind_text` body picture therefore never hides a chapter tab.
 - Boxes certain to share a page need `allow_overlap` on both, as in the body: two in headers or footers
   shown on the same pages, or one at `paper` or `page` in the body and one in a header or footer that
   is shown on odd and even pages alike. That is the `default` one of a section without an `odd` or `even`
   one of the same kind. A body visual anchored to its paragraph is not compared with either.
 - A header belongs to one section, so give each chapter its own section. `page_number.start` is stated
-  for each section. Adding a page to one chapter does not renumber the next.
+  for each section, so adding a page to one chapter does not renumber the next. The body sections of
+  `report_blocks.body_toc` are the exception: their numbers run on from the first one.
 
-`ahwp render` paints in the same order, with two differences. On a page that has a body picture behind the
-text, pictures behind the text also cover paragraph shading, which Hangul paints above them (#992).
-Header and footer text is drawn after an `in_front_of_text` body picture, so it stays visible on top of
-the picture; how Hangul orders those two is not measured yet (#1024).
+`ahwp render` paints in the same order. One pair is not measured in Hangul yet: `ahwp render` draws
+header and footer text after an `in_front_of_text` body picture, so the text stays visible on top of
+the picture (#1024).
 
 ## Images in table cells in 2.1
 
@@ -310,9 +313,11 @@ asset and policy rules above and below are the same as in the body.
 The image must fit between the cell's left and right padding: the sum of the covered column widths less
 both paddings, each rounded to HWPUNIT as the writers do. The width of the image is converted the same
 way, so an image as wide as an unpadded column fits. A cell without padding of its own has the
-table's. A wider image is refused with `layout_overflow` at `$.visuals[i].width_mm`; it is never scaled.
-An `image` block in the cell has the same limit, except in a table without any formatting in a body of
-one column: there the limit is the body width, as it was before cells could be formatted.
+table's. One HWPUNIT more is accepted, for rounding: a 40 mm image (11339) fits in two unpadded 20 mm
+columns (11338). An image wider than that is refused with `layout_overflow` at `$.visuals[i].width_mm`;
+it is never scaled. An `image` block in the cell has the same limit, except in a table without any
+formatting when the whole `sections[]` entry stays in one column: there the limit is the body width, as
+it was before cells could be formatted.
 An unknown table or an index out of range is `invalid_location`, and an id used twice is
 `ambiguous_location`. Every index in a location, for a body paragraph too, is a whole number of zero or
 more (`1`, `1.0` and `1e0` are the same); anything else is `invalid_value` at that field. Every refusal

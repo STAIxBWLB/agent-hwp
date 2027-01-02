@@ -434,8 +434,8 @@ MCP에서는 `hwp_slots`에 `path`, `forms: true`, `occurrences: true`를 주면
 
 보고서 경로가 입력이나 출력과 같은 파일이면 아무것도 쓰기 전에 거부한다. `--ops` 파일과 같을 때도
 마찬가지다. 상대 경로와 심볼릭 링크를 먼저 풀어 비교하며, `edit --report`와 MCP `report` 인자,
-`redact --report`, `render --report`와 `--layout-json`, `--loss-report`, `split --range-report`에
-적용된다. 이때는 보고서 파일도 남지 않고, 메시지가 두 인자의 이름을 알려 준다. 보고서에 다른
+`redact --report`, `render --report`와 `--layout-json`, `--receipt`, `--loss-report`,
+`split --range-report`에 적용된다. 이때는 보고서 파일도 남지 않고, 메시지가 두 인자의 이름을 알려 준다. 보고서에 다른
 경로를 지정해 다시 실행한다.
 macOS에서 NFC와 NFD로 쓴 `한글`처럼 볼륨이 두 이름을 같은 파일로 취급하면 한쪽 파일이 생긴
 뒤에야 충돌을 확인할 수 있다. `edit`, `redact`, `convert`, `merge`가 모의 실행이나 작업 거부로

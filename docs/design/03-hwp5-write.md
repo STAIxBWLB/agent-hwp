@@ -124,7 +124,8 @@ synthesize     = synth_pictures || synth_gso || opts.edited
 2. The last-paragraph-per-list flag, `set_last_para_flag` (§6).
 3. `ensure_para_shape_defaults` (correcting missing ParaShape baselines: `line_spacing_old` 0 → 160,
    `border_fill_id` 0 → 2).
-4. `break_type |= 0x03` on the first paragraph of each section.
+4. `break_type |= 0x03` on the first paragraph of each section, and `|= 0x02` on every other body
+   paragraph that carries a column definition.
 5. Inside `emit_paragraph`: the paragraph end 0x0d, char_shape dedup and omitting PARA_TEXT for empty
    paragraphs (§6).
 6. `assign_instance_ids`: when a PARA_HEADER instance_id is 0, a unique non-zero id is assigned

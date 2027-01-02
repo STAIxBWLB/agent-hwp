@@ -41,7 +41,8 @@ fn hu(mm: f64) -> i32 {
 
 fn workspace(name: &str) -> TempPath {
     let dir = TempPath::new("compose-floating", name);
-    fs::create_dir_all(&*dir).unwrap();
+    // Not `create_dir_all`: `TempPath` removes the directory, so it must be this test's own.
+    fs::create_dir(&*dir).unwrap();
     fs::write(dir.join("photo.png"), PHOTO).unwrap();
     dir
 }
@@ -655,6 +656,16 @@ fn a_box_that_leaves_its_area_is_refused() {
         let path = format!("$.visuals[0].placement.{name}");
         refused(&dir, &spec, "layout_overflow", &path);
     }
+    // The column is stored a little wider than 170 mm. With two decimals the message gave 170.01
+    // and 170.00 mm, which hides how close the two are.
+    let mut wide = image("photo", placement("paragraph", "square", 0.0, 0.0));
+    wide["width_mm"] = json!(170.014);
+    refused(
+        &dir,
+        &spec(vec![wide]),
+        "runs from 0.000 to 170.014 mm",
+        "the column of its paragraph, which is 170.004 mm",
+    );
     // The last position that fits.
     for (anchor, x, y) in [("paper", 170.0, 277.0), ("page", -20.0, 242.0)] {
         let spec = spec(vec![image("photo", placement(anchor, "behind_text", x, y))]);
@@ -1876,12 +1887,14 @@ fn header_and_footer_pictures_paint_above_the_body_background() {
     }
 }
 
-/// Hangul paints the shading of a paragraph above a header or footer picture that crosses it. A
-/// page with a body picture behind the text still differs (#992).
+/// Hangul paints the shading of a paragraph above a header or footer picture that crosses it, and
+/// above a body picture behind the text, which is below those two (#992).
 #[test]
-fn paragraph_shading_paints_above_header_and_footer_pictures() {
+fn paragraph_shading_paints_above_header_footer_and_body_pictures() {
     const SHADE: u32 = 0x0012_3456;
     let dir = workspace("furniture-shading");
+    let mut body = image("body", placement("paper", "behind_text", 100.0, 30.0));
+    body["location"] = json!({"section": 0, "paragraph": 0});
     let spec = furniture_spec(
         &["default"],
         vec![
@@ -1897,6 +1910,7 @@ fn paragraph_shading_paints_above_header_and_footer_pictures() {
                 "default",
                 placement("paper", "behind_text", 40.0, 200.0),
             ),
+            body,
         ],
     );
     for target in FORMATS {
@@ -1914,7 +1928,20 @@ fn paragraph_shading_paints_above_header_and_footer_pictures() {
                 hwp_model::ParaShapeId(document.header.para_shapes.len() as u16 - 1);
         }
         let list = laid_out(document);
-        assert_eq!(list.pages.len(), 2, "{target}");
+        let mm = |pt: f32| (pt * 25.4 / 72.0).round() as i32;
+        // The box of each picture as (x, y) in mm: the body's, the header's, then the footer's.
+        let at: Vec<Vec<(i32, i32)>> = picture_boxes(&list)
+            .iter()
+            .map(|page| page.iter().map(|[x, y, ..]| (mm(*x), mm(*y))).collect())
+            .collect();
+        assert_eq!(
+            at,
+            [
+                vec![(100, 30), (40, 30), (40, 200)],
+                vec![(40, 30), (40, 200)]
+            ],
+            "{target}"
+        );
         for page in &list.pages {
             let last_picture = page
                 .items

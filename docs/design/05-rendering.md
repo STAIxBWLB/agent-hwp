@@ -238,10 +238,17 @@ Walks `para.controls`, placing objects vertically from `object_y` (the anchor to
   (`gso::resolve_float_origin`), with a BOTTOM caption joining the vertically aligned box. It takes
   no room in the flow (`object_y` and the paragraph bottom stay where they were), and its items go
   to the page's paint layer (`PageLayers`): IN_FRONT_OF_TEXT after every body item of the page,
-  BEHIND_TEXT after every paragraph background fill on the page and before its first body item
-  (a behind layer moves the page's background fills, in their order, to the front first).
+  BEHIND_TEXT before every paragraph background fill on the page (#992). A behind layer moves the
+  page's background fills, in their order, before its first body item. Hangul's
+  order of a continued BEHIND_TEXT table or a caption against the fills is not measured: the first
+  behind object that draws one stays above the fills, as before, with the behind objects after it
+  and the pictures of headers and footers. The behind objects before it stay below the fills.
   `flush_layers` places them at every page finalization, before `rec.content_end` for the behind
-  layer and after it for the front layer, so notes and furniture still paint last. The segment
+  layer and after it for the front layer, so notes and the text of headers and footers still paint
+  last. Header and footer pictures go right after the body's behind pictures, so they are below
+  the background fills that moved, except on such a page. Among them, too, the first one that draws
+  a caption and those after it go after these fills (`PageLayers::fills`). On a page without a body
+  behind layer no fill moves, and all of them go before the first body item. The segment
   recorder attributes each placed or moved item to the row of the segment that owns it and
   excludes it from every other row (`SegmentRecorder::items_attached`, `owners_at`,
   `page_head_reordered`); the page is rebuilt once and the recorder remapped in one pass. The
@@ -335,7 +342,12 @@ uses object-height fitting. Exact Hancom layout comparison remains open.
 Document page numbering starts from `DocHeader.properties.start_numbers[0]` (1 when 0), and every page
 completion path passes through `PageNumberState::finish` before incrementing by one. A paragraph's
 page number controls are applied after the page break decision, so a control on the first paragraph of
-a new page cannot pollute the previous page.
+a new page cannot pollute the previous page. The page of a paragraph without saved lines may be known
+only when its first line is placed, or when the inline table that is its one line moves whole. The page
+that is left then closes with its own number and the controls are applied again on the new page. The
+paragraph of such a table also takes its list marker and its top border along, and is drawn like one
+that starts the page (#1001). An inline table never splits between rows. A table in the text flow is an object of its
+paragraph's own text line, whose page keeps the controls, the marker and the top border.
 
 - `pgnp`: the low 8 bits of `props` are the number format and bits 8 to 11 the position. Positions 1
   to 6 are top and bottom, left, center and right; 7 to 10 are outside and inside, mirroring by odd

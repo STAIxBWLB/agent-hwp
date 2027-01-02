@@ -288,7 +288,7 @@ pub(crate) fn ensure_anchor_shift_allowed(
     Ok(())
 }
 
-fn replacement_chars(to: &str) -> Vec<HwpChar> {
+pub(crate) fn replacement_chars(to: &str) -> Vec<HwpChar> {
     to.replace("\r\n", "\n")
         .chars()
         .filter_map(|c| match c {

@@ -155,6 +155,31 @@ fn hwpunit_to_mm(units: i64) -> f32 {
     (units as f64 * 25.4 / f64::from(hwp_model::HwpUnit::PER_INCH)) as f32
 }
 
+/// Whether the blocks go in front of the body paragraph that `target` starts with. In a cell of a
+/// table there, they stand behind its column definition on either side of the cell's paragraph.
+fn before_the_body_paragraph(target: &SegmentPath, before: bool) -> bool {
+    before && target.indices.len() == 1
+}
+
+/// The column definition in effect at the insertion position: the last one at or before paragraph
+/// `at`, or before it only when the blocks go in front of it.
+fn column_def_at(
+    section: &hwp_model::Section,
+    at: usize,
+    before: bool,
+) -> Option<&hwp_model::ColumnDef> {
+    section
+        .paragraphs
+        .iter()
+        .take(if before { at } else { at.saturating_add(1) })
+        .flat_map(|paragraph| &paragraph.controls)
+        .filter_map(|control| match control {
+            Control::Generic(generic) => generic.column_def.as_ref(),
+            _ => None,
+        })
+        .next_back()
+}
+
 /// Width in HWPUNIT of one text column of `section` at its top-level paragraph `at`, given the
 /// full body width: the column definition in effect there, which is the last one at or before
 /// that paragraph (a section may change its layout partway). A `before` insertion lands ahead
@@ -175,17 +200,9 @@ fn column_width_hwp(
     before: bool,
     body: i64,
 ) -> Option<i64> {
-    let def = section
-        .paragraphs
-        .iter()
-        .take(if before { at } else { at.saturating_add(1) })
-        .flat_map(|paragraph| &paragraph.controls)
-        .filter_map(|control| match control {
-            Control::Generic(generic) => generic.column_def.as_ref(),
-            _ => None,
-        })
-        .next_back();
-    let Some(def) = def else { return Some(body) };
+    let Some(def) = column_def_at(section, at, before) else {
+        return Some(body);
+    };
     let count = i64::from(def.count.max(1));
     if count == 1 {
         return Some(body);
@@ -203,9 +220,9 @@ fn column_width_hwp(
     Some((body - i64::from(def.gap) * (count - 1)) / count)
 }
 
-/// The body width of `page` in HWPUNIT: the paper's horizontal extent less the left and right
-/// margins and the gutter, whatever the binding. A negative margin or gutter has no meaning and yields `None`. The sum runs in i64, since every
-/// number comes from the document.
+/// The body width of `page` in HWPUNIT, by the rule the renderer and the line caches use
+/// (`PageDef::body_width`). A negative margin or gutter has no meaning and yields `None`. Margins
+/// wider than the paper give a width of zero or less, which `check_target` refuses.
 pub fn page_body_width(page: &hwp_model::PageDef) -> Option<i64> {
     if [page.margin_left.0, page.margin_right.0, page.gutter.0]
         .iter()
@@ -213,12 +230,7 @@ pub fn page_body_width(page: &hwp_model::PageDef) -> Option<i64> {
     {
         return None;
     }
-    Some(
-        i64::from(page.paper().0)
-            - i64::from(page.margin_left.0)
-            - i64::from(page.margin_right.0)
-            - i64::from(page.gutter.0),
-    )
+    Some(i64::from(page.body_width()))
 }
 
 /// Limit this phase to the body and table cells, and return the width in mm of the text column
@@ -241,6 +253,7 @@ fn check_target(doc: &Document, target: &SegmentPath, before: bool) -> Result<f3
         None => DEFAULT_CONTAINER_MM,
         Some(page) => {
             let body = page_body_width(&page).ok_or_else(unknown)?;
+            let before = before_the_body_paragraph(target, before);
             let column = column_width_hwp(section, first, before, body).ok_or_else(unknown)?;
             hwpunit_to_mm(column)
         }
@@ -434,6 +447,17 @@ pub fn apply_classified(
     assets: &AssetContext,
 ) -> Result<usize, Refusal> {
     let container_mm = check_target(doc, target, request.before())?;
+    // A cell ends at its margin as a text column ends at the next one.
+    let beside_a_column = target.indices.len() > 1
+        || doc
+            .sections
+            .get(target.section)
+            .zip(target.indices.first())
+            .and_then(|(section, &at)| {
+                let before = before_the_body_paragraph(target, request.before());
+                column_def_at(section, at, before)
+            })
+            .is_some_and(|def| def.count > 1);
     if request.styles.len() > 256 || request.lists.len() > 256 {
         return Err(
             "insert_blocks의 styles/lists 정의가 상한 256개를 넘습니다. 정의를 나누어 요청하세요"
@@ -519,7 +543,7 @@ pub fn apply_classified(
             blocks: request.blocks.clone(),
         }],
     };
-    validate_spec_in_width(&validation, base_dir, Some(container_mm)).map_err(|error| {
+    validate_spec_in_width(&validation, base_dir, Some(container_mm), beside_a_column).map_err(|error| {
         let message = format!("insert_blocks 블록/스타일/목록 정의가 유효하지 않습니다: {error}. DocumentSpec v1 정의를 수정한 뒤 다시 시도하세요 (삽입 위치의 폭은 {container_mm:.1}mm입니다)");
         spec_refusal(&error.issues(), &validation, container_mm, message)
     })?;
@@ -994,6 +1018,17 @@ mod tests {
             (bound - 247.0).abs() < 1.0,
             "a 10 mm gutter leaves 257 - 10 = 247 mm, got {bound} mm"
         );
+        // Facing pages and top binding (attr bits 1-2): the renderer and the line caches give the
+        // gutter no room there, so neither does this width.
+        for attr in [2, 4] {
+            let mut page = a4_page(59528, 84189, attr);
+            page.gutter = hwp_model::HwpUnit(2835);
+            let width = width_with(page);
+            assert!(
+                (width - 170.0).abs() < 1.0,
+                "attr {attr}: the renderer draws a 170 mm body, got {width} mm"
+            );
+        }
         let landscape = width_with(a4_page(59528, 84189, 1));
         assert!(
             (landscape - 257.0).abs() < 1.0,
@@ -1242,6 +1277,172 @@ mod tests {
         .expect_err("120 mm exceeds an 80 mm column");
         assert!(error.contains("layout_overflow"), "{error}");
         assert_eq!(doc, before);
+    }
+
+    /// The file stores each column of a table rounded by itself. Eighteen columns of 4.5 mm are 81 mm,
+    /// and 22968 HWPUNIT in the file: too wide for a text column of 22961 beside another one. The
+    /// full body takes them, since the seven units stay in the page margin.
+    #[test]
+    fn a_table_stored_wider_than_its_text_column_is_refused_beside_another_column() {
+        let request: InsertBlocks = serde_json::from_value(serde_json::json!({
+            "position": "after",
+            "blocks": [{"type": "table",
+                "columns": vec![serde_json::json!({"width_mm": 4.5}); 18],
+                "rows": [{"cells": vec![serde_json::json!({"blocks": []}); 18]}]}]
+        }))
+        .expect("request");
+        let none = AssetContext {
+            base_dir: None,
+            roots: &[],
+        };
+        let at = SegmentPath {
+            section: 0,
+            indices: vec![1],
+        };
+        for (count, body) in [(2, 45_922), (1, 22_961)] {
+            let mut doc = hwp_convert::from_markdown("first\n\nsecond\n");
+            let mut page = a4_page(59528, 84189, 0);
+            (page.margin_left.0, page.margin_right.0) = (6803, 59528 - 6803 - body);
+            set_page(&mut doc, page);
+            let mut columns = column_control(count);
+            if let Control::Generic(generic) = &mut columns {
+                generic.column_def.as_mut().expect("columns").gap = 0;
+            }
+            doc.sections[0].paragraphs[0].controls.push(columns);
+            let result = apply(&mut doc, &at, &request, false, &none);
+            match count {
+                1 => assert_eq!(result.map(|_| ()), Ok(())),
+                _ => {
+                    let error = result.expect_err("the table reaches the next column");
+                    assert!(error.contains("stores the total as 22968"), "{error}");
+                }
+            }
+        }
+    }
+
+    /// A table opens two columns. Its cell is beside the other column on both sides of the cell's
+    /// own paragraph, so eighteen columns of 4.5 mm do not fit there, and a picture in a merged cell
+    /// is measured against the width the file stores for it (#996).
+    #[test]
+    fn a_cell_of_the_table_that_opens_the_columns_is_beside_a_column() {
+        let dir = scratch("beside");
+        let assets = AssetContext {
+            base_dir: Some(&dir),
+            roots: &[],
+        };
+        let (mut doc, at) = doc_with_cell(22_961, [0; 4], [0; 4]);
+        let host = at.indices[0];
+        doc.sections[0].paragraphs[host]
+            .controls
+            .push(column_control(2));
+        for position in ["before", "after"] {
+            let request = serde_json::from_value(serde_json::json!({
+                "position": position,
+                "blocks": [{"type": "table",
+                    "columns": vec![serde_json::json!({"width_mm": 4.5}); 18],
+                    "rows": [{"cells": vec![serde_json::json!({"blocks": []}); 18]}]}]
+            }))
+            .expect("request");
+            let error = apply(&mut doc.clone(), &at, &request, false, &assets)
+                .expect_err("the table reaches out of the cell");
+            assert!(
+                error.contains("stores the total as 22968"),
+                "{position}: {error}"
+            );
+        }
+        // Nor do they fit when the body has one column: the cell ends at its margin there too. The
+        // outer margins of a table count: 17 * 1276 units and twice 638.
+        doc.sections[0].paragraphs[host].controls.pop();
+        doc.sections[0].paragraphs[host]
+            .controls
+            .push(column_control(1));
+        for (columns, margin) in [(18, 0.0), (17, 2.25)] {
+            let request = serde_json::from_value(serde_json::json!({
+                "position": "after",
+                "blocks": [{"type": "table",
+                    "outer_margin_mm": [margin, margin, 0.0, 0.0],
+                    "columns": vec![serde_json::json!({"width_mm": 4.5}); columns],
+                    "rows": [{"cells": vec![serde_json::json!({"blocks": []}); columns]}]}]
+            }))
+            .expect("request");
+            let error = apply(&mut doc.clone(), &at, &request, false, &assets)
+                .expect_err("the table reaches out of the cell");
+            assert!(
+                error.contains("stores the total as 22968"),
+                "{columns}: {error}"
+            );
+        }
+        // Sixteen columns of 5 mm are stored as 16 * 1417 units, less than 80 mm; 1020 is padding.
+        let merged = |width: i32| -> InsertBlocks {
+            let mm = f64::from(width) * 25.4 / 7200.0;
+            let image = serde_json::json!({"type": "image", "path": "assets/logo.png",
+                "width_mm": mm, "height_mm": 5});
+            serde_json::from_value(serde_json::json!({
+                "position": "after",
+                "blocks": [{"type": "table",
+                    "columns": vec![serde_json::json!({"width_mm": 5}); 16],
+                    "rows": [{"cells": [{"col_span": 16, "blocks": [image]}]}]}]
+            }))
+            .expect("request")
+        };
+        for columns in [2, 1] {
+            doc.sections[0].paragraphs[host].controls.pop();
+            doc.sections[0].paragraphs[host]
+                .controls
+                .push(column_control(columns));
+            apply(&mut doc.clone(), &at, &merged(21_652), false, &assets).expect("it fits");
+            let error = apply(&mut doc.clone(), &at, &merged(21_657), false, &assets)
+                .expect_err("the picture is wider than the cell");
+            assert!(error.contains("layout_overflow"), "{columns}: {error}");
+        }
+    }
+
+    /// A table in a cell of the same inserted blocks is measured as one put into a cell of the
+    /// document: seven columns of 16.23 mm are stored 32207 wide, and 32205 fit. Across the body the
+    /// stored total may pass the width by its rounding (#996).
+    #[test]
+    fn a_table_inside_an_inserted_table_fits_the_cell_as_stored() {
+        let dir = scratch("nested-stored");
+        let assets = AssetContext {
+            base_dir: Some(&dir),
+            roots: &[],
+        };
+        let (doc, at) = target();
+        let table = |count: usize, width: f32, cells: serde_json::Value| {
+            serde_json::json!({"type": "table",
+                "columns": vec![serde_json::json!({"width_mm": width}); count],
+                "rows": [{"cells": cells}]})
+        };
+        let plain = |count: usize, width: f32| {
+            table(
+                count,
+                width,
+                vec![serde_json::json!({"blocks": []}); count].into(),
+            )
+        };
+        let inside =
+            |block: serde_json::Value| serde_json::json!([{"col_span": 4, "blocks": [block]}]);
+        let insert = |blocks: serde_json::Value| {
+            let request = serde_json::json!({"position": "after", "blocks": blocks});
+            let request = serde_json::from_value(request).expect("request");
+            apply(&mut doc.clone(), &at, &request, false, &assets)
+        };
+        let error = insert(serde_json::json!([table(4, 29.3, inside(plain(7, 16.23)))]))
+            .expect_err("the table reaches out of the cell");
+        assert!(error.contains("stores the total as 32207"), "{error}");
+        let margin = |mm: f32| {
+            let mut block = plain(7, 16.2);
+            block["outer_margin_mm"] = serde_json::json!([mm, mm, 0.0, 0.0]);
+            insert(serde_json::json!([table(4, 29.3, inside(block))]))
+        };
+        margin(0.0).expect("it fits");
+        margin(0.2).expect_err("its margins reach out of the cell");
+        // The cell leaves the blocks after the table as they were.
+        insert(serde_json::json!([
+            table(4, 29.3, inside(plain(7, 16.2))),
+            plain(15, 10.0)
+        ]))
+        .expect("the rounding stays in the page margin");
     }
 
     /// A document whose first table has one cell of the given width and margins, and whose table

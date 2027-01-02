@@ -1,0 +1,744 @@
+//! #971: `ahwp render --receipt` binds one PDF to the layout and the report of the same run.
+
+use std::path::PathBuf;
+use std::process::{Command, Output};
+
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+fn sha256_hex(bytes: impl AsRef<[u8]>) -> String {
+    let digest = Sha256::digest(bytes.as_ref());
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[path = "common/temp_path.rs"]
+mod temp_path;
+
+const SCHEMA: &str = include_str!("../../../schemas/render-receipt-v1.schema.json");
+
+struct Fixture(temp_path::TempPath);
+
+impl Fixture {
+    /// `a.hwpx` and `b.hwpx`: two documents of equal length with different text.
+    fn new(name: &str) -> Self {
+        let dir = temp_path::TempPath::new("hwp-cli-render-receipt", name);
+        let _ = std::fs::remove_dir_all(&*dir);
+        std::fs::create_dir_all(&*dir).unwrap();
+        let fixture = Self(dir);
+        for (document, text) in [("a", "first"), ("b", "second one")] {
+            let markdown = format!("{document}.md");
+            std::fs::write(fixture.path(&markdown), format!("# {text}\n\n{text}\n")).unwrap();
+            let made = fixture.run(&[
+                "new",
+                "--from",
+                &markdown,
+                "-o",
+                &format!("{document}.hwpx"),
+            ]);
+            assert!(made.status.success(), "{made:?}");
+        }
+        fixture
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_ahwp"))
+            .current_dir(&*self.0)
+            .args(args)
+            .output()
+            .unwrap()
+    }
+
+    /// Renders `<name>.hwpx` to `<name>.pdf` with every companion file.
+    fn render(&self, name: &str) -> Output {
+        let file = |suffix: &str| format!("{name}{suffix}");
+        self.run(&[
+            "render",
+            &file(".hwpx"),
+            "-o",
+            &file(".pdf"),
+            "--layout-json",
+            &file("-layout.json"),
+            "--report",
+            &file("-report.json"),
+            "--receipt",
+            &file("-receipt.json"),
+            // One page each: the total page count depends on the fonts of the host.
+            "--pages",
+            "1",
+        ])
+    }
+
+    /// A run whose password line is too long to accept, so reading it is an error of its own.
+    fn run_with_long_password(&self, args: &[&str]) -> Output {
+        let line = self.path("password.txt");
+        std::fs::write(&line, "p".repeat(1 << 20)).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_ahwp"))
+            .current_dir(&*self.0)
+            .args(args)
+            .arg("--password-stdin")
+            .stdin(std::fs::File::open(&line).unwrap())
+            .output()
+            .unwrap()
+    }
+
+    /// Every name in the directory of this fixture.
+    fn names(&self) -> std::collections::BTreeSet<String> {
+        std::fs::read_dir(&*self.0)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect()
+    }
+
+    fn json(&self, name: &str) -> Value {
+        serde_json::from_slice(&std::fs::read(self.path(name)).unwrap()).unwrap()
+    }
+
+    /// What a receipt must record for the file as it is on disk now.
+    fn artifact(&self, name: &str) -> Value {
+        let bytes = std::fs::read(self.path(name)).unwrap();
+        json!({"bytes": bytes.len(), "sha256": sha256_hex(&bytes)})
+    }
+
+    /// The entries of `<name>-receipt.json` that do not match the files on disk.
+    fn mismatches(&self, name: &str) -> Vec<&'static str> {
+        let receipt = self.json(&format!("{name}-receipt.json"));
+        [
+            ("output", ".pdf"),
+            ("layout", "-layout.json"),
+            ("report", "-report.json"),
+        ]
+        .into_iter()
+        .filter(|(field, suffix)| receipt[field] != self.artifact(&format!("{name}{suffix}")))
+        .map(|(field, _)| field)
+        .collect()
+    }
+}
+
+#[test]
+fn a_receipt_records_the_files_of_one_render() {
+    let fixture = Fixture::new("records");
+    let run = fixture.render("a");
+    assert!(run.status.success(), "{run:?}");
+
+    let receipt = fixture.json("a-receipt.json");
+    let schema: Value = serde_json::from_str(SCHEMA).unwrap();
+    let validator = jsonschema::options()
+        .with_draft(jsonschema::Draft::Draft202012)
+        .build(&schema)
+        .unwrap();
+    let errors: Vec<_> = validator
+        .iter_errors(&receipt)
+        .map(|error| error.to_string())
+        .collect();
+    assert!(errors.is_empty(), "{errors:?}\n{receipt:#}");
+
+    assert_eq!(fixture.mismatches("a"), Vec::<&str>::new());
+    assert_eq!(receipt["renderer"]["version"], env!("CARGO_PKG_VERSION"));
+    let report = fixture.json("a-report.json");
+    for field in [
+        "input",
+        "dpi",
+        "total_pages",
+        "selected_pages",
+        "font_coverage",
+        "font_resolution_complete",
+    ] {
+        assert!(!report[field].is_null(), "the report has no {field}");
+        assert_eq!(receipt[field], report[field], "{field}");
+    }
+    assert_eq!(
+        receipt["input"]["sha256"],
+        fixture.artifact("a.hwpx")["sha256"]
+    );
+}
+
+/// The rename can succeed in a directory that cannot be opened for the subsequent sync.
+#[cfg(unix)]
+#[test]
+fn a_broken_warning_sink_cannot_fail_a_published_receipt() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Fixture::new("warning");
+    let dir = fixture.path("receipts");
+    std::fs::create_dir(&dir).unwrap();
+    let permissions = dir.metadata().unwrap().permissions();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o300)).unwrap();
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let run = Command::new(env!("CARGO_BIN_EXE_ahwp"))
+        .current_dir(&*fixture.0)
+        .args([
+            "render",
+            "a.hwpx",
+            "-o",
+            "a.pdf",
+            "--layout-json",
+            "a-layout.json",
+            "--report",
+            "a-report.json",
+            "--receipt",
+            "receipts/a-receipt.json",
+            "--pages",
+            "1",
+        ])
+        .stderr(writer)
+        .output();
+    std::fs::set_permissions(&dir, permissions).unwrap();
+    let run = run.unwrap();
+    let receipt = fixture.json("receipts/a-receipt.json");
+    assert_eq!(receipt["output"], fixture.artifact("a.pdf"));
+    assert_eq!(receipt["layout"], fixture.artifact("a-layout.json"));
+    assert_eq!(receipt["report"], fixture.artifact("a-report.json"));
+    assert!(run.status.success(), "failed after publication: {run:?}");
+}
+
+#[test]
+fn a_layout_from_another_render_does_not_match_the_receipt() {
+    let fixture = Fixture::new("swap");
+    for name in ["a", "b"] {
+        let run = fixture.render(name);
+        assert!(run.status.success(), "{run:?}");
+    }
+    // The control: page counts alone do not tell the two renders apart.
+    for name in ["a", "b"] {
+        let receipt = fixture.json(&format!("{name}-receipt.json"));
+        assert_eq!(receipt["selected_pages"], json!([1]), "{name}");
+    }
+
+    std::fs::copy(fixture.path("b-layout.json"), fixture.path("a-layout.json")).unwrap();
+    assert_eq!(fixture.mismatches("a"), ["layout"]);
+}
+
+#[test]
+fn a_receipt_that_cannot_bind_all_three_files_is_refused_before_writing() {
+    let fixture = Fixture::new("refused");
+    let document = std::fs::read(fixture.path("a.hwpx")).unwrap();
+    let all = |output: &'static str| {
+        [
+            "-o",
+            output,
+            "--format",
+            "pdf",
+            "--layout-json",
+            "l.json",
+            "--report",
+            "r.json",
+            "--receipt",
+            "c.json",
+        ]
+    };
+    let replacing = |flag: &str, path: &'static str| {
+        let mut options = all("o.pdf");
+        let at = options.iter().position(|option| *option == flag).unwrap();
+        options[at + 1] = path;
+        options
+    };
+    let cases: [(&[&str], &str); 14] = [
+        (&all("a.hwpx"), "INPUT"),
+        (&all("./a.hwpx"), "INPUT"),
+        (&replacing("-o", "missing/o.pdf"), "-o"),
+        (
+            &replacing("--layout-json", "missing/l.json"),
+            "--layout-json",
+        ),
+        (&replacing("--report", "missing/r.json"), "--report"),
+        (&replacing("--receipt", "missing/c.json"), "--receipt"),
+        (
+            &["-o", "o.pdf", "--report", "r.json", "--receipt", "c.json"],
+            "--layout-json",
+        ),
+        (
+            &[
+                "-o",
+                "o.pdf",
+                "--layout-json",
+                "l.json",
+                "--receipt",
+                "c.json",
+            ],
+            "--report",
+        ),
+        (
+            &[
+                "-o",
+                "o.svg",
+                "--layout-json",
+                "l.json",
+                "--report",
+                "r.json",
+                "--receipt",
+                "c.json",
+            ],
+            "--format pdf",
+        ),
+        (
+            &[
+                "-o",
+                "o.pdf",
+                "--layout-json",
+                "l.json",
+                "--report",
+                "r.json",
+                "--receipt",
+                "a.hwpx",
+            ],
+            "INPUT",
+        ),
+        (
+            &[
+                "-o",
+                "o.pdf",
+                "--layout-json",
+                "l.json",
+                "--report",
+                "r.json",
+                "--receipt",
+                "./o.pdf",
+            ],
+            "-o",
+        ),
+        (
+            &[
+                "-o",
+                "o.pdf",
+                "--layout-json",
+                "l.json",
+                "--report",
+                "r.json",
+                "--receipt",
+                "l.json",
+            ],
+            "--layout-json",
+        ),
+        (
+            &[
+                "-o",
+                "o.pdf",
+                "--layout-json",
+                "l.json",
+                "--report",
+                "r.json",
+                "--receipt",
+                "r.json",
+            ],
+            "--report",
+        ),
+        (
+            &[
+                "-o",
+                "o.pdf",
+                "--layout-json",
+                "l.json",
+                "--report",
+                "l.json",
+                "--receipt",
+                "c.json",
+            ],
+            "--layout-json",
+        ),
+    ];
+    for (options, named) in cases {
+        let mut args = vec!["render", "a.hwpx"];
+        args.extend(options);
+        let run = fixture.run(&args);
+        assert!(!run.status.success(), "{options:?} succeeded");
+        assert_eq!(
+            std::fs::read(fixture.path("a.hwpx")).unwrap(),
+            document,
+            "{options:?} replaced the input"
+        );
+        for name in ["o.pdf", "o.svg", "l.json", "r.json", "c.json"] {
+            assert!(!fixture.path(name).exists(), "{options:?} wrote {name}");
+        }
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(
+            stderr.contains(named),
+            "{options:?} must name {named}: {stderr}"
+        );
+    }
+}
+
+/// The input can also be reached through a link, whose own path differs.
+#[cfg(unix)]
+#[test]
+fn a_receipt_run_does_not_write_the_output_over_the_linked_input() {
+    let fixture = Fixture::new("linked");
+    let document = std::fs::read(fixture.path("a.hwpx")).unwrap();
+    std::os::unix::fs::symlink(fixture.path("a.hwpx"), fixture.path("a.pdf")).unwrap();
+    let run = fixture.render("a");
+    assert!(!run.status.success(), "{run:?}");
+    assert_eq!(std::fs::read(fixture.path("a.hwpx")).unwrap(), document);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(stderr.contains("INPUT"), "{stderr}");
+}
+
+#[test]
+fn a_failed_render_leaves_no_receipt() {
+    let fixture = Fixture::new("failed");
+    // A valid file name with no room for the suffix of its temporary file: the checks before the
+    // first write accept it, and its write fails after the PDF and the layout.
+    let report = "n".repeat(240);
+    let run = fixture.run(&[
+        "render",
+        "a.hwpx",
+        "-o",
+        "a.pdf",
+        "--layout-json",
+        "a-layout.json",
+        "--report",
+        &report,
+        "--receipt",
+        "a-receipt.json",
+        "--pages",
+        "1",
+    ]);
+    assert!(!run.status.success(), "{run:?}");
+    assert!(
+        fixture.path("a.pdf").exists(),
+        "the failure came too early to test a partial run"
+    );
+    assert!(!fixture.path("a-receipt.json").exists());
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(
+        stderr.contains("--report") && stderr.contains(&report),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn the_input_format_comes_from_the_content() {
+    let fixture = Fixture::new("format");
+    std::fs::copy(fixture.path("a.hwpx"), fixture.path("a.hwp")).unwrap();
+    let run = fixture.run(&[
+        "render",
+        "a.hwp",
+        "-o",
+        "a.pdf",
+        "--layout-json",
+        "a-layout.json",
+        "--report",
+        "a-report.json",
+        "--receipt",
+        "a-receipt.json",
+    ]);
+    assert!(run.status.success(), "{run:?}");
+    for name in ["a-receipt.json", "a-report.json"] {
+        assert_eq!(fixture.json(name)["input"]["format"], "hwpx", "{name}");
+    }
+}
+
+#[test]
+fn a_receipt_counts_the_font_outcomes_of_its_report() {
+    let fixture = Fixture::new("outcomes");
+    let run = fixture.render("a");
+    assert!(run.status.success(), "{run:?}");
+    let report = fixture.json("a-report.json");
+    let fonts = report["fonts"].as_array().unwrap();
+    let receipt = fixture.json("a-receipt.json");
+    let counts = receipt["font_outcomes"].as_object().unwrap();
+    for (outcome, count) in counts {
+        let listed = fonts
+            .iter()
+            .filter(|font| font["outcome"] == outcome.as_str());
+        assert_eq!(count, listed.count(), "{outcome}");
+    }
+    let counted: u64 = counts.values().map(|count| count.as_u64().unwrap()).sum();
+    assert_eq!(counted, fonts.len() as u64);
+}
+
+#[test]
+fn receipt_options_and_identical_names_are_checked_before_the_password_is_read() {
+    let fixture = Fixture::new("password");
+    let read_first = fixture.run_with_long_password(&["render", "a.hwpx", "-o", "o.pdf"]);
+    let password_error = String::from_utf8_lossy(&read_first.stderr).into_owned();
+    assert!(!read_first.status.success(), "{password_error}");
+    for (options, expected) in [
+        (&["--report", "r.json"][..], "--layout-json"),
+        (&["--layout-json", "l.json", "--report", "c.json"], "c.json"),
+    ] {
+        let mut args = vec!["render", "a.hwpx", "-o", "o.pdf", "--receipt", "c.json"];
+        args.extend(options);
+        let run = fixture.run_with_long_password(&args);
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(!run.status.success(), "{stderr}");
+        assert!(stderr.contains(expected), "{stderr}");
+        assert_ne!(stderr, password_error);
+    }
+}
+
+/// The same paths again, with nothing wrong but the earlier receipt: every file stays as it was.
+#[test]
+fn a_rerun_over_an_earlier_receipt_is_refused_and_changes_nothing() {
+    let fixture = Fixture::new("rerun");
+    assert!(fixture.render("a").status.success());
+    // Another document at the input path, so a run that went on would change the files.
+    std::fs::copy(fixture.path("b.hwpx"), fixture.path("a.hwpx")).unwrap();
+    let files = ["a.pdf", "a-layout.json", "a-report.json", "a-receipt.json"];
+    let read = || files.map(|name| std::fs::read(fixture.path(name)).unwrap());
+    let before = read();
+    let run = fixture.render("a");
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(!run.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("--receipt") && stderr.contains("a-receipt.json"),
+        "{stderr}"
+    );
+    assert!(read() == before, "{stderr}");
+
+    std::fs::remove_file(fixture.path("a-receipt.json")).unwrap();
+    let run = fixture.render("a");
+    assert!(run.status.success(), "{run:?}");
+    assert_eq!(fixture.mismatches("a"), Vec::<&str>::new());
+}
+
+#[test]
+fn a_run_that_fails_before_it_draws_leaves_no_receipt() {
+    let fixture = Fixture::new("early");
+    std::fs::write(fixture.path("broken.hwpx"), b"not a document").unwrap();
+    for (input, pages) in [
+        ("a.hwpx", "99999"),
+        ("broken.hwpx", "1"),
+        ("none.hwpx", "1"),
+    ] {
+        let run = fixture.run(&[
+            "render",
+            input,
+            "-o",
+            "a.pdf",
+            "--layout-json",
+            "a-layout.json",
+            "--report",
+            "a-report.json",
+            "--receipt",
+            "a-receipt.json",
+            "--pages",
+            pages,
+        ]);
+        assert!(!run.status.success(), "{input} {pages}: {run:?}");
+        assert!(
+            !fixture.path("a-receipt.json").exists(),
+            "{input} {pages} left a receipt"
+        );
+    }
+}
+
+/// Whatever is at the receipt path stays: no content makes a file the run may replace.
+#[test]
+fn nothing_at_the_receipt_path_is_replaced() {
+    let fixture = Fixture::new("occupied");
+    assert!(fixture.render("b").status.success());
+    let receipt = std::fs::read(fixture.path("b-receipt.json")).unwrap();
+    // A job template with every field of the contract and no values yet.
+    let mut template = fixture.json("b-receipt.json");
+    template["output"] = json!({"bytes": 0, "sha256": ""});
+    let template = serde_json::to_vec(&template).unwrap();
+    let path = fixture.path("a-receipt.json");
+    let refused = |what: &str| {
+        let run = fixture.render("a");
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(!run.status.success(), "{what}: {stderr}");
+        assert!(
+            stderr.contains("--receipt") && stderr.contains("a-receipt.json"),
+            "{what}: {stderr}"
+        );
+        for name in ["a.pdf", "a-layout.json", "a-report.json"] {
+            assert!(!fixture.path(name).exists(), "{what} wrote {name}");
+        }
+    };
+    for (what, content) in [
+        ("a template", template.as_slice()),
+        ("a receipt", &receipt),
+        ("notes", b"plain notes"),
+        ("an empty file", b""),
+    ] {
+        std::fs::write(&path, content).unwrap();
+        refused(what);
+        assert_eq!(std::fs::read(&path).unwrap(), content, "{what}");
+    }
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    refused("a directory");
+    assert!(path.is_dir());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_at_the_receipt_path_is_refused() {
+    let fixture = Fixture::new("link");
+    let kept = fixture.path("kept.json");
+    std::fs::write(&kept, b"mine").unwrap();
+    for target in ["kept.json", "nowhere.json"] {
+        let link = fixture.path("a-receipt.json");
+        std::os::unix::fs::symlink(target, &link).unwrap();
+        let run = fixture.render("a");
+        assert!(!run.status.success(), "{target}: {run:?}");
+        assert_eq!(std::fs::read(&kept).unwrap(), b"mine");
+        assert!(!fixture.path("nowhere.json").exists());
+        assert!(!fixture.path("a.pdf").exists(), "{target}");
+        assert_eq!(std::fs::read_link(&link).unwrap(), PathBuf::from(target));
+        std::fs::remove_file(&link).unwrap();
+    }
+}
+
+/// One name in two Unicode spellings. APFS treats them as one file; ext4 and NTFS as two.
+const NFC_NAME: &str = "\u{d55c}\u{ae00}.json";
+const NFD_NAME: &str = "\u{1112}\u{1161}\u{11ab}\u{1100}\u{1173}\u{11af}.json";
+
+/// Where the volume makes the receipt and a file that this run replaces one name, the run stops
+/// before it writes: another process could put a file there while the page is drawn.
+#[test]
+fn a_receipt_name_the_volume_folds_with_another_file_is_refused_before_writing() {
+    let fixture = Fixture::new("folded");
+    std::fs::write(fixture.path(NFC_NAME), "x").unwrap();
+    let folds = fixture.path(NFD_NAME).exists();
+    std::fs::remove_file(fixture.path(NFC_NAME)).unwrap();
+    let before = fixture.names();
+    for (flag, [pdf, layout, report]) in [
+        ("-o", [NFC_NAME, "l.json", "r.json"]),
+        ("--layout-json", ["o.pdf", NFC_NAME, "r.json"]),
+        ("--report", ["o.pdf", "l.json", NFC_NAME]),
+    ] {
+        let run = fixture.run(&[
+            "render",
+            "a.hwpx",
+            "-o",
+            pdf,
+            "--format",
+            "pdf",
+            "--layout-json",
+            layout,
+            "--report",
+            report,
+            "--receipt",
+            NFD_NAME,
+            "--pages",
+            "1",
+        ]);
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        if folds {
+            assert!(!run.status.success(), "{flag}: {stderr}");
+            assert!(
+                stderr.contains("--receipt") && stderr.contains(flag),
+                "{flag}: {stderr}"
+            );
+            assert_eq!(fixture.names(), before, "{flag}: {stderr}");
+        } else {
+            assert!(run.status.success(), "{flag}: {stderr}");
+            for name in [pdf, layout, report, NFD_NAME] {
+                std::fs::remove_file(fixture.path(name)).unwrap();
+            }
+        }
+    }
+
+    // With a distinct receipt name the other two names may first coincide once the
+    // layout exists. A late refusal must preserve the layout and leave no receipt.
+    let run = fixture.run(&[
+        "render",
+        "a.hwpx",
+        "-o",
+        "a.pdf",
+        "--layout-json",
+        NFC_NAME,
+        "--report",
+        NFD_NAME,
+        "--receipt",
+        "fresh.json",
+    ]);
+    if folds {
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(!run.status.success(), "{stderr}");
+        assert!(
+            stderr.contains("--layout-json") && stderr.contains("--report"),
+            "{stderr}"
+        );
+        assert!(!fixture.path("fresh.json").exists());
+        if fixture.path(NFC_NAME).exists() {
+            assert_eq!(fixture.json(NFC_NAME)["contract"], "hwp-render-layout-v1");
+        }
+    } else {
+        assert!(run.status.success(), "{run:?}");
+        let receipt = fixture.json("fresh.json");
+        assert_eq!(receipt["layout"], fixture.artifact(NFC_NAME));
+        assert_eq!(receipt["report"], fixture.artifact(NFD_NAME));
+    }
+}
+
+/// A metadata check can report the occupied name even when the content cannot be opened.
+#[test]
+fn an_unreadable_receipt_is_refused_by_name() {
+    let fixture = Fixture::new("unreadable");
+    let path = fixture.path("a-receipt.json");
+    std::fs::write(&path, b"keep").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    }
+    #[cfg(windows)]
+    let _exclusive = {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::File::options()
+            .read(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap()
+    };
+    let run = fixture.render("a");
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(!run.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("--receipt 경로에 이미") && stderr.contains("a-receipt.json"),
+        "{stderr}"
+    );
+    assert!(!fixture.path("a.pdf").exists());
+}
+
+#[test]
+fn a_run_leaves_only_the_files_it_names() {
+    let fixture = Fixture::new("names");
+    let mut expected = fixture.names();
+    assert!(fixture.render("a").status.success());
+    expected
+        .extend(["a.pdf", "a-layout.json", "a-report.json", "a-receipt.json"].map(String::from));
+    assert_eq!(fixture.names(), expected);
+}
+
+#[test]
+fn a_pdf_that_cannot_be_written_is_named_with_the_missing_receipt() {
+    let fixture = Fixture::new("pdf");
+    // Longer than any file system accepts once the staged name is added.
+    let output = format!("{}.pdf", "n".repeat(240));
+    let run = fixture.run(&[
+        "render",
+        "a.hwpx",
+        "-o",
+        &output,
+        "--layout-json",
+        "a-layout.json",
+        "--report",
+        "a-report.json",
+        "--receipt",
+        "a-receipt.json",
+        "--pages",
+        "1",
+    ]);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(!run.status.success(), "{stderr}");
+    assert!(stderr.contains("-o "), "{stderr}");
+    assert!(stderr.contains(&output), "{stderr}");
+    assert!(stderr.contains("영수증"), "{stderr}");
+    assert!(!fixture.path("a-receipt.json").exists());
+}
+
+#[test]
+fn the_receipt_schema_is_pinned() {
+    // Published contract: a change to v1 needs a new schema version, not a new digest.
+    assert_eq!(
+        sha256_hex(SCHEMA),
+        "fdea2a13e4890bc96ec4b18aa0aeb9ecb330b03186c252c9114f1ad4f2429057"
+    );
+}
