@@ -79,8 +79,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   saved lines, a paragraph whose only content is such a table kept the height of an empty text line,
   so the next paragraph started lower in the preview than in the converted `.hwp`, and a table that
   fits at the page end moved to the next page. So did the columns after a page area that ends with
-  such a table. Beside a list number, and in a section with notes, the line keeps the height of its
-  text.
+  such a table. Beside a list number, in a section with notes and in a document with a keep rule, the
+  line keeps the height of its text.
 - **An inline table that ends exactly at the page or column end stays there in the preview** (#987): a
   rounding difference could move the table to the next page or column although the line cache keeps it,
   or leave out a floating object in one of its cells. The fit is now decided in whole HWPUNIT, as in the
