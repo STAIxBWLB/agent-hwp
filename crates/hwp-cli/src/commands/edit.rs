@@ -5802,43 +5802,6 @@ fn clear_raw_paragraph_instance_ids(records: &mut [hwp_model::OpaqueRecord]) {
     }
 }
 
-/// The HWP5 writer gives a header or footer list without a list header one sized from the page,
-/// but only in a document that carries images. Absent and synthesized are the same content, so
-/// both project to absent. Any other list header, and any other raw record, stays significant.
-/// Runs after [`canonicalize_hwp_generic`], which reduces a re-read raw list to its list header
-/// with a zeroed paragraph count.
-fn clear_synthesized_head_foot_list_headers(
-    paragraph: &mut hwp_model::Paragraph,
-    page: &hwp_model::PageDef,
-) {
-    for control in &mut paragraph.controls {
-        let hwp_model::Control::Generic(generic) = control else {
-            continue;
-        };
-        let [list] = generic.paragraph_lists.as_mut_slice() else {
-            continue;
-        };
-        let Some(mut synthesized) = hwp5::write::synthesized_head_foot_list_header(
-            &generic.ctrl_id,
-            list.paragraphs.len(),
-            page,
-        ) else {
-            continue;
-        };
-        match generic.raw_children.as_slice() {
-            [] => {}
-            [record] if record.children.is_empty() && record.data == list.header_data => {
-                synthesized[..4].fill(0);
-            }
-            _ => continue,
-        }
-        if list.header_data == synthesized {
-            list.header_data.clear();
-            generic.raw_children.clear();
-        }
-    }
-}
-
 fn canonicalize_hwp_generic(generic: &mut hwp_model::GenericControl) {
     if hwp5::write::is_materialized_synthesized_equation(generic) {
         generic.data.clear();
@@ -5867,9 +5830,8 @@ fn canonicalize_hwp_generic(generic: &mut hwp_model::GenericControl) {
             .extras
             .retain(|extra| !generic.raw_children.contains(extra));
     }
-    if !hwp5::write::project_raw_paragraph_list(generic)
-        && hwp5::write::note_has_redundant_raw_children(generic)
-    {
+    let counted = hwp5::write::project_raw_paragraph_list(generic);
+    if !counted && hwp5::write::note_has_redundant_raw_children(generic) {
         generic.raw_children.clear();
     }
     if matches!(&generic.ctrl_id, b"fn  " | b"en  ") {
@@ -5877,6 +5839,22 @@ fn canonicalize_hwp_generic(generic: &mut hwp_model::GenericControl) {
             if list.header_data == hwp5::write::synthesized_note_list_header(list.paragraphs.len())
             {
                 list.header_data.clear();
+            }
+        }
+    }
+    if !counted && matches!(&generic.ctrl_id, b"head" | b"foot") {
+        // The leading count is derived from the paragraphs, which are compared themselves. The
+        // raw-list projection above clears a valid one, on the re-read side only (#995). A count
+        // that the paragraphs do not have stays, so it differs; a stored 0 becomes a value that no
+        // file states, because 0 stands for the valid count here.
+        for list in &mut generic.paragraph_lists {
+            let paragraphs = u32::try_from(list.paragraphs.len()).unwrap_or(u32::MAX);
+            if let Some(count) = list.header_data.get_mut(..4) {
+                if *count == paragraphs.to_le_bytes() {
+                    count.fill(0);
+                } else if *count == [0; 4] {
+                    count.fill(0xff);
+                }
             }
         }
     }
@@ -6437,7 +6415,7 @@ fn canonical_document(
             hwp5::write::normalize_numbered_level_encoding(shape);
         }
     }
-    canonical.meta = hwp_model::DocMeta::default();
+    let meta = std::mem::take(&mut canonical.meta);
     canonical.header.id_mappings_counts.clear();
     canonical.header.properties.section_count =
         u16::try_from(canonical.sections.len()).unwrap_or(u16::MAX);
@@ -6797,6 +6775,12 @@ fn canonical_document(
         let mut id_report = hwp_model::WriteReport::new();
         hwp5::write::prepare_object_instance_ids(&mut canonical, &mut id_report)
             .expect("writer object IDs must be preparable for semantic projection");
+        // The writer states the body width and the header or footer height in the list headers
+        // the source left empty (#995). A list header that says anything else still differs.
+        // Only a converted document has its missing character shapes filled.
+        canonical.meta.source_format = meta.source_format;
+        hwp5::write::fill_section_head_foot(&mut canonical);
+        canonical.meta = hwp_model::DocMeta::default();
     }
     let mut generated_charts = std::collections::BTreeSet::new();
     for section in &mut canonical.sections {
@@ -6813,14 +6797,8 @@ fn canonical_document(
             // remain.
             first.header.break_type |= 0x03;
         }
-        let page = hwp5::write::section_page_def(section);
         for paragraph in &mut section.paragraphs {
             canonicalize_paragraph(paragraph, target, doc, &mut generated_charts);
-            if matches!(target, Some(SemanticTarget::Hwp))
-                && let Some(page) = &page
-            {
-                clear_synthesized_head_foot_list_headers(paragraph, page);
-            }
         }
     }
     let paths: std::collections::BTreeSet<_> = generated_charts
@@ -9374,7 +9352,7 @@ mod tests {
         check_header_footer_projection(serde_json::json!([]), "text");
     }
 
-    /// With an image in the document the writer fills the empty header and footer list headers.
+    /// The writer fills the empty header and footer list headers, with an image in the document too.
     #[test]
     fn hwp_header_footer_projection_accepts_the_list_header_written_with_an_image() {
         let visual = |location: serde_json::Value, placement: serde_json::Value| {
@@ -9405,7 +9383,6 @@ mod tests {
     }
 
     fn check_header_footer_projection(visuals: serde_json::Value, name: &str) {
-        let images = visuals.as_array().is_some_and(|list| !list.is_empty());
         // The expected document compose builds for a section with a default header and footer.
         let spec = serde_json::json!({
             "version": "2.1",
@@ -9462,11 +9439,7 @@ mod tests {
                 "the premise: the re-read is raw-backed"
             );
             assert!(hwp5::write::note_has_redundant_raw_children(g));
-            assert_eq!(
-                !g.paragraph_lists[0].header_data.is_empty(),
-                images,
-                "{name}"
-            );
+            assert!(!g.paragraph_lists[0].header_data.is_empty(), "{name}");
         }
         assert_eq!(
             signature(&source),
@@ -9494,6 +9467,41 @@ mod tests {
                 "formatting remains significant"
             );
 
+            // A re-read list repeats its header in the raw children; change both, as a file would.
+            let mut changed = actual.clone();
+            let g = control(&mut changed, id);
+            let header = g.paragraph_lists[0].header_data.clone();
+            g.paragraph_lists[0].header_data[8] ^= 1;
+            for raw in &mut g.raw_children {
+                if raw.data == header {
+                    raw.data[8] ^= 1;
+                }
+            }
+            assert_ne!(
+                signature(&source),
+                signature(&changed),
+                "the text width of the list remains significant"
+            );
+
+            // One paragraph under a header that declares two, or none.
+            for declared in [2, 0] {
+                let mut changed = actual.clone();
+                let g = control(&mut changed, id);
+                assert_eq!(g.paragraph_lists[0].paragraphs.len(), 1);
+                let header = g.paragraph_lists[0].header_data.clone();
+                g.paragraph_lists[0].header_data[0] = declared;
+                for raw in &mut g.raw_children {
+                    if raw.data == header {
+                        raw.data[0] = declared;
+                    }
+                }
+                assert_ne!(
+                    signature(&source),
+                    signature(&changed),
+                    "a count of {declared} that the paragraphs do not have remains significant"
+                );
+            }
+
             let mut changed = actual.clone();
             control(&mut changed, id)
                 .raw_children
@@ -9507,19 +9515,40 @@ mod tests {
                 signature(&changed),
                 "unknown raw child remains significant"
             );
+        }
+    }
 
-            let mut changed = actual.clone();
-            let g = control(&mut changed, id);
-            if images {
-                // The text width of the list header, in both places a re-read keeps it.
-                g.paragraph_lists[0].header_data[8] ^= 1;
-                g.raw_children[0].data[8] ^= 1;
-                assert_ne!(
-                    signature(&source),
-                    signature(&changed),
-                    "{name}: another list header remains significant"
-                );
-            }
+    /// The writer fills missing character shapes of a converted document only, so a native paragraph
+    /// that lost its run does not look the same as the one that has it (#995).
+    #[test]
+    fn hwp_projection_keeps_a_missing_native_character_shape_different() {
+        let source = hwp_convert::from_markdown("text\n\n| a |\n|---|\n| b |");
+        let output =
+            std::env::temp_dir().join(format!("hwp995-missing-run-{}.hwp", std::process::id()));
+        hwp5::write_document(&source, &output, &hwp5::WriteOptions::default()).unwrap();
+        let native = hwp5::read_document(&output).unwrap().document;
+        std::fs::remove_file(output).unwrap();
+        fn cell(doc: &mut hwp_model::Document) -> &mut hwp_model::Paragraph {
+            (doc.sections[0].paragraphs.iter_mut())
+                .flat_map(|para| &mut para.controls)
+                .find_map(|control| match control {
+                    hwp_model::Control::Table(table) => Some(&mut table.cells[0].paragraphs[0]),
+                    _ => None,
+                })
+                .expect("a table")
+        }
+        fn body(doc: &mut hwp_model::Document) -> &mut hwp_model::Paragraph {
+            &mut doc.sections[0].paragraphs[0]
+        }
+        for paragraph in [body, cell] {
+            let mut full = native.clone();
+            paragraph(&mut full).char_shape_runs = vec![(0, hwp_model::CharShapeId(0))];
+            let mut missing = full.clone();
+            paragraph(&mut missing).char_shape_runs.clear();
+            assert_ne!(
+                semantic_signature_for(&full, Some(SemanticTarget::Hwp)),
+                semantic_signature_for(&missing, Some(SemanticTarget::Hwp)),
+            );
         }
     }
 

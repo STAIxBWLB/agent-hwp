@@ -3127,38 +3127,75 @@ fn a_converted_column_definition_carries_the_column_bit() {
     assert_eq!(marked(&edited.document), converted, "edited");
 }
 
-/// #881: the header list of a `.hwp` states the width of the body on the drawn page, without the
-/// gutter. Hangul keeps the exact difference there, not the rounded line width.
+/// #881: the header and footer lists of a `.hwp` state the width of the body on the drawn page,
+/// without the gutter, and the height of their margin. Hangul keeps the exact difference there, not
+/// the rounded line width. A document without a picture states the same values (#995).
 #[test]
 fn a_hwp_header_list_states_the_width_of_the_body() {
     let dir = workspace("header-width");
     image::RgbImage::new(4, 4)
         .save(dir.join("dot.png"))
         .unwrap();
-    for (orientation, width) in [("portrait", 42521), ("landscape", 67182)] {
-        // The writer states the width only for a document with a picture.
-        let image = json!({"type":"image","path":"dot.png","width_mm":10,"height_mm":10});
-        let mut input = spec(json!([para("Body"), image]));
-        input["page"] = json!({"width_mm":210,"height_mm":297,"orientation":orientation,
-            "margin_left_mm":20,"margin_right_mm":20,"gutter_mm":20});
-        input["sections"][0]["header"] = json!({"default":[para("Header")]});
-        let doc = compose(&dir, &input, "header.hwpx");
-        let path = dir.join("header.hwp");
-        hwp5::write_document(&doc, &path, &hwp5::WriteOptions::default()).unwrap();
+    let path = dir.join("header.hwp");
+    // The header and footer list headers of `doc` as its `.hwp` records keep them.
+    let written = |doc: &Document, edited: bool| -> Vec<Vec<u8>> {
+        let options = hwp5::WriteOptions {
+            edited,
+            ..Default::default()
+        };
+        hwp5::write_document(doc, &path, &options).unwrap();
         let doc = hwp5::read_document(&path).unwrap().document;
-        let stated: Vec<_> = doc.sections[0]
+        doc.sections[0]
             .paragraphs
             .iter()
             .flat_map(|p| &p.controls)
             .filter_map(|c| match c {
-                Control::Generic(g) if g.ctrl_id == *b"head" => {
-                    Some(&g.paragraph_lists[0].header_data)
+                Control::Generic(g) if matches!(&g.ctrl_id, b"head" | b"foot") => {
+                    Some(g.paragraph_lists[0].header_data.clone())
                 }
                 _ => None,
             })
-            .map(|data| i32::from_le_bytes(data[8..12].try_into().unwrap()))
+            .collect()
+    };
+    for (orientation, width) in [("portrait", 42521), ("landscape", 67182)] {
+        let image = json!({"type":"image","path":"dot.png","width_mm":10,"height_mm":10});
+        let lists = [json!([para("Body"), image]), json!([para("Body")])].map(|blocks| {
+            let mut input = spec(blocks);
+            input["page"] = json!({"width_mm":210,"height_mm":297,"orientation":orientation,
+                "margin_left_mm":20,"margin_right_mm":20,"gutter_mm":20,
+                "margin_header_mm":10,"margin_footer_mm":15});
+            input["sections"][0]["header"] = json!({"default":[para("Header")]});
+            input["sections"][0]["footer"] = json!({"default":[para("One"), para("Two")]});
+            let lists = written(&compose(&dir, &input, "header.hwpx"), false);
+            // Values that came from a `.hwp` stay as they are, also when they do not fit its page.
+            let mut native = hwp5::read_document(&path).unwrap().document;
+            for control in native.sections[0]
+                .paragraphs
+                .iter_mut()
+                .flat_map(|p| &mut p.controls)
+            {
+                if let Control::SectionDef(def) = control {
+                    def.page.as_mut().unwrap().margin_left.0 += 1000;
+                }
+            }
+            // An edited document takes the pass that fills the lists.
+            for edited in [false, true] {
+                assert_eq!(written(&native, edited), lists, "edited: {edited}");
+            }
+            lists
+        });
+        assert_eq!(lists[0], lists[1], "{orientation}");
+        let field =
+            |data: &[u8], at: usize| i32::from_le_bytes(data[at..at + 4].try_into().unwrap());
+        let stated: Vec<_> = lists[1]
+            .iter()
+            .map(|data| (data[0], field(data, 8), field(data, 12)))
             .collect();
-        assert_eq!(stated, [width], "{orientation}");
+        assert_eq!(
+            stated,
+            [(1, width, 2835), (2, width, 4252)],
+            "{orientation}"
+        );
     }
 }
 

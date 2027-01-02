@@ -235,6 +235,21 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   embedded `photo.png`. The same check covers the paths that `certify` and `corpus` manifests name.
 - `ahwp compose` names an unknown `section`, `paragraph`, `row` or `column` field and the fields allowed
   in its place (#983). It asked for an integer, even when the value was one.
+- A header or footer of an `.hwp` written from an `.hwpx` states the text width and height of its box
+  also when the document has no picture. Before, the box was written without them unless a picture or
+  other embedded data was in the document ([#995](https://github.com/STAIxBWLB/agent-hwp/issues/995)).
+- When an `.hwp` is written from an `.hwpx` with a text box, whose paragraphs move into the text around
+  it, the styles and lines after the box in its paragraph start at the right character, and a header
+  or footer that held the box states the right number of paragraphs. An empty header, footer or note
+  gets the one blank paragraph its box states, with a line when `ahwp` lays the document out. A blank
+  paragraph written with a single tag (`<hp:p/>`) is read everywhere. The text of a box that moves has
+  lines at its new place when `ahwp` lays the document out, so the preview does not start a page there.
+  A caption below an inline table of which only some paragraphs have saved lines counts with its whole
+  height when `ahwp` lays out the line of the table. A table cell
+  without a paragraph gets a blank one, as Hangul needs.
+  `ahwp merge` with an `.hwp` first keeps the text of a text box in a caption of the `.hwpx` and the
+  plain caption of a group it cannot write, and gives its blank cells a character shape
+  ([#995](https://github.com/STAIxBWLB/agent-hwp/issues/995)).
 - An `.hwp` converted from an `.hwpx` marks every body paragraph that defines columns, as Hangul and
   `ahwp compose` do. Before, only the first paragraph of a section had the mark
   ([#1007](https://github.com/STAIxBWLB/agent-hwp/issues/1007)).

@@ -108,14 +108,21 @@ synth_gso      = meta.source_format != "hwp5" || has_synthesizable_gso(doc)
 synthesize     = synth_pictures || synth_gso || opts.edited
 ```
 
-- `has_synthesizable_picture`: true when a `Picture` has empty `extras` (that is, it holds no hwp5
+- `has_synthesizable_picture` (in the code `has_synthesizable_picture_or_equation`): true when a new
+  equation has no hwp5 records, or when a `Picture` has empty `extras` (that is, it holds no hwp5
   shape records). **A picture newly inserted by editing** must be synthesized even for an hwp5 origin,
   or strip drops it.
 - `has_synthesizable_gso`: true when a control has `ctrl_id != "gso "` yet carries `gso_shapes`
-  (a structured shape created by the hwpx reader).
+  (a structured shape created by the hwpx reader), or cannot be written but has a caption, whose text
+  moves into the body (#995).
 - `opts.edited`: an hwp5 original was read, modified and is being written back. Picture
   re-synthesis (`synthesize_pictures`) is **not** done (the shape records already exist), but the
   paragraph invariants and line layout must be re-established.
+
+Before either drawing pass, `fill_section_head_foot` fills the missing list headers of headers and
+footers and the paragraph of an empty list (#995). When the CLI lays out the lines, it fills the empty
+lists and moves the text of unwritable boxes and captions first (`hoist_unwritable_text`), so the moved
+paragraphs get lines at their new place.
 
 ### What happens when synthesize = true (the synthesis path)
 
@@ -405,8 +412,10 @@ parity remains unverified.
 
 An empty LIST_HEADER for a header or footer (head/foot) is filled by `fill_head_foot_list_header` with
 the section PageDef dimensions (textWidth = the body width, textHeight = the header or footer margin)
-(the 34B `HEADER_LIST_HEADER_TEMPLATE`, patching only paraCount with the real paragraph count).
-Without it, strip drops the header entirely.
+(the 34B `HEADER_LIST_HEADER_TEMPLATE` with the real paragraph count, attribute 0 and these two
+sizes). A section without a PageDef gets the template with the paragraph count alone. Whether strip
+drops the header depends on its control data, not on the LIST_HEADER: the HWPX reader supplies eight
+bytes, and an empty one with a list gets four.
 
 ---
 
@@ -440,16 +449,19 @@ SHAPE_COMPONENT. Re-synthesizing from a genuine template was judged corrupt in H
 line template for a rectangle, 13B off from the genuine 239B). With no way to self-validate, the
 approach switched to **safe degradation** (`degrade_hwpx_gso`, write.rs:467):
 
-- **A text box (with text)**: its paragraphs are hoisted into the body after the host paragraph
-  (preserving the text), and the shape wrapper is omitted.
+- **A text box (with a paragraph, blank or not)**: its paragraphs are hoisted into the body after the
+  host paragraph (preserving the text), and the shape wrapper is omitted.
 - **An unsupported wrapper with caption content**: its caption paragraphs, including synthesized
   pictures, are hoisted after the host paragraph along with any text-box paragraphs. The original
   wrapper and caption placement are lost; `OpaqueControlUnrepresentable` remains in the typed loss
   report, so `--strict` refuses publication.
 - **Purely decorative (no body or caption content)**: left for `strip_unwritable_pictures` to drop.
 
-When hoisting, the ExtCtrl character of the removed control is deleted with `chars.retain` and the
-remaining `ctrl_index` values are remapped (the same logic as strip).
+When hoisting, `remove_chars_rebasing` deletes the ExtCtrl character of the removed control and moves
+the later character-shape and line starts with it, and the remaining `ctrl_index` values are remapped
+(the same logic as strip). A list that gains the paragraphs of a text box restates its paragraph count.
+A cell, caption or other list inside a control that gains them drops all its saved lines, so it is laid
+out again as a whole.
 `글상자_hwpx출신_안전저하_텍스트보존` in `synth.rs` prevents a regression.
 
 ---

@@ -745,19 +745,9 @@ fn 하이퍼링크_생성_이진_왕복() {
     );
 }
 
-/// HWPX text boxes (structured shapes plus paragraphs) degrade safely: native Hangul
-/// rejected synthesized SHAPE_COMPONENT records (check 25), so text is hoisted into
-/// the body and the shape wrapper omitted. Text survives; no gso/shape records remain.
-#[test]
-fn 글상자_hwpx출신_안전저하_텍스트보존() {
-    use hwp_model::{CharShapeId, Control, GenericControl, HwpChar, Paragraph, ParagraphList};
-
-    let mut doc = hwp_convert::from_markdown("본문 문단\n\n둘째 문단");
-    let boxed = Paragraph {
-        chars: "상자속글".chars().map(HwpChar::Text).collect(),
-        char_shape_runs: vec![(0, CharShapeId(0))],
-        ..Default::default()
-    };
+/// A text box in the form produced by the HWPX reader.
+fn text_box(paragraphs: Vec<hwp_model::Paragraph>) -> hwp_model::GenericControl {
+    use hwp_model::{GenericControl, ParagraphList};
     let shape = hwp_model::ShapeGeom {
         placement: None,
         kind: hwp_model::ShapeKind::Rect,
@@ -780,12 +770,12 @@ fn 글상자_hwpx출신_안전저하_텍스트보존() {
         text_margins: None,
         text_vert_align: None,
     };
-    let gso = GenericControl {
+    GenericControl {
         ctrl_id: *b"rect", // The form produced by the HWPX reader.
         data: Vec::new(),
         paragraph_lists: vec![ParagraphList {
             header_data: Vec::new(),
-            paragraphs: vec![boxed],
+            paragraphs,
         }],
         extras: Vec::new(),
         raw_children: Vec::new(),
@@ -796,7 +786,23 @@ fn 글상자_hwpx출신_안전저하_텍스트보존() {
         hwpx_raw_xml: None,
         chart: None,
         container_box: None,
+    }
+}
+
+/// HWPX text boxes (structured shapes plus paragraphs) degrade safely: native Hangul
+/// rejected synthesized SHAPE_COMPONENT records (check 25), so text is hoisted into
+/// the body and the shape wrapper omitted. Text survives; no gso/shape records remain.
+#[test]
+fn 글상자_hwpx출신_안전저하_텍스트보존() {
+    use hwp_model::{CharShapeId, Control, HwpChar, Paragraph};
+
+    let mut doc = hwp_convert::from_markdown("본문 문단\n\n둘째 문단");
+    let boxed = Paragraph {
+        chars: "상자속글".chars().map(HwpChar::Text).collect(),
+        char_shape_runs: vec![(0, CharShapeId(0))],
+        ..Default::default()
     };
+    let gso = text_box(vec![boxed]);
     // Attach an ExtCtrl code-11 anchor and control to the second paragraph.
     let para = &mut doc.sections[0].paragraphs[1];
     let idx = para.controls.len() as u32;
@@ -833,6 +839,588 @@ fn 글상자_hwpx출신_안전저하_텍스트보존() {
     assert!(!has_gso, "gso 래퍼는 저하로 제거돼야");
     // The corrupting payload-free control drop is replaced by text hoisting.
     assert!(!reread.plain_text().is_empty(), "유효 문서(빈 본문 아님)");
+}
+
+/// An empty text box is lost as a decoration, whether the reader gave it an empty list or none (#995).
+#[test]
+fn an_empty_text_box_is_reported_the_same_with_and_without_a_list() {
+    use hwp_model::{Control, HwpChar};
+
+    let [with, without] = [true, false].map(|list| {
+        let mut doc = hwp_convert::from_markdown("text");
+        doc.meta.source_format = "hwpx".to_string();
+        let mut gso = text_box(Vec::new());
+        if !list {
+            gso.paragraph_lists.clear();
+        }
+        let para = &mut doc.sections[0].paragraphs[0];
+        para.chars.push(HwpChar::ExtCtrl {
+            code: 11,
+            ctrl_id: *b"rect",
+            payload: vec![0; 12],
+            ctrl_index: Some(para.controls.len() as u32),
+        });
+        para.controls.push(Control::Generic(gso));
+        let out = tmp(&format!("empty_box_{list}.hwp"));
+        let options = hwp5::WriteOptions::default();
+        let report = hwp5::write_document_with_report(&doc, &out, &options).unwrap();
+        (report.warnings, report.preservation)
+    });
+    assert_eq!(with, without);
+    assert!(!with.1.is_lossless(), "the lost box is reported");
+}
+
+/// A blank paragraph is the content of a text box as text is: it moves into the body, and the lost
+/// wrapper is a warning. Only a box without a paragraph is a lost decoration (#995).
+#[test]
+fn a_text_box_with_a_blank_paragraph_is_moved() {
+    use hwp_model::{Control, HwpChar, Paragraph};
+
+    for (paragraphs, moved) in [(Vec::new(), 0), (vec![Paragraph::default()], 1)] {
+        let mut doc = hwp_convert::from_markdown("text");
+        doc.meta.source_format = "hwpx".to_string();
+        let count = doc.sections[0].paragraphs.len();
+        let para = &mut doc.sections[0].paragraphs[0];
+        para.chars.push(HwpChar::ExtCtrl {
+            code: 11,
+            ctrl_id: *b"rect",
+            payload: vec![0; 12],
+            ctrl_index: Some(para.controls.len() as u32),
+        });
+        para.controls.push(Control::Generic(text_box(paragraphs)));
+        let out = tmp(&format!("blank_box_{moved}.hwp"));
+        let options = hwp5::WriteOptions::default();
+        let report = hwp5::write_document_with_report(&doc, &out, &options).unwrap();
+        assert_eq!(report.preservation.is_lossless(), moved == 1, "{moved}");
+        let reread = hwp5::read_document(&out).unwrap().document;
+        assert_eq!(reread.sections[0].paragraphs.len(), count + moved);
+    }
+}
+
+/// A cell, text list or caption that gains the text of a box keeps none of its saved lines: with
+/// those of the other paragraphs only, its height would be that of the last saved line (#995).
+#[test]
+fn a_list_that_gains_the_text_of_a_box_is_laid_out_again() {
+    use hwp_model::{
+        Caption, CaptionDirection, CaptionSide, Control, HwpChar, LineSeg, Paragraph, ParagraphList,
+    };
+
+    let saved = |text: &str| {
+        let mut para = plain_text_paragraph(text);
+        para.line_segs = vec![LineSeg {
+            text_start: 0,
+            v_pos: 0,
+            line_height: 1000,
+            text_height: 1000,
+            baseline_gap: 850,
+            line_spacing: 600,
+            col_start: 0,
+            seg_width: 20000,
+            flags: 0,
+        }];
+        para
+    };
+    let list = |boxed: bool| {
+        let mut first = saved("first");
+        if boxed {
+            first.chars.push(HwpChar::ExtCtrl {
+                code: 11,
+                ctrl_id: *b"rect",
+                payload: vec![0; 12],
+                ctrl_index: Some(0),
+            });
+            let inner = Control::Generic(text_box(vec![saved("boxed")]));
+            first.controls.push(inner);
+        }
+        vec![first, saved("last")]
+    };
+    for boxed in [false, true] {
+        let mut doc = hwp_convert::from_markdown("text\n\n| a |\n|---|\n| b |");
+        doc.meta.source_format = "hwpx".to_string();
+        let caption = Caption {
+            side: CaptionSide::Bottom,
+            direction: CaptionDirection::Horizontal,
+            gap: 0,
+            width: None,
+            last_width: 0,
+            paragraphs: list(boxed),
+        };
+        let mut furniture = text_box(Vec::new());
+        furniture.ctrl_id = *b"foot";
+        furniture.gso_shapes.clear();
+        furniture.paragraph_lists = vec![ParagraphList {
+            header_data: Vec::new(),
+            paragraphs: list(boxed),
+        }];
+        for control in (doc.sections[0].paragraphs.iter_mut()).flat_map(|p| &mut p.controls) {
+            if let Control::Table(table) = control {
+                table.cells[0].paragraphs = list(boxed);
+                table.caption = Some(caption.clone());
+            }
+        }
+        let para = &mut doc.sections[0].paragraphs[0];
+        para.controls.push(Control::Generic(furniture));
+        hwp5::write::hoist_unwritable_text(&mut doc, &mut Default::default());
+        let mut lists: Vec<&[Paragraph]> = Vec::new();
+        for control in doc_controls(&doc) {
+            match control {
+                Control::Table(table) => {
+                    lists.push(&table.cells[0].paragraphs);
+                    lists.push(&table.caption.as_ref().unwrap().paragraphs);
+                }
+                Control::Generic(g) if g.ctrl_id == *b"foot" => {
+                    lists.push(&g.paragraph_lists[0].paragraphs);
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(lists.len(), 3);
+        for paragraphs in lists {
+            assert_eq!(paragraphs.len(), 2 + usize::from(boxed));
+            for para in paragraphs {
+                assert_eq!(para.line_segs.is_empty(), boxed, "{}", para.plain_text());
+            }
+        }
+    }
+}
+
+fn doc_controls(doc: &hwp_model::Document) -> Vec<&hwp_model::Control> {
+    (doc.sections[0].paragraphs.iter())
+        .flat_map(|para| &para.controls)
+        .collect()
+}
+
+/// A text box taken out of a paragraph takes its eight units along, so the later line and the later
+/// style run still start at the same character (#1009).
+#[test]
+fn a_hoisted_text_box_moves_the_later_positions_of_its_paragraph() {
+    use hwp_model::{CharShapeId, Control, HwpChar, LineSeg};
+
+    let mut doc = hwp_convert::from_markdown("first\n\nabcdef");
+    let para = &mut doc.sections[0].paragraphs[1];
+    let at = para
+        .chars
+        .iter()
+        .position(|ch| *ch == HwpChar::Text('c'))
+        .unwrap();
+    para.chars.insert(
+        at,
+        HwpChar::ExtCtrl {
+            code: 11,
+            ctrl_id: *b"rect",
+            payload: vec![0; 12],
+            ctrl_index: Some(para.controls.len() as u32),
+        },
+    );
+    para.controls
+        .push(Control::Generic(text_box(vec![plain_text_paragraph(
+            "box",
+        )])));
+    // The second line and the second style run start at `e`: four letters and one control.
+    let line = |text_start| LineSeg {
+        text_start,
+        v_pos: 0,
+        line_height: 1000,
+        text_height: 1000,
+        baseline_gap: 850,
+        line_spacing: 600,
+        col_start: 0,
+        seg_width: 40000,
+        flags: 0x60000,
+    };
+    para.line_segs = vec![line(0), line(12)];
+    para.char_shape_runs = vec![(0, CharShapeId(0)), (12, CharShapeId(1))];
+
+    let out = tmp("gso_positions.hwp");
+    hwp5::write_document(&doc, &out, &hwp5::WriteOptions::default()).unwrap();
+    let reread = hwp5::read_document(&out).unwrap().document;
+    let para = (reread.sections[0].paragraphs.iter())
+        .find(|para| para.plain_text().contains("abcdef"))
+        .unwrap();
+    let lines: Vec<u32> = para.line_segs.iter().map(|line| line.text_start).collect();
+    assert_eq!(lines, [0, 4]);
+    let runs: Vec<u32> = para.char_shape_runs.iter().map(|run| run.0).collect();
+    assert_eq!(runs, [0, 4]);
+}
+
+/// The same for every small paragraph: up to six places hold a letter, a space, a text box or a
+/// control that stays, and the style changes at each place. After the boxes are gone every position
+/// counts what is left before it, a letter keeps its style, and the control that stays is the one it
+/// was (#543, #995).
+#[test]
+fn hoisted_text_boxes_keep_every_position_and_style() {
+    use hwp_model::{CharShapeId, Control, HwpChar, LineSeg};
+
+    const PLACES: usize = 6;
+    let mut doc = hwp_convert::from_markdown("first");
+    let blank = doc.sections[0].paragraphs[0].clone();
+    doc.sections[0].paragraphs.clear();
+    let mut expected = Vec::new();
+    for code in 0..4usize.pow(PLACES as u32) {
+        let mut para = plain_text_paragraph("");
+        // Of the characters that stay: their position, their letter and their style.
+        let mut kept = Vec::new();
+        let (mut before, mut after) = (0u32, 0u32);
+        para.char_shape_runs.clear();
+        for place in 0..PLACES {
+            let style = (place % 3) as u16;
+            para.char_shape_runs.push((before, CharShapeId(style)));
+            let kind = code / 4usize.pow(place as u32) % 4;
+            let object = |ctrl_id: [u8; 4], index: usize| HwpChar::ExtCtrl {
+                code: if ctrl_id == *b"rect" { 11 } else { 17 },
+                ctrl_id,
+                payload: vec![0; 12],
+                ctrl_index: Some(index as u32),
+            };
+            let index = para.controls.len();
+            let (ch, control) = match kind {
+                0 => (HwpChar::Text('a'), None),
+                1 => (HwpChar::Text(' '), None),
+                2 => {
+                    let text = plain_text_paragraph("box");
+                    (object(*b"rect", index), Some(text_box(vec![text])))
+                }
+                _ => {
+                    let mut note = text_box(vec![plain_text_paragraph(&place.to_string())]);
+                    note.ctrl_id = *b"fn  ";
+                    note.gso_shapes.clear();
+                    note.data = vec![0; 16];
+                    (object(*b"fn  ", index), Some(note))
+                }
+            };
+            let width = ch.wchar_width();
+            before += width;
+            if kind != 2 {
+                kept.push((after, kind, style, place));
+                after += width;
+            }
+            para.chars.push(ch);
+            para.controls.extend(control.map(Control::Generic));
+        }
+        // A line starts at each place too.
+        para.line_segs = (para.char_shape_runs.iter())
+            .map(|run| LineSeg {
+                text_start: run.0,
+                v_pos: 0,
+                line_height: 1000,
+                text_height: 1000,
+                baseline_gap: 850,
+                line_spacing: 600,
+                col_start: 0,
+                seg_width: 40000,
+                flags: 0x60000,
+            })
+            .collect();
+        let starts: Vec<u32> = (0..PLACES)
+            .map(|place| (kept.iter().find(|kept| kept.3 >= place)).map_or(after, |kept| kept.0))
+            .collect();
+        expected.push((kept, starts));
+        doc.sections[0].paragraphs.push(para);
+    }
+    doc.sections[0].paragraphs.insert(0, blank);
+
+    let out = tmp("gso_positions_all.hwp");
+    hwp5::write_document(&doc, &out, &hwp5::WriteOptions::default()).unwrap();
+    let reread = hwp5::read_document(&out).unwrap().document;
+    let hosts = (reread.sections[0].paragraphs.iter().skip(1))
+        .filter(|para| para.plain_text().trim_end_matches('\n') != "box");
+    let hosts: Vec<_> = hosts.collect();
+    assert_eq!(hosts.len(), expected.len());
+    for (code, (para, (kept, starts))) in hosts.into_iter().zip(&expected).enumerate() {
+        let mut at = 0;
+        let mut chars = para.chars.iter();
+        for &(position, kind, style, place) in kept {
+            assert_eq!(at, position, "{code}");
+            let ch = chars.next().unwrap();
+            at += ch.wchar_width();
+            let run = para.char_shape_runs.iter().rfind(|run| run.0 <= position);
+            assert_eq!(run.unwrap().1.0, style, "{code}: the style at {position}");
+            match ch {
+                HwpChar::Text(' ') => assert_eq!(kind, 1, "{code}"),
+                HwpChar::Text('a') => assert_eq!(kind, 0, "{code}"),
+                HwpChar::ExtCtrl {
+                    ctrl_index: Some(index),
+                    ..
+                } => {
+                    assert_eq!(kind, 3, "{code}");
+                    let Control::Generic(note) = &para.controls[*index as usize] else {
+                        panic!("{code}: not a note");
+                    };
+                    let text = note.paragraph_lists[0].paragraphs[0].plain_text();
+                    assert_eq!(text.trim(), place.to_string(), "{code}: another control");
+                }
+                other => panic!("{code}: {other:?}"),
+            }
+        }
+        assert!(
+            (para.char_shape_runs.windows(2)).all(|pair| pair[0].0 < pair[1].0),
+            "{code}: {:?}",
+            para.char_shape_runs
+        );
+        let lines: Vec<u32> = para.line_segs.iter().map(|line| line.text_start).collect();
+        assert_eq!(&lines, starts, "{code}");
+    }
+}
+
+/// A text box in the caption of a table keeps its text when the document is an HWP5 one and no other
+/// object needs a record (#995).
+#[test]
+fn a_text_box_in_a_caption_keeps_its_text_in_an_hwp5_document() {
+    use hwp_model::{Control, HwpChar};
+
+    for source in ["hwpx", "hwp5"] {
+        let mut doc = hwp_convert::from_markdown("first\n\n| a | b |\n|---|---|\n| 1 | 2 |\n");
+        doc.meta.source_format = source.to_string();
+        let table = (doc.sections[0].paragraphs.iter_mut())
+            .flat_map(|para| &mut para.controls)
+            .find_map(|control| match control {
+                Control::Table(table) => Some(table),
+                _ => None,
+            })
+            .unwrap();
+        let mut host = plain_text_paragraph("caption");
+        host.chars.push(HwpChar::ExtCtrl {
+            code: 11,
+            ctrl_id: *b"rect",
+            payload: vec![0; 12],
+            ctrl_index: Some(0),
+        });
+        host.controls = vec![Control::Generic(text_box(vec![plain_text_paragraph(
+            "box",
+        )]))];
+        table.caption = Some(hwp_model::Caption {
+            side: hwp_model::CaptionSide::Bottom,
+            direction: hwp_model::CaptionDirection::Horizontal,
+            gap: 850,
+            width: None,
+            last_width: 20000,
+            paragraphs: vec![host],
+        });
+        let out = tmp(&format!("caption_box_{source}.hwp"));
+        let options = hwp5::WriteOptions {
+            edited: true,
+            ..Default::default()
+        };
+        hwp5::write_document(&doc, &out, &options).unwrap();
+        let reread = hwp5::read_document(&out).unwrap().document;
+        let caption = (reread.sections[0].paragraphs.iter())
+            .flat_map(|para| &para.controls)
+            .find_map(|control| match control {
+                Control::Table(table) => table.caption.as_ref(),
+                _ => None,
+            })
+            .unwrap();
+        let text: Vec<String> = (caption.paragraphs.iter())
+            .map(|para| para.plain_text().trim().to_string())
+            .collect();
+        assert_eq!(text, ["caption", "box"], "{source}");
+    }
+}
+
+fn plain_text_paragraph(text: &str) -> hwp_model::Paragraph {
+    hwp_model::Paragraph {
+        chars: text.chars().map(hwp_model::HwpChar::Text).collect(),
+        char_shape_runs: vec![(0, hwp_model::CharShapeId(0))],
+        ..Default::default()
+    }
+}
+
+/// The list header of a header counts the paragraphs written after it, also when a text box in the
+/// header left its text behind as a paragraph of its own (#995).
+#[test]
+fn a_header_counts_the_paragraph_that_a_text_box_leaves() {
+    use hwp_model::{Control, HwpChar, ParagraphList};
+
+    for ctrl_id in [*b"head", *b"foot"] {
+        let mut host = plain_text_paragraph("running");
+        host.chars.push(HwpChar::ExtCtrl {
+            code: 11,
+            ctrl_id: *b"rect",
+            payload: vec![0; 12],
+            ctrl_index: Some(0),
+        });
+        host.controls = vec![Control::Generic(text_box(vec![plain_text_paragraph(
+            "box",
+        )]))];
+        let mut furniture = text_box(Vec::new());
+        furniture.ctrl_id = ctrl_id;
+        furniture.data = vec![0; 8];
+        furniture.gso_shapes.clear();
+        furniture.paragraph_lists = vec![ParagraphList {
+            header_data: Vec::new(),
+            paragraphs: vec![host],
+        }];
+        let mut doc = hwp_convert::from_markdown("body");
+        let para = &mut doc.sections[0].paragraphs[0];
+        para.chars.insert(
+            0,
+            HwpChar::ExtCtrl {
+                code: 16,
+                ctrl_id,
+                payload: vec![0; 12],
+                ctrl_index: Some(para.controls.len() as u32),
+            },
+        );
+        para.controls.push(Control::Generic(furniture));
+
+        let out = tmp(&format!("head_count_{}.hwp", ctrl_id[0]));
+        hwp5::write_document(&doc, &out, &hwp5::WriteOptions::default()).unwrap();
+        let reread = hwp5::read_document(&out).unwrap().document;
+        let list = (reread.sections[0].paragraphs.iter())
+            .flat_map(|para| &para.controls)
+            .find_map(|control| match control {
+                Control::Generic(g) if g.ctrl_id == ctrl_id => g.paragraph_lists.first(),
+                _ => None,
+            })
+            .expect("the header or footer is kept");
+        assert_eq!(list.paragraphs.len(), 2);
+        assert_eq!(list.header_data[..2], [2, 0]);
+    }
+}
+
+/// A section without a page definition states no size. Its header is written with the template's
+/// size, whether or not the document holds a picture (#995).
+#[test]
+fn a_header_without_a_page_definition_is_kept() {
+    use hwp_model::{Control, HwpChar, ParagraphList};
+
+    let mut written = Vec::new();
+    for binary in [false, true] {
+        let mut doc = hwp_convert::from_markdown("body");
+        for para in &mut doc.sections[0].paragraphs {
+            for control in &mut para.controls {
+                if let Control::SectionDef(def) = control {
+                    def.page = None;
+                }
+            }
+        }
+        if binary {
+            doc.bin_streams.push(hwp_model::BinStream {
+                name: "BIN0001.png".into(),
+                data: vec![0; 8],
+            });
+        }
+        let mut furniture = text_box(Vec::new());
+        furniture.ctrl_id = *b"head";
+        furniture.gso_shapes.clear();
+        furniture.paragraph_lists = vec![ParagraphList {
+            header_data: Vec::new(),
+            paragraphs: vec![plain_text_paragraph("running")],
+        }];
+        let para = &mut doc.sections[0].paragraphs[0];
+        para.chars.insert(
+            0,
+            HwpChar::ExtCtrl {
+                code: 16,
+                ctrl_id: *b"head",
+                payload: vec![0; 12],
+                ctrl_index: Some(para.controls.len() as u32),
+            },
+        );
+        para.controls.push(Control::Generic(furniture));
+        let out = tmp(&format!("head_no_page_{binary}.hwp"));
+        hwp5::write_document(&doc, &out, &hwp5::WriteOptions::default()).unwrap();
+        let reread = hwp5::read_document(&out).unwrap().document;
+        let list = (reread.sections[0].paragraphs.iter())
+            .flat_map(|para| &para.controls)
+            .find_map(|control| match control {
+                Control::Generic(g) if g.ctrl_id == *b"head" => g.paragraph_lists.first(),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the header is kept, binary {binary}"));
+        assert_eq!(list.paragraphs[0].plain_text(), "running");
+        written.push(list.header_data.clone());
+    }
+    assert_eq!(written[0], written[1]);
+}
+
+/// A header, footer or note without a paragraph is written with a blank one: its LIST_HEADER
+/// states one paragraph, and one paragraph record stands behind it. One that is read from `<hp:p/>`
+/// has no character shape, and is written with one (rule A7), in an `.hwp` that took it over too.
+#[test]
+fn an_empty_header_footer_or_note_gets_the_paragraph_its_list_states() {
+    use hwp_model::{Control, HwpChar, ParagraphList};
+
+    const PARA_HEADER: u16 = 0x042;
+    const PARA_CHAR_SHAPE: u16 = 0x044;
+    const CTRL_HEADER: u16 = 0x047;
+    const LIST_HEADER: u16 = 0x048;
+    for (ctrl_id, code) in [
+        (*b"head", 16u16),
+        (*b"foot", 16),
+        (*b"fn  ", 17),
+        (*b"en  ", 17),
+    ] {
+        for (paragraphs, source) in [(0, "hwpx"), (1, "hwpx"), (0, "hwp5"), (1, "hwp5")] {
+            let name = String::from_utf8_lossy(&ctrl_id).trim().to_owned();
+            let name = format!("{name}_{paragraphs}_{source}");
+            let mut doc = hwp_convert::from_markdown("body");
+            doc.meta.source_format = source.to_string();
+            let mut control = text_box(Vec::new());
+            control.ctrl_id = ctrl_id;
+            control.gso_shapes.clear();
+            control.paragraph_lists = vec![ParagraphList {
+                header_data: Vec::new(),
+                paragraphs: vec![Default::default(); paragraphs],
+            }];
+            let para = &mut doc.sections[0].paragraphs[0];
+            para.chars.push(HwpChar::ExtCtrl {
+                code,
+                ctrl_id,
+                payload: vec![0; 12],
+                ctrl_index: Some(para.controls.len() as u32),
+            });
+            para.controls.push(Control::Generic(control));
+            let out = tmp(&format!("empty_list_{name}.hwp"));
+            let options = hwp5::WriteOptions {
+                edited: true,
+                ..Default::default()
+            };
+            hwp5::write_document(&doc, &out, &options).unwrap();
+
+            let mut file = hwp5::Hwp5Container::open(&out).unwrap();
+            let section = file.read_record_stream("/BodyText/Section0").unwrap();
+            let id: Vec<u8> = ctrl_id.iter().rev().copied().collect();
+            // (tag, level, data) of the control's record and of every record below it.
+            let mut below = Vec::new();
+            let (mut at, mut control_level) = (0, None);
+            while at + 4 <= section.len() {
+                let header = u32::from_le_bytes(section[at..at + 4].try_into().unwrap());
+                let (tag, level) = ((header & 0x3FF) as u16, (header >> 10) & 0x3FF);
+                let mut size = (header >> 20) as usize;
+                at += 4;
+                if size == 0xFFF {
+                    size = u32::from_le_bytes(section[at..at + 4].try_into().unwrap()) as usize;
+                    at += 4;
+                }
+                let data = &section[at..at + size];
+                at += size;
+                match control_level {
+                    None if tag == CTRL_HEADER && data.starts_with(&id) => {
+                        control_level = Some(level)
+                    }
+                    Some(top) if level <= top => break,
+                    Some(_) => below.push((tag, data)),
+                    None => {}
+                }
+            }
+            let list = (below.iter())
+                .find(|(tag, _)| *tag == LIST_HEADER)
+                .unwrap_or_else(|| panic!("{name}: a list header"));
+            let stated = i32::from_le_bytes(list.1[..4].try_into().unwrap());
+            let paragraphs: Vec<_> = (below.iter())
+                .filter(|(tag, _)| *tag == PARA_HEADER)
+                .collect();
+            assert_eq!((stated, paragraphs.len()), (1, 1), "{name}");
+            let shapes = below.iter().filter(|(tag, _)| *tag == PARA_CHAR_SHAPE);
+            let counted = u16::from_le_bytes(paragraphs[0].1[12..14].try_into().unwrap());
+            assert_eq!(
+                (counted, shapes.count()),
+                (1, 1),
+                "{name}: character shapes"
+            );
+        }
+    }
 }
 
 /// Style ladder (from_markdown): lists use native BULLET/NUMBERING definitions

@@ -157,6 +157,9 @@ pub fn parse_section(xml: &str) -> Result<(Section, Vec<String>)> {
                     .paragraphs
                     .push(parse_paragraph(&mut reader, &e, &mut warnings)?);
             }
+            Event::Empty(e) if e.local_name().as_ref().as_bytes() == b"p" => {
+                section.paragraphs.push(paragraph_header(&e));
+            }
             Event::Eof => break,
             _ => {}
         }
@@ -1460,17 +1463,21 @@ fn parse_caption(
     };
     loop {
         match next_event(reader)? {
-            Event::Start(e) => match e.local_name().as_ref().as_bytes() {
-                b"subList" => match attr(&e, "textDirection").as_deref() {
+            Event::Empty(e) if e.local_name().as_ref().as_bytes() == b"p" => {
+                caption.paragraphs.push(paragraph_header(&e));
+            }
+            Event::Start(e) | Event::Empty(e)
+                if e.local_name().as_ref().as_bytes() == b"subList" =>
+            {
+                match attr(&e, "textDirection").as_deref() {
                     Some("VERTICAL") => caption.direction = CaptionDirection::Vertical,
                     Some("HORIZONTAL") => caption.direction = CaptionDirection::Horizontal,
                     _ => {}
-                },
-                b"p" => caption
-                    .paragraphs
-                    .push(parse_paragraph(reader, &e, warnings)?),
-                _ => {}
-            },
+                }
+            }
+            Event::Start(e) if e.local_name().as_ref().as_bytes() == b"p" => caption
+                .paragraphs
+                .push(parse_paragraph(reader, &e, warnings)?),
             Event::End(e) if e.local_name().as_ref().as_bytes() == b"caption" => break,
             Event::Eof => break,
             _ => {}
@@ -1771,6 +1778,13 @@ fn collect_sub_lists(
                     depth += 1;
                 }
             }
+            // `<hp:subList/>` is a list without a paragraph, as `<hp:subList></hp:subList>` is.
+            Event::Empty(e) if e.local_name().as_ref().as_bytes() == b"subList" => {
+                generic.paragraph_lists.push(ParagraphList {
+                    header_data: Vec::new(),
+                    paragraphs: Vec::new(),
+                });
+            }
             Event::End(e) if e.local_name().as_ref().as_bytes() == end_name => {
                 depth -= 1;
                 if depth == 0 {
@@ -1796,6 +1810,9 @@ fn read_sub_list(reader: &mut XmlReader<'_>, warnings: &mut Vec<String>) -> Resu
             Event::Start(inner) if inner.local_name().as_ref().as_bytes() == b"p" => {
                 list.paragraphs
                     .push(parse_paragraph(reader, &inner, warnings)?);
+            }
+            Event::Empty(inner) if inner.local_name().as_ref().as_bytes() == b"p" => {
+                list.paragraphs.push(paragraph_header(&inner));
             }
             Event::End(inner) if inner.local_name().as_ref().as_bytes() == b"subList" => break,
             Event::Eof => break,
@@ -2125,42 +2142,30 @@ fn collect_shape(
         _ => {}
     };
 
+    let vert_align = |e: &BytesStart<'_>| match attr(e, "vertAlign").as_deref() {
+        Some("TOP") => Some(0),
+        Some("CENTER") => Some(1),
+        Some("BOTTOM") => Some(2),
+        _ => None,
+    };
     let mut depth = 1u32;
     loop {
         match next_event(reader)? {
+            Event::Empty(e) if e.local_name().as_ref().as_bytes() == b"subList" => {
+                text_vert_align = vert_align(&e);
+                generic.paragraph_lists.push(ParagraphList {
+                    header_data: Vec::new(),
+                    paragraphs: Vec::new(),
+                });
+            }
             Event::Empty(e) => read_attrs(&e),
             Event::Start(e) => {
                 let n = e.local_name().as_ref().as_bytes().to_vec();
                 if n == b"caption" {
                     generic.caption = Some(parse_caption(reader, &e, warnings)?);
                 } else if n == b"subList" {
-                    text_vert_align = match attr(&e, "vertAlign").as_deref() {
-                        Some("TOP") => Some(0),
-                        Some("CENTER") => Some(1),
-                        Some("BOTTOM") => Some(2),
-                        _ => None,
-                    };
-                    let mut list = ParagraphList {
-                        header_data: Vec::new(),
-                        paragraphs: Vec::new(),
-                    };
-                    loop {
-                        match next_event(reader)? {
-                            Event::Start(inner)
-                                if inner.local_name().as_ref().as_bytes() == b"p" =>
-                            {
-                                list.paragraphs
-                                    .push(parse_paragraph(reader, &inner, warnings)?);
-                            }
-                            Event::End(inner)
-                                if inner.local_name().as_ref().as_bytes() == b"subList" =>
-                            {
-                                break;
-                            }
-                            Event::Eof => break,
-                            _ => {}
-                        }
-                    }
+                    text_vert_align = vert_align(&e);
+                    let list = read_sub_list(reader, warnings)?;
                     generic.paragraph_lists.push(list);
                 } else if n == b"shapeComment" {
                     let value = read_element_text(reader, b"shapeComment")?;
@@ -3098,6 +3103,102 @@ mod image_fill_tests {
             })
             .expect("shape control");
         assert_eq!(shape.text_margins, Some([1417, 567, 283, 141]));
+    }
+
+    /// #995: a header or note whose list names no paragraph is read as an empty list, with one tag or
+    /// two. One written `<hp:p/>` is a paragraph with its own style. The text after the list is read.
+    #[test]
+    fn self_closing_lists_and_paragraphs_are_read() {
+        for (open, close) in [
+            (r#"<hp:header id="0" applyPageType="BOTH">"#, "</hp:header>"),
+            (r#"<hp:footNote number="1">"#, "</hp:footNote>"),
+        ] {
+            let text = r#"<hp:p styleIDRef="2"><hp:run><hp:t>b</hp:t></hp:run></hp:p>"#;
+            for (list, styles) in [
+                ("<hp:subList/>".to_string(), &[][..]),
+                ("<hp:subList></hp:subList>".to_string(), &[]),
+                (
+                    format!(r#"<hp:subList><hp:p styleIDRef="3"/>{text}</hp:subList>"#),
+                    &[3, 2],
+                ),
+            ] {
+                let xml = format!(
+                    r#"<hs:sec><hp:p><hp:run><hp:ctrl>{open}{list}{close}</hp:ctrl><hp:t>a</hp:t></hp:run></hp:p></hs:sec>"#
+                );
+                let (section, _) = parse_section(&xml).unwrap();
+                let Control::Generic(control) = &section.paragraphs[0].controls[0] else {
+                    panic!("{xml}")
+                };
+                let read: Vec<u16> = (control.paragraph_lists[0].paragraphs.iter())
+                    .map(|para| para.style.0)
+                    .collect();
+                assert_eq!(read, styles, "{xml}");
+                assert!(section.paragraphs[0].plain_text().ends_with('a'), "{xml}");
+            }
+        }
+    }
+
+    /// #995: a paragraph in the body, a caption or a text box reads the same with one tag as with two.
+    #[test]
+    fn a_self_closing_paragraph_is_read_in_every_list() {
+        let read = |blank: &str| {
+            let text = r#"<hp:p styleIDRef="2"><hp:run><hp:t>b</hp:t></hp:run></hp:p>"#;
+            let xml = format!(
+                r#"<hs:sec><hp:p><hp:run><hp:container id="1"><hp:sz width="6000" height="2400"/><hp:pos treatAsChar="1"/><hp:caption side="BOTTOM"><hp:subList>{blank}{text}</hp:subList></hp:caption></hp:container></hp:run></hp:p>{blank}{text}</hs:sec>"#
+            );
+            let (mut section, _) = parse_section(&xml).unwrap();
+            let Control::Generic(group) = section.paragraphs[0].controls.remove(0) else {
+                panic!("{xml}")
+            };
+            (
+                group.caption.unwrap().paragraphs,
+                section.paragraphs.split_off(1),
+            )
+        };
+        let single = read(r#"<hp:p styleIDRef="3"/>"#);
+        for list in [&single.0, &single.1] {
+            let styles = list.iter().map(|para| para.style.0);
+            assert_eq!(styles.collect::<Vec<_>>(), [3, 2]);
+        }
+        assert_eq!(single, read(r#"<hp:p styleIDRef="3"></hp:p>"#));
+        let read = |blank: &str| {
+            let xml = format!(
+                r#"<hs:sec><hp:p><hp:run><hp:rect id="1"><hp:sz width="6000" height="2400"/><hp:pos treatAsChar="1"/><hp:drawText><hp:subList vertAlign="CENTER">{blank}<hp:p styleIDRef="2"><hp:run><hp:t>b</hp:t></hp:run></hp:p></hp:subList></hp:drawText></hp:rect></hp:run></hp:p></hs:sec>"#
+            );
+            let (mut section, _) = parse_section(&xml).unwrap();
+            let Control::Generic(shape) = section.paragraphs[0].controls.remove(0) else {
+                panic!("{xml}")
+            };
+            (shape.paragraph_lists, shape.gso_shapes)
+        };
+        let single = read(r#"<hp:p styleIDRef="3"/>"#);
+        let styles = (single.0[0].paragraphs.iter()).map(|para| para.style.0);
+        assert_eq!(styles.collect::<Vec<_>>(), [3, 2]);
+        assert_eq!(single, read(r#"<hp:p styleIDRef="3"></hp:p>"#));
+    }
+
+    /// #995: an empty text area keeps its alignment and its list, so it is written again, with one
+    /// tag as with two.
+    #[test]
+    fn a_self_closing_text_area_of_a_shape_is_kept() {
+        let read = |list: &str| {
+            let xml = format!(
+                r#"<hs:sec><hp:p><hp:run><hp:rect id="1"><hp:sz width="6000" height="2400"/><hp:pos treatAsChar="1"/><hp:drawText>{list}<hp:textMargin left="1" right="2" top="3" bottom="4"/></hp:drawText></hp:rect></hp:run></hp:p></hs:sec>"#
+            );
+            let (mut section, _) = parse_section(&xml).unwrap();
+            let Control::Generic(shape) = section.paragraphs[0].controls.remove(0) else {
+                panic!("{xml}")
+            };
+            (shape.paragraph_lists, shape.gso_shapes)
+        };
+        let single = read(r#"<hp:subList vertAlign="BOTTOM"/>"#);
+        assert_eq!(single.0.len(), 1);
+        assert_eq!(single.1[0].text_vert_align, Some(2));
+        assert_eq!(single.1[0].text_margins, Some([1, 2, 3, 4]));
+        assert_eq!(
+            single,
+            read(r#"<hp:subList vertAlign="BOTTOM"></hp:subList>"#)
+        );
     }
 
     /// #672: a note's own `hp:autoNum` keeps its kind, number and format. The expected payloads

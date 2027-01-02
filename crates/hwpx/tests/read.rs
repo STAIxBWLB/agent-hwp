@@ -357,6 +357,22 @@ fn generic_shape_caption_is_parsed() {
         generic.paragraph_lists.is_empty(),
         "caption paragraphs must not be flattened into object text lists"
     );
+    // A list without a paragraph keeps its direction too.
+    let (start, end) = (
+        xml.find("<hp:subList").unwrap(),
+        xml.find("</hp:subList>").unwrap(),
+    );
+    let empty = format!(
+        "{}<hp:subList textDirection=\"HORIZONTAL\"/>{}",
+        &xml[..start],
+        &xml[end + "</hp:subList>".len()..]
+    );
+    let (section, _) = hwpx::read::section::parse_section(&empty).unwrap();
+    let Some(Control::Generic(generic)) = section.paragraphs[0].controls.first() else {
+        panic!("generic shape control");
+    };
+    let caption = generic.caption.as_ref().expect("empty caption");
+    assert_eq!(caption.direction, hwp_model::CaptionDirection::Horizontal);
 }
 
 /// The children of a group that Hangul saved have no `hp:pos` or `hp:sz` (#879): `hp:orgSz` is the

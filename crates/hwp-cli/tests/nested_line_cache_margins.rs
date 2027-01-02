@@ -730,6 +730,30 @@ fn an_inline_table_line_counts_every_line_of_its_caption() {
             "{side:?}, {paragraphs} paragraph(s) of {lines} line(s)"
         );
     }
+    // Only the first paragraph has lines, as before a blank `<hp:p/>` or the text of a box that moved
+    // here (#995). The others are laid out below them.
+    for (blank, line) in [(true, one + 1600), (false, two)] {
+        let some = |table: &mut Table, shape| {
+            caption(Bottom, 2, 2)(table, shape);
+            let paragraphs = &mut table.caption.as_mut().unwrap().paragraphs;
+            let line = |at: i32| hwp_model::LineSeg {
+                text_start: at as u32 * 2,
+                v_pos: at * 1600,
+                line_height: 1000,
+                text_height: 1000,
+                baseline_gap: 850,
+                line_spacing: 600,
+                col_start: 0,
+                seg_width: 18000,
+                flags: 0,
+            };
+            paragraphs[0].line_segs = vec![line(0), line(1)];
+            if blank {
+                paragraphs[1].chars.clear();
+            }
+        };
+        assert_eq!(table_line(&case, some), (line, line + 600), "{blank}");
+    }
     // A caption beside the table does not make its line higher.
     assert_eq!(
         [Left, Right].map(|side| table_line(&case, caption(side, 1, 2))),

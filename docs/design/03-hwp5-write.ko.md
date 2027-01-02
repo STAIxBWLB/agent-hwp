@@ -80,9 +80,11 @@ synth_gso      = meta.source_format != "hwp5" || has_synthesizable_gso(doc)
 synthesize     = synth_pictures || synth_gso || opts.edited
 ```
 
-- `has_synthesizable_picture`: `extras`가 빈 `Picture`(=hwp5 도형 레코드 미보유)가 있으면 참. **편집으로 새로 삽입된 그림**은 출처가 hwp5여도 합성해야 strip에 드롭되지 않는다.
-- `has_synthesizable_gso`: `ctrl_id != "gso "` 인데 `gso_shapes`가 있는(hwpx reader가 만든 구조화 도형) 컨트롤이 있으면 참.
+- `has_synthesizable_picture`(코드에서는 `has_synthesizable_picture_or_equation`): hwp5 레코드가 없는 새 수식이 있거나, `extras`가 빈 `Picture`(=hwp5 도형 레코드 미보유)가 있으면 참. **편집으로 새로 삽입된 그림**은 출처가 hwp5여도 합성해야 strip에 드롭되지 않는다.
+- `has_synthesizable_gso`: `ctrl_id != "gso "` 인데 `gso_shapes`가 있는(hwpx reader가 만든 구조화 도형) 컨트롤이 있거나, 쓸 수 없는데 캡션이 있어 그 텍스트를 본문으로 옮길 컨트롤이 있으면 참(#995).
 - `opts.edited`: hwp5 원본을 읽었으나 내용을 바꿔 다시 쓰는 경우. 그림 재합성(`synthesize_pictures`)은 **하지 않으나**(이미 도형 레코드 보유) 문단 불변식·줄 배치는 다시 세워야 한다.
+
+두 그리기 단계 전에 `fill_section_head_foot`이 머리말·꼬리말의 빈 리스트 헤더와 빈 리스트의 문단을 채운다(#995). CLI가 줄을 배치할 때는 먼저 빈 리스트를 채우고 쓸 수 없는 글상자와 캡션의 텍스트를 옮겨(`hoist_unwritable_text`), 옮긴 문단이 새 자리의 줄을 갖게 한다.
 
 ### synthesize=true (합성 경로)일 때 하는 일
 
@@ -299,7 +301,7 @@ hwpx의 `<hp:pic>`은 `extras`가 빈 IR `Picture`로 읽힌다. hwp5는 그림�
 원본 raw 트리가 있는 Generic의 캡션과 문단 리스트는 추출용 사본이므로 합성하지 않는다.
 비교할 genuine caption-picture 표본을 확보하지 못해 native caption-picture parity는 미검증이다.
 
-머리말/꼬리말(head/foot)의 빈 LIST_HEADER는 `fill_head_foot_list_header`가 구역 PageDef 치수(textWidth=본문폭, textHeight=머리말/꼬리말 여백)로 채운다(`HEADER_LIST_HEADER_TEMPLATE` 34B, paraCount만 실제 문단 수로 패치). 안 채우면 strip이 머리말째 드롭한다.
+머리말/꼬리말(head/foot)의 빈 LIST_HEADER는 `fill_head_foot_list_header`가 구역 PageDef 치수(textWidth=본문폭, textHeight=머리말/꼬리말 여백)로 채운다(`HEADER_LIST_HEADER_TEMPLATE` 34B에 실제 문단 수, 속성 0, 이 두 치수를 쓴다). PageDef가 없는 구역은 문단 수만 바꾼 템플릿을 쓴다. strip이 머리말을 드롭하는지는 LIST_HEADER가 아니라 컨트롤 데이터로 정해진다. HWPX reader가 8바이트를 채우고, 비어 있는데 리스트가 있으면 4바이트를 채운다.
 
 ---
 
@@ -321,13 +323,13 @@ hwp5 출신 GenericControl은 원본 자식 서브트리를 `raw_children`(Opaqu
 
 hwpx reader가 만든 도형(`ctrl_id != "gso "` + `gso_shapes` 보유)은 hwp5 SHAPE_COMPONENT가 없다. 정품 템플릿 역합성(㉒)은 한글 실기에서 손상 판정났다(라인 252B 템플릿을 사각형에 사용 → 정품 239B와 13B 어긋남). 자가검증 불가로 **안전 저하**로 전환(`degrade_hwpx_gso`, write.rs:467):
 
-- **글상자(텍스트 보유)**: 그 문단들을 host 문단 뒤 본문으로 hoist(텍스트 보존), 도형 래퍼는 생략.
+- **글상자(빈 문단이라도 문단이 있음)**: 그 문단들을 host 문단 뒤 본문으로 hoist(텍스트 보존), 도형 래퍼는 생략.
 - **캡션 내용이 있는 합성 불가 래퍼**: 합성한 그림을 포함한 캡션 문단을 글상자 문단과 함께
   host 문단 뒤 본문으로 옮긴다. 원래 래퍼와 캡션 배치는 보존하지 못한다.
   typed loss report의 `OpaqueControlUnrepresentable`을 유지하므로 `--strict`는 공개를 거부한다.
 - **순수 장식(본문·캡션 내용 없음)**: `strip_unwritable_pictures`가 드롭한다.
 
-hoist 시 제거된 컨트롤의 ExtCtrl 문자를 `chars.retain`으로 삭제하고 남은 `ctrl_index`를 재매핑한다(strip과 동일 로직). `synth.rs`의 `글상자_hwpx출신_안전저하_텍스트보존`이 회귀 방지.
+hoist 시 `remove_chars_rebasing`이 제거된 컨트롤의 ExtCtrl 문자를 삭제하고 그 뒤의 글자 모양·줄 시작 위치를 함께 옮기며, 남은 `ctrl_index`를 재매핑한다(strip과 동일 로직). 글상자 문단이 들어간 목록은 문단 수를 다시 적는다. 셀·캡션처럼 컨트롤 안에 있는 목록은 저장된 줄을 모두 버려 전체를 다시 배치한다. `synth.rs`의 `글상자_hwpx출신_안전저하_텍스트보존`이 회귀 방지.
 
 ---
 

@@ -254,9 +254,9 @@ pub(crate) fn uncached_inline_table_height(table: &Table) -> Option<i32> {
                 && caption.direction == hwp_model::CaptionDirection::Horizontal)
                 || matches!(&caption.paragraphs[..], [text] if text.line_segs.len() == 1)
         })
-        .and_then(|caption| Some((caption.gap, caption.paragraphs.last()?)))
-        .map_or(0, |(gap, text)| {
-            para_line_block(text).saturating_add(gap.max(0))
+        .filter(|caption| !caption.paragraphs.is_empty())
+        .map_or(0, |caption| {
+            stacked_line_block(&caption.paragraphs).saturating_add(caption.gap.max(0))
         });
     Some(
         table_rows_height(table, true)
@@ -2240,6 +2240,31 @@ fn para_line_block(para: &Paragraph) -> i32 {
     }
 }
 
+/// The height of a list down to the bottom of its last line. Paragraphs that had no saved lines
+/// start at the top of the list again when others kept theirs, so each such run counts below the
+/// lines before it (#995).
+// ponytail: a saved paragraph and one whose space before is at least as high as the lines kept above
+// it look the same here; `fill_list` would have to say which paragraphs it laid out.
+fn stacked_line_block(paragraphs: &[Paragraph]) -> i32 {
+    let (mut shift, mut cursor, mut end) = (0i32, 0i32, 1000i32);
+    let mut above = None;
+    for para in paragraphs {
+        let (Some(first), Some(last)) = (para.line_segs.first(), para.line_segs.last()) else {
+            continue;
+        };
+        if first.v_pos >= cursor {
+            shift = 0;
+        } else if above.is_some_and(|above| first.v_pos <= above) {
+            // Close lines can start above the end of the line before them, but not above its top.
+            shift = cursor;
+        }
+        above = Some(last.v_pos);
+        end = para_line_block(para).saturating_add(shift);
+        cursor = end.saturating_add(last.line_spacing);
+    }
+    end
+}
+
 fn line_advance_hu(base: i32, kind: u8, value: i32) -> i32 {
     let base = i64::from(base.max(0));
     let value = i64::from(value.max(0));
@@ -3394,6 +3419,37 @@ mod tests {
             col_start: 0,
             seg_width: 1000,
             flags: 0,
+        }
+    }
+
+    /// Runs of paragraphs laid out from the top of the list again count below the lines kept above
+    /// them. A list whose positions go on is as high as its last line says.
+    #[test]
+    fn a_list_laid_out_in_part_is_as_high_as_its_paragraphs_together() {
+        for (starts, height) in [
+            (&[][..], 1000),
+            (&[0], 1000),
+            (&[0, 1600, 3200], 4200),
+            (&[0, 2000], 3000),
+            (&[0, 0], 2600),
+            (&[0, 0, 1600], 4200),
+            (&[0, 1600, 0, 1600], 5800),
+            (&[0, 0, 3200], 4200),
+            // Lines closer than they are high.
+            (&[0, 800, 2400], 3400),
+            (&[0, 1600, 0, 800], 5000),
+        ] {
+            let paragraphs: Vec<_> = starts
+                .iter()
+                .map(|&start| Paragraph {
+                    line_segs: vec![LineSeg {
+                        line_spacing: 600,
+                        ..seg(start, 1000)
+                    }],
+                    ..Paragraph::default()
+                })
+                .collect();
+            assert_eq!(stacked_line_block(&paragraphs), height, "{starts:?}");
         }
     }
 
