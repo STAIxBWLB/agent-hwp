@@ -79,8 +79,77 @@ fn a_merge_of_both_formats_sizes_every_header_and_footer_list() {
     }
 }
 
-/// A header, footer or note whose list is empty in the `.hwpx`, or in the JSON of one, has a paragraph with a line in the
-/// `.hwp`, as every list of Hangul has (#995).
+/// Behind an `.hwp`, the paragraphs of an `.hwpx` are still written as those of a converted document:
+/// a blank one in a table cell has a character shape (rule A7), and the plain text in the caption of
+/// a group without drawings moves into the text, in both orders (#995).
+#[test]
+fn a_merge_writes_blank_cells_and_plain_captions_in_both_orders() {
+    use std::io::{Read as _, Write as _};
+
+    let dir = temp_path::TempPath::new("ahwp-merge-cell", "dir");
+    std::fs::create_dir(&*dir).unwrap();
+    let table = json!({"type": "table", "columns": [{"width_mm": 40}],
+        "rows": [{"height_mm": 10, "cells": [{"blocks": [paragraph("CELL")]}]}]});
+    for (name, blocks) in [
+        ("cover.hwp", json!([paragraph("cover")])),
+        ("full.hwpx", json!([paragraph("form"), table])),
+    ] {
+        let spec = json!({"version": "1.0", "sections": [{"blocks": blocks}]});
+        std::fs::write(dir.join("spec.json"), spec.to_string()).unwrap();
+        ahwp(&dir, &["compose", "spec.json", "-o", name]);
+    }
+    let mut full =
+        zip::ZipArchive::new(std::fs::File::open(dir.join("full.hwpx")).unwrap()).unwrap();
+    let mut form = zip::ZipWriter::new(std::fs::File::create(dir.join("form.hwpx")).unwrap());
+    for index in 0..full.len() {
+        let mut entry = full.by_index(index).unwrap();
+        let name = entry.name().unwrap().into_owned();
+        let options =
+            zip::write::SimpleFileOptions::default().compression_method(entry.compression());
+        let mut bytes = Vec::new();
+        entry.read_to_end(&mut bytes).unwrap();
+        if name == "Contents/section0.xml" {
+            let xml = String::from_utf8(bytes).unwrap();
+            let text = xml.find("CELL").unwrap();
+            let start = xml[..text].rfind("<hp:p ").unwrap();
+            let end = text + xml[text..].find("</hp:p>").unwrap() + "</hp:p>".len();
+            let group = r#"<hp:p paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0"><hp:container id="1"><hp:sz width="6000" height="2400"/><hp:pos treatAsChar="1" vertOffset="0" horzOffset="0"/><hp:caption side="BOTTOM" gap="240" lastWidth="3200"><hp:subList><hp:p paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0"><hp:t>group caption</hp:t></hp:run></hp:p></hp:subList></hp:caption></hp:container></hp:run></hp:p>"#;
+            let close = xml.rfind("</hs:sec>").unwrap();
+            bytes = format!(
+                "{}<hp:p paraPrIDRef=\"0\" styleIDRef=\"0\"/>{}{group}{}",
+                &xml[..start],
+                &xml[end..close],
+                &xml[close..]
+            )
+            .into_bytes();
+        }
+        form.start_file(name, options).unwrap();
+        form.write_all(&bytes).unwrap();
+    }
+    form.finish().unwrap();
+    for (order, output) in [
+        (["cover.hwp", "form.hwpx"], "hwp-first.hwp"),
+        (["form.hwpx", "cover.hwp"], "hwpx-first.hwp"),
+    ] {
+        ahwp(&dir, &["merge", order[0], order[1], "-o", output]);
+        let document = hwp5::read_document(&dir.join(output)).unwrap().document;
+        let cells: Vec<_> = (document.sections.iter().flat_map(|s| &s.paragraphs))
+            .flat_map(|para| &para.controls)
+            .filter_map(|control| match control {
+                Control::Table(table) => Some(&table.cells[0].paragraphs),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(cells.len(), 1, "{output}");
+        assert_eq!(cells[0].len(), 1, "{output}");
+        assert_eq!(cells[0][0].plain_text().trim(), "", "setup: {output}");
+        assert_eq!(cells[0][0].char_shape_runs.len(), 1, "{output}");
+        assert!(document.plain_text().contains("group caption"), "{output}");
+    }
+}
+
+/// A header, footer or note whose list is empty in the `.hwpx`, or in the JSON of one, has a
+/// paragraph with a line in the `.hwp`, as every list of Hangul has (#995).
 #[test]
 fn an_empty_list_has_a_paragraph_with_a_line() {
     let dir = temp_path::TempPath::new("ahwp-empty-list", "dir");

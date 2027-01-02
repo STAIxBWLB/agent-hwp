@@ -405,8 +405,10 @@ parity remains unverified.
 
 An empty LIST_HEADER for a header or footer (head/foot) is filled by `fill_head_foot_list_header` with
 the section PageDef dimensions (textWidth = the body width, textHeight = the header or footer margin)
-(the 34B `HEADER_LIST_HEADER_TEMPLATE`, patching only paraCount with the real paragraph count).
-Without it, strip drops the header entirely.
+(the 34B `HEADER_LIST_HEADER_TEMPLATE` with the real paragraph count, attribute 0 and these two
+sizes). A section without a PageDef gets the template with the paragraph count alone. Whether strip
+drops the header depends on its control data, not on the LIST_HEADER: the HWPX reader supplies eight
+bytes, and an empty one with a list gets four.
 
 ---
 

@@ -119,7 +119,9 @@ fn reject_unsupported_inputs(inputs: &[PathBuf]) -> anyhow::Result<()> {
 }
 
 /// Gives a converted input its own canonical no-border fallback before references are shifted.
-/// HWPX may carry fewer than two fills, while HWP5 conversion defaults use fill 2.
+/// HWPX may carry fewer than two fills, while HWP5 conversion defaults use fill 2. A paragraph
+/// without a character shape gets the first one of its own input here: behind an `.hwp` the writer
+/// takes it for a paragraph of Hangul and leaves it alone (#995).
 fn prepare_hwp_merge_input(document: &mut hwp_model::Document) {
     let fills = &mut document.header.border_fills;
     if fills.len() < 2 {
@@ -132,6 +134,7 @@ fn prepare_hwp_merge_input(document: &mut hwp_model::Document) {
         );
     }
     hwp5::write::ensure_para_shape_defaults(&mut document.header);
+    hwp5::write::fill_empty_head_foot_lists(document);
 }
 
 /// `hwp merge` entry point. Resolves the password once and applies it uniformly

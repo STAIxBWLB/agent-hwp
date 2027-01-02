@@ -6415,7 +6415,7 @@ fn canonical_document(
             hwp5::write::normalize_numbered_level_encoding(shape);
         }
     }
-    canonical.meta = hwp_model::DocMeta::default();
+    let meta = std::mem::take(&mut canonical.meta);
     canonical.header.id_mappings_counts.clear();
     canonical.header.properties.section_count =
         u16::try_from(canonical.sections.len()).unwrap_or(u16::MAX);
@@ -6777,7 +6777,10 @@ fn canonical_document(
             .expect("writer object IDs must be preparable for semantic projection");
         // The writer states the body width and the header or footer height in the list headers
         // the source left empty (#995). A list header that says anything else still differs.
+        // Only a converted document has its missing character shapes filled.
+        canonical.meta.source_format = meta.source_format;
         hwp5::write::fill_section_head_foot(&mut canonical);
+        canonical.meta = hwp_model::DocMeta::default();
     }
     let mut generated_charts = std::collections::BTreeSet::new();
     for section in &mut canonical.sections {

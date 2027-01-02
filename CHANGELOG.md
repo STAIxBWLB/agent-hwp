@@ -208,8 +208,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - When an `.hwp` is written from an `.hwpx` with a text box, whose paragraphs move into the text around
   it, the styles and lines after the box in its paragraph start at the right character, and a header
   or footer that held the box states the right number of paragraphs. An empty header, footer or note
-  gets the one blank paragraph its box states, with a line when `ahwp` lays the document out. `ahwp merge` with an `.hwp` first keeps the
-  text of a text box in a caption of the `.hwpx`
+  gets the one blank paragraph its box states, with a line when `ahwp` lays the document out. A blank
+  paragraph written with a single tag (`<hp:p/>`) is read in headers, footers, notes and text boxes.
+  `ahwp merge` with an `.hwp` first keeps the text of a text box in a caption of the `.hwpx` and the
+  plain caption of a group it cannot write, and gives its blank cells a character shape
   ([#995](https://github.com/STAIxBWLB/agent-hwp/issues/995)).
 - An `.hwp` converted from an `.hwpx` marks every body paragraph that defines columns, as Hangul and
   `ahwp compose` do. Before, only the first paragraph of a section had the mark

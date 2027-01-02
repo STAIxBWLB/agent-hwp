@@ -299,7 +299,7 @@ hwpx의 `<hp:pic>`은 `extras`가 빈 IR `Picture`로 읽힌다. hwp5는 그림�
 원본 raw 트리가 있는 Generic의 캡션과 문단 리스트는 추출용 사본이므로 합성하지 않는다.
 비교할 genuine caption-picture 표본을 확보하지 못해 native caption-picture parity는 미검증이다.
 
-머리말/꼬리말(head/foot)의 빈 LIST_HEADER는 `fill_head_foot_list_header`가 구역 PageDef 치수(textWidth=본문폭, textHeight=머리말/꼬리말 여백)로 채운다(`HEADER_LIST_HEADER_TEMPLATE` 34B, paraCount만 실제 문단 수로 패치). 안 채우면 strip이 머리말째 드롭한다.
+머리말/꼬리말(head/foot)의 빈 LIST_HEADER는 `fill_head_foot_list_header`가 구역 PageDef 치수(textWidth=본문폭, textHeight=머리말/꼬리말 여백)로 채운다(`HEADER_LIST_HEADER_TEMPLATE` 34B에 실제 문단 수, 속성 0, 이 두 치수를 쓴다). PageDef가 없는 구역은 문단 수만 바꾼 템플릿을 쓴다. strip이 머리말을 드롭하는지는 LIST_HEADER가 아니라 컨트롤 데이터로 정해진다. HWPX reader가 8바이트를 채우고, 비어 있는데 리스트가 있으면 4바이트를 채운다.
 
 ---
 

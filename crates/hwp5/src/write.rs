@@ -2681,8 +2681,8 @@ fn degrade_hwpx_gso_list(paras: &mut Vec<Paragraph>, warnings: &mut WriteReport)
     *paras = out;
 }
 
-/// Recursively checks for HWPX-origin structured shapes: non-gso ctrl_id plus gso_shapes. Looks in
-/// the lists that [`degrade_hwpx_gso_list`] visits, captions included.
+/// Recursively checks for HWPX-origin structured shapes: non-gso ctrl_id plus gso_shapes, and for
+/// captions of controls that cannot be written. Looks in the lists that [`degrade_hwpx_gso_list`] visits, captions included.
 fn has_synthesizable_gso(doc: &Document) -> bool {
     fn in_para(p: &Paragraph) -> bool {
         p.controls.iter().any(|c| {
@@ -2692,20 +2692,23 @@ fn has_synthesizable_gso(doc: &Document) -> bool {
                 Control::Generic(g) if g.raw_children.is_empty() => g.caption.as_ref(),
                 _ => None,
             };
-            caption.is_some_and(|caption| caption.paragraphs.iter().any(in_para))
-                || match c {
-                    Control::Generic(g) => {
-                        (g.ctrl_id != *b"gso " && !g.gso_shapes.is_empty())
-                            || g.paragraph_lists
-                                .iter()
-                                .any(|l| l.paragraphs.iter().any(in_para))
-                    }
-                    Control::Table(t) => t
-                        .cells
-                        .iter()
-                        .any(|cell| cell.paragraphs.iter().any(in_para)),
-                    _ => false,
+            // A control that is taken out leaves its caption in the text, plain text too.
+            let hoists = matches!(c, Control::Generic(g) if generic_payload_is_unwritable(g));
+            caption.is_some_and(|caption| {
+                (hoists && !caption.paragraphs.is_empty()) || caption.paragraphs.iter().any(in_para)
+            }) || match c {
+                Control::Generic(g) => {
+                    (g.ctrl_id != *b"gso " && !g.gso_shapes.is_empty())
+                        || g.paragraph_lists
+                            .iter()
+                            .any(|l| l.paragraphs.iter().any(in_para))
                 }
+                Control::Table(t) => t
+                    .cells
+                    .iter()
+                    .any(|cell| cell.paragraphs.iter().any(in_para)),
+                _ => false,
+            }
         })
     }
     doc.sections

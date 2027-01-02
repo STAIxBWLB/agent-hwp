@@ -2150,27 +2150,7 @@ fn collect_shape(
                         Some("BOTTOM") => Some(2),
                         _ => None,
                     };
-                    let mut list = ParagraphList {
-                        header_data: Vec::new(),
-                        paragraphs: Vec::new(),
-                    };
-                    loop {
-                        match next_event(reader)? {
-                            Event::Start(inner)
-                                if inner.local_name().as_ref().as_bytes() == b"p" =>
-                            {
-                                list.paragraphs
-                                    .push(parse_paragraph(reader, &inner, warnings)?);
-                            }
-                            Event::End(inner)
-                                if inner.local_name().as_ref().as_bytes() == b"subList" =>
-                            {
-                                break;
-                            }
-                            Event::Eof => break,
-                            _ => {}
-                        }
-                    }
+                    let list = read_sub_list(reader, warnings)?;
                     generic.paragraph_lists.push(list);
                 } else if n == b"shapeComment" {
                     let value = read_element_text(reader, b"shapeComment")?;
@@ -3141,6 +3121,25 @@ mod image_fill_tests {
                 assert!(section.paragraphs[0].plain_text().ends_with('a'), "{xml}");
             }
         }
+    }
+
+    /// #995: a paragraph in a text box reads the same with one tag as with two.
+    #[test]
+    fn a_self_closing_paragraph_of_a_text_box_is_read() {
+        let read = |blank: &str| {
+            let xml = format!(
+                r#"<hs:sec><hp:p><hp:run><hp:rect id="1"><hp:sz width="6000" height="2400"/><hp:pos treatAsChar="1"/><hp:drawText><hp:subList vertAlign="CENTER">{blank}<hp:p styleIDRef="2"><hp:run><hp:t>b</hp:t></hp:run></hp:p></hp:subList></hp:drawText></hp:rect></hp:run></hp:p></hs:sec>"#
+            );
+            let (mut section, _) = parse_section(&xml).unwrap();
+            let Control::Generic(shape) = section.paragraphs[0].controls.remove(0) else {
+                panic!("{xml}")
+            };
+            (shape.paragraph_lists, shape.gso_shapes)
+        };
+        let single = read(r#"<hp:p styleIDRef="3"/>"#);
+        let styles = (single.0[0].paragraphs.iter()).map(|para| para.style.0);
+        assert_eq!(styles.collect::<Vec<_>>(), [3, 2]);
+        assert_eq!(single, read(r#"<hp:p styleIDRef="3"></hp:p>"#));
     }
 
     /// #672: a note's own `hp:autoNum` keeps its kind, number and format. The expected payloads
