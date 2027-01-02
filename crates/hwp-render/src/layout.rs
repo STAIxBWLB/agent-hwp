@@ -2788,7 +2788,7 @@ fn layout_document_pages(
                     if hosts_float
                         && let Some(anchor) = b20_anchor
                         && let Some((anchor, placed)) = WrapBox::of(doc, para, anchor, pages.len())
-                        && placed.bottom <= body_bottom + 0.01
+                        && !exceeds_in_units(placed.picture_bottom, body_bottom)
                         && (placed.pushes || placed.room(column).is_some())
                     {
                         // Where Hangul puts a picture whose text crosses the page is not
@@ -3645,7 +3645,7 @@ fn layout_document_pages(
                                 },
                                 content_bottom,
                             )
-                            && placed.bottom <= body_bottom + 0.01
+                            && !exceeds_in_units(placed.picture_bottom, body_bottom)
                         {
                             b20_anchor = Some(anchor);
                             host_float = Some(placed);
@@ -7972,7 +7972,9 @@ fn wrap_body_at(
             // A line below the body goes to the next page, clear of the picture.
             lines
                 .iter()
-                .take_while(|line| line.baseline + line.descent(max_size) <= body_bottom)
+                .take_while(|line| {
+                    !exceeds_in_units(line.baseline + line.descent(max_size), body_bottom)
+                })
                 .enumerate()
                 .find(|(index, line)| {
                     let table = line
@@ -14072,6 +14074,8 @@ struct WrapBox {
     top: f32,
     right: f32,
     bottom: f32,
+    /// The bottom of the picture itself, without its margin.
+    picture_bottom: f32,
     /// No text beside the picture (TOP_AND_BOTTOM).
     pushes: bool,
 }
@@ -14103,6 +14107,7 @@ impl WrapBox {
                 top: y - top,
                 right: x + float.size.0 + right,
                 bottom: y + float.size.1 + bottom,
+                picture_bottom: y + float.size.1,
                 pushes: float.pushes,
             },
         ))
@@ -14261,7 +14266,8 @@ impl LineStart {
         let (shift, trim) = self
             .beside
             .filter(|b| {
-                (b.from..=b.to).contains(&baseline) && baseline + b.size * 0.4 <= b.body_bottom
+                (b.from..=b.to).contains(&baseline)
+                    && !exceeds_in_units(baseline + b.size * 0.4, b.body_bottom)
             })
             .map_or((0.0, 0.0), |b| (b.shift, b.trim));
         (self.x + shift, self.x + max_width - trim)

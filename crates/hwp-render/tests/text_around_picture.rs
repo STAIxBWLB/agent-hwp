@@ -481,6 +481,25 @@ fn an_offset_picture_that_ends_on_the_body_bottom_keeps_its_offset() {
     }
 }
 
+/// The margins of a picture are room that no text takes. They may reach past the body bottom when the
+/// picture itself ends above it.
+#[test]
+fn a_picture_whose_margin_passes_the_body_bottom_keeps_its_offset() {
+    for wrap in [TextWrap::Square, TextWrap::TopAndBottom] {
+        for spare in (0..3000).step_by(283) {
+            let mut doc = document(&[3], CORNER);
+            let down = body_height(&doc) - 5669 - spare;
+            let mut pic = picture(wrap, (11339, 5669), (0, down));
+            pic.placement.as_mut().expect("placement").out_margins = [1417; 4];
+            anchor(&mut doc, 0, pic);
+            let drawn = draw(&doc);
+            assert_near(&tops(&drawn), &[0], "line top");
+            let want = (0, 0, down, 11339, down + 5669);
+            assert_picture(&drawn, want, &format!("{wrap:?}, {spare} below it"));
+        }
+    }
+}
+
 #[test]
 fn an_empty_paragraph_over_a_top_and_bottom_picture_moves_below_it() {
     let mut doc = document(&[3, 3, 0, 3], PROBE);
@@ -1242,6 +1261,32 @@ fn text_around_a_picture_may_end_exactly_at_the_body_end() {
             assert_eq!(short.lines.last().expect("line").page, 1, "{what}");
             assert_clear(&short, paragraph_top);
         }
+    }
+}
+
+/// The last line of a page that ends exactly at the end of the body is narrowed beside a picture,
+/// whatever the rounding of the sum of the lines above it.
+#[test]
+fn a_line_that_ends_exactly_at_the_body_end_is_narrowed_beside_a_picture() {
+    let lines = 20;
+    for page_top in 0..40 {
+        let mut doc = document(&[16 * (lines - 1) + 3], (0, 0));
+        let down = (lines as i32 - 1) * LINE;
+        let pic = picture(TextWrap::Square, (18000, 1400), (0, down));
+        anchor(&mut doc, 0, pic);
+        let cut = body_height(&doc) - down - LINE;
+        for control in &mut doc.sections[0].paragraphs[0].controls {
+            if let Control::SectionDef(section) = control {
+                let page = section.page.as_mut().expect("page definition");
+                page.margin_top.0 += 7 * page_top;
+                page.height.0 += 7 * page_top - cut;
+            }
+        }
+        let drawn = draw(&doc);
+        assert_eq!(drawn.lines.len(), lines, "{page_top}");
+        let last = drawn.lines[lines - 1];
+        assert_eq!(last.page, 0, "{page_top}");
+        assert_near(&[last.top, last.start], &[down, 18000], "last line");
     }
 }
 
