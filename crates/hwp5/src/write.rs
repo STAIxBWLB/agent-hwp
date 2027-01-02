@@ -7215,6 +7215,7 @@ mod tests {
                     let mut table = synth_table(None);
                     if scope == "cell" {
                         table.cells.push(Cell {
+                            origin: Default::default(),
                             list_attr: 0,
                             col: 0,
                             row: 0,

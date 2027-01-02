@@ -824,6 +824,7 @@ impl Parser<'_> {
         for (ri, ci, spec) in placed {
             counts[ri] += 1;
             cells.push(Cell {
+                origin: Default::default(),
                 list_attr: CELL_VALIGN_CENTER,
                 col: ci as u16,
                 row: ri as u16,

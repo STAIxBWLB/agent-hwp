@@ -4558,6 +4558,7 @@ impl<'a> BlockCompiler<'a> {
                     list_attr |= hwp_model::Cell::OWN_MARGIN;
                 }
                 cells.push(hwp_model::Cell {
+                    origin: Default::default(),
                     list_attr,
                     col: u16::try_from(cursor).expect("validated table column"),
                     row: u16::try_from(row_index).expect("validated table row"),

@@ -181,6 +181,7 @@ pub(crate) fn frame_table(rows: &[FrameRow]) -> Paragraph {
     let mut cells = Vec::with_capacity(rows.len());
     for (r, row) in rows.iter().enumerate() {
         cells.push(Cell {
+            origin: Default::default(),
             list_attr: CELL_VALIGN_CENTER,
             col: 0,
             row: r as u16,

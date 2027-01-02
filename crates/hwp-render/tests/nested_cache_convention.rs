@@ -65,6 +65,7 @@ fn table(paragraphs: Vec<Paragraph>) -> Table {
         border_fill: BorderFillId(0),
         table_tail: Vec::new(),
         cells: vec![Cell {
+            origin: Default::default(),
             list_attr: 0,
             col: 0,
             row: 0,

@@ -4056,6 +4056,7 @@ fn table_paragraph(
     for (r, row) in tb.rows.iter().enumerate() {
         for c in 0..cols {
             cells.push(Cell {
+                origin: Default::default(),
                 list_attr: CELL_VALIGN_CENTER,
                 col: c as u16,
                 row: r as u16,

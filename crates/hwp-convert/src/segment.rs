@@ -707,6 +707,7 @@ mod tests {
 
     fn cell_of(col: u16, row: u16, text: &str) -> Cell {
         Cell {
+            origin: Default::default(),
             list_attr: 0,
             col,
             row,
@@ -2108,6 +2109,7 @@ mod run_control_tests {
     #[test]
     fn a_run_inside_a_table_cell_publishes_its_controls() {
         let cell = Cell {
+            origin: Default::default(),
             list_attr: 0,
             col: 0,
             row: 0,
@@ -2522,6 +2524,7 @@ mod run_control_tests {
             border_fill: BorderFillId::default(),
             table_tail: Vec::new(),
             cells: vec![Cell {
+                origin: Default::default(),
                 list_attr: 0,
                 col: 0,
                 row: 0,

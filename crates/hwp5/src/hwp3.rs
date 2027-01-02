@@ -818,6 +818,7 @@ fn grid_cells(entries: &[u8], content: Vec<Vec<Paragraph>>) -> Result<Vec<Cell>>
             }
         }
         cells.push(Cell {
+            origin: Default::default(),
             list_attr: 0,
             col: col as u16,
             row: row as u16,

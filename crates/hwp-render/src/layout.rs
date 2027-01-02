@@ -15710,6 +15710,7 @@ mod table_width_tests {
 
     fn cell(col: u16, row: u16, col_span: u16, width: i32) -> Cell {
         Cell {
+            origin: Default::default(),
             list_attr: 0,
             col,
             row,
@@ -18050,6 +18051,7 @@ mod cell_split_plan_tests {
     #[test]
     fn projected_cell_fragments_budget_space_before_the_first_line() {
         let cell = Cell {
+            origin: Default::default(),
             list_attr: 0,
             col: 0,
             row: 0,
@@ -18133,6 +18135,7 @@ mod cell_split_plan_tests {
             }
         }
         let cell = Cell {
+            origin: Default::default(),
             list_attr: 0,
             col: 0,
             row: 0,
@@ -21058,6 +21061,7 @@ mod merged_cell_growth_tests {
             .iter()
             .enumerate()
             .map(|(col, &(row, row_span, v_pos))| Cell {
+                origin: Default::default(),
                 list_attr: 0,
                 col: col as u16,
                 row,

@@ -1958,12 +1958,12 @@ fn restore_unchanged_paragraph_list(
     }
 }
 
-/// Require matching local geometry and raw list metadata before reusing native caches.
+/// Require matching margins and raw list metadata before reusing native caches, beside the width of
+/// the text, which depends on the other cells of the table.
 /// Position and border styling are not inputs to the existing cell-local line-box calculation.
 /// Compare raw values rather than declaring different clamped boxes equivalent.
 fn cell_layout_matches(original: &hwp_model::Cell, edited: &hwp_model::Cell) -> bool {
-    original.width == edited.width
-        && original.margins == edited.margins
+    original.margins == edited.margins
         && original.list_attr == edited.list_attr
         && original.header_tail == edited.header_tail
 }
@@ -2012,18 +2012,23 @@ fn restore_unchanged_controls(
                 hwp_model::Control::Table(edited_table),
                 hwp_model::Control::Table(synthesized_table),
             ) => {
-                for ((original_cell, edited_cell), synthesized_cell) in original_table
-                    .cells
-                    .iter()
+                // Another row or the margins of the table can change the width of an unchanged cell,
+                // and a change of rows or columns moves cells (#1069).
+                for ((source, edited_cell), synthesized_cell) in original_table
+                    .sources_of(edited_table)
+                    .into_iter()
                     .zip(&edited_table.cells)
                     .zip(&mut synthesized_table.cells)
                 {
+                    let Some((original_cell, same_width)) = source else {
+                        continue;
+                    };
                     restore_unchanged_paragraph_list(
                         &original_cell.paragraphs,
                         &edited_cell.paragraphs,
                         &mut synthesized_cell.paragraphs,
                         suffix,
-                        cell_layout_matches(original_cell, edited_cell),
+                        same_width && cell_layout_matches(original_cell, edited_cell),
                     );
                 }
             }

@@ -90,6 +90,7 @@ fn picture_paragraph(wrap: Option<TextWrap>) -> Paragraph {
 
 fn cell(paragraphs: Vec<Paragraph>) -> Cell {
     Cell {
+        origin: Default::default(),
         list_attr: 0,
         col: 0,
         row: 0,

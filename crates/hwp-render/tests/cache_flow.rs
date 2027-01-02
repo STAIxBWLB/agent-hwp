@@ -43,6 +43,7 @@ fn table(paragraphs: Vec<Paragraph>, fill: BorderFillId, height: i32) -> Table {
         border_fill: fill,
         table_tail: Vec::new(),
         cells: vec![Cell {
+            origin: Default::default(),
             list_attr: 0,
             col: 0,
             row: 0,

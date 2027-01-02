@@ -948,6 +948,11 @@ ones. The width of a cell is the larger of the stored one and the sum of its col
 as wide as its widest single-column cell. A merged cell over a column without such a cell keeps its
 stored width. Raw IR margins and widths remain unchanged for identity serialization.
 
+An edit can therefore change the text width of cells it does not touch. After the last edit of a
+batch, `drop_stale_cell_lines` drops the saved lines of each cell whose text width is not the one
+before the batch. `Cell::origin` carries the source cell through the edit, so a cell that only moved
+keeps its lines (#1069).
+
 **Evidence (#1022, aggregates only).** Width of the first saved line of each cell in 485 `.hwpx`
 files that Hangul saved, some of them versions of one document, within 8 HWPUNIT and with the
 paragraph margins taken off. Cells whose first paragraph has an indent, and cells that fit both

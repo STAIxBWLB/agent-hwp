@@ -92,6 +92,7 @@ fn paragraph_with_a_trailing_break() -> Paragraph {
 
 fn cell() -> Cell {
     Cell {
+        origin: Default::default(),
         list_attr: 0,
         col: 1,
         row: 2,

@@ -1391,6 +1391,7 @@ mod tests {
             // Manually constructed merged cells — GFM cannot create merges.
             use hwp_model::{BorderFillId, Cell, HwpUnit, Table};
             let cell = |row, col, cs, rs, text: &str| Cell {
+                origin: Default::default(),
                 list_attr: 0,
                 col,
                 row,

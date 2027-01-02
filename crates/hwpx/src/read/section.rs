@@ -1504,6 +1504,7 @@ fn parse_cell(
 ) -> Result<(Cell, bool)> {
     let mut states_margins = false;
     let mut cell = Cell {
+        origin: Default::default(),
         // Heading cells set bit18 for repeated table header rows (genuine measurement). vertAlign adds
         // bits5-6 later in subList.
         list_attr: (u32::from(attr(start, "header").as_deref() == Some("1")) << 18)

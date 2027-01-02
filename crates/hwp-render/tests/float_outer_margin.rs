@@ -43,6 +43,7 @@ fn aligned_table(
         border_fill: BorderFillId(1),
         table_tail: Vec::new(),
         cells: vec![Cell {
+            origin: Default::default(),
             list_attr: 0,
             col: 0,
             row: 0,
@@ -431,6 +432,7 @@ fn paper_guard_uses_the_drawn_width_from_later_rows() {
         table.row_cell_counts = vec![1, 2];
         let base = table.cells[0].clone();
         let cell = |col: u16, row: u16, col_span: u16, width: i32| Cell {
+            origin: Default::default(),
             col,
             row,
             col_span,

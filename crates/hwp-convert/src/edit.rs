@@ -1033,6 +1033,7 @@ fn blank_cell(
     let mut p = blank_para_like(tmpl.paragraphs.first());
     p.header.instance_id = inst;
     hwp_model::Cell {
+        origin: Default::default(),
         list_attr: tmpl.list_attr,
         col,
         row,
@@ -2202,6 +2203,7 @@ pub fn add_table(doc: &mut Document, anchor: &str, rows: &[Vec<String>]) -> Resu
         for c in 0..cols {
             let text = row.get(c as usize).cloned().unwrap_or_default();
             cells.push(Cell {
+                origin: Default::default(),
                 list_attr: CELL_VALIGN_CENTER,
                 col: c,
                 row: r as u16,
@@ -5117,6 +5119,99 @@ mod tests {
         let mut doc2 = table_2x2();
         assert!(merge_cells(&mut doc2, 0, 0, 0, 5, 5).is_err(), "범위 밖");
         assert!(merge_cells(&mut doc2, 0, 1, 1, 1, 1).is_err(), "1셀 영역");
+    }
+
+    /// #1069: after every change of rows, columns or merges a cell keeps its saved lines exactly when
+    /// its own text width stayed the same, wherever it moved. The border fill tells the cells apart:
+    /// their text and their lines are equal.
+    #[test]
+    fn a_table_change_keeps_the_lines_of_the_cells_that_keep_their_width() {
+        /// The name of a change, the cell it merges or splits, and the change itself.
+        type Change = (
+            String,
+            Option<(u16, u16)>,
+            Box<dyn Fn(&mut Document) -> Result<(), String>>,
+        );
+        let mut changes: Vec<Change> = Vec::new();
+        for i in 0..=3u16 {
+            for count in 1..=2u16 {
+                let rows =
+                    move |doc: &mut Document| add_rows_at(doc, 0, Some(i), count.into(), None);
+                changes.push((format!("add {count} rows at {i}"), None, Box::new(rows)));
+                let cols = move |doc: &mut Document| add_table_columns(doc, 0, Some(i), count);
+                changes.push((format!("add {count} columns at {i}"), None, Box::new(cols)));
+            }
+            let row = move |doc: &mut Document| delete_table_row(doc, 0, i);
+            changes.push((format!("delete row {i}"), None, Box::new(row)));
+            let col = move |doc: &mut Document| delete_table_column(doc, 0, i);
+            changes.push((format!("delete column {i}"), None, Box::new(col)));
+            for j in 0..3u16 {
+                let split = move |doc: &mut Document| split_cell(doc, 0, i, j);
+                changes.push((format!("split {i},{j}"), Some((i, j)), Box::new(split)));
+                for (r, c) in (i..3).flat_map(|r| (j..3).map(move |c| (r, c))) {
+                    let merge = move |doc: &mut Document| merge_cells(doc, 0, i, j, r, c);
+                    let name = format!("merge {i},{j} to {r},{c}");
+                    changes.push((name, Some((i, j)), Box::new(merge)));
+                }
+            }
+        }
+        let rows = |doc: &mut Document| add_rows(doc, 0, None, 1);
+        changes.push(("append a row".into(), None, Box::new(rows)));
+        let cols = |doc: &mut Document| add_col(doc, 0);
+        changes.push(("append a column".into(), None, Box::new(cols)));
+
+        let line = hwp_model::LineSeg {
+            text_start: 0,
+            v_pos: 0,
+            line_height: 1000,
+            text_height: 1000,
+            baseline_gap: 850,
+            line_spacing: 600,
+            col_start: 0,
+            seg_width: 6000,
+            flags: 0x60000,
+        };
+        // No merge, a merge across all columns and one that starts in the middle.
+        for merge in [None, Some((0, 0, 0, 2)), Some((1, 1, 2, 2))] {
+            let (mut kept, mut dropped) = (0, 0);
+            for (name, anchor, change) in &changes {
+                let mut doc = width_table(&[&[6000, 4000, 3000], &[4000, 4000, 7000], &[4000; 3]]);
+                if let Some((r1, c1, r2, c2)) = merge {
+                    merge_cells(&mut doc, 0, r1, c1, r2, c2).unwrap();
+                }
+                let table = first_table_mut(&mut doc);
+                for (i, cell) in table.cells.iter_mut().enumerate() {
+                    cell.border_fill = hwp_model::BorderFillId(100 + i as u16);
+                    cell.paragraphs.truncate(1);
+                    cell.paragraphs[0].line_segs = vec![line];
+                }
+                let before = table.cell_text_widths();
+                hwp_model::control::mark_cell_origins(&mut doc);
+                if change(&mut doc).is_err() {
+                    continue;
+                }
+                hwp_model::control::drop_stale_cell_lines(&mut doc);
+                let table = first_table(&doc);
+                for (cell, width) in table.cells.iter().zip(table.cell_text_widths()) {
+                    let lines = !cell.paragraphs[0].line_segs.is_empty();
+                    let old = before[usize::from(cell.border_fill.0) - 100];
+                    let changed =
+                        *anchor == Some((cell.row, cell.col)) || !has_text(&cell.paragraphs[0]);
+                    let position = (cell.row, cell.col);
+                    assert_eq!(
+                        lines,
+                        !changed && old == width,
+                        "{merge:?} {name} {position:?}"
+                    );
+                    kept += usize::from(lines);
+                    dropped += usize::from(!changed && old != width);
+                }
+            }
+            assert!(
+                kept > 0 && dropped > 0,
+                "{merge:?}: {kept} kept, {dropped} dropped"
+            );
+        }
     }
 
     #[test]

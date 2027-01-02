@@ -118,6 +118,7 @@ fn table_of(text: &str) -> Control {
         border_fill: BorderFillId::default(),
         table_tail: Vec::new(),
         cells: vec![Cell {
+            origin: Default::default(),
             list_attr: 0,
             col: 0,
             row: 0,
