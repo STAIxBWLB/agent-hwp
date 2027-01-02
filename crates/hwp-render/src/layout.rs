@@ -1763,9 +1763,24 @@ impl KeepLookahead {
             anchors_allowed &= admits_body_anchor(para, band.switched, col_count);
             numbers.apply_controls(para, &mut scratch);
             // The body pass has already put `top` clear of the text above the group.
+            let leads = tab_leads(
+                doc,
+                store,
+                &PageList {
+                    width_pt: band.paper.0,
+                    height_pt: band.paper.1,
+                    items: Vec::new(),
+                },
+                para,
+                band.column,
+                marker.as_deref(),
+                notes,
+                &numbers,
+                &mut scratch,
+            );
             if index != start {
                 for (text, top, _) in &mut tracks {
-                    *top = text.next_top(doc, para, place, *top, keep_clear);
+                    *top = text.next_top(doc, para, &leads, place, *top, keep_clear);
                 }
             }
             let (extent, advance, tight_size) = kept_extent(
@@ -1785,7 +1800,7 @@ impl KeepLookahead {
                 keep_clear,
                 &mut scratch,
             );
-            let size = largest_text_size(doc, para).map(|_| tight_size);
+            let size = largest_text_size(doc, para, &leads).map(|_| tight_size);
             for (text, cursor, needed) in &mut tracks {
                 let bottom = *cursor + extent;
                 *needed = f32::max(*needed, bottom - top);
@@ -1877,7 +1892,15 @@ fn kept_extent(
             past_band = if keep_clear {
                 line_spacing_past_band(&wrap.lines, wrap.line_advance, wrap.max_size)
             } else {
-                saved_spacing_past_band(doc, para, &wrap.lines, wrap.max_size)
+                saved_spacing_past_band(
+                    doc,
+                    store,
+                    para,
+                    &wrap.lines,
+                    wrap.max_size,
+                    band.column.1,
+                    warnings,
+                )
             };
             if past_band < 0.0 {
                 tight_size = wrap.max_size;
@@ -2182,7 +2205,25 @@ fn layout_document_pages(
         for (para_index, para) in section.paragraphs.iter().enumerate() {
             text_end = None;
             let place = (pages.len(), col_band);
-            content_bottom = tight_text.next_top(doc, para, place, content_bottom, keep_clear);
+            let marker = body_marker(&mut list_state, doc, para);
+            // Where the tabs go matters only below tight text.
+            let leads = if content_bottom < tight_text.at(place).band_end {
+                tab_leads(
+                    doc,
+                    store,
+                    &page,
+                    para,
+                    (body_left, col_width),
+                    marker.as_deref(),
+                    &notes,
+                    &page_numbers,
+                    warnings,
+                )
+            } else {
+                Vec::new()
+            };
+            content_bottom =
+                tight_text.next_top(doc, para, &leads, place, content_bottom, keep_clear);
             skipped_controls += para
                 .controls
                 .iter()
@@ -2567,7 +2608,6 @@ fn layout_document_pages(
                 // Table-relative host-line placement and wrap mode are outside #570.
                 geom.spacing_top = 0.0;
             }
-            let marker = body_marker(&mut list_state, doc, para);
 
             // Top of this paragraph's first line, used as its table anchor.
             let mut para_top: Option<f32> = None;
@@ -2974,9 +3014,12 @@ fn layout_document_pages(
                             });
                             saved_spacing_past_band(
                                 doc,
+                                store,
                                 para,
                                 &lines[lines.len() - open..],
                                 max_size,
+                                col_width,
+                                warnings,
                             )
                         };
                         band_size = max_size;
@@ -3181,10 +3224,21 @@ fn layout_document_pages(
                 // The objects and the shading above keep the text band; only the next paragraph
                 // moves (#1005).
                 let spaced = past_band != 0.0 && !objects_split;
+                let leads = tab_leads(
+                    doc,
+                    store,
+                    &page,
+                    para,
+                    (body_left, col_width),
+                    marker.as_deref(),
+                    &notes,
+                    &page_numbers,
+                    warnings,
+                );
                 tight_text.add(
                     (pages.len(), col_band),
                     if spaced { content_bottom } else { 0.0 },
-                    largest_text_size(doc, para)
+                    largest_text_size(doc, para, &leads)
                         .map(|_| if past_band < 0.0 { band_size } else { 0.0 }),
                 );
                 if spaced {
@@ -10490,21 +10544,33 @@ fn line_spacing_past_band(lines: &[WrappedLine], line_advance: f32, max_size: f3
 }
 
 /// [`line_spacing_past_band`] for the pass that decides saved positions. `open` holds the lines
-/// that share a page and a column. Each saved line takes its step from the first character of the
-/// paragraph, without its relative size, and an object among the text does not raise one, so the
-/// drawn height of the lines has no part in where the next paragraph is saved.
+/// that share a page and a column of `width`. Each saved line takes its step from the first
+/// character of the paragraph, without its relative size, and an object among the text does not
+/// raise one, so the drawn height of the lines has no part in where the next paragraph is saved.
+/// Their number has none either: an object without a stored size is saved on the line it fits on
+/// by that size, and drawn with its own.
 fn saved_spacing_past_band(
     doc: &Document,
+    store: &mut FontStore,
     para: &Paragraph,
     open: &[WrappedLine],
     max_size: f32,
+    width: f32,
+    warnings: &mut RenderIssueAccumulator,
 ) -> f32 {
     let (Some(first), Some(last)) = (open.first(), open.last()) else {
         return 0.0;
     };
     let step = crate::lineseg::paragraph_metrics(doc, para).advance as f32 / 100.0;
     let drawn = last.baseline + last.descent(max_size) - (first.baseline - first.ascent(max_size));
-    open.len() as f32 * step - drawn
+    let from = first.source_start.unwrap_or(0);
+    let width = (width * 100.0).round() as i32;
+    let saved = crate::lineseg::body_line_starts(store, doc, para, width, &mut warnings.scratch())
+        .into_iter()
+        .filter(|&start| start >= from)
+        .count()
+        .max(1);
+    saved as f32 * step - drawn
 }
 
 /// Where the paragraph after `para` starts (#1005): the line spacing after its last line, whose
@@ -10572,6 +10638,7 @@ impl TightText {
         &self,
         doc: &Document,
         para: &Paragraph,
+        leads: &[bool],
         place: (usize, usize),
         top: f32,
         keep_clear: bool,
@@ -10586,7 +10653,7 @@ impl TightText {
         if !keep_clear {
             return top;
         }
-        match largest_text_size(doc, para) {
+        match largest_text_size(doc, para, leads) {
             Some(size) if size < text.size => {
                 (top + (text.size - size) * (1.2 - 0.85)).min(text.band_end)
             }
@@ -10623,63 +10690,74 @@ fn needs_text_band(doc: &Document, para: &Paragraph, keep_clear: bool) -> bool {
             && para.controls.iter().any(crate::gso::takes_flow_space))
 }
 
+/// For each tab of `para`, whether it goes to a stop with a leader when the text is wrapped in
+/// `column` (left edge, width). Empty when no stop has a leader.
+// ponytail: an inline table in the text has no width here, so a tab after one can be taken for a tab
+// to another stop; to be exact, take the stops from the wrap that is drawn.
+#[allow(clippy::too_many_arguments)]
+fn tab_leads(
+    doc: &Document,
+    store: &mut FontStore,
+    page: &PageList,
+    para: &Paragraph,
+    column: (f32, f32),
+    marker: Option<&str>,
+    notes: &[Note],
+    numbers: &PageNumberState,
+    warnings: &mut RenderIssueAccumulator,
+) -> Vec<bool> {
+    if !para.chars.iter().any(is_tab) {
+        return Vec::new();
+    }
+    let tabs = crate::tab::tab_stops(doc, para);
+    if tabs.iter().all(|stop| stop.fill == 0) {
+        return Vec::new();
+    }
+    let mut trial = warnings.scratch();
+    trial.tab_leads = Some(Vec::new());
+    wrap_body(
+        store,
+        doc,
+        page,
+        para,
+        (column.0, 0.0),
+        column.1,
+        marker,
+        notes,
+        numbers,
+        true,
+        None,
+        &tabs,
+        &mut trial,
+    );
+    warnings.absorb_budget(&trial);
+    trial.tab_leads.unwrap_or_default()
+}
+
+fn is_tab(ch: &HwpChar) -> bool {
+    matches!(ch, HwpChar::InlineCtrl { code: 9, .. })
+}
+
 /// The shape of every character that a paragraph draws as text, with the script that decides its
 /// size. An object, a bookmark or a section definition in the text draws none, and a tab only when
-/// it goes to a stop with a leader.
-// ponytail: where a tab after text or an object goes is known only to the line layout, so it counts
-// when any stop of the paragraph has a leader. That lowers an object or blanks with such a tab under
-// a tight heading; to be exact, take the stops from the line layout.
+/// it goes to a stop with a leader (`leads`, [`tab_leads`]).
 fn drawn_text<'a>(
     doc: &'a Document,
     para: &'a Paragraph,
+    leads: &'a [bool],
 ) -> impl Iterator<Item = (&'a HwpChar, &'a hwp_model::CharShape, usize)> {
     use crate::shape::{lang_slot_of, shape_id_at};
     use hwp_model::ctrl_char::{FW_SPACE, HYPHEN, NB_SPACE};
-    let is_tab = |ch: &HwpChar| matches!(ch, HwpChar::InlineCtrl { code: 9, .. });
-    let tabs = if para.chars.iter().any(is_tab) {
-        crate::tab::tab_stops(doc, para)
-    } else {
-        Vec::new()
-    };
-    // The first line of some paragraphs measures its stops from the column edge.
-    let mut inset = doc
-        .header
-        .para_shapes
-        .get(para.para_shape.0 as usize)
-        .filter(|ps| crate::tab::column_edge_paragraph(ps, ps.alignment()))
-        .map(|ps| (ps.margin_left / 2 + ps.indent.max(0) / 2) as f32 / 100.0);
-    // How far the line has come while it holds nothing but tabs.
-    let mut pen = Some(0.0);
+    let mut leads = leads.iter();
     let mut at = 0;
     para.chars.iter().filter_map(move |ch| {
         let start = at;
         at += ch.wchar_width();
-        let mut leads = false;
-        match ch {
-            HwpChar::InlineCtrl { code: 9, .. } => {
-                leads = match pen {
-                    Some(rel) => {
-                        let (next, stop) =
-                            crate::tab::next_tab_at_inset(&tabs, rel, inset, TAB_INTERVAL_PT);
-                        pen = Some(next);
-                        stop.is_some_and(|stop| stop.fill != 0)
-                    }
-                    None => tabs.iter().any(|stop| stop.fill != 0),
-                };
-            }
-            HwpChar::CharCtrl(hwp_model::ctrl_char::LINE_BREAK) => {
-                pen = Some(0.0);
-                inset = None;
-            }
-            HwpChar::Text(_)
-            | HwpChar::CharCtrl(HYPHEN | NB_SPACE | FW_SPACE)
-            | HwpChar::ExtCtrl {
-                code: 11 | 17 | 18, ..
-            } => pen = None,
-            _ => {}
-        }
         let script = match ch {
-            HwpChar::InlineCtrl { code: 9, .. } if leads => lang_slot_of(' '),
+            tab if is_tab(tab) => leads
+                .next()
+                .is_some_and(|&lead| lead)
+                .then(|| lang_slot_of(' '))?,
             HwpChar::Text(c) => lang_slot_of(*c),
             HwpChar::CharCtrl(HYPHEN | NB_SPACE | FW_SPACE) => lang_slot_of(' '),
             // The mark of a note and an automatic number.
@@ -10696,24 +10774,23 @@ fn drawn_text<'a>(
 
 /// Whether letters of a paragraph have a background or a border of their own.
 fn shades_letters(doc: &Document, para: &Paragraph) -> bool {
-    drawn_text(doc, para)
-        .filter(|(ch, ..)| !matches!(ch, HwpChar::InlineCtrl { .. }))
+    drawn_text(doc, para, &[])
         .any(|(_, shape, _)| shape.has_shade() || paints_box(doc, shape.border_fill_id))
 }
 
 /// The size in points that the first baseline of a paragraph follows, its largest text, or `None`
 /// for a paragraph that shows none. A tab leader and the line under or through spaces show.
-fn largest_text_size(doc: &Document, para: &Paragraph) -> Option<f32> {
+fn largest_text_size(doc: &Document, para: &Paragraph, leads: &[bool]) -> Option<f32> {
     let blank = |ch: &HwpChar| match ch {
         HwpChar::Text(c) => c.is_whitespace(),
         HwpChar::CharCtrl(code) => *code != hwp_model::ctrl_char::HYPHEN,
         _ => false,
     };
     let ruled = |shape: &hwp_model::CharShape| shape.has_underline() || shape.has_strike();
-    if drawn_text(doc, para).all(|(ch, shape, _)| blank(ch) && !ruled(shape)) {
+    if drawn_text(doc, para, leads).all(|(ch, shape, _)| blank(ch) && !ruled(shape)) {
         return None;
     }
-    drawn_text(doc, para)
+    drawn_text(doc, para, leads)
         .map(|(_, shape, script)| {
             let base = if shape.base_size > 0 {
                 shape.base_size
@@ -12733,22 +12810,61 @@ mod cached_equation_flow_tests {
         }];
     }
 
-    /// A tab draws only the leader of the stop it goes to. One of a stop behind that moves nothing.
+    /// A tab draws only the leader of the stop it goes to, also after blanks. One of another stop
+    /// moves nothing.
     #[test]
-    fn a_leader_that_no_tab_reaches_lowers_nothing_under_a_tight_heading() {
-        for unused in [0, 1] {
-            let mut doc = spaced_lines(3, 160, 500);
-            reshape(&mut doc, 0..1, |shape| shape.line_spacing = 100);
-            restyle(&mut doc, 0, |shape| shape.base_size = 2400);
-            lone_tab(&mut doc, &[0, unused]);
-            let drawn = drawn_baselines(&mut doc);
-            assert_eq!(drawn.len(), 2);
-            // The heading advances by 24 and the tab by 16.
-            assert!(
-                (drawn[1].1 - (24.0 + 16.0 + 12.0)).abs() < 0.05,
-                "{drawn:?}"
-            );
+    fn only_the_leader_that_a_tab_draws_lowers_it_under_a_tight_heading() {
+        // The stops are at 113 and 227 points, and a space is 5 points wide.
+        for (spaces, stop) in [(0, 0), (1, 0), (30, 1), (50, 2)] {
+            for leaders in [[0, 0], [0, 1], [1, 0], [1, 1]] {
+                let mut doc = spaced_lines(3, 160, 500);
+                reshape(&mut doc, 0..1, |shape| shape.line_spacing = 100);
+                restyle(&mut doc, 0, |shape| shape.base_size = 2400);
+                lone_tab(&mut doc, &leaders);
+                let chars = &mut doc.sections[0].paragraphs[1].chars;
+                chars.splice(0..0, vec![HwpChar::Text(' '); spaces]);
+                let drawn = drawn_baselines(&mut doc);
+                // The heading advances by 24 and the tab by 16. A leader keeps the distance of
+                // its baseline from the heading, 0.35 of the size difference.
+                let leads = leaders.get(stop).is_some_and(|&fill| fill != 0);
+                let want = 24.0 + 16.0 + 12.0 + if leads { 0.35 * 14.0 } else { 0.0 };
+                let last = drawn[drawn.len() - 1].1;
+                assert!(
+                    (last - want).abs() < 0.05,
+                    "{spaces} spaces, leaders {leaders:?}: {last}, not {want}"
+                );
+            }
         }
+    }
+
+    /// An equation without a stored size is saved on the line it starts on and drawn on the next
+    /// one when it is wider than the room left. The saved positions count the saved lines.
+    #[test]
+    fn a_keep_rule_counts_the_saved_lines_around_an_equation() {
+        let mut wraps = 0;
+        for letters in 40..130 {
+            let saved = [None, Some((0, 17)), Some((1, 18))].map(|kept| {
+                let mut doc = spaced_lines(3, 100, 500);
+                doc.sections[0].paragraphs[1].chars = vec![HwpChar::Text('A'); letters];
+                keep_anchor(
+                    &mut doc,
+                    hwp_model::ctrl_char::OBJECT,
+                    cell_equation(true, 0, 0),
+                );
+                if let Some((at, bit)) = kept {
+                    reshape(&mut doc, at..at + 1, |shape| shape.attr1 |= 1 << bit);
+                }
+                let mut store = crate::fonts::tests::isolated_layout_font(&mut doc);
+                let mut warnings = crate::RenderIssueAccumulator::new();
+                crate::lineseg::synthesize_linesegs(&mut doc, &mut store, &mut warnings);
+                let paras = &doc.sections[0].paragraphs;
+                (paras[1].line_segs.len(), paras[2].line_segs[0].v_pos)
+            });
+            assert_eq!(saved[0], saved[1], "{letters} letters");
+            assert_eq!(saved[0], saved[2], "{letters} letters");
+            wraps += usize::from(saved[0].0 > 1);
+        }
+        assert!((1..90).contains(&wraps), "{wraps}");
     }
 
     /// A table line under loose spacing ends below the text band of its paragraph, in the preview
@@ -15005,6 +15121,9 @@ fn place_wrapped(
                     cached_tab_advance(tabs, x - tab_frame, &items[idx + 1..], 0, 0, tab_inset);
                 let next_x = (tab_frame + target).max(x);
                 let stop = chosen.map(|(_, stop)| stop);
+                if let Some(leads) = &mut warnings.tab_leads {
+                    leads.push(stop.is_some_and(|stop| stop.fill != 0));
+                }
                 if let Some(capture) = &mut warnings.tab_placements {
                     // `pen` and `chosen`'s position are both offsets from `tab_frame`, the
                     // origin `cached_tab_advance` selected the stop against.

@@ -340,6 +340,8 @@ pub struct RenderIssueAccumulator {
     /// Optional per-pass observer for synthesized tab controls. Scratch
     /// measurements must never record placements for the final drawing.
     pub(crate) tab_placements: Option<Box<crate::lineseg::TabPlacements>>,
+    /// When set, a wrap adds for every tab it places whether the tab draws a leader.
+    pub(crate) tab_leads: Option<Vec<bool>>,
     issues: BTreeMap<RenderIssueCode, Bucket>,
     info: BTreeMap<RenderIssueCode, Bucket>,
     issue_count: u64,
@@ -364,6 +366,7 @@ impl RenderIssueAccumulator {
     pub fn new() -> Self {
         Self {
             tab_placements: None,
+            tab_leads: None,
             issues: BTreeMap::new(),
             info: BTreeMap::new(),
             issue_count: 0,
