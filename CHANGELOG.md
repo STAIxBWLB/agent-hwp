@@ -83,7 +83,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   top of a page. It was drawn below that paragraph, for two full-page tables in a row outside the page.
 - `ahwp render` counts the stored height of a vertically merged cell that is taller than the rows it
   covers, in an inline table whose cells hold no saved lines (#987). The rows kept their own heights,
-  so the next paragraph started higher in the preview than in the `.hwp` that `ahwp` writes.
+  so the next paragraph started higher in the preview than in the `.hwp` that `ahwp` writes. The
+  cell spacing of a table that outgrew its stored height was missing in the same way in a file with a
+  keep rule, and a heading kept with a table that ends exactly at the page end moved to the next page.
 - `ahwp render` paints the shading of a paragraph above every picture behind the text, as Hangul does
   (#992). A page with such a picture in its body used to move the shading of all its paragraphs below
   the behind-text pictures, those of the header and footer included, so the picture hid the shading.
