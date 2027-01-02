@@ -209,6 +209,33 @@ pub(crate) fn known_inline_table_line(
     region_table_height(doc, para, width, height, store, warnings).map(|line| line.max(stored))
 }
 
+/// Whether `para` holds an inline table and nothing else that draws, and the object of the table is as
+/// tall as the stated heights of its rows. The preview gives the line of any other table the height of
+/// a text line (#1079).
+pub(crate) fn is_plain_inline_table(para: &Paragraph) -> bool {
+    let Some((table, _)) = inline_table_anchor(para) else {
+        return false;
+    };
+    let silent = |ch: &HwpChar| matches!(ch, HwpChar::ExtCtrl { .. } | HwpChar::CharCtrl(13));
+    let mut rows = vec![0i64; usize::from(table.rows)];
+    for cell in table.cells.iter().filter(|cell| cell.row_span <= 1) {
+        if let Some(row) = rows.get_mut(usize::from(cell.row)) {
+            *row = i64::from(cell.height.0).max(*row);
+        }
+    }
+    let stated = |cell: &hwp_model::Cell| {
+        let covered = rows.iter().skip(cell.row.into()).take(cell.row_span.into());
+        cell.height.0 > 0 && (cell.row_span <= 1 || i64::from(cell.height.0) <= covered.sum())
+    };
+    para.chars.iter().all(silent)
+        && rows.iter().all(|row| *row > 0)
+        && table.cells.iter().all(stated)
+        && table
+            .placement
+            .as_ref()
+            .is_some_and(|placement| i64::from(placement.height) == rows.iter().sum::<i64>())
+}
+
 /// Whether every cell is painted with the margins and the width it stores. Cache synthesis measures
 /// with the stored ones and the preview paints [`hwp_model::Cell::resolved_margins`] and
 /// [`crate::layout::table_col_widths`], so the two can break the text of any other cell differently
