@@ -12,9 +12,13 @@
 # The hwp binary and the delegated generator are stubbed (scripts/tests/stub-*),
 # so this runs in about a minute and needs no release build. What is under test
 # is the gate's own control flow, which does not depend on real HWP bytes. The
-# one exception is the font-manifest end-to-end check, which runs the debug
-# binary's certify on an emitted policy (HWP_REGRESSION_CERTIFY_BIN overrides).
+# two exceptions are the font-manifest end-to-end check, which runs the debug
+# binary's certify on an emitted policy (HWP_REGRESSION_CERTIFY_BIN overrides),
+# and the failglob case, which runs the real tools/gen_verification_set.sh for
+# Series O with the stub binary.
 set -uo pipefail
+# A caller's POSIX mode would keep bash from reading BASH_ENV in the cases that set it.
+unset POSIXLY_CORRECT
 
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 GATE="$REPO/scripts/hancom-regression.sh"
@@ -247,9 +251,9 @@ stub_command() { # name, shell code that runs before the real command
   mkdir -p "$STUB_DIR"
   cat >"$STUB_DIR/$1" <<STUB
 #!/usr/bin/env bash
-real="$(command -v "$1")"
-calls=\$((\$(cat "$STUB_DIR/calls" 2>/dev/null || echo 0) + 1))
-echo "\$calls" >"$STUB_DIR/calls"
+real=$(printf '%q' "$(command -v "$1")")
+calls=\$((\$(cat "\${0%/*}/calls" 2>/dev/null || echo 0) + 1))
+echo "\$calls" >"\${0%/*}/calls"
 $2
 exec "\$real" "\$@"
 STUB
@@ -664,8 +668,8 @@ exec 8>&-
 
 # The open of the lock is where this one fails. In POSIX mode a failed `exec` ends the shell.
 dest="$ROOT/gone-before-lock"
-stub_command shasum "rmdir '$dest' 2>/dev/null"
-status="$(run_gate "$dest" PATH="$STUB_DIR:$PATH" POSIXLY_CORRECT=1)"
+stub_command shasum 'rmdir "$LOCK_TEST_DEST" 2>/dev/null'
+status="$(run_gate "$dest" PATH="$STUB_DIR:$PATH" LOCK_TEST_DEST="$dest" POSIXLY_CORRECT=1)"
 if [[ "$status" == '2' ]] && grep -F 'the destination cannot be read' "$dest.log" >/dev/null; then
   pass 'a destination that cannot be opened is refused with exit 2 in POSIX mode'
 else
