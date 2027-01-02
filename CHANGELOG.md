@@ -44,9 +44,19 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   page comes before them. The compose report counts the tables and paragraphs of the strips and of
   the contents, also with `toc`, and the paragraphs inside native shapes of any DocumentSpec 2.x
   document; a dry run counts them too, and warns when `toc` finds no heading to list.
+- `ahwp render --receipt <path>` binds one PDF to its `--layout-json` and `--report` files (#971).
+  The receipt records the length and SHA-256 of the input and the three files, with the page
+  selection, DPI, renderer version, font coverage and font outcomes. A layout from another render is
+  detected when its bytes differ, even if the page count is equal. The receipt path must be free.
+  An existing entry is refused before reading the document. The run never deletes or replaces a
+  file there. It writes and syncs the receipt last, then publishes it in one step. If the directory
+  cannot be synced afterwards, the run still succeeds even if the warning cannot be displayed.
+  The receipt uses `render-receipt-v1.schema.json`. The layout and report formats are unchanged.
 
 **Changed**
 
+- The `ahwp render` report takes `input.format` from the file's content instead of its extension
+  (#971).
 - The JSON document model keeps `placement.picture_settings` for pictures in those six
   combinations, not only for paragraph-anchored `square` ones (#880). `ahwp cat --format json` shows the
   group on more pictures, and a conversion between HWP and HWPX keeps their text-flow and overlap
@@ -75,10 +85,16 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   picture there is stored as 36351 instead of 36352.
 - In an entry with several columns, `ahwp compose` also refuses text in a column or table cell whose
   usable width is under 4 HWP units (0.014 mm), without any margin or indent (#1039). It composed
-  before, with lines one unit wide.
+  before.
 
 **Fixed**
 
+- **An inline table that ends exactly at the page or column end stays there in the preview** (#987): a
+  rounding difference could move the table to the next page or column although the line cache keeps it,
+  or leave out a floating object in one of its cells. The fit is now decided in whole HWPUNIT, as in the
+  cache, with or without a saved line, also for a table with hundreds of rows. A table whose own
+  line is saved at the top of a page starts that page also when the paragraph before it is saved at the
+  top of a page. It was drawn below that paragraph, for two full-page tables in a row outside the page.
 - `ahwp render` paints the shading of a paragraph above every picture behind the text, as Hangul does
   (#992). A page with such a picture in its body used to move the shading of all its paragraphs below
   the behind-text pictures, those of the header and footer included, so the picture hid the shading.
@@ -106,7 +122,14 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   messages name the setting and the space available.
 - **Clearer width and location refusals in `ahwp compose` (#1039)**: A table refused for its `width_mm`,
   or for a total that is too wide only before it is rounded for the file, gets a message with the two
-  numbers that differ. A 2.x picture placed on the paper or page beside several columns is pointed to a
+  numbers that differ. Beside a text column, where the total before and after that rounding
+  are both too wide, both are given. A refused table `width_mm` is shown with enough digits to give the
+  same refusal when it is entered again, and when the gap leaves no column, no message
+  gives a negative width for it. A `width_mm` more than 0.01 mm away from the sum of the columns is
+  refused with that sum unrounded, so a sum that fits the column and is at most 2000 mm can be entered as it is shown. When the
+  sum is just above the 2000 mm a width may be, the message also names that limit and the 0.01 mm; when
+  no allowed width matches the sum, it asks for narrower columns. The refusal of columns that are too
+  wide gives the same unrounded sum. A 2.x picture placed on the paper or page beside several columns is pointed to a
   separate one-column `sections[]` entry. A list name keeps the words the author wrote. The hint about
   cell indices appears only for `visuals[].location.cell`, not for a `header`, a `footer` or a list
   named `cell`.
@@ -144,6 +167,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   longer counts the characters of its number or bullet. A paragraph that holds only a chart now has
   a `para` segment in the segments output, so its layout row has an id to join to. The drawn page
   does not change.
+- The segment schema says that a paragraph holding only a chart has a point segment, and that its layout
+  row has no box when the chart is not drawn and the paragraph draws nothing else (#1039).
 - Columns of unequal width keep their widths, the gaps between them and the divider when a document
   is converted between `.hwpx` and `.hwp` or a `.hwpx` file is saved again. Before, the output had
   equal columns. `ahwp render` draws saved lines, paragraph backgrounds and the divider at those

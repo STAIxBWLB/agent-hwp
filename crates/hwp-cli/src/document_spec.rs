@@ -2034,7 +2034,9 @@ impl Validator<'_> {
                 "choose a column count from 1 to 4",
             );
         }
-        let width = columns.column_width_mm(full_width_mm);
+        // A gap that leaves no column is refused below. The blocks in it are still checked, against no
+        // width and not against a negative one.
+        let width = columns.column_width_mm(full_width_mm).max(0.0);
         if !(0.0..=115.0).contains(&columns.gap_mm)
             || (columns.count == 1 && columns.gap_mm != 0.0)
             || (columns.count <= 1 && mm_to_hwp(width) <= 0)
@@ -2230,7 +2232,7 @@ impl Validator<'_> {
                             format!("{block_path}.width_mm"),
                             *width_mm,
                             format!(
-                                "image width exceeds available column width {body_width_mm:.2} mm; reduce width_mm to fit or place the image in a wider column"
+                                "image width exceeds available column width {body_width_mm:.3} mm; reduce width_mm to fit or place the image in a wider column"
                             ),
                         );
                     }
@@ -2276,7 +2278,7 @@ impl Validator<'_> {
                             format!("{block_path}.width_mm"),
                             *width_mm,
                             format!(
-                                "chart exceeds the available column width {body_width_mm:.2} mm; reduce width_mm to fit or place the chart in a wider column"
+                                "chart exceeds the available column width {body_width_mm:.3} mm; reduce width_mm to fit or place the chart in a wider column"
                             ),
                         );
                     }
@@ -2517,7 +2519,7 @@ impl Validator<'_> {
                     self.overflow(
                         format!("{path}.width_mm"),
                         *width_mm,
-                        format!("image width exceeds available column width {body_width_mm:.2} mm; reduce width_mm to fit or place the image in a wider column"),
+                        format!("image width exceeds available column width {body_width_mm:.3} mm; reduce width_mm to fit or place the image in a wider column"),
                     );
                 }
                 if let Some(height) = height_mm {
@@ -2689,7 +2691,7 @@ impl Validator<'_> {
                 format!("{source} padding (left {left_mm:.3} mm, right {right_mm:.3} mm) leaves no writable width. Please widen the column or set a smaller padding_mm"),
             );
         }
-        hwpunit_to_mm_f32(usable)
+        hwpunit_to_mm_f32(usable.max(0))
     }
 
     fn validate_table_rows(&mut self, rows: &[TableRowSpec], headers: usize, path: &str) {
@@ -2800,22 +2802,21 @@ impl Validator<'_> {
         let beside_a_column = self.beside_a_column;
         let too_wide = is_wider(column_sum, body_width_mm)
             || beside_a_column && stored_sum > width_limit(body_width_mm);
-        // Lengths that look equal need the numbers that differ: the stored total, or the converted
-        // one when only that is too wide. The available width is the nominal one: the page can store
-        // its columns a unit wider or narrower.
+        // Lengths that look equal need the numbers that differ: each total that is over the limit, the
+        // converted one and, where the check above reads it, the stored one. The limit is the nominal one:
+        // the page can store its columns a unit wider or narrower. It is not given as the value of the
+        // width in mm, which the message rounds.
         let compared = |length_mm: f32, stored: i32| {
             let limit = width_limit(body_width_mm);
-            if is_wider(length_mm, body_width_mm) && stored <= limit {
-                format!(
-                    "the total is {} HWPUNIT, and at most {limit} HWPUNIT fits in {body_width_mm:.2} mm",
-                    mm_to_hwp(length_mm)
-                )
+            let converted = mm_to_hwp(length_mm);
+            let total = if !beside_a_column || stored <= limit {
+                format!("the total is {converted}")
+            } else if converted > limit && converted != stored {
+                format!("the total is {converted} HWPUNIT, the file stores the total as {stored}")
             } else {
-                format!(
-                    "the file stores the total as {stored} HWPUNIT, and {body_width_mm:.2} mm is {} HWPUNIT",
-                    mm_to_hwp(body_width_mm)
-                )
-            }
+                format!("the file stores the total as {stored}")
+            };
+            format!("{total} HWPUNIT, and at most {limit} HWPUNIT fits")
         };
         if let Some(margins) = outer_margin_mm {
             let [left, right, ..] = margins.sides();
@@ -2832,41 +2833,54 @@ impl Validator<'_> {
                     format!("{path}.outer_margin_mm"),
                     outer,
                     format!(
-                        "table and outer margins total {outer:.2} mm and exceed available column width {body_width_mm:.2} mm; reduce the left and right margins or the column widths, or place the table in a wider column ({})",
+                        "table and outer margins total {outer:.3} mm; available column width is {body_width_mm:.3} mm; reduce the left and right margins or the column widths, or place the table in a wider column ({})",
                         compared(outer, stored_outer)
                     ),
                 );
             }
         }
         if too_wide {
+            // The sum is not rounded: the message about `width_mm` below gives the same number (#1039).
             self.overflow(
                 format!("{path}.columns"),
                 column_sum,
                 format!(
-                    "column widths total {column_sum:.2} mm; available column width is {body_width_mm:.2} mm; reduce the column widths to fit or place the table in a wider column ({})",
+                    "column widths total {column_sum} mm; available column width is {body_width_mm:.3} mm; reduce the column widths to fit or place the table in a wider column ({})",
                     compared(column_sum, stored_sum)
                 ),
             );
         }
         if let Some(width) = *width_mm {
             self.validate_positive_dimension(width, &format!("{path}.width_mm"));
+            // Three decimals can round to a width that passes, so both messages show enough digits to
+            // give the same number back.
             if is_wider(width, body_width_mm) {
                 self.overflow(
                     format!("{path}.width_mm"),
                     width,
                     format!(
-                        "table width {width:.3} mm ({} HWPUNIT) exceeds available column width {body_width_mm:.2} mm ({} HWPUNIT); reduce width_mm and the column widths to fit or place the table in a wider column",
+                        "table width {width} mm ({} HWPUNIT) exceeds available column width {body_width_mm:.3} mm (at most {} HWPUNIT); reduce width_mm and the column widths to fit or place the table in a wider column",
                         mm_to_hwp(width),
-                        mm_to_hwp(body_width_mm)
+                        width_limit(body_width_mm)
                     ),
                 );
             }
             if (width - column_sum).abs() > 0.01 {
-                self.issue(
-                    "inconsistent_width",
-                    format!("{path}.width_mm"),
-                    format!("table width {width:.2} mm must equal column sum {column_sum:.2} mm"),
-                );
+                // Not rounded: the rounded sum can be a HWPUNIT wider and be refused itself (#1039).
+                // A dimension is at most 2000 mm, and columns can add up to more than that.
+                let usable = column_sum.min(2000.0);
+                let message = if (usable - column_sum).abs() > 0.01 {
+                    format!(
+                        "table width {width} mm must equal column sum {column_sum} mm, which is more than a width may be (2000 mm); reduce the column widths"
+                    )
+                } else if usable < column_sum {
+                    format!(
+                        "table width {width} mm must equal column sum {column_sum} mm (less than 0.01 mm apart); a width may be at most {usable} mm"
+                    )
+                } else {
+                    format!("table width {width} mm must equal column sum {column_sum} mm")
+                };
+                self.issue("inconsistent_width", format!("{path}.width_mm"), message);
             }
         }
         let mut occupied = vec![vec![false; columns.len()]; rows.len()];
@@ -4903,9 +4917,14 @@ impl<'a> Compiler<'a> {
             for (index, paragraph) in part.paragraphs.iter().enumerate() {
                 let width = self.body_sources.0[at][index].line_width;
                 let place = format!("paragraph {index}");
-                if let Some(message) =
-                    without_text_width(&self.blocks.document, paragraph, &place, width, "column")
-                {
+                if let Some(message) = without_text_width(
+                    &self.blocks.document,
+                    paragraph,
+                    &place,
+                    width,
+                    "column",
+                    "",
+                ) {
                     return Err(ComposeError::Compile {
                         path: self.body_sources.path(at, index),
                         message,
@@ -5389,7 +5408,7 @@ fn width_limit(available_mm: f32) -> i32 {
 /// The error for a visual that is wider than its column.
 pub(crate) fn column_width_message(paragraph: usize, column_mm: f32) -> String {
     format!(
-        "the visual at paragraph {paragraph} is wider than its {column_mm:.2} mm column layout. Reduce width_mm to fit or place the visual in a wider column"
+        "the visual at paragraph {paragraph} is wider than its {column_mm:.3} mm column layout. Reduce width_mm to fit or place the visual in a wider column"
     )
 }
 
@@ -5578,14 +5597,17 @@ fn hwpunit_to_mm_f32(value: i32) -> f32 {
 
 /// Why a paragraph has no room for text: the body column or the table cell that holds it has no
 /// width for a line, or the margins and indent take all of it. `at` says which paragraph it is, and
-/// `width` and `place` describe that column or cell.
+/// `width` and `place` describe that column or cell; `parts` says what the width is left from.
 /// A paragraph without text, margins or indent passes whatever the width is.
+/// Every length is the stored one: 20 mm is stored as 19.999 mm. Those that the spec sets are shown in
+/// HWPUNIT too, and the line width that is left is shown in mm only.
 fn without_text_width(
     document: &hwp_model::Document,
     paragraph: &hwp_model::Paragraph,
     at: &str,
     width: i32,
     place: &str,
+    parts: &str,
 ) -> Option<String> {
     if let Some(shape) = document
         .header
@@ -5608,9 +5630,11 @@ fn without_text_width(
             let named = settings
                 .iter()
                 .filter(|(_, value)| *value != 0)
-                .map(|(name, value)| format!("{name} {:.2}", hwpunit_to_mm_f32(*value)))
+                .map(|(name, value)| {
+                    format!("{name} {:.3}, {value} HWPUNIT", hwpunit_to_mm_f32(*value))
+                })
                 .collect::<Vec<_>>()
-                .join(", ");
+                .join("; ");
             let (named, reduce) = if named.is_empty() {
                 (named, "")
             } else {
@@ -5620,8 +5644,8 @@ fn without_text_width(
                 )
             };
             return Some(format!(
-                "{at} has no room for text in the {:.2} mm width of its {place}{named}; {reduce}use a wider {place}",
-                hwpunit_to_mm_f32(width)
+                "{at} has no room for text in the {:.3} mm width of its {place}{parts}{named}; {reduce}use a wider {place}",
+                hwpunit_to_mm_f32(width.max(0))
             ));
         }
     }
@@ -5634,6 +5658,10 @@ fn without_text_width(
             // Line synthesis rounds the inner width down to 4 before it takes the margins off.
             let inner = cell.width.0 - i32::from(left) - i32::from(right);
             let width = inner.div_euclid(4) * 4;
+            // The rounding can take a width that the lengths in mm do not show.
+            let [cell_width, left, right] = [cell.width.0, left.into(), right.into()]
+                .map(|value| format!("{:.3} mm ({value} HWPUNIT)", hwpunit_to_mm_f32(value)));
+            let parts = format!(", {cell_width} wide with padding of {left} left and {right} right");
             cell.paragraphs
                 .iter()
                 .enumerate()
@@ -5642,7 +5670,7 @@ fn without_text_width(
                         "paragraph {index} of the table cell at row {}, column {} (counted from 0) in {at}",
                         cell.row, cell.col
                     );
-                    without_text_width(document, paragraph, &at, width, "table cell")
+                    without_text_width(document, paragraph, &at, width, "table cell", &parts)
                 })
         })
     })

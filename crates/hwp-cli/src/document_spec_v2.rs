@@ -1442,7 +1442,7 @@ fn validate_cell_width(
             "layout_overflow",
             format!("{path}.width_mm"),
             format!(
-                "image width exceeds the {:.2} mm between the cell's left and right padding. Reduce width_mm or the padding, or widen the columns",
+                "image width exceeds the {:.3} mm between the cell's left and right padding. Reduce width_mm or the padding, or widen the columns",
                 hwp_to_mm(usable)
             ),
         ));
