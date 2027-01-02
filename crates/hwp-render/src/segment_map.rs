@@ -344,10 +344,13 @@ pub(crate) struct SegmentRecorder {
     /// Ids of paragraphs the envelope always has a segment for (see [`always_has_para_segment`]),
     /// which `keep_rows` keeps one row for even when nothing was measured.
     segmented: std::collections::HashSet<String>,
-    /// Ids of the paragraphs in a cell or an object that hold an empty span already. A repeated
-    /// header row lays its paragraphs out again on every page, and `keep_rows` lists one row for
-    /// one that never draws (#1070).
+    /// Ids of the paragraphs in a cell or an object that hold an empty span from an earlier page.
+    /// A repeated header row lays its paragraphs out again on every page, and `keep_rows` lists one
+    /// row for one that never draws (#1070).
     blank: std::collections::HashSet<String>,
+    /// The ones that hold an empty span on the page being filled, by column: the place of what the
+    /// paragraph draws there next. [`Self::page_pushed`] drops those that were not needed.
+    page_blank: std::collections::HashSet<(String, isize)>,
     /// Item ranges placed away from their span's contiguous range, in page order. Rule B20 (#633) queues a floating
     /// picture in a paint layer and places it when the page's body content ends, after later
     /// paragraphs or before the first one, so its items cannot sit inside its paragraph's index
@@ -393,6 +396,7 @@ impl SegmentRecorder {
             content_end: std::collections::HashMap::new(),
             segmented: std::collections::HashSet::new(),
             blank: std::collections::HashSet::new(),
+            page_blank: std::collections::HashSet::new(),
             attached: Vec::new(),
             #[cfg(test)]
             visited: std::cell::Cell::new(0),
@@ -760,9 +764,39 @@ impl SegmentRecorder {
     /// A page was pushed; the page being filled is the next one.
     pub(crate) fn page_pushed(&mut self) {
         if self.enabled {
+            self.drop_repeated_blanks();
             self.page += 1;
             self.page_starts = (self.spans.len(), self.attached.len());
         }
+    }
+
+    /// Drops the empty spans of the page being filled that add no row: the paragraph drew nothing
+    /// after them in that column, and holds an empty span already.
+    fn drop_repeated_blanks(&mut self) {
+        if self.page_blank.is_empty() {
+            return;
+        }
+        self.page_blank.clear();
+        let tail = self.spans.split_off(self.page_starts.0);
+        let mut drawn = std::collections::HashSet::new();
+        let mut needed: Vec<bool> = (tail.iter().rev())
+            .map(|span| {
+                let key = (span.id.as_str(), span.part.column);
+                if span.parent.is_some() && span.is_blank() {
+                    drawn.contains(&key)
+                } else {
+                    drawn.insert(key);
+                    true
+                }
+            })
+            .collect();
+        for (span, needed) in tail.iter().zip(needed.iter_mut().rev()) {
+            if span.parent.is_some() && span.is_blank() {
+                *needed |= self.blank.insert(span.id.clone());
+            }
+        }
+        let kept = tail.into_iter().zip(needed.into_iter().rev());
+        (self.spans).extend(kept.filter_map(|(span, needed)| needed.then_some(span)));
     }
 
     /// Whether nothing more is recorded: the section holds too many spans, or a part was dropped
@@ -1185,11 +1219,13 @@ impl SegmentRecorder {
         self.spans.push(span);
     }
 
-    /// Whether `span` is one more empty span of a paragraph in a cell or an object, which adds no
-    /// row to the report. Only a body paragraph gets items after it closes. Call it once for a span
-    /// that is about to be held.
+    /// Whether `span` is one more empty span on the page and in the column of a paragraph in a cell
+    /// or an object, which adds no row to the report. Only a body paragraph gets items after it
+    /// closes. Call it once for a span that is about to be held.
     fn repeats_blank(&mut self, span: &Span) -> bool {
-        span.parent.is_some() && span.is_blank() && !self.blank.insert(span.id.clone())
+        span.parent.is_some()
+            && span.is_blank()
+            && !(self.page_blank).insert((span.id.clone(), span.part.column))
     }
 
     fn base_path(&self) -> &SegmentPath {
@@ -1447,6 +1483,7 @@ impl SegmentRecorder {
         }
         self.segmented.clear();
         self.blank.clear();
+        self.page_blank.clear();
     }
 
     /// The rows recorded so far, coalesced.
@@ -2907,8 +2944,9 @@ mod tests {
         assert!(!map.truncated);
     }
 
-    /// A paragraph in a repeated header row that draws nothing on any page holds one span, in the
-    /// recorder of the page and in the one of a table that crosses a page, and has one row (#1070).
+    /// A paragraph in a repeated header row that draws nothing on any page holds one span and one
+    /// more on the page being filled, in the recorder of the page and in the one of a table that
+    /// crosses a page, and has one row (#1070).
     #[test]
     fn a_repeated_cell_paragraph_that_draws_nothing_holds_one_span() {
         let text = Paragraph {
@@ -2933,7 +2971,7 @@ mod tests {
             let carried = rec.absorb(fork, first, (usize::from(first.is_some()), 0));
             rec.attach_carried(carried, 0, 0);
         }
-        assert_eq!(rec.spans.len(), 3);
+        assert_eq!(rec.spans.len(), 6);
         rec.end_segment(&page_with(0));
         rec.begin_paragraph(0, 1, &para_with_an_object(), &page_with(0));
         rec.end_segment(&page_with(1));
@@ -2947,6 +2985,46 @@ mod tests {
         let rows = ["0.0.0", "0.0.1", "0.0.2", "0.0"].map(|id| (id.to_string(), 0, 0));
         assert_eq!(added(&map)[..4], rows);
         assert_eq!(added(&map)[4..], [("0.1".to_string(), last, 1)]);
+    }
+
+    /// An empty part on a later page keeps the place, and the turn under the cap, of what its
+    /// paragraph draws there next: text that a split cell continues on a page stands before the
+    /// cell, as it does where the paragraph is not empty on an earlier page (#1070).
+    #[test]
+    fn a_split_cell_lists_its_text_first_on_the_page_it_continues_on() {
+        let text = Paragraph {
+            chars: vec![HwpChar::Text('A')],
+            ..Default::default()
+        };
+        let mut doc = table_markdown();
+        let table = first_table(&mut doc).clone();
+        for room in [5, 4] {
+            let mut rec = nearly_full(room);
+            rec.begin_paragraph(0, 0, &text, &page_with(0));
+            // The cell is cut before the paragraph's text, and on the next page once more.
+            for (page, items) in [(0, 0), (1, 0), (1, 1)] {
+                if page > rec.page {
+                    rec.page_pushed();
+                }
+                rec.begin_cell(0, &table.cells[0], &page_with(0));
+                rec.begin_cell_paragraph(0, &text, &page_with(0));
+                rec.end_segment(&page_with(items));
+                rec.end_segment(&page_with(items));
+            }
+            rec.end_segment(&page_with(1));
+            rec.resolve(&[page_with(0), page_with(1)]);
+            let map = rec.finish();
+            // With four places the second part of the cell on the page has none.
+            let rows = [
+                ("0.0.0", 0, 0),
+                ("0.0.0.0", 1, 1),
+                ("0.0.0", 1, room - 4),
+                ("0.0", 1, 1),
+            ]
+            .map(|(path, page, items)| (path.to_string(), page, items));
+            assert_eq!(added(&map), rows, "{room}");
+            assert_eq!(map.truncated, room == 4);
+        }
     }
 
     /// A paragraph that closed an empty part on a page the budget then refused has no row there
