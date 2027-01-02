@@ -1258,7 +1258,8 @@ fn materialize_document(
                 set_last_para_flag(&mut section.paragraphs);
             }
             // HWPX round-trips lose ParaShape.attr1 Korean line-breaking/grid bits,
-            // line_spacing_old, border_fill_id, and the first section paragraph's break_type=0x03
+            // line_spacing_old, border_fill_id, the first section paragraph's break_type=0x03 and
+            // the 0x02 of every other paragraph that carries a column definition,
             // because its writer/reader does not serialize/restore them. Inject normal-sample
             // reference values only on the synthesized path. Unmodified HWP5 round-trips skip this
             // path (synthesize=false), preserving the byte-identity gate.
@@ -1275,6 +1276,11 @@ fn materialize_document(
             for section in &mut d.sections {
                 if let Some(p) = section.paragraphs.first_mut() {
                     p.header.break_type |= 0x03;
+                }
+                for p in &mut section.paragraphs {
+                    if p.defines_columns() {
+                        p.header.break_type |= 0x02;
+                    }
                 }
             }
         }

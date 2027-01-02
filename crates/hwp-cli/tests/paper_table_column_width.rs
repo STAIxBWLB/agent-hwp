@@ -298,10 +298,17 @@ fn paper_build_leaves_the_template_tables_alone() {
 }
 
 /// A column at least as wide as the generated tables (42520 HWPUNIT) changes nothing: the
-/// two-column part of `journal-template.hwp` is made single-column (49324 HWPUNIT), and every
-/// generated table keeps the cell widths the Markdown import gave it.
+/// two-column part of `journal-template.hwp` is made single-column, and every generated table keeps
+/// the cell widths the Markdown import gave it, also where only the grid itself fits.
 #[test]
 fn paper_build_keeps_tables_that_fit_a_wide_column() {
+    for body in [49324, 42520] {
+        check_kept_tables(body);
+    }
+}
+
+/// `journal-template.hwp` with one column of `body` HWPUNIT on every page.
+fn one_column_template(prefix: &str, body: i32) -> temp_path::TempPath {
     let mut document = read(&repo("fixtures/samples/journal-template.hwp"));
     let mut columns_changed = 0;
     for paragraph in &mut document.sections[0].paragraphs {
@@ -317,11 +324,22 @@ fn paper_build_keeps_tables_that_fit_a_wide_column() {
                 generic.column_def = None;
                 columns_changed += 1;
             }
+            if let Control::SectionDef(def) = control
+                && let Some(page) = &mut def.page
+            {
+                page.margin_right.0 += page.body_width() - body;
+                assert_eq!(page.body_width(), body);
+            }
         }
     }
     assert!(columns_changed > 0, "the template has a column definition");
-    let template = temp_path::TempPath::new("ahwp-867-wide", "template.hwp");
+    let template = temp_path::TempPath::new(prefix, "template.hwp");
     hwp5::write::write_document(&document, &template, &Default::default()).unwrap();
+    template
+}
+
+fn check_kept_tables(body: i32) {
+    let template = one_column_template("ahwp-867-wide", body);
     let inputs = inputs("ahwp-867-wide", &template);
 
     let imported = hwp_convert::from_markdown(MANUSCRIPT);
@@ -353,13 +371,18 @@ fn paper_build_keeps_tables_that_fit_a_wide_column() {
         assert_eq!(
             nested_widths(&tables, "NESTED_A"),
             nested_widths(&imported_tables, "NESTED_A"),
-            "{extension}: the nested table changed in a wide column"
+            "{extension}: the nested table changed in a column of {body}"
         );
     }
 }
 
 /// The cell widths of the table nested in a cell of the top-level table that holds `marker`.
 fn nested_widths(tables: &[&Table], marker: &str) -> Vec<i32> {
+    let table = nested_table_with(tables, marker);
+    table.cells.iter().map(|cell| cell.width.0).collect()
+}
+
+fn nested_table_with<'a>(tables: &[&'a Table], marker: &str) -> &'a Table {
     tables
         .iter()
         .flat_map(|table| &table.cells)
@@ -372,7 +395,7 @@ fn nested_widths(tables: &[&Table], marker: &str) -> Vec<i32> {
                     .iter()
                     .any(|cell| cell_text(&cell.paragraphs).contains(marker)) =>
             {
-                Some(table.cells.iter().map(|cell| cell.width.0).collect())
+                Some(table)
             }
             _ => None,
         })
@@ -535,6 +558,26 @@ fn paper_build_writes_a_positive_height_for_a_fitted_row_spanning_table() {
     let manuscript = format!(
         "{FRONT}<table>\n<tr><td rowspan=\"2\" colspan=\"2\">SPANA</td><td rowspan=\"2\">SPANB</td></tr>\n<tr></tr>\n</table>\n"
     );
+    // One that fits with room to spare, whose columns have cells of their own, is not resized (#996).
+    let fitting = format!(
+        "{FRONT}<table>\n<tr><td rowspan=\"2\">SPANA</td><td rowspan=\"2\">SPANB</td></tr>\n<tr></tr>\n</table>\n"
+    );
+    let template = one_column_template("ahwp-867-row-span", 45354);
+    let inputs = inputs_with("ahwp-867-row-span", &template, &fitting);
+    for extension in ["hwp", "hwpx"] {
+        let output = temp_path::TempPath::new("ahwp-867-row-span", &format!("fits.{extension}"));
+        build(&template, &inputs, &output);
+        let written = read(&output);
+        let tables = top_level_tables(&written);
+        let table = table_with(&tables, "SPANA");
+        let geometry = (object_geometry(table).1, object_height(table) > 0);
+        assert_eq!(
+            geometry,
+            (42520, true),
+            "{extension}: {}",
+            object_height(table)
+        );
+    }
     for extension in ["hwp", "hwpx"] {
         let written = build_two_column("ahwp-867-row-span", &manuscript, extension);
         let tables = top_level_tables(&written);
@@ -609,6 +652,10 @@ fn paper_build_counts_columns_hidden_by_a_span_in_a_tight_cell() {
             .matches("1 nested table(s) could not be fitted into their cell")
             .count();
         assert_eq!((&widths, warnings), (&original, 1), "{extension}: {stderr}");
+        // The object is as wide as the grid, the part under the merged cell included.
+        let tables = top_level_tables(&written);
+        let (_, width) = object_geometry(nested_table_with(&tables, "T1"));
+        assert_eq!(width, 42_519, "{extension}");
     }
 }
 
@@ -815,4 +862,88 @@ fn paper_build_clears_the_margins_of_a_cell_paragraph_holding_only_a_nested_tabl
         (String::new(), 0, 0, 0),
         "the nested table's cell paragraph: text, left and right margins, indent"
     );
+}
+
+#[test]
+fn a_template_with_a_negative_side_margin_or_gutter_is_refused() {
+    let source = read(&repo("fixtures/samples/journal-template.hwp"));
+    for field in ["left", "right", "gutter"] {
+        let dir = temp_path::TempPath::new("ahwp-paper-negative", "dir");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut document = source.clone();
+        let page = document.sections[0]
+            .paragraphs
+            .iter_mut()
+            .flat_map(|paragraph| &mut paragraph.controls)
+            .find_map(|control| match control {
+                Control::SectionDef(def) => def.page.as_mut(),
+                _ => None,
+            })
+            .unwrap();
+        match field {
+            "left" => page.margin_left.0 = -1000,
+            "right" => page.margin_right.0 = -1000,
+            _ => page.gutter.0 = -1000,
+        }
+        let template = dir.join("template.hwpx");
+        hwpx::write_document(&document, &template).unwrap();
+        let inputs = inputs("ahwp-paper-negative-in", &template);
+        let output = dir.join("out.hwpx");
+        let run = Command::new(env!("CARGO_BIN_EXE_ahwp"))
+            .args(["paper", "build", "--template"])
+            .arg(&template)
+            .arg("--map")
+            .arg(&inputs.map)
+            .arg("--from")
+            .arg(&inputs.manuscript)
+            .arg("-o")
+            .arg(&output)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(!run.status.success(), "{field}: built");
+        assert!(
+            stderr.contains("본문 폭을 알 수 없습니다"),
+            "{field}: {stderr}"
+        );
+        assert!(!output.exists(), "{field}: an output was written");
+    }
+}
+
+/// #996: the gutter takes width only where the renderer gives it some, on a page bound at the left.
+#[test]
+fn a_gutter_of_a_top_bound_or_facing_page_does_not_narrow_the_table() {
+    let source = read(&repo("fixtures/samples/journal-template.hwp"));
+    for (binding, width) in [
+        (0, COLUMN_WIDTH - 1000),
+        (2, COLUMN_WIDTH),
+        (4, COLUMN_WIDTH),
+    ] {
+        let dir = temp_path::TempPath::new("ahwp-paper-gutter", "dir");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut document = source.clone();
+        let page = document.sections[0]
+            .paragraphs
+            .iter_mut()
+            .flat_map(|paragraph| &mut paragraph.controls)
+            .find_map(|control| match control {
+                Control::SectionDef(def) => def.page.as_mut(),
+                _ => None,
+            })
+            .unwrap();
+        page.gutter.0 += 2000;
+        page.attr = (page.attr & !0b110) | binding;
+        let template = dir.join("template.hwpx");
+        hwpx::write_document(&document, &template).unwrap();
+        let inputs = inputs("ahwp-paper-gutter-in", &template);
+        let output = dir.join("out.hwpx");
+        build(&template, &inputs, &output);
+        let written = read(&output);
+        let table = table_with(&top_level_tables(&written), "PLAIN_A");
+        assert_eq!(
+            row_widths(table),
+            vec![i64::from(width); usize::from(table.rows)],
+            "binding {binding}"
+        );
+    }
 }

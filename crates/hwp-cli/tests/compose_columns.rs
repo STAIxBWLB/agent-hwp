@@ -3081,6 +3081,56 @@ fn a_shape_picture_wider_than_its_column_is_refused() {
     }
 }
 
+/// Converting `.hwpx` to `.hwp` marks the paragraphs that define columns as Hangul and compose do:
+/// both bits on the first paragraph of the section, `0x02` on the later ones (#1007).
+#[test]
+fn a_converted_column_definition_carries_the_column_bit() {
+    let dir = workspace("column-bit");
+    let spec = spec(json!([
+        para("above"), change(), para("left"), para("more"),
+        {"type":"columns","count":1,"gap_mm":0}, para("below")
+    ]));
+    compose(&dir, &spec, "source.hwpx");
+    success(run(
+        &dir,
+        &["convert", "source.hwpx", "-o", "converted.hwp"],
+    ));
+    let marked = |doc: &Document| -> Vec<(bool, u8)> {
+        doc.sections[0]
+            .paragraphs
+            .iter()
+            .map(|p| (p.defines_columns(), p.header.break_type))
+            .collect()
+    };
+    let converted = marked(
+        &hwp5::read_document(&dir.join("converted.hwp"))
+            .unwrap()
+            .document,
+    );
+    let composed = marked(&compose(&dir, &spec, "composed.hwp"));
+    assert_eq!(converted, composed, "converted against composed");
+    assert_eq!(converted[0], (true, 0x03));
+    assert_eq!(
+        converted[1..]
+            .iter()
+            .filter(|p| **p == (true, 0x02))
+            .count(),
+        2,
+        "{converted:?}"
+    );
+    assert!(
+        converted[1..]
+            .iter()
+            .all(|(defines, bits)| *defines || *bits == 0)
+    );
+    // The check of an edit expects the bit the writer adds.
+    let edit = ["--replace", "below=>under", "--verify"];
+    let edit = [&["edit", "source.hwpx", "-o", "edited.hwp"], &edit[..]].concat();
+    success(run(&dir, &edit));
+    let edited = hwp5::read_document(&dir.join("edited.hwp")).unwrap();
+    assert_eq!(marked(&edited.document), converted, "edited");
+}
+
 /// #881: the header list of a `.hwp` states the width of the body on the drawn page, without the
 /// gutter. Hangul keeps the exact difference there, not the rounded line width.
 #[test]
