@@ -110,7 +110,9 @@ Per paragraph, prepare `footnote::para_marks`/`para_notes` (collecting footnote 
   keep rule changes no saved position. Two cases differ: the space after an empty paragraph (#422),
   and a table among letters whose lines are higher than the table. A rule that keeps the lines of a
   paragraph together adds two: an equation that only the preview moves to the next line, and a tab
-  without a leader that ends a paragraph at a page end (#1078). Center and right alignment are corrected
+  without a leader that ends a paragraph at a page end (#1078). After a line that holds only a table,
+  the next paragraph starts where rule B11 puts it, no higher than the drawn end of the table, even
+  when the empty text band of the line is lower. Center and right alignment are corrected
   for each visible line, soft wrap or forced break alike, after wrapping against the indented
   width: a line aligns within its own indented line (its left edge carries the first-line indent
   on line 1 and the hanging indent on later lines; the right edge stays at the right paragraph

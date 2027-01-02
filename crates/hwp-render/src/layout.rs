@@ -1816,7 +1816,9 @@ impl KeepLookahead {
                 drawn: tight_size,
                 ..size
             });
-            let shown = size.is_some() || needs_text_band(doc, &seen, keep_clear);
+            // The line of a table is never tight, as in the body.
+            let shown = (size.is_some() || needs_text_band(doc, &seen, keep_clear))
+                && crate::lineseg::inline_table_line_height(para).is_none();
             let space_after = para_geometry(doc, para).spacing_bottom;
             let loose = is_loosely_spaced(doc, para);
             for (text, cursor, lowest) in &mut tracks {
@@ -1940,14 +1942,17 @@ fn kept_bottom(
     };
     let mut growth = 0.0;
     let anchor = anchors_allowed.then(|| band.anchor(geom, top));
-    let (mut bottom, _, _, _) = layout_para_objects(
+    let object_top = if para.chars.is_empty() { text_end } else { top };
+    // The body pass reads the end of a table line the same way.
+    let table_line = crate::lineseg::inline_table_line_height(para).is_some();
+    let (table_end, _, _, _) = layout_para_objects(
         doc,
         store,
         &mut page,
         para,
         band.column.0,
-        if para.chars.is_empty() { text_end } else { top },
-        text_end,
+        object_top,
+        if table_line { object_top } else { text_end },
         width,
         (0.0, 0.0),
         Some((&mut growth, None)),
@@ -1965,6 +1970,7 @@ fn kept_bottom(
         },
         Some(height),
     );
+    let mut bottom = table_end.max(text_end);
     if let Some(advance) = crate::lineseg::inline_table_line_advance(doc, para) {
         // The space below the line counts only where the group goes on.
         let line = if continues {
@@ -1977,7 +1983,15 @@ fn kept_bottom(
     }
     let past_band = past_band_or_none(past_band, keep_clear);
     let seen = without_hidden_number(para, numbers);
-    let next = next_paragraph_top(doc, &seen, text_end, bottom, past_band, keep_clear);
+    let next = next_paragraph_top(
+        doc,
+        &seen,
+        text_end,
+        bottom,
+        past_band,
+        table_line.then_some(table_end),
+        keep_clear,
+    );
     (bottom, next, tight_size)
 }
 
@@ -3421,7 +3435,14 @@ fn layout_document_pages(
                     .flatten();
                 let mut grid_growth = 0.0;
                 let band_end = content_bottom;
-                let (objects_bottom, objects_split, objects_moved_whole, row_growth) =
+                // The table of a table line ends where it is drawn, not where the empty text band
+                // of its paragraph does (rule B11).
+                let drawn_from = if crate::lineseg::inline_table_line_height(para).is_some() {
+                    para_top.unwrap_or(content_bottom)
+                } else {
+                    content_bottom
+                };
+                let (table_end, objects_split, objects_moved_whole, row_growth) =
                     layout_para_objects(
                         doc,
                         store,
@@ -3429,7 +3450,7 @@ fn layout_document_pages(
                         para,
                         body_left + anchor_band as f32 * body_column_stride,
                         para_top.unwrap_or(content_bottom),
-                        content_bottom,
+                        drawn_from,
                         if flowing { col_width } else { body_width },
                         (0.0, 0.0), // Top-level: a non-anchored shape's stored x/y is already page-absolute.
                         Some((&mut grid_growth, grown_line)),
@@ -3453,6 +3474,11 @@ fn layout_document_pages(
                         None,
                     );
                 store.switched_top_para = None;
+                let objects_bottom = if objects_split {
+                    table_end
+                } else {
+                    table_end.max(content_bottom)
+                };
                 // `break_page` took the open fragment and drew it on the page it finished. If
                 // that break then failed (an exhausted page budget), no new page opened and the
                 // final-page slice below would draw on the same page a second time.
@@ -3492,7 +3518,7 @@ fn layout_document_pages(
                     para_top
                 };
                 let mut line_floor = f32::MIN;
-                let mut table_line = false;
+                let mut table_line = None;
                 if flowing && let (Some(top), Some((_, height))) = (line_top, visual) {
                     let metrics = crate::lineseg::paragraph_metrics(doc, para);
                     let bottom = top + height.max(metrics.height) as f32 / 100.;
@@ -3521,7 +3547,7 @@ fn layout_document_pages(
                     // That line decides where the next paragraph starts even when the text band is
                     // lower.
                     past_band = line_end + geom.spacing_bottom - band_end;
-                    table_line = true;
+                    table_line = Some(table_end);
                     // The anchor's one line is the table (B11): when the table moved whole, the
                     // line moved with it, so the prepass slot records the new page top too.
                     if objects_split
@@ -3582,15 +3608,25 @@ fn layout_document_pages(
                 let seen = without_hidden_number(para, &page_numbers);
                 let spaced = (past_band != 0.0 || !keep_clear) && (!objects_split || line_moved);
                 let next_top = if spaced {
-                    next_paragraph_top(doc, &seen, band_end, content_bottom, past_band, keep_clear)
-                        .max(line_floor)
+                    next_paragraph_top(
+                        doc,
+                        &seen,
+                        band_end,
+                        content_bottom,
+                        past_band,
+                        table_line,
+                        keep_clear,
+                    )
+                    .max(line_floor)
                 } else {
                     content_bottom
                 };
                 // Text that the next paragraph can run into, also through a change of columns. A
                 // loose line spacing leaves its text band alone, as 160 percent does.
                 // The line of a table is never tight: its spacing starts below the table.
-                let tight = spaced && !table_line && (past_band < 0.0 || next_top < content_bottom);
+                let tight = spaced
+                    && table_line.is_none()
+                    && (past_band < 0.0 || next_top < content_bottom);
                 // Nothing in the section asks for the text size of its last paragraph, nor for that
                 // of one that is not set tight after others that are not.
                 let leads = if para_index + 1 < section.paragraphs.len()
@@ -11409,15 +11445,23 @@ fn tables_in_text(para: &Paragraph) -> impl Iterator<Item = &Table> {
 /// [`needs_text_band`], end at `bottom`, and the next paragraph never starts above that. Saved lines
 /// (no `keep_clear`) leave room only for a table that is not among the text ([`saved_end`] counts one
 /// that is) or for the floating objects they are placed around.
+/// `table_end` is where a table that is the only thing in the line ends as drawn. The table is the
+/// line there (rule B11), so the empty text band does not count.
 fn next_paragraph_top(
     doc: &Document,
     para: &Paragraph,
     band_end: f32,
     bottom: f32,
     past_band: f32,
+    table_end: Option<f32>,
     keep_clear: bool,
 ) -> f32 {
     let next = band_end + past_band;
+    if let Some(table_end) = table_end
+        && !(keep_clear && paints_band(doc, para))
+    {
+        return next.max(table_end);
+    }
     let tables = (para.controls.iter()).filter(|control| matches!(control, Control::Table(_)));
     if !keep_clear
         && tables.count() == tables_in_text(para).count()
@@ -11453,6 +11497,9 @@ struct TightText {
     band_end: f32,
     /// The text size of the last paragraph that draws text, `drawn` 0 when it is not set tight.
     size: TextSize,
+    /// Where the text band of that paragraph ends, with the space after it. It bounds the lowering
+    /// of smaller text: the band of a heading above it does not.
+    size_end: f32,
     /// A page and the lowest end there of a text band in any column, without the space after its
     /// paragraph.
     lowest: (usize, f32),
@@ -11505,7 +11552,9 @@ impl TightText {
         if !loose {
             self.lowest.1 = self.lowest.1.max(band_end - space_after);
         }
-        self.size = size.unwrap_or(self.size);
+        if let Some(size) = size {
+            (self.size, self.size_end) = (size, band_end);
+        }
     }
 
     fn clear_of(self, place: (usize, usize), top: f32) -> f32 {
@@ -11545,7 +11594,7 @@ impl TightText {
             Some(size) if text.size.drawn > 0.0 => {
                 let lower =
                     (text.size.drawn - size.drawn) * 1.2 - (text.size.stored - size.stored) * 0.85;
-                (top + lower.max(0.0)).min(text.band_end)
+                (top + lower.max(0.0)).min(text.size_end.max(top))
             }
             _ => top,
         }
@@ -11563,19 +11612,19 @@ fn paints_box(doc: &Document, border_fill_id: u16) -> bool {
         })
 }
 
+/// Whether a paragraph or its letters have shading or a border.
+fn paints_band(doc: &Document, para: &Paragraph) -> bool {
+    let shape = doc.header.para_shapes.get(para.para_shape.0 as usize);
+    shape.is_some_and(|shape| paints_box(doc, shape.border_fill_id)) || shades_letters(doc, para)
+}
+
 /// Whether a paragraph draws something other than text over its whole text band: shading or a
 /// border, of its own or of its letters, or an object that takes room in the text. It would cover
 /// the letters of a tight line above, and the text below would run into it.
 /// Saved lines (no `keep_clear`) leave room only for the floating objects that they are placed
 /// around.
 fn needs_text_band(doc: &Document, para: &Paragraph, keep_clear: bool) -> bool {
-    let boxed = || {
-        doc.header
-            .para_shapes
-            .get(para.para_shape.0 as usize)
-            .is_some_and(|shape| paints_box(doc, shape.border_fill_id))
-    };
-    (keep_clear && (boxed() || shades_letters(doc, para)))
+    (keep_clear && paints_band(doc, para))
         || ((keep_clear || crate::lineseg::hosts_floating_body_object(para))
             && para.controls.iter().any(crate::gso::takes_flow_space)
             && !(keep_clear && omits_its_picture(doc, para)))
@@ -14503,6 +14552,81 @@ mod cached_equation_flow_tests {
             let last = drawn[drawn.len() - 1];
             assert_eq!(last.0, want.0, "{drawn:?}");
             assert!((last.1 - want.1).abs() < 0.05, "{drawn:?}");
+        }
+    }
+
+    /// The line of a low table decides where the next paragraph starts at every line spacing, in the
+    /// preview and with a keep rule as in the saved lines. Shading of the paragraph keeps its band.
+    #[test]
+    fn a_low_table_line_ends_where_it_is_saved_at_every_line_spacing() {
+        for percent in [100, 130, 150, 159, 160, 161, 180, 189, 190, 200] {
+            for kept in [false, true] {
+                for (size, after) in [(4000, 0), (4000, 300), (1000, 0)] {
+                    let mut doc = spaced_lines(3, 160, 500);
+                    reshape(&mut doc, 1..2, |shape| {
+                        (shape.line_spacing, shape.spacing_bottom) = (percent, after * 2);
+                        shape.attr1 |= u32::from(kept) << 17;
+                    });
+                    restyle(&mut doc, 1, |shape| shape.base_size = size);
+                    doc.sections[0].paragraphs[1].chars.clear();
+                    let table = low_inline_table();
+                    keep_anchor(&mut doc, hwp_model::ctrl_char::OBJECT, table);
+                    let mut shaded = doc.clone();
+                    let drawn = drawn_baselines(&mut doc);
+                    let step = drawn[drawn.len() - 1].1 - drawn[0].1;
+                    let advance = crate::lineseg::inline_table_line_advance(
+                        &doc,
+                        &doc.sections[0].paragraphs[1],
+                    );
+                    let advance = advance.expect("a table line") + after;
+                    let want = 16.0 + advance as f32 / 100.0;
+                    let what = format!("{percent} percent, {size}, after {after}, kept {kept}");
+                    assert!((step - want).abs() < 0.05, "{what}: {step}, not {want}");
+                    let mut store = crate::fonts::tests::isolated_layout_font(&mut doc);
+                    let mut warnings = crate::RenderIssueAccumulator::new();
+                    crate::lineseg::synthesize_linesegs(&mut doc, &mut store, &mut warnings);
+                    let saved = doc.sections[0].paragraphs[2].line_segs[0].v_pos;
+                    assert!((saved - 1600 - advance).abs() <= 1, "{what}: {saved}");
+
+                    paint(&mut shaded, 1..2, shading());
+                    let drawn = drawn_baselines(&mut shaded);
+                    let step = drawn[drawn.len() - 1].1 - drawn[0].1;
+                    let band = 16.0 + (size * 8 / 5 + after) as f32 / 100.0;
+                    assert!(
+                        (step - want.max(band)).abs() < 0.05,
+                        "{what}, shaded: {step}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Small text below tight text is lowered to the end of that text's band at most, whatever
+    /// heading stands above the two.
+    #[test]
+    fn a_heading_does_not_lower_the_text_below_a_later_line() {
+        for after in [0, 300] {
+            let last = |percent| {
+                let mut doc = spaced_lines(3, 160, 500);
+                let sizes = [(6000, 100), (1000, percent), (600, 160)];
+                for (at, (size, percent)) in sizes.into_iter().enumerate() {
+                    restyle(&mut doc, at, |shape| shape.base_size = size);
+                    reshape(&mut doc, at..at + 1, |shape| {
+                        (shape.line_spacing, shape.spacing_bottom) = (percent, after * 2);
+                    });
+                }
+                drawn_baselines(&mut doc)[2].1
+            };
+            let (loose, mut before) = (last(160), 0.0);
+            for percent in 100..160 {
+                let tight = last(percent);
+                assert!(tight < loose + 0.02, "{percent} percent: {tight}, {loose}");
+                assert!(
+                    tight > before - 0.02,
+                    "{percent} percent: {tight}, {before}"
+                );
+                before = tight;
+            }
         }
     }
 
