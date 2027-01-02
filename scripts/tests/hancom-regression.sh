@@ -1008,13 +1008,16 @@ refused_destination 'an unknown home directory' "$inside" '~no-such-user-here/se
 refused_destination 'a name that is too long' "$inside" "$ROOT/$(printf '%0300d' 0)" "$unchecked"
 refused_destination 'a name that is too long in a new directory' "$inside" \
   "$ROOT/new/set/$(printf '%0300d' 0)" 'not a directory this run can create or use'
-# The directory fits the limit of the system and the names this script adds to it do not. Where the
-# limit is another, the path is refused before.
-deep="$(cd "$ROOT" && pwd -P)/deep"
+# The directory fits the limit of the system and the names this script adds to it do not: a name in
+# it, and one in the fonts directory of a generation.
 limit="$(getconf PATH_MAX "$ROOT")"
-while [[ $((limit - ${#deep})) -gt 110 ]]; do deep="$deep/$(printf '%099d' 0)"; done
-deep="$deep/$(printf "%0$((limit - ${#deep} - 6))d" 0)"
-refused_destination 'a path with no room for the names in it' "$inside" "$deep" 'Check'
+for room in 6 40; do
+  deep="$(cd "$ROOT" && pwd -P)/deep"
+  bytes() { printf '%s' "$deep" | wc -c; }
+  while [[ $((limit - $(bytes))) -gt 150 ]]; do deep="$deep/$(printf '%099d' 0)"; done
+  deep="$deep/$(printf "%0$((limit - $(bytes) - room))d" 0)"
+  refused_destination "a path with room for $room more bytes" "$inside" "$deep" 'do not fit in it'
+done
 refused_destination 'a link with a tab in its name' "$inside" "$ROOT/to"$'\t'"locked" 'tab or a line break'
 refused_destination 'a parent of a file' "$inside" "$ROOT/refused.log/../new" "$unchecked"
 refused_destination 'a name with a tab' "$inside" "$ROOT/a"$'\t'"b/set" 'tab or a line break'
@@ -1025,6 +1028,13 @@ else
   refused_destination 'a link that cannot be looked up' "$inside" "$ROOT/locked/link/new" "$unchecked"
 fi
 chmod 755 "$ROOT/locked"
+mkdir -m 311 "$ROOT/unlisted"
+if ls "$ROOT/unlisted" >/dev/null 2>&1; then
+  echo 'skip a repository that cannot be listed: this user can read every directory'
+else
+  refused_destination 'a repository that cannot be listed' "$ROOT/unlisted" "$ROOT/new" \
+    'the repository root cannot be read'
+fi
 refused_destination 'a destination for a repository that is gone' "$ROOT/gone-repo" "$ROOT/new" \
   'the repository root cannot be read'
 
@@ -1039,11 +1049,9 @@ else
 fi
 
 # A directory that cannot be removed again is named, after the reason of the refusal.
-mkdir "$ROOT/no-rmdir"
-printf '#!/bin/sh\nexit 1\n' >"$ROOT/no-rmdir/rmdir"
-chmod +x "$ROOT/no-rmdir/rmdir"
+stub_command rmdir 'exit 1'
 status=0
-env PATH="$ROOT/no-rmdir:$PATH" HWP_BIN="$STUB_HWP" HWP_REGRESSION_GENERATOR="$STUB_GEN" \
+env PATH="$STUB_DIR:$PATH" HWP_BIN="$STUB_HWP" HWP_REGRESSION_GENERATOR="$STUB_GEN" \
   HWP_REGRESSION_REPO="$inside" \
   bash "$GATE" "$ROOT/kept/$(printf '%0300d' 0)" >"$ROOT/refused.log" 2>&1 || status=$?
 if [[ "$status" == '2' ]] \

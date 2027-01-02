@@ -21,8 +21,8 @@ still verifies, from the release binary, in one command. Per-series manual comma
 the procedure. The destination must be outside this repository: the script refuses the repository
 root and any path under it in any spelling: through a symlink, as a relative path and, on a volume
 that ignores case, in another case. It also refuses a name with a tab or a line break and a path it
-cannot check, such as one through a link that leads nowhere. The run writes nothing into the working
-tree.
+cannot check, such as one through a link that leads nowhere, or one so long that the files of the
+set do not fit in it. The run writes nothing into the working tree.
 
 Every artifact is gated on self-reread (`ahwp cat` with no warning) and structural validation
 (`ahwp validate --json` reporting valid with no warnings) before it is published, and the run writes

@@ -207,7 +207,7 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   ([#1042](https://github.com/STAIxBWLB/agent-hwp/issues/1042)).
 - `scripts/hancom-regression.sh` refuses a destination inside the repository in any spelling, such as
   another case on a volume that ignores case. It also refuses a name with a tab or a line break
-  and a path it cannot check, takes the directories it made away again when it refuses, and gives the same
+  and a path it cannot check or that is too long for the files of a run, takes the directories it made away again when it refuses, and gives the same
   answer with `CDPATH` set
   ([#1066](https://github.com/STAIxBWLB/agent-hwp/issues/1066)).
 - Reading `.hwpx` skips elements inside a table's `hp:inMargin`, and keeps an empty paragraph that a

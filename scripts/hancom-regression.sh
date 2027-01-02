@@ -177,6 +177,7 @@ command -v python3 >/dev/null 2>&1 || {
   exit 2
 }
 DEST="$(python3 -I -c '
+import errno
 import os
 import sys
 from pathlib import Path
@@ -213,6 +214,7 @@ def resolve(given):
 
 try:
     repo = os.stat(sys.argv[1])
+    os.scandir(sys.argv[1]).close()
 except OSError as error:
     refuse("the repository root cannot be read: %s" % error,
            "Run scripts/hancom-regression.sh from a checkout that you can read.")
@@ -224,6 +226,15 @@ try:
             above.append(folder.stat())
         except FileNotFoundError:
             pass
+    try:
+        # The names of a run below it, such as <generation>/fonts/<name>, need far less.
+        os.lstat(dest.joinpath(*["x" * 99] * 5))
+    except (FileNotFoundError, NotADirectoryError):
+        pass
+    except OSError as error:
+        if error.errno == errno.ENAMETOOLONG:
+            raise ValueError("its path is so long that the files of a run do not fit in it")
+        raise
 except (OSError, RuntimeError, ValueError) as error:
     refuse("the destination cannot be checked: %s" % error,
            "Check the path and the permissions of its parent directories, or choose a directory "
@@ -258,7 +269,7 @@ remove_made() {
   local folder
   for folder in ${MADE[@]+"${MADE[@]}"}; do
     rmdir "$folder" 2>/dev/null && continue
-    # Another run may use it, or it is gone.
+    # Another run uses it, or it is gone.
     [[ -d "$folder" && -z "$(ls -A "$folder" 2>/dev/null)" ]] || break
     warn "this run made $folder and cannot remove it. Remove it by hand."
   done
@@ -356,12 +367,17 @@ import sys
 try:
     fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
 except BlockingIOError:
-    raise SystemExit("another run is using this destination: " + sys.argv[1]
-                     + ". Wait until it ends, or choose another destination.")
+    print("another run is using this destination: " + sys.argv[1]
+          + ". Wait until it ends, or choose another destination.", file=sys.stderr)
+    sys.exit(3)
 except OSError as error:
     raise SystemExit("the destination cannot be locked: %s: %s. Choose one on a local disk."
                      % (sys.argv[1], error))
-' "$DEST" || exit 2
+' "$DEST" || {
+  # The run that holds the lock may not have written anything yet: leave it its directory.
+  [[ "$?" != 3 ]] || MADE=()
+  exit 2
+}
 
 set -e
 
