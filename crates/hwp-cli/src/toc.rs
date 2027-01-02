@@ -4,7 +4,7 @@
 //!
 //! [`backfill`] lays the document out with the same pass behind `render --layout-json`, reads
 //! the 0-based page each TOC heading paragraph lands on from the segment map, converts it to the
-//! displayed body page (the body restarts at page 1 after the TOC's page break), and writes the
+//! displayed body page (the body restarts at page 1 after the TOC's page), and writes the
 //! numbers into the TOC. Writing digits can change the TOC's own line breaks, so it lays out
 //! again until the page numbers stop changing (a fixed point), bounded by [`MAX_PASSES`].
 //!
@@ -42,22 +42,23 @@ pub enum TocFonts<'a> {
     Isolated(&'a [PathBuf]),
 }
 
-/// How the caller names the TOC switch in messages: `--toc` for `new`, `report_blocks.toc` for
-/// `compose`, so a failure tells each user which option to turn off.
+/// How the caller names the TOC switch in messages: `--toc` for `new`, `report_blocks.toc` or
+/// `report_blocks.body_toc` for `compose`, so a failure tells each user which option to turn off.
 #[derive(Debug, Clone, Copy)]
 pub struct TocLayout<'a> {
     pub fonts: TocFonts<'a>,
     pub switch: &'a str,
 }
 
-/// The 0-based physical page each paragraph of `paragraphs` starts on (section 0), from one
-/// layout pass, plus the pass's font fallback count.
+/// The 0-based physical page each paragraph of `paragraphs` (section, top-level index) starts
+/// on, from one layout pass, plus the page the TOC is on and the pass's font fallback count.
+/// With `toc`, the TOC must fit its page.
 fn paragraph_pages(
     doc: &Document,
     layout: &TocLayout<'_>,
-    paragraphs: &[usize],
-    toc_table: Option<usize>,
-) -> anyhow::Result<(Vec<usize>, u64)> {
+    paragraphs: &[(usize, usize)],
+    toc: Option<&TocPlan>,
+) -> anyhow::Result<(Vec<usize>, Option<usize>, u64)> {
     let switch = layout.switch;
     // `doc` here is the published (written and re-read) document.
     let mut store = match layout.fonts {
@@ -93,23 +94,19 @@ fn paragraph_pages(
     // `render` does, or the fallback count below would always read 0.
     warnings.absorb(store.issues.finish());
     let coverage = warnings.finish().font_coverage();
-    let section = doc.sections.first().ok_or_else(|| {
-        anyhow::anyhow!(
-            "{switch}: 게시본을 다시 읽었더니 구역이 없습니다\n해결: {switch}를 끄고 생성한 뒤 한글에서 목차를 넣으세요"
-        )
-    })?;
-    if let Some(index) = toc_table {
-        toc_fits_one_page(doc, &list, &map, index, switch)?;
-    }
+    let toc_page = match toc {
+        Some(plan) => toc_fits_one_page(doc, &list, &map, plan, switch)?,
+        None => None,
+    };
     let mut pages = Vec::with_capacity(paragraphs.len());
-    for &index in paragraphs {
-        let para = section.paragraphs.get(index).ok_or_else(|| {
+    for &(section, index) in paragraphs {
+        let para = paragraph_at(doc, section, index).ok_or_else(|| {
             anyhow::anyhow!(
                 "{switch}: 게시본에서 목차가 가리키는 문단 {index}이 없습니다\n해결: {switch}를 끄고 생성한 뒤 한글에서 목차를 넣으세요"
             )
         })?;
         let path = hwp_render::segment_id::SegmentPath {
-            section: 0,
+            section,
             indices: vec![index],
         };
         let id = hwp_render::segment_id::paragraph_id(&path, para);
@@ -126,26 +123,30 @@ fn paragraph_pages(
             })?;
         pages.push(page);
     }
-    Ok((pages, coverage.substituted + coverage.missing))
+    Ok((pages, toc_page, coverage.substituted + coverage.missing))
 }
 
-/// Refuses a TOC that does not fit on its page. The TOC table is placed inline (treat as
-/// character), and an inline table never splits: the renderer clips whatever runs past the page,
-/// so rows would be lost silently. Every cell of the table must lie on the TOC's page inside the
-/// body box (above the bottom and footer margins).
+fn paragraph_at(doc: &Document, section: usize, index: usize) -> Option<&hwp_model::Paragraph> {
+    doc.sections.get(section)?.paragraphs.get(index)
+}
+
+/// The page the TOC is on, `None` without its table. Refuses a TOC that does not fit on it. The
+/// table is placed inline (treat as character), and an inline table never splits: the renderer
+/// clips whatever runs past the page, so rows would be lost silently. Every cell of the table must
+/// lie on the TOC's page inside the body box (above the bottom and footer margins). In a TOC that
+/// closes the section before the body, so must the title, the paragraph before the table: a table
+/// that fits only without its title moves to the next page and leaves the title. A TOC at the front
+/// of the first section keeps being published that way.
 fn toc_fits_one_page(
     doc: &Document,
     list: &hwp_render::display::DisplayList,
     map: &hwp_render::segment_map::SegmentMap,
-    table_paragraph: usize,
+    plan: &TocPlan,
     switch: &str,
-) -> anyhow::Result<()> {
-    let Some(para) = doc
-        .sections
-        .first()
-        .and_then(|s| s.paragraphs.get(table_paragraph))
-    else {
-        return Ok(());
+) -> anyhow::Result<Option<usize>> {
+    let (section, table_paragraph) = (plan.table_section, plan.table_paragraph);
+    let Some(para) = paragraph_at(doc, section, table_paragraph) else {
+        return Ok(None);
     };
     let Some((ci, hwp_model::Control::Table(table))) = para
         .controls
@@ -153,10 +154,10 @@ fn toc_fits_one_page(
         .enumerate()
         .find(|(_, c)| matches!(c, hwp_model::Control::Table(_)))
     else {
-        return Ok(());
+        return Ok(None);
     };
     let table_path = hwp_render::segment_id::SegmentPath {
-        section: 0,
+        section,
         indices: vec![table_paragraph, ci],
     };
     let table_id = hwp_render::segment_id::table_id(&table_path, table);
@@ -166,17 +167,24 @@ fn toc_fits_one_page(
         .filter(|r| r.id == table_id)
         .map(|r| r.page)
         .min();
+    let closes_front = plan.body_section != section;
+    let title = table_paragraph.checked_sub(1).filter(|_| closes_front);
+    let title_apart = title.is_some_and(|index| {
+        let path = hwp_render::segment_id::SegmentPath {
+            section,
+            indices: vec![index],
+        };
+        let id =
+            hwp_render::segment_id::paragraph_id(&path, &doc.sections[section].paragraphs[index]);
+        map.rows.iter().any(|r| r.id == id && Some(r.page) != page)
+    });
     let rows = usize::from(table.rows);
+    let mut text_limits = std::collections::HashMap::new();
     let clipped = table.cells.iter().enumerate().any(|(k, cell)| {
         let mut indices = table_path.indices.clone();
         indices.push(k);
-        let id = hwp_render::segment_id::cell_id(
-            &hwp_render::segment_id::SegmentPath {
-                section: 0,
-                indices,
-            },
-            cell,
-        );
+        let mut path = hwp_render::segment_id::SegmentPath { section, indices };
+        let id = hwp_render::segment_id::cell_id(&path, cell);
         let mut placed = map.rows.iter().filter(|r| r.id == id);
         match placed.next() {
             None => true,
@@ -184,10 +192,31 @@ fn toc_fits_one_page(
                 let bottom = list
                     .pages
                     .get(row.page)
-                    .map_or(0.0, |p| body_bottom_pt(doc, p.height_pt));
-                Some(row.page) != page
+                    .map_or(0.0, |p| body_bottom_pt(doc, section, p.height_pt));
+                if Some(row.page) != page
                     || placed.next().is_some()
                     || row.bbox.is_some_and(|b| b.y1 > bottom)
+                {
+                    return true;
+                }
+                if closes_front && let Some(bounds) = row.bbox {
+                    // Each generated cell has a single paragraph and a solid border. The
+                    // cell box starts half a stroke before the grid and grows with the text.
+                    // Only the paragraph box gives the text edge without the right stroke.
+                    let half_stroke = doc
+                        .header
+                        .border_fills
+                        .get(usize::from(cell.border_fill.0).saturating_sub(1))
+                        .map_or(0.0, |fill| fill.sides[0].width_mm() * 72.0 / 25.4 / 2.0);
+                    let right = bounds.x0 + half_stroke + cell.width.to_pt() as f32;
+                    for (i, paragraph) in cell.paragraphs.iter().enumerate() {
+                        path.indices.push(i);
+                        let id = hwp_render::segment_id::paragraph_id(&path, paragraph);
+                        path.indices.pop();
+                        text_limits.insert(id, (right, cell.col, paragraph));
+                    }
+                }
+                false
             }
         }
     });
@@ -196,18 +225,42 @@ fn toc_fits_one_page(
             "{switch}: 목차 항목이 한 쪽을 넘습니다 (항목 {rows}개). 목차 표는 쪽을 넘겨 나뉘지 않아 넘친 항목이 잘립니다\n해결: 목차에 넣을 제목(`##`·`###`, 개요 2·개요 3)을 줄이거나 {switch}를 끄고 생성한 뒤 한글에서 목차를 넣으세요"
         );
     }
-    Ok(())
+    // Consult each paragraph once, and only if the whole table was placed.
+    if closes_front {
+        for row in &map.rows {
+            let Some(&(right, col, paragraph)) = text_limits.get(&row.id) else {
+                continue;
+            };
+            if row.bbox.is_some_and(|b| b.x1 > right) {
+                if col == 0 && paragraph.own_text().contains(' ') {
+                    anyhow::bail!(
+                        "{switch}: 목차에 넣을 제목이 묶음 빈칸에서 줄을 나누지 못해 목차 칸을 넘습니다\n해결: 제목의 묶음 빈칸을 보통 빈칸으로 바꾸거나 제목을 줄이세요. 본문 앞 구역의 본문 폭을 넓혀도 됩니다"
+                    );
+                }
+                let column = if col == 0 { "제목" } else { "쪽 번호" };
+                anyhow::bail!(
+                    "{switch}: 목차의 {column} 열에서 글자가 칸의 오른쪽 경계선을 넘습니다\n해결: 본문 앞 구역의 본문 폭을 넓히세요"
+                );
+            }
+        }
+    }
+    if title_apart {
+        anyhow::bail!(
+            "{switch}: 목차 제목과 목차 표(항목 {rows}개)가 같은 쪽에 들어가지 않습니다\n해결: 본문 앞 구역의 쪽 높이를 늘리거나 위아래 여백을 줄이세요. 목차에 넣을 제목(개요 2·개요 3)을 줄여도 됩니다"
+        );
+    }
+    Ok(page)
 }
 
-/// The bottom of section 0's body box on a page `page_height_pt` tall: the limit the renderer
+/// The bottom of `section`'s body box on a page `page_height_pt` tall: the limit the renderer
 /// applies to an indivisible table (`layout.rs`, `page_h = body_bottom - body_top`). It uses the
 /// same margin sums as `hwp_render::lineseg::body_box` (bottom margin plus footer margin), so a
 /// TOC that ends over the footer or page-number band counts as not fitting. Without a page
 /// definition the paper height is the bound: unreachable today, since every TOC document is
 /// built with a section definition, so the renderer's `default_page()` fallback is not mirrored.
-fn body_bottom_pt(doc: &Document, page_height_pt: f32) -> f32 {
+fn body_bottom_pt(doc: &Document, section: usize, page_height_pt: f32) -> f32 {
     doc.sections
-        .first()
+        .get(section)
         .and_then(|s| s.section_def())
         .and_then(|d| d.page)
         .map_or(page_height_pt, |page| {
@@ -217,8 +270,9 @@ fn body_bottom_pt(doc: &Document, page_height_pt: f32) -> f32 {
 }
 
 /// Fills `plan`'s TOC in `doc` with each heading's displayed body page. Body pages count from 1
-/// on the first body page (the page after the TOC), which is where `insert_toc` restarts the
-/// page number. The first body paragraph's physical page is the offset.
+/// on the first body page, where the insertion restarts the page number, and keep counting through
+/// later sections. That page is the one of the first body paragraph, or, when the body opens a
+/// section of its own, the page after the TOC that closes the section before it.
 pub fn backfill(
     doc: &mut Document,
     plan: &TocPlan,
@@ -226,23 +280,34 @@ pub fn backfill(
     published: impl Fn(&Document) -> anyhow::Result<Document>,
 ) -> anyhow::Result<TocBackfill> {
     let switch = layout.switch;
-    let body_start = plan.body_start;
-    let mut targets: Vec<usize> = plan.entries.iter().map(|e| e.paragraph).collect();
-    targets.push(body_start);
+    let mut targets: Vec<(usize, usize)> = plan
+        .entries
+        .iter()
+        .map(|e| (e.section, e.paragraph))
+        .collect();
+    let own_section = plan.body_section != plan.table_section;
+    if !own_section {
+        targets.push((plan.body_section, plan.body_start));
+    }
     let mut previous: Option<Vec<u32>> = None;
     let mut fallbacks = 0;
     for pass in 1..=MAX_PASSES {
-        let (physical, fb) = paragraph_pages(
-            &published(doc)?,
-            layout,
-            &targets,
-            Some(plan.table_paragraph),
-        )?;
+        let (mut headings, toc_page, fb) =
+            paragraph_pages(&published(doc)?, layout, &targets, Some(plan))?;
         fallbacks = fallbacks.max(fb);
-        let (body, headings) = physical.split_last().expect("body_start is a target");
+        let body = if own_section {
+            toc_page.map(|page| page + 1)
+        } else {
+            headings.pop()
+        }
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "{switch}: 게시본에서 목차 표를 찾지 못했습니다\n해결: {switch}를 끄고 생성한 뒤 한글에서 목차를 넣으세요"
+            )
+        })?;
         let pages: Vec<u32> = headings
             .iter()
-            .map(|&p| u32::try_from(p.saturating_sub(*body) + 1).unwrap_or(u32::MAX))
+            .map(|&p| u32::try_from(p.saturating_sub(body) + 1).unwrap_or(u32::MAX))
             .collect();
         if previous.as_ref() == Some(&pages) {
             return Ok(TocBackfill {
@@ -277,7 +342,8 @@ mod tests {
             fonts: TocFonts::Isolated(&[]),
             switch: "--toc",
         };
-        let (pages, fallbacks) = paragraph_pages(&doc, &layout, &[0], None).expect("layout");
+        let (pages, _, fallbacks) =
+            paragraph_pages(&doc, &layout, &[(0, 0)], None).expect("layout");
         assert_eq!(pages, [0]);
         assert!(fallbacks > 0, "fallbacks = {fallbacks}");
     }
@@ -298,7 +364,7 @@ mod tests {
         let mut warnings = hwp_render::RenderIssueAccumulator::new();
         let (list, map) =
             hwp_render::layout::layout_document_with_segments(&doc, &mut store, &mut warnings);
-        toc_fits_one_page(&doc, &list, &map, plan.table_paragraph, "--toc").expect("fits");
+        toc_fits_one_page(&doc, &list, &map, &plan, "--toc").expect("fits");
 
         let toc_bottom = map
             .rows
@@ -321,7 +387,7 @@ mod tests {
             .expect("page def");
         let band_hu = ((paper - toc_bottom + 10.0) * 100.0) as i32;
         page.margin_bottom = hwp_model::HwpUnit(band_hu - page.margin_footer.0);
-        let err = toc_fits_one_page(&tight, &list, &map, plan.table_paragraph, "--toc")
+        let err = toc_fits_one_page(&tight, &list, &map, &plan, "--toc")
             .expect_err("a TOC over the footer band must not fit");
         assert!(
             err.to_string().contains("목차 항목이 한 쪽을 넘습니다"),
