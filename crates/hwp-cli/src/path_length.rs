@@ -1,8 +1,9 @@
 //! Recognizes a failure whose cause is a path that is too long for the file system (#1072).
 
-/// Whether the system refused a path for its length.
+/// Whether the system refused a path for its length. On Windows a name that is too long counts only
+/// after [`hwpx::long_name::explain`], which needs the path.
 pub fn is_length_error(error: &std::io::Error) -> bool {
-    error.raw_os_error() == Some(CODE)
+    error.raw_os_error() == Some(CODE) || error.to_string().contains(hwpx::long_name::TOO_LONG)
 }
 
 /// Whether the failure comes from such a refusal. Many steps keep only the text of a failure, and
@@ -13,7 +14,9 @@ pub fn caused(error: &anyhow::Error) -> bool {
         cause
             .downcast_ref::<std::io::Error>()
             .is_some_and(is_length_error)
-            || cause.to_string().contains(&code)
+            || [&code, hwpx::long_name::TOO_LONG]
+                .iter()
+                .any(|text| cause.to_string().contains(text))
     })
 }
 
@@ -26,12 +29,11 @@ pub fn advice(error: &anyhow::Error) -> &'static str {
     }
 }
 
-/// The code of a refusal for the length.
 #[cfg(unix)]
-pub const CODE: i32 = libc::ENAMETOOLONG;
-/// ERROR_FILENAME_EXCED_RANGE. The error kind also stands for a name with a wrong character.
+const CODE: i32 = libc::ENAMETOOLONG;
+// ERROR_FILENAME_EXCED_RANGE. The error kind also stands for a name with a wrong character.
 #[cfg(not(unix))]
-pub const CODE: i32 = 206;
+const CODE: i32 = 206;
 
 #[cfg(test)]
 mod tests {

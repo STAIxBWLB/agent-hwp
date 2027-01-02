@@ -13,6 +13,7 @@
 
 mod chart;
 pub mod error;
+pub mod long_name;
 mod num_format;
 pub mod package;
 pub mod patch;

@@ -746,7 +746,8 @@ fn check_receipt_paths(
             Some(parent) if !parent.as_os_str().is_empty() => parent,
             _ => Path::new("."),
         };
-        let found = std::fs::metadata(parent);
+        let found =
+            std::fs::metadata(parent).map_err(|error| hwpx::long_name::explain(error, parent));
         if let Err(error) = &found
             && hwp_cli::path_length::is_length_error(error)
         {

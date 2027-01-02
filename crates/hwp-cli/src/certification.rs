@@ -3340,7 +3340,7 @@ impl AtomicCertificationDir {
                     break;
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(error) => return Err(error.into()),
+                Err(error) => return Err(hwpx::long_name::explain(error, &candidate).into()),
             }
         }
         Ok(Self {
