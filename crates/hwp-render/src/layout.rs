@@ -2347,17 +2347,24 @@ fn layout_document_pages(
             } else {
                 needed
             };
+            // Rule B11: a table that moves by itself starts at the top of its page or column,
+            // without the space before its paragraph.
+            let dropped = if known_line.is_some() && !column_break && !explicit_page {
+                para_geometry(doc, para).spacing_top
+            } else {
+                0.0
+            };
             let moving_group = (needed > 0.0
                 && (has_flow_in_current_band || (flowing && content_bottom > body_top))
                 && !explicit_page
-                && needed <= body_bottom - body_top + 0.001
+                && needed - dropped <= body_bottom - body_top + 0.001
                 && exceeds(group_top + needed, body_bottom))
             .then_some(needed);
             let advance_column = (switched_columns || placed_break)
                 && col_band + 1 < col_count
                 && moving_group.is_none_or(|needed| {
                     !exceeds(
-                        needed,
+                        needed - dropped,
                         body_bottom - band_origin_on(switch_top, pages.len()),
                     )
                 });
@@ -2530,6 +2537,9 @@ fn layout_document_pages(
             {
                 // Keep that omission; other floating/unknown hosts are conservative exclusions.
                 // Table-relative host-line placement and wrap mode are outside #570.
+                geom.spacing_top = 0.0;
+            }
+            if body_overflow && dropped > 0.0 {
                 geom.spacing_top = 0.0;
             }
             let marker = body_marker(&mut list_state, doc, para);
@@ -2725,13 +2735,6 @@ fn layout_document_pages(
                         let text = crate::lineseg::paragraph_metrics(doc, para).height;
                         (height as f32 / 100.0, text as f32 / 100.0)
                     });
-                    // A table that has just moved to this column needs no room for the space before
-                    // its paragraph, which the synthesized lines drop there.
-                    let table_top = if body_overflow {
-                        top - geom.spacing_top
-                    } else {
-                        top
-                    };
                     for (i, line) in lines.iter().enumerate() {
                         let start_item = line.start;
                         let mut opens_page = None;
@@ -2739,7 +2742,7 @@ fn layout_document_pages(
                         let room = table_room
                             .map_or(empty_line, |(table, text)| table.min(empty_line).max(text));
                         let line_end = match table_room {
-                            Some(_) => table_top + dy + room,
+                            Some(_) => top + dy + room,
                             None => line.baseline + dy + line.descent(max_size),
                         };
                         // The empty line of an inline table can end where the table does.
@@ -18497,6 +18500,8 @@ mod inline_table_anchor_cursor_tests {
             (1000, 0, false),
             (900, 0, true),
             (1550, 709, false),
+            (1550, 900, false),
+            (3000, 1300, false),
         ] {
             let (mut doc, strip) = short_table_document(2);
             let space_before = |doc, strip| with_space_before((doc, strip), space).0;
@@ -18531,15 +18536,23 @@ mod inline_table_anchor_cursor_tests {
             crate::fonts::tests::isolated_layout_font(&mut saved);
             let mut warnings = crate::RenderIssueAccumulator::new();
             crate::lineseg::synthesize_linesegs(&mut saved, &mut store, &mut warnings);
-            let mut page_of = |doc: &Document| {
+            // The page and the top of the table, and of the letters after it.
+            let mut places = |doc: &Document| {
                 let (_, map) = layout_document_with_segments(doc, &mut store, &mut warnings);
-                let end = format!(".0.{strip}");
-                let row = map.rows.iter().find(|row| row.id.ends_with(&end));
-                row.expect("a row").page
+                [strip, strip + 1].map(|at| {
+                    let end = format!(".0.{at}");
+                    let row = map.rows.iter().find(|row| row.id.ends_with(&end));
+                    let row = row.expect("a row");
+                    (row.page, row.bbox.expect("a box").y0)
+                })
             };
-            let pages = (page_of(&drawn), page_of(&saved));
-            assert_eq!(pages.0, pages.1, "{room}");
-            assert_eq!(pages.0 > 0, page, "{room}: {pages:?}");
+            let (drawn, saved) = (places(&drawn), places(&saved));
+            assert_eq!(drawn[0], saved[0], "{room} {space}");
+            // The preview puts the baseline of its letters 0.35 times their size lower.
+            assert_eq!(drawn[1].0, saved[1].0, "{room} {space}");
+            let lower = drawn[1].1 - saved[1].1;
+            assert!((lower - 3.5).abs() < 0.01, "{room} {space}: {lower}");
+            assert_eq!(drawn[0].0 > 0, page, "{room}: {drawn:?}");
         }
     }
 
