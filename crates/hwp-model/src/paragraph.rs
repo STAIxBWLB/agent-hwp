@@ -201,6 +201,14 @@ impl Paragraph {
     pub fn wchar_len(&self) -> u32 {
         self.chars.iter().map(HwpChar::wchar_width).sum()
     }
+
+    /// Whether the paragraph carries a column definition. Hangul sets bit `0x02` of the HWP
+    /// `break_type` on such a body paragraph.
+    pub fn defines_columns(&self) -> bool {
+        self.controls
+            .iter()
+            .any(|control| matches!(control, Control::Generic(g) if g.column_def.is_some()))
+    }
 }
 
 #[cfg(test)]

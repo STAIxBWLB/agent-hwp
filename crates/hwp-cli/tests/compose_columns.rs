@@ -1625,6 +1625,194 @@ fn paragraph_boxes(dir: &Path, file: &str) -> Vec<(usize, usize, f64, f64, f64)>
     out
 }
 
+/// #984: a section strip is as wide as a line of the column it stands in, in the saved table and
+/// in the drawn page, also where the heading itself changes the columns.
+#[test]
+fn a_section_strip_is_as_wide_as_its_column() {
+    let dir = workspace("strip-width");
+    let heading = |text: &str| json!({"type":"paragraph","style":"개요 3","runs":[{"type":"text","text":text}]});
+    let wrap = |blocks: Value| {
+        let mut document = spec(blocks);
+        document["styles"] = json!({"개요 3":{}});
+        json!({"version":"2.0","document":document,"report_blocks":{"section_strips":true}})
+    };
+    let two = json!({"type":"columns","count":2,"gap_mm":8});
+    let one = json!({"type":"columns","count":1});
+    let input = wrap(json!([
+        heading("1. Wide"), two, heading("2. Left"), para("Text"),
+        {"type":"break","kind":"column"}, heading("3. Right"),
+        one, heading("4. Wide")
+    ]));
+    for file in ["strips.hwpx", "strips.hwp"] {
+        let doc = compose(&dir, &input, file);
+        let strips: Vec<i32> = doc.sections[0]
+            .paragraphs
+            .iter()
+            .flat_map(|p| &p.controls)
+            .filter_map(|c| match c {
+                Control::Table(t) => Some(t.cells.iter().map(|c| c.width.0).sum()),
+                _ => None,
+            })
+            .collect();
+        // The body is 170 mm wide; two columns share what the 8 mm gap leaves of it.
+        assert_eq!(strips, [48188, 22960, 22960, 48188], "{file}");
+        let layout = layout_rows(&dir, file);
+        let tables: Vec<_> = layout["pages"][0]["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["kind"] == "table")
+            .map(|row| {
+                let x = |key: &str| row["box"][key].as_f64().unwrap();
+                (x("x0"), x("x1"))
+            })
+            .collect();
+        let left = 20.0 * 72.0 / 25.4;
+        let (body, column, step) = (481.88, 229.60, 252.28);
+        let expected = [
+            (left, left + body),
+            (left, left + column),
+            (left + step, left + step + column),
+            (left, left + body),
+        ];
+        assert_eq!(tables.len(), expected.len(), "{file}: {tables:?}");
+        for (table, expected) in tables.iter().zip(expected) {
+            // Half a point: a cell border is drawn over the edge.
+            assert!(
+                (table.0 - expected.0).abs() < 0.5 && (table.1 - expected.1).abs() < 0.5,
+                "{file}: {tables:?}"
+            );
+        }
+    }
+}
+
+/// #984: a column that leaves no room for the title beside the number of a strip is refused at
+/// the heading, and a slightly smaller gap is enough.
+#[test]
+fn a_section_strip_without_room_for_its_title_is_refused() {
+    let dir = workspace("strip-room");
+    let input = |gap: f64| {
+        let mut document = spec(json!([
+            {"type":"columns","count":4,"gap_mm":gap},
+            {"type":"paragraph","style":"개요 3","runs":[{"type":"text","text":"1. A"}]}
+        ]));
+        document["styles"] = json!({"개요 3":{}});
+        json!({"version":"2.0","document":document,"report_blocks":{"section_strips":true}})
+    };
+    for file in ["room.hwpx", "room.hwp"] {
+        // (170 - 3 * 30.6) / 4 = 19.55 mm, below the 19.597 mm a strip needs.
+        for expected in [
+            "$.document.sections[0].blocks[1]",
+            "a section strip needs a line of at least 19.597 mm",
+        ] {
+            refused(&dir, &input(30.6), file, expected);
+        }
+        compose(&dir, &input(30.5), file);
+    }
+}
+
+/// #984: a letter can be wider than it is high. The title of a strip beside a column is measured with
+/// the fonts of the run, here only one, whose `A` is three times as wide as it is high.
+#[test]
+fn a_section_strip_title_wider_than_its_cell_in_the_font_is_refused_beside_a_column() {
+    use hwp_cli::document_spec::SpecInputFormat;
+    use hwp_cli::document_spec_v2::{compile_spec_v2_with_fonts, parse_spec_v2};
+    let dir = workspace("strip-measured");
+    let mut font = font::weight_font("HWP Layout Fixture", 400);
+    let advances = [0x02, 0x58, 0x00, 0x64, 0x02, 0x1c];
+    let at = font.windows(6).position(|bytes| bytes == advances);
+    let at = at.expect("the advance widths") + 4;
+    font[at..at + 2].copy_from_slice(&3000u16.to_be_bytes());
+    let file = dir.join("wide.ttf");
+    fs::write(&file, font).unwrap();
+    // The title is 13 pt high, and its cell 32.6, 49.6, 78.0 and 36.9 pt wide.
+    for (columns, width, title, fits) in [
+        (true, 98, "1. 가 A", false),
+        (true, 110, "1. 가 A", true),
+        (true, 110, "1. 가\u{a0}A", false),
+        (true, 130, "1. 가\u{a0}A", true),
+        (false, 68, "1. 가 A", true),
+    ] {
+        let heading =
+            json!({"type":"paragraph","style":"개요 3","runs":[{"type":"text","text":title}]});
+        let mut document = spec(if columns {
+            json!([{"type":"columns","count":2,"gap_mm":5}, heading])
+        } else {
+            json!([heading])
+        });
+        document["page"] =
+            json!({"width_mm":width,"height_mm":297,"margin_left_mm":20,"margin_right_mm":20});
+        document["styles"] = json!({"개요 3":{}});
+        let input =
+            json!({"version":"2.0","document":document,"report_blocks":{"section_strips":true}});
+        let input = parse_spec_v2(&input.to_string(), SpecInputFormat::Json).unwrap();
+        for (output, dry) in [("a.hwpx", true), ("a.hwpx", false), ("a.hwp", false)] {
+            let fonts = std::slice::from_ref(&file);
+            let done =
+                compile_spec_v2_with_fonts(&input, &dir, Path::new(output), dry, &[], Some(fonts));
+            let error = done.err().map(|error| format!("{error:?}"));
+            assert_eq!(
+                error.is_none(),
+                fits,
+                "{columns} {width} {title}: {error:?}"
+            );
+            if let Some(error) = error {
+                assert!(
+                    error.contains("$.document.sections[0].blocks[1]"),
+                    "{error}"
+                );
+                assert!(error.contains("wider than its cell"), "{error}");
+            }
+        }
+    }
+}
+
+/// #984: a line never breaks beside a no-break space, so letters that such spaces join can reach
+/// into the next column, also after a part of the title that breaks. A document without columns keeps its strip of 150 mm.
+#[test]
+fn a_section_strip_title_joined_by_no_break_spaces_is_refused_in_a_narrow_column() {
+    let dir = workspace("strip-joined");
+    let input = |count: u32, width: u32, title: &str| {
+        let heading =
+            json!({"type":"paragraph","style":"개요 3","runs":[{"type":"text","text":title}]});
+        let blocks = match count {
+            1 => json!([heading]),
+            _ => json!([{"type":"columns","count":count,"gap_mm":5}, heading]),
+        };
+        let mut document = spec(blocks);
+        document["page"] =
+            json!({"width_mm":width,"height_mm":297,"margin_left_mm":20,"margin_right_mm":20});
+        document["styles"] = json!({"개요 3":{}});
+        json!({"version":"2.0","document":document,"report_blocks":{"section_strips":true}})
+    };
+    let joined = "1. 사\u{a0}업\u{a0}개\u{a0}요";
+    for file in ["joined.hwpx", "joined.hwp"] {
+        for expected in [
+            "$.document.sections[0].blocks[1]",
+            "Use ordinary spaces for the no-break spaces in the title",
+        ] {
+            refused(&dir, &input(2, 105, joined), file, expected);
+        }
+        compose(&dir, &input(2, 105, "1. 사 업 개 요"), file);
+        compose(&dir, &input(2, 148, joined), file);
+        let late = "1. 사업추진계획수립\u{a0}및\u{a0}평가";
+        refused(&dir, &input(2, 148, late), file, "Use ordinary spaces");
+        compose(&dir, &input(2, 210, late), file);
+        compose(&dir, &input(2, 148, "1. 사업추진계획수립 및 평가"), file);
+        for (width, strip) in [(210, 42520), (105, 18424)] {
+            let doc = compose(&dir, &input(1, width, joined), file);
+            let widths: Vec<i32> = (doc.sections[0].paragraphs.iter())
+                .flat_map(|p| &p.controls)
+                .filter_map(|c| match c {
+                    Control::Table(t) => Some(t.cells.iter().map(|c| c.width.0).sum()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(widths, [strip], "{file} {width}");
+        }
+    }
+}
+
 fn synthesized(mut doc: Document) -> Document {
     if doc.sections[0].paragraphs[0].line_segs.is_empty() {
         hwp_render::lineseg::synthesize_linesegs(
@@ -1897,8 +2085,8 @@ fn column_visuals_are_checked_against_the_usable_width() {
     }
 }
 
-/// #881 AC7: a table of contents and section strips insert objects that a section with columns
-/// does not place yet (#984), so compose refuses the combination by name.
+/// #881 AC7: a table of contents inserts a table that a section with columns does not place yet
+/// (#984), so compose refuses the combination by name.
 #[test]
 fn report_blocks_with_columns_are_refused_by_name() {
     let dir = workspace("report-blocks");
@@ -1913,7 +2101,7 @@ fn report_blocks_with_columns_are_refused_by_name() {
         .unwrap()
         .push(json!({"blocks":[para("Head"), two, para("Left")]}));
     let one = spec(json!([heading, {"type":"columns","count":1}, para("Body")]));
-    for block in ["toc", "section_strips", "body_toc"] {
+    for block in ["toc", "body_toc"] {
         let wrap = |document: &Value| {
             let mut document = document.clone();
             document["styles"] = json!({"개요 2":{},"본문":{}});
@@ -2891,6 +3079,56 @@ fn a_shape_picture_wider_than_its_column_is_refused() {
             }
         }
     }
+}
+
+/// Converting `.hwpx` to `.hwp` marks the paragraphs that define columns as Hangul and compose do:
+/// both bits on the first paragraph of the section, `0x02` on the later ones (#1007).
+#[test]
+fn a_converted_column_definition_carries_the_column_bit() {
+    let dir = workspace("column-bit");
+    let spec = spec(json!([
+        para("above"), change(), para("left"), para("more"),
+        {"type":"columns","count":1,"gap_mm":0}, para("below")
+    ]));
+    compose(&dir, &spec, "source.hwpx");
+    success(run(
+        &dir,
+        &["convert", "source.hwpx", "-o", "converted.hwp"],
+    ));
+    let marked = |doc: &Document| -> Vec<(bool, u8)> {
+        doc.sections[0]
+            .paragraphs
+            .iter()
+            .map(|p| (p.defines_columns(), p.header.break_type))
+            .collect()
+    };
+    let converted = marked(
+        &hwp5::read_document(&dir.join("converted.hwp"))
+            .unwrap()
+            .document,
+    );
+    let composed = marked(&compose(&dir, &spec, "composed.hwp"));
+    assert_eq!(converted, composed, "converted against composed");
+    assert_eq!(converted[0], (true, 0x03));
+    assert_eq!(
+        converted[1..]
+            .iter()
+            .filter(|p| **p == (true, 0x02))
+            .count(),
+        2,
+        "{converted:?}"
+    );
+    assert!(
+        converted[1..]
+            .iter()
+            .all(|(defines, bits)| *defines || *bits == 0)
+    );
+    // The check of an edit expects the bit the writer adds.
+    let edit = ["--replace", "below=>under", "--verify"];
+    let edit = [&["edit", "source.hwpx", "-o", "edited.hwp"], &edit[..]].concat();
+    success(run(&dir, &edit));
+    let edited = hwp5::read_document(&dir.join("edited.hwp")).unwrap();
+    assert_eq!(marked(&edited.document), converted, "edited");
 }
 
 /// #881: the header list of a `.hwp` states the width of the body on the drawn page, without the

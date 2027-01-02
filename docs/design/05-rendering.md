@@ -181,9 +181,11 @@ After the paragraph, `layout_para_objects` places tables, images, text boxes, sh
    `row_span>1`, any shortfall against the spanned sum is added to the last spanned row — again only
    when the spanned rows carry no stored height or the cache floor exceeds it. The stored height of a
    merged cell counts in the same pass where the cell covers a row that only merged cells size
-   (#1011); over other rows it is not used (#987). A row that only merged cells size stores no height,
-   so a cell over it is always measured, saved lines or not, and in such a table the rows are summed
-   without the 1 pt tolerance: the row takes up every difference in the others.
+   (#1011); over other rows it is used only in an inline table whose cells hold no saved lines (#987),
+   also when the paragraph that holds the table has one: the cells were then edited after the save.
+   A row that only merged cells size stores no height, so a cell over it is always measured, saved
+   lines or not, and in such a table the rows are summed without the 1 pt tolerance: the row takes up
+   every difference in the others.
 4. Cumulative offsets `col_x = prefix_sums(col_w, x)` and `row_prefix = prefix_sums(row_h, 0)` (per
    fragment a base y is added, so the same prefix serves every page fragment).
 5. Per cell: **a background Rect**, then **the content** (margins plus the vertical alignment `voff`
