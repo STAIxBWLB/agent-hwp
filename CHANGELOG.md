@@ -177,7 +177,7 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   column, each with the characters drawn there (#1010). Without a gap between the columns, or when a
   file has no saved lines and the text moves to the next column inside a paragraph, it could report
   one box over both columns. A picture or table anchored in the paragraph belongs to the row of the
-  column it is anchored in, and the letters of its caption, of a chart or of an equation are not
+  column it is drawn in (#1071), and the letters of its caption, of a chart or of an equation are not
   counted as characters of a paragraph in columns. `source_chars` of a list item in the body no
   longer counts the characters of its number or bullet. A paragraph that holds only a chart now has
   a `para` segment in the segments output, so its layout row has an id to join to. The drawn page

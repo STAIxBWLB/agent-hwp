@@ -2010,6 +2010,10 @@ fn layout_document_pages(
         } else {
             body_width
         };
+        // Columns of their own widths can be wider than `col_width`, which is their average.
+        let widest_column = (col_def.and_then(|def| def.placed_columns(page_def.body_width())))
+            .and_then(|columns| columns.iter().map(|column| column.1).max())
+            .map_or(0.0, |width| width as f32 / 100.0);
         // Such a section is neither `flowing` nor a measured switch, so only its saved lines are
         // placed in columns.
         let unequal_columns = placed_unequal_columns(doc, section, page_def.body_width());
@@ -3218,6 +3222,15 @@ fn layout_document_pages(
             let marks = footnote::para_marks(&notes, para);
             let links = crate::shape::hyperlink_ranges(para);
             let mut cursor = CharCursor::default();
+            // A file can hold lines over the whole body, as cache synthesis writes them. Such a
+            // line ends past the widest column.
+            let whole_body = col_count > 1 && {
+                let column = col_width.max(widest_column).min(body_width - 0.1) + 0.05;
+                let end = |seg: &hwp_model::LineSeg| {
+                    seg.col_start as f32 / 100.0 + seg.seg_width as f32 / 100.0
+                };
+                (para.line_segs.iter()).any(|seg| end(seg) + geom.right > column)
+            };
             for (i, seg) in para.line_segs.iter().enumerate() {
                 // Bits0/1 declare authoritative page/column starts in saved
                 // and synthesized caches. Without either boundary flag, use
@@ -3315,7 +3328,7 @@ fn layout_document_pages(
                         layers.bg_inserted(bg_slice_insert, inserted);
                         bg_first_slice = false;
                     }
-                    if col_count > 1 && !page_break {
+                    if col_count > 1 && !page_break && !whole_body {
                         rec.next_column(&page);
                         if i == 0 && switched_columns {
                             // The objects follow the first line. Without a switch they stay at
@@ -3604,9 +3617,6 @@ fn layout_document_pages(
 
             page_notes.extend(para_foot_notes.drain(..).map(|(_, note)| note));
             store.switched_top_para = switched_columns.then_some(std::ptr::from_ref(para) as usize);
-            // A file can hold lines over the whole body, as cache synthesis writes them.
-            let whole_body =
-                (para.line_segs.iter()).any(|seg| seg.seg_width as f32 / 100.0 > col_width + 0.05);
             let text_owner = (col_count > 1)
                 .then(|| rec.objects_in_columns(para, &page, body_columns(col_band, whole_body)))
                 .flatten();
@@ -12612,6 +12622,8 @@ mod cached_equation_flow_tests {
                 (true, whole, false),
                 (false, 2, true),
                 (true, 2, true),
+                (false, whole, true),
+                (true, whole, true),
             ] {
                 let mut control = chart_control("chart");
                 if let Control::Generic(generic) = &mut control {
@@ -12645,8 +12657,74 @@ mod cached_equation_flow_tests {
                 let pages: std::collections::BTreeSet<_> =
                     rows.iter().map(|row| row.page).collect();
                 assert_eq!(rows.len(), pages.len(), "{what}");
-                assert_eq!(pages.len() > 1, length == whole, "{what}");
+                // The saved lines start again at the top of the body without a new page.
+                let lines = &doc.sections[0].paragraphs[1].line_segs;
+                let restarts = lines.windows(2).any(|l| l[1].v_pos < l[0].v_pos);
+                assert_eq!(pages.len() > 1 || restarts, length == whole, "{what}");
                 assert!(rows.iter().all(|row| row.chars.is_some()), "{what}");
+            }
+        }
+    }
+
+    /// Columns of their own widths, 13416 and 26837 HWPUNIT. The line in the right one is wider than
+    /// the average column and still in its column, so a picture at the left edge is in the row of the
+    /// left line. Lines over the whole body leave one row, also where the paragraph margins make them
+    /// narrower than a column (#1071).
+    #[test]
+    fn a_line_in_a_wide_column_is_not_over_the_whole_body() {
+        for (ends, margin, count) in [
+            ([13416, 26837], 0, 2),
+            ([42520, 42520], 0, 1),
+            ([42520, 42520], 9000, 1),
+        ] {
+            let mut control = chart_control("chart");
+            if let Control::Generic(generic) = &mut control {
+                let placement = &mut generic.chart.as_mut().expect("a chart").placement;
+                (placement.treat_as_char, placement.horz_offset) = (false, 0);
+            }
+            let mut doc = side_by_side(two_columns_from_the_start(), control);
+            for control in &mut doc.sections[0].paragraphs[0].controls {
+                if let Control::Generic(g) = control
+                    && let Some(def) = &mut g.column_def
+                {
+                    def.same_width = false;
+                    (def.widths, def.gaps) = (vec![10339, 20682], vec![1747, 0]);
+                }
+            }
+            let mut shape = doc.header.para_shapes[0].clone();
+            // Paragraph margins are stored doubled.
+            (shape.margin_left, shape.margin_right) = (2 * margin, 2 * margin);
+            doc.header.para_shapes.push(shape);
+            let shape = hwp_model::ParaShapeId(doc.header.para_shapes.len() as u16 - 1);
+            let line = |text_start, v_pos, width, flags| hwp_model::LineSeg {
+                text_start,
+                v_pos,
+                line_height: 1000,
+                text_height: 1000,
+                baseline_gap: 850,
+                line_spacing: 600,
+                col_start: margin,
+                seg_width: width - 2 * margin,
+                flags,
+            };
+            let paras = &mut doc.sections[0].paragraphs;
+            paras[0].line_segs = vec![line(0, 0, ends[0], 0x0006_0003)];
+            let para = &mut paras[1];
+            para.para_shape = shape;
+            para.chars.truncate(4);
+            // The chart and a letter with its break, then the letter of the second line.
+            para.line_segs = vec![
+                line(0, 1600, ends[0], 0x0006_0000),
+                line(10, 0, ends[1], 0x0006_0002),
+            ];
+            let rows = second_paragraph_rows(&mut doc);
+            assert_eq!(rows.len(), count, "{ends:?} {margin}: {rows:?}");
+            if let [left, right] = &rows[..] {
+                // The chart is in the left row, however wide it is drawn.
+                assert!(
+                    left.1.x0 < right.1.x0 && right.1.y1 - right.1.y0 < 20.0,
+                    "{rows:?}"
+                );
             }
         }
     }
