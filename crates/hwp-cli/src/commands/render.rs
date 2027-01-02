@@ -746,7 +746,16 @@ fn check_receipt_paths(
             Some(parent) if !parent.as_os_str().is_empty() => parent,
             _ => Path::new("."),
         };
-        if !parent.is_dir() {
+        let found = std::fs::metadata(parent);
+        if let Err(error) = &found
+            && hwp_cli::path_length::is_length_error(error)
+        {
+            anyhow::bail!(
+                "{flag} 경로가 너무 깁니다 ({}): {error}. 아무 파일도 쓰지 않았습니다. {flag}에 더 짧은 경로를 지정하세요",
+                path.display()
+            );
+        }
+        if !found.is_ok_and(|found| found.is_dir()) {
             anyhow::bail!(
                 "{flag} 경로의 디렉터리가 없습니다 ({}). 아무 파일도 쓰지 않았습니다. 디렉터리를 만들거나 {flag}에 있는 디렉터리의 경로를 지정하세요",
                 parent.display()

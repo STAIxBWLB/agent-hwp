@@ -8,6 +8,7 @@ pub mod document_spec_v2;
 pub mod i18n;
 pub mod insert_blocks;
 pub mod paper_map;
+pub mod path_length;
 pub mod refusal;
 pub mod render_layout;
 pub mod segment_envelope;

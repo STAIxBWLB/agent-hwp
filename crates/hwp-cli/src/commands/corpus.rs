@@ -785,8 +785,12 @@ fn path_too_long(error: &anyhow::Error) -> bool {
 /// The summary states a reason code only, and no path of this computer. What to do about a path that
 /// is too long in the private directory goes to the terminal (#1072).
 fn warn_path_too_long(case: &CorpusCase, error: &anyhow::Error) {
+    use std::io::Write as _;
+
     if path_too_long(error) {
-        eprintln!(
+        // A reader that has gone away must not keep the summary from being written.
+        let _ = writeln!(
+            std::io::stderr(),
             "경고: corpus 작업공간의 경로가 너무 깁니다 ({}). --report에 더 짧은 이름이나 디렉터리를 지정하세요",
             case.id
         );
@@ -2557,7 +2561,8 @@ mod tests {
             data_input: r#"{"version":"1.0","values":{}}"#.to_string(),
             data_format: InputFormat::Json,
         };
-        let parent = std::env::temp_dir();
+        let parent = std::env::temp_dir().join(format!("hwp-corpus-long-{}", std::process::id()));
+        fs::create_dir(&parent).unwrap();
         for generator in [spec, template] {
             let output = parent.join(format!("{}.hwpx", "n".repeat(220)));
             let error = generate(&generator, &parent, &output, &[]).unwrap_err();
@@ -2566,6 +2571,7 @@ mod tests {
             let error = generate(&generator, &parent, &missing, &[]).unwrap_err();
             assert!(!path_too_long(&error), "{error:#}");
         }
+        fs::remove_dir(&parent).unwrap();
     }
 
     /// #1072: the private directory has a longer name than the report directory.

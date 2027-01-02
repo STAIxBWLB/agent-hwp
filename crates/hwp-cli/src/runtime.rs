@@ -156,13 +156,13 @@ fn report_failure(policy: &OutputPolicy, lang: i18n::Lang, error: &anyhow::Error
         (i18n::Lang::En, _) if commands::output::staging_name_too_long(error) => (
             None,
             Some(
-                "The path is too long. Use a shorter file name or directory. For a command without an output name, set a shorter temporary directory (TMPDIR, on Windows TMP).",
+                "The path is too long. Use a shorter file name or directory. If the path is in the temporary directory, set a shorter one (TMPDIR, on Windows TMP).",
             ),
         ),
         (i18n::Lang::Ko, _) if commands::output::staging_name_too_long(error) => (
             None,
             Some(
-                "경로가 너무 깁니다. 더 짧은 파일 이름이나 디렉터리를 쓰세요. 출력 이름이 없는 명령이면 임시 디렉터리를 더 짧은 경로로 지정하세요 (TMPDIR, Windows는 TMP).",
+                "경로가 너무 깁니다. 더 짧은 파일 이름이나 디렉터리를 쓰세요. 임시 디렉터리 안의 경로이면 임시 디렉터리를 더 짧은 경로로 지정하세요 (TMPDIR, Windows는 TMP).",
             ),
         ),
         (i18n::Lang::En, Some(ErrorKind::NotFound)) => (
@@ -635,7 +635,10 @@ fn dispatch(cli: Cli, policy: &OutputPolicy) -> anyhow::Result<()> {
                                 &output, report, dry_run, &error,
                             )
                         {
-                            eprintln!("경고: 거부 보고서를 쓰지 못했습니다: {write_error:#}");
+                            eprintln!(
+                                "경고: 거부 보고서를 쓰지 못했습니다: {write_error:#}{}",
+                                hwp_cli::path_length::advice(&write_error)
+                            );
                         }
                         return Err(error);
                     }

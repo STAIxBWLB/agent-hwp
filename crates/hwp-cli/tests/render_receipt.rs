@@ -929,15 +929,18 @@ fn a_long_temporary_directory_is_told_where_the_copy_does_not_fit() {
         4096
     };
     let slots = ["slots", "a.hwpx", "--forms", "--json", "--occurrences"];
-    let mut results = [const { std::collections::BTreeSet::new() }; 2];
-    for room in [60, 84, 88, 92, 96, 100, 104, 108, 112, 130, 200] {
-        let mut directory = root.clone();
+    // The table of contents is laid out from a temporary file, whatever the output is called.
+    std::fs::write(fixture.path("c.md"), "# A\n\n## B\n\nC\n").unwrap();
+    let contents = ["new", "--from", "c.md", "--toc", "-o", "c.hwpx"];
+    let mut results = [const { std::collections::BTreeSet::new() }; 3];
+    for room in [20, 60, 84, 88, 92, 96, 100, 104, 108, 112, 130, 200] {
+        let mut directory = root.join(room.to_string());
         while directory.as_os_str().len() + 1 < limit - room {
             let left = limit - room - directory.as_os_str().len() - 1;
             directory.push("d".repeat(left.min(200)));
         }
         std::fs::create_dir_all(&directory).unwrap();
-        for (command, results) in [&["paper", "inspect", "a.hwpx"][..], &slots]
+        for (command, results) in [&["paper", "inspect", "a.hwpx"][..], &slots, &contents]
             .into_iter()
             .zip(&mut results)
         {
@@ -957,6 +960,7 @@ fn a_long_temporary_directory_is_told_where_the_copy_does_not_fit() {
             );
             assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 0, "{room}");
             results.insert(fits);
+            let _ = std::fs::remove_file(fixture.path("c.hwpx"));
             // The name that `slots` plans is 88 characters long and the copy of its input 14. Here
             // the copy fits, and the planned file, which is never written, would not.
             if room == 200 {
@@ -968,6 +972,98 @@ fn a_long_temporary_directory_is_told_where_the_copy_does_not_fit() {
         results.iter().all(|results| results.len() == 2),
         "{results:?}"
     );
+}
+
+/// #1072: names up to the limit of the volume. A command writes other files beside its output, each
+/// with its own addition to the name, and some steps keep only the text of a failure.
+#[cfg(unix)]
+#[test]
+fn every_output_name_that_fails_for_its_length_gets_the_advice() {
+    let fixture = Fixture::new("long-name-sweep");
+    std::fs::write(fixture.path("f.md"), "# A\n\n{{name}}\n").unwrap();
+    let made = fixture.run(&["new", "--from", "f.md", "-o", "f.hwpx"]);
+    assert!(made.status.success(), "{made:?}");
+    let fill = ["fill", "f.hwpx", "--set", "name=Kim", "-o"];
+    let redact = ["redact", "a.hwpx", "--metadata-only", "-o"];
+    let edit = ["edit", "a.hwpx", "--replace", "first=>last", "-o"];
+    let short_report = ["--report", "r.json"];
+    let commands: [(&[&str], &[&str]); 4] = [
+        (&fill, &[]),
+        (&redact, &[]),
+        (&redact, &short_report),
+        (&edit, &short_report),
+    ];
+    for (command, more) in commands {
+        let mut results = std::collections::BTreeSet::new();
+        for length in [
+            100, 180, 188, 192, 196, 200, 204, 208, 212, 220, 250, 251, 260,
+        ] {
+            let output = format!("{}.hwpx", "n".repeat(length - 5));
+            let before = fixture.names();
+            let run = fixture.run(&[command, &[&output], more].concat());
+            let stderr = String::from_utf8_lossy(&run.stderr);
+            let fits = run.status.success();
+            results.insert(fits);
+            // A refused run writes its report too.
+            let _ = std::fs::remove_file(fixture.path("r.json"));
+            if fits {
+                std::fs::remove_file(fixture.path(&output)).unwrap();
+            } else {
+                let advised = stderr.contains(TOO_LONG) || stderr.contains("더 짧은 파일 이름");
+                assert!(advised, "{command:?} {length}: {stderr}");
+                // The report has a short name, so nothing may ask for another one.
+                assert!(!stderr.contains("--report"), "{length}: {stderr}");
+            }
+            assert_eq!(fixture.names(), before, "{command:?} {length}");
+        }
+        assert_eq!(results.len(), 2, "{command:?}");
+    }
+    // A refused edit keeps its refusal, and says why its report is missing.
+    let report = format!("{}.json", "n".repeat(215));
+    let run = fixture.run(&[
+        "edit",
+        "a.hwpx",
+        "--replace",
+        "missing=>last",
+        "-o",
+        "e.hwpx",
+        "--report",
+        &report,
+    ]);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(!run.status.success());
+    assert!(stderr.contains("더 짧은 파일 이름"), "{stderr}");
+    assert!(stderr.contains("missing"), "{stderr}");
+}
+
+/// #1072: a directory of an output can be too long to look up, which is not a missing directory.
+#[cfg(unix)]
+#[test]
+fn a_directory_too_long_to_look_up_is_named_with_its_option() {
+    let fixture = Fixture::new("long-parent");
+    let before = fixture.names();
+    let deep = format!("{}r.json", "d/".repeat(3000));
+    for (parent, want) in [
+        (&deep[..], "--receipt 경로가 너무 깁니다"),
+        ("no/r.json", "디렉터리가 없습니다"),
+    ] {
+        let run = fixture.run(&[
+            "render",
+            "a.hwpx",
+            "-o",
+            "a.pdf",
+            "--layout-json",
+            "l.json",
+            "--report",
+            "p.json",
+            "--receipt",
+            parent,
+        ]);
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(!run.status.success());
+        assert!(stderr.contains(want), "{stderr}");
+        assert_eq!(fixture.names(), before);
+    }
 }
 
 #[test]

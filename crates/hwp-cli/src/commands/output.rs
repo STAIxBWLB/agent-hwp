@@ -65,20 +65,7 @@ pub(crate) fn staging_name_too_long(error: &anyhow::Error) -> bool {
     let error = error
         .downcast_ref::<PathOutputFailure>()
         .map_or(error, |failure| &failure.0);
-    error.is::<StagingNameTooLong>()
-        || error
-            .chain()
-            .filter_map(|cause| cause.downcast_ref::<std::io::Error>())
-            .any(is_length_error)
-}
-
-fn is_length_error(error: &std::io::Error) -> bool {
-    if cfg!(windows) {
-        // ERROR_FILENAME_EXCED_RANGE: the kind also stands for a name with a wrong character.
-        error.raw_os_error() == Some(206)
-    } else {
-        error.kind() == std::io::ErrorKind::InvalidFilename
-    }
+    error.is::<StagingNameTooLong>() || hwp_cli::path_length::caused(error)
 }
 
 pub(super) fn workspace_failure(error: std::io::Error, workspace: PathBuf) -> anyhow::Error {
@@ -86,7 +73,7 @@ pub(super) fn workspace_failure(error: std::io::Error, workspace: PathBuf) -> an
     let missing = cfg!(windows)
         && error.kind() == std::io::ErrorKind::NotFound
         && workspace.parent().is_some_and(Path::is_dir);
-    if missing || is_length_error(&error) {
+    if missing || hwp_cli::path_length::is_length_error(&error) {
         return anyhow::Error::new(error).context(StagingNameTooLong(workspace));
     }
     anyhow::Error::new(error).context(format!(
@@ -533,6 +520,18 @@ pub(crate) fn reject_report_aliases(
     others: &[(&str, &Path)],
 ) -> anyhow::Result<()> {
     reject_same_name(flag, report_path, others)?;
+    // A path that is too long to look up fails below for any pair it is in, so name it here.
+    for (name, path) in [(flag, report_path)].iter().chain(others) {
+        if let Err(error) = fs::symlink_metadata(path)
+            && hwp_cli::path_length::is_length_error(&error)
+        {
+            return Err(error).with_context(|| {
+                format!(
+                    "{name} 경로가 너무 깁니다. {name}에 더 짧은 파일 이름이나 디렉터리를 쓰세요"
+                )
+            });
+        }
+    }
     let refused = |names: &str| {
         format!("{flag} 경로를 {names} 경로와 함께 쓸 수 없습니다. {flag}에 다른 경로를 지정하세요")
     };
@@ -767,11 +766,12 @@ pub(crate) fn write_validated_files_avoiding(
             })
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
-    for ((_, bytes), output) in outputs.iter().zip(&staged) {
+    for ((destination, bytes), output) in outputs.iter().zip(&staged) {
         fs::write(output.path(), bytes).with_context(|| {
             format!(
-                "임시 렌더 출력을 쓸 수 없습니다: {}",
-                output.path().display()
+                "임시 렌더 출력을 쓸 수 없습니다: {} (대상: {})",
+                output.path().display(),
+                destination.display()
             )
         })?;
         output.sync_file()?;

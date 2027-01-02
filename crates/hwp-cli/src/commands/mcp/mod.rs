@@ -2101,7 +2101,8 @@ fn tool_edit_structured(args: &Value, ctx: &dyn FileAuthority) -> McpToolResult 
                 ("report", "output"),
             )
         {
-            message.push_str(&format!("\n편집 보고서: {write_error:#}"));
+            let advice = hwp_cli::path_length::advice(&write_error);
+            message.push_str(&format!("\n편집 보고서: {write_error:#}{advice}"));
         }
         match crate::commands::edit::refusal_of(&error) {
             Some(refusal) => refused_edit(message, &refusal),

@@ -269,9 +269,7 @@ fn execute_inner(request: &RedactRequest<'_>) -> anyhow::Result<Value> {
             report,
             &[("INPUT", request.input), ("-o", request.output)],
         )
-        .map_err(|error| {
-            safe_diagnostic(format!("redact --report 경로를 확인하세요: {error:#}"))
-        })?;
+        .map_err(|error| safe_diagnostic(format!("redact 출력 경로를 확인하세요: {error:#}")))?;
     }
     let verdict = super::protection::read(request.input, input_format)
         .map_err(|error| DocumentPhase::Read.refusal(error))?;
