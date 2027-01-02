@@ -2287,9 +2287,9 @@ fn layout_document_pages(
                         wrap.lines.len()
                     };
                     if drawn_lines(CACHE_OVERFLOW_TOLERANCE) > 1 {
-                        let step = seg.line_height + seg.line_spacing.max(0);
+                        let step = seg.line_height.saturating_add(seg.line_spacing.max(0));
                         lines.extend((1..drawn_lines(1.0) as i32).map(|n| hwp_model::LineSeg {
-                            v_pos: seg.v_pos + n * step,
+                            v_pos: seg.v_pos.saturating_add(n.saturating_mul(step)),
                             flags: seg.flags & !0x3,
                             ..seg
                         }));
@@ -2834,13 +2834,13 @@ fn layout_document_pages(
                         warnings.absorb_budget(&trial);
                         let down = wrap.push.map_or(0.0, |(_, down)| down);
                         if wrap.lines.last().is_some_and(|line| {
-                            !exceeds_in_units(
-                                line.baseline + down + line.descent(wrap.max_size),
-                                body_bottom,
-                            )
-                        }) && !(pictures_alone
-                            && exceeds_in_units(top + down + height, body_bottom))
-                        {
+                            let line_end = if pictures_alone {
+                                top + height
+                            } else {
+                                line.baseline + line.descent(wrap.max_size)
+                            };
+                            !exceeds_in_units(line_end + down, body_bottom)
+                        }) {
                             b20_anchor = Some(anchor);
                             host_float = Some(placed);
                         }
@@ -2916,7 +2916,11 @@ fn layout_document_pages(
                         if let Some((_, down)) = push.filter(|&(at, _)| at == i && dy == 0.0) {
                             dy = down;
                         }
-                        let line_end = line.baseline + dy + line.descent(max_size);
+                        let line_end = if pictures_alone && host_float.is_some() {
+                            top + dy + height
+                        } else {
+                            line.baseline + dy + line.descent(max_size)
+                        };
                         // The empty line of an inline table can end where the table does. Lines
                         // around a picture are compared as `wrap_body` compares them.
                         let overflows = if lone_inline_table || host_float.or(text_float).is_some()
@@ -7945,7 +7949,13 @@ fn wrap_body_at(
         warnings,
     );
     crate::shape::apply_link_style(&mut items, &links);
-    let max_size = items_max_size(&items).unwrap_or(10.0);
+    // The empty line beside or below the only picture of a paragraph is as tall as its style says.
+    let empty_line =
+        (float.is_some() && marker.is_none() && crate::gso::only_pictures(para, |_| true))
+            .then(|| crate::lineseg::paragraph_metrics(doc, para).height as f32 / 100.0);
+    let max_size = empty_line
+        .or_else(|| items_max_size(&items))
+        .unwrap_or(10.0);
 
     let geom = para_geometry(doc, para);
     let left = column_left + geom.left;
@@ -8105,6 +8115,9 @@ fn wrap_body_at(
             .iter()
             .enumerate()
             .map(|(index, line)| {
+                if let Some(height) = empty_line {
+                    return (top, top + height);
+                }
                 let (top, bottom) = glyph_span(painted(index));
                 (
                     top.min(line.baseline - line.ascent(max_size)),
@@ -14240,7 +14253,10 @@ impl WrapBox {
         let mut previous: Option<&hwp_model::LineSeg> = None;
         lines[..page_end].iter().any(|seg| {
             // Lines saved closer than their height keep that overlap.
-            let overlap = previous.map_or(0, |p| (seg.v_pos - p.v_pos - p.line_height).min(0));
+            let overlap = previous.map_or(0, |p| {
+                let gap = seg.v_pos.saturating_sub(p.v_pos);
+                gap.saturating_sub(p.line_height).min(0)
+            });
             let left = origin.0 + seg.col_start as f32 / 100.0;
             let top =
                 (origin.1 + seg.v_pos as f32 / 100.0).max(flow_bottom + overlap as f32 / 100.0);

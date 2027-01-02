@@ -531,13 +531,24 @@ fn a_picture_keeps_the_height_of_its_empty_paragraph() {
             para.char_shape_runs = vec![(0, CharShapeId(doc.header.char_shapes.len() as u16))];
             doc.header.char_shapes.push(shape);
             let plain = tops(&draw(&doc));
-            // The picture starts above the space before its paragraph.
-            let below = size.1 - spacing.0;
-            for (wrap, down) in [(TextWrap::Square, 0), (TextWrap::TopAndBottom, below)] {
+            for (wrap, offset) in [
+                (TextWrap::Square, 0),
+                (TextWrap::TopAndBottom, 0),
+                (TextWrap::TopAndBottom, 1200),
+                (TextWrap::TopAndBottom, 2000),
+                (TextWrap::TopAndBottom, 4500),
+            ] {
+                // The picture starts above the space before its paragraph. A line that ends above
+                // it stays there, and the next paragraph moves by itself.
+                let down = match wrap {
+                    TextWrap::Square => 0,
+                    _ if spacing.0 + font <= offset => continue,
+                    _ => offset + size.1 - spacing.0,
+                };
                 let mut doc = doc.clone();
-                anchor(&mut doc, 1, picture(wrap, size, (0, 0)));
+                anchor(&mut doc, 1, picture(wrap, size, (0, offset)));
                 let drawn = draw(&doc);
-                let what = format!("{wrap:?} {font} {percent}% {spacing:?}");
+                let what = format!("{wrap:?} {font} {percent}% {spacing:?} {offset}");
                 assert_near(&tops(&drawn), &[plain[0], plain[1] + down], &what);
             }
         }

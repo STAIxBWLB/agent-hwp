@@ -92,6 +92,8 @@ Per paragraph, prepare `footnote::para_marks`/`para_notes` (collecting footnote 
   A paragraph-anchored SQUARE or TOP_AND_BOTTOM picture in a one-column body does move text:
   `gso::text_float` selects it, `WrapBox` holds the room it takes on its page, and `wrap_body` narrows
   or pushes the lines of its paragraph and of the ones after it (#989, measured rows in doc 07).
+  Where less than one text size of room is left beside the picture, the line goes below it, also when
+  a narrow letter would fit.
   Synthesis into a native line cache ignores the picture.
   Its space-after and the raw-vs-half spacing unit stay out of that advance (#415).
   Otherwise the whole paragraph is shaped with `shape_range_notes` and broken greedily against
