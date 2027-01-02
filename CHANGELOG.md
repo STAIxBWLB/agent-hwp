@@ -81,11 +81,12 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   cache, with or without a saved line, also for a table with hundreds of rows. A table whose own
   line is saved at the top of a page starts that page also when the paragraph before it is saved at the
   top of a page. It was drawn below that paragraph, for two full-page tables in a row outside the page.
-- The layout report (`ahwp render --layout-json`) lists up to 100,000 parts of paragraphs, tables and
-  cells. A part that draws nothing and is not listed no longer takes one of those places (#1070). In a
-  two-column body a paragraph that holds only a picture took two or three, so the report of a large
-  document ended earlier than it had to. Over the limit, the parts that open first in the document are
-  kept and nothing after the first part that is left out; the order of the rows is as before.
+- The layout report (`ahwp render --layout-json`) lists up to 100,000 parts of paragraphs, tables
+  and cells. A part that draws nothing and is not listed no longer takes one of those places
+  (#1070). In a two-column body a paragraph that holds only a picture took two or three, so the
+  report of a large document ended earlier than it had to, and so did a repeated header row whose
+  text draws nothing. Over the limit, the parts that open first in the document are kept and nothing
+  after the first part that is left out; the order of the rows is as before.
 - `ahwp render --layout-json` no longer reports one box over both columns of a page for a paragraph
   whose text is in one column and whose picture, chart or floating table is in the other. Each
   column has its own row, and an object belongs to the column it is drawn in. The letters of a chart
