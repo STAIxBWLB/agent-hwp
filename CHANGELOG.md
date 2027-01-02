@@ -223,6 +223,11 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   nothing when it cannot tell what `current` serves; a destination that takes no new directory is
   refused with exit 2, and so is a `current` that cannot be looked up
   ([#1042](https://github.com/STAIxBWLB/agent-hwp/issues/1042)).
+- `scripts/hancom-regression.sh` refuses a destination inside the repository in any spelling, such as
+  another case on a volume that ignores case. It also refuses a name with a tab or a line break
+  and a path it cannot check, takes the directories it made away again when it refuses, and gives the same
+  answer with `CDPATH` set
+  ([#1066](https://github.com/STAIxBWLB/agent-hwp/issues/1066)).
 - Reading `.hwpx` skips elements inside a table's `hp:inMargin`, and keeps an empty paragraph that a
   table cell writes as a self-closing `hp:p`
   ([#991](https://github.com/STAIxBWLB/agent-hwp/issues/991)).
@@ -259,6 +264,12 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   table on its new page also when it paints nothing. A table that moves to the next column starts
   at its top, without the space before its paragraph. A text paragraph whose first line opens the next page restarts the number on
   that page too.
+- An edit of an `.hwp` gives a changed paragraph with a column definition its column bit when the
+  original lacked it, as Hangul and `ahwp compose` do. A paragraph that is only laid out
+  again keeps its header. `ahwp edit --verify`, `fill` and `redact --verify` notice when a changed
+  paragraph is written without the bit, except for the one that holds the section definition.
+  After paragraphs were added or removed, only the last one of the body is marked as the last
+  ([#1037](https://github.com/STAIxBWLB/agent-hwp/issues/1037)).
 - `ahwp edit` keeps the column width and position of the lines it breaks again in a `.hwp` with equal
   columns. It stored them as wide as the page body. The text below a changed paragraph space or a
   grown table moves with it there
