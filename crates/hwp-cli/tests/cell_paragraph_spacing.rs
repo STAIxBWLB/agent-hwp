@@ -301,6 +301,62 @@ fn a_column_added_and_deleted_again_keeps_the_saved_lines() {
     assert_eq!(saved_lines(&after[3].cells), expected);
 }
 
+/// #1069: the columns of a wider table come back some units off, and a cell split into rows keeps
+/// its width. Their lines stay.
+#[test]
+fn a_change_within_rounding_keeps_the_saved_lines() {
+    let input = sample_path("report-tables.hwpx");
+    let before = hwpx::read_document(&input).unwrap().document;
+    let lines = |doc: &Document| -> Vec<(String, usize)> {
+        let lines = saved_lines(&tables(doc)[0].cells).into_iter();
+        let lines = lines.map(|(text, lines)| (text, lines.len()));
+        lines.filter(|(text, _)| !text.is_empty()).collect()
+    };
+    let expected = lines(&before);
+    assert!(expected.iter().map(|p| p.1).sum::<usize>() > 40, "setup");
+    for (name, args) in [
+        ("added", &["--add-col", "0", "--delete-col", "0:4"][..]),
+        ("split", &["--split-cell", "0:1:0"]),
+    ] {
+        let edited = edit(&input, &format!("rounding-{name}.hwpx"), args);
+        let after = hwpx::read_document(&edited).unwrap().document;
+        assert_ne!(before, after, "{name}: setup: an edit");
+        assert_eq!(lines(&after), expected, "{name}");
+    }
+}
+
+/// #1069: an added column makes the first one narrower and the style gives it its width back, so
+/// its lines stay; those of the second column go.
+#[test]
+fn a_style_that_gives_a_column_its_width_back_keeps_the_lines() {
+    let text = "| abcdefghij | abcdefghij |";
+    let mut doc = hwp_convert::from_markdown(&format!("{text}\n| --- | --- |\n{text}\n"));
+    for cell in table_cells(&mut doc) {
+        cell.width = HwpUnit(21260);
+        cell.paragraphs[0].line_segs = vec![LineSeg {
+            text_start: 0,
+            v_pos: 0,
+            line_height: 1000,
+            text_height: 1000,
+            baseline_gap: 850,
+            line_spacing: 600,
+            col_start: 0,
+            seg_width: 21260 - 1020,
+            flags: 0x60000,
+        }];
+    }
+    let input = TempPath::new("cell-spacing", "styled-width.hwpx");
+    hwpx::write_document(&doc, &input).unwrap();
+    let args = ["--add-col", "0", "--style-tables", "official"];
+    let edited = edit(&input, "styled-width-edited.hwpx", &args);
+    let edited = hwpx::read_document(&edited).unwrap().document;
+    let cells = &tables(&edited)[0].cells;
+    let body: Vec<_> = (cells.iter().filter(|cell| cell.row == 1))
+        .map(|cell| (cell.width.0, cell.paragraphs[0].line_segs.len()))
+        .collect();
+    assert_eq!(body, [(21260, 1), (17860, 0), (3400, 0)]);
+}
+
 /// #1069: the cells below a deleted row keep the whole of their own saved lines in a native output.
 #[test]
 fn native_cells_below_a_deleted_row_keep_their_saved_lines() {

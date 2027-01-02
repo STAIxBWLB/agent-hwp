@@ -410,7 +410,13 @@ fn style_tables_in_para(
                     if processed {
                         styled += 1;
                         for (cell, before_cell) in t.cells.iter_mut().zip(before.iter()) {
-                            if CellStyleSnapshot::of(cell) != *before_cell {
+                            // `drop_stale_cell_lines` compares the widths after the whole batch: a
+                            // later or an earlier edit can undo the change of one (#1069).
+                            let styled = CellStyleSnapshot {
+                                width: before_cell.width,
+                                ..CellStyleSnapshot::of(cell)
+                            };
+                            if styled != *before_cell {
                                 for p in &mut cell.paragraphs {
                                     p.line_segs.clear();
                                 }

@@ -973,10 +973,17 @@ impl Table {
                     (Some((first, _)), origin) => origin?.0.checked_sub(first)? as usize,
                     (None, _) => at,
                 };
-                Some((self.cells.get(at)?, widths[at] == width))
+                Some((self.cells.get(at)?, same_text_width(widths[at], width)))
             })
             .collect()
     }
+}
+
+/// Whether saved lines broken for one text width still hold for the other (#1069): they differ by
+/// half a point at most. The columns of a table share its width in whole units, so a column added
+/// and deleted again leaves each of them some units off.
+pub fn same_text_width(a: i32, b: i32) -> bool {
+    a.abs_diff(b) <= 50
 }
 
 /// Marks every cell with its place and the width of its text, before the first edit of a batch. The
@@ -1012,7 +1019,8 @@ pub fn drop_stale_cell_lines(doc: &mut crate::Document) {
             if let Control::Table(table) = control {
                 let widths = table.cell_text_widths();
                 for (cell, width) in table.cells.iter_mut().zip(widths) {
-                    if cell.origin.0.is_some_and(|(_, before)| before != width) {
+                    let before = cell.origin.0.map(|(_, before)| before);
+                    if before.is_some_and(|before| !same_text_width(before, width)) {
                         for para in &mut cell.paragraphs {
                             para.line_segs.clear();
                         }

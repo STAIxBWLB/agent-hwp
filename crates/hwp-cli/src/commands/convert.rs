@@ -3613,7 +3613,7 @@ mod tests {
             .controls
             .push(hwp_model::Control::Table(nested));
         let mut edited = original.clone();
-        context_cell(&mut edited).width.0 += 1;
+        context_cell(&mut edited).width.0 += 100;
         let mut synthesized = edited.clone();
         context_cell(&mut context_cell(&mut synthesized).paragraphs[0]).paragraphs[0].line_segs =
             vec![cached_segment(777)];

@@ -1267,9 +1267,6 @@ fn split_cell_in_table(table: &mut hwp_model::Table, row: u16, col: u16) -> Resu
         a.row_span = 1;
         a.width = hwp_model::HwpUnit(col_w(0));
         a.height = hwp_model::HwpUnit(row_h(0));
-        for p in &mut a.paragraphs {
-            p.line_segs.clear();
-        }
         fixup_last_para_flag(&mut a.paragraphs);
     }
     for dr in 0..rs {
@@ -1463,9 +1460,13 @@ fn add_col_append_uniform(table: &mut hwp_model::Table, count: u16) -> Result<()
     let mut next_inst = max_instance_id(table);
     let mut new_cells =
         Vec::with_capacity(table.cells.len() + table.rows as usize * count as usize);
-    for r in 0..table.rows {
-        let mut row_cells: Vec<hwp_model::Cell> =
-            table.cells.iter().filter(|c| c.row == r).cloned().collect();
+    let mut rows = vec![Vec::new(); table.rows.into()];
+    for cell in &table.cells {
+        if let Some(row) = rows.get_mut(usize::from(cell.row)) {
+            row.push(cell.clone());
+        }
+    }
+    for (r, mut row_cells) in rows.into_iter().enumerate() {
         row_cells.sort_by_key(|c| c.col);
         let row_total: i64 = row_cells.iter().map(|c| i64::from(c.width.0)).sum();
         if row_total <= 0 {
@@ -5126,7 +5127,7 @@ mod tests {
     /// their text and their lines are equal.
     #[test]
     fn a_table_change_keeps_the_lines_of_the_cells_that_keep_their_width() {
-        /// The name of a change, the cell it merges or splits, and the change itself.
+        /// The name of a change, the cell it merges into, and the change itself.
         type Change = (
             String,
             Option<(u16, u16)>,
@@ -5147,7 +5148,7 @@ mod tests {
             changes.push((format!("delete column {i}"), None, Box::new(col)));
             for j in 0..3u16 {
                 let split = move |doc: &mut Document| split_cell(doc, 0, i, j);
-                changes.push((format!("split {i},{j}"), Some((i, j)), Box::new(split)));
+                changes.push((format!("split {i},{j}"), None, Box::new(split)));
                 for (r, c) in (i..3).flat_map(|r| (j..3).map(move |c| (r, c))) {
                     let merge = move |doc: &mut Document| merge_cells(doc, 0, i, j, r, c);
                     let name = format!("merge {i},{j} to {r},{c}");
@@ -5171,8 +5172,13 @@ mod tests {
             seg_width: 6000,
             flags: 0x60000,
         };
-        // No merge, a merge across all columns and one that starts in the middle.
-        for merge in [None, Some((0, 0, 0, 2)), Some((1, 1, 2, 2))] {
+        // No merge, a merge across all columns, one that starts in the middle and one of rows only.
+        for merge in [
+            None,
+            Some((0, 0, 0, 2)),
+            Some((1, 1, 2, 2)),
+            Some((0, 0, 1, 0)),
+        ] {
             let (mut kept, mut dropped) = (0, 0);
             for (name, anchor, change) in &changes {
                 let mut doc = width_table(&[&[6000, 4000, 3000], &[4000, 4000, 7000], &[4000; 3]]);
@@ -5200,7 +5206,7 @@ mod tests {
                     let position = (cell.row, cell.col);
                     assert_eq!(
                         lines,
-                        !changed && old == width,
+                        !changed && hwp_model::control::same_text_width(old, width),
                         "{merge:?} {name} {position:?}"
                     );
                     kept += usize::from(lines);
