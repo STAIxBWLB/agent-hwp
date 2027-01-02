@@ -7706,13 +7706,15 @@ fn state_column_definition_bits(
                 .and_then(|section| section.paragraphs.get(at))
                 .is_some_and(|paragraph| paragraph.header.break_type & 0x02 != 0);
             // The writer copies from the same section only.
-            let copied = (original.and_then(|original| original.sections.get(index))).is_some_and(
-                |section| {
-                    (section.paragraphs.iter())
-                        .any(|original| original.same_but_for_layout(paragraph))
-                },
-            );
-            if has_bit || !copied {
+            let copied = || {
+                (original.and_then(|original| original.sections.get(index))).is_some_and(
+                    |section| {
+                        (section.paragraphs.iter())
+                            .any(|original| original.same_but_for_layout(paragraph))
+                    },
+                )
+            };
+            if has_bit || !copied() {
                 paragraph.header.break_type |= 0x02;
             }
         }
@@ -8823,7 +8825,19 @@ mod tests {
         // The block that the column definition belongs to, the edit, and the bit after it. The
         // definition is in paragraph `at`.
         type Edit = fn(&mut Document, usize);
-        let edits: [(&str, serde_json::Value, Edit, u8); 10] = [
+        let edits: [(&str, serde_json::Value, Edit, u8); 11] = [
+            (
+                "text",
+                text("left"),
+                |d, at| retype(&mut d.sections[0].paragraphs[at], "left", "new"),
+                0x02,
+            ),
+            (
+                "the bit stated",
+                text("left"),
+                |d, at| d.sections[0].paragraphs[at].header.break_type |= 0x02,
+                0x02,
+            ),
             (
                 "more lines above a tab",
                 text("left"),
@@ -8850,12 +8864,6 @@ mod tests {
                 text("left"),
                 |d, _| assert!(hwp_convert::insert_paragraph(d, "more", "end", false)),
                 0,
-            ),
-            (
-                "text",
-                text("left"),
-                |d, at| retype(&mut d.sections[0].paragraphs[at], "left", "new"),
-                0x02,
             ),
             (
                 "text below",

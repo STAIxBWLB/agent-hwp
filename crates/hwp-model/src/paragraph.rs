@@ -247,6 +247,9 @@ impl Paragraph {
                     .for_each(strip);
             }
         }
+        if self.header.instance_id != edited.header.instance_id {
+            return false;
+        }
         let [mut original, mut edited] = [self.clone(), edited.clone()];
         for paragraph in [&mut original, &mut edited] {
             strip(paragraph);

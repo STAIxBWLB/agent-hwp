@@ -840,7 +840,8 @@ fn match_paragraphs(original: &[Paragraph], edited: &[Paragraph]) -> Vec<Option<
 /// [`merge_paragraph_node`] for a paragraph of the section body. One whose content an edit changed
 /// states its column definition as in every other document (#1007), also when the source did not
 /// (#1037). One that is only laid out again, or that holds a table whose cells are, keeps the bit it
-/// had: the synthesis before this step may have added it to the emitted record.
+/// had, or the one the edited document states: the synthesis before this step may have added it to the
+/// emitted record.
 fn merge_body_paragraph_node(
     source: &RecordNode,
     emitted: &RecordNode,
@@ -852,7 +853,8 @@ fn merge_body_paragraph_node(
     if edited.defines_columns()
         && let Some(break_type) = merged.data.get_mut(11)
     {
-        let stated = source.data.get(11).is_some_and(|bits| bits & 0x02 != 0);
+        let stated = edited.header.break_type & 0x02 != 0
+            || source.data.get(11).is_some_and(|bits| bits & 0x02 != 0);
         let changed = !original.same_but_for_layout(edited);
         *break_type = (*break_type & !0x02) | if stated || changed { 0x02 } else { 0 };
     }
