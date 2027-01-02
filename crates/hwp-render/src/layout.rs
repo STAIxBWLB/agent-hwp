@@ -18154,6 +18154,7 @@ mod inline_table_anchor_cursor_tests {
             table.placement.as_mut().expect("placement").height = 500;
             for cell in &mut table.cells {
                 cell.height.0 = 500;
+                cell.list_attr |= hwp_model::Cell::OWN_MARGIN;
                 cell.margins[2..].copy_from_slice(&[0, 0]);
             }
             let line = synthesized_lines(doc).1[strip].line_height;
