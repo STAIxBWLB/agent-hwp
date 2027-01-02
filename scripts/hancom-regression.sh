@@ -69,6 +69,8 @@ trap '' PIPE
 # HWP_REGRESSION_REPO is a seam for scripts/tests/hancom-regression.sh only: it
 # runs a patched copy of this file from a temporary directory and must still
 # point at the real checkout. It does not widen any gate.
+# With CDPATH set, `cd` would look elsewhere and print the directory.
+unset CDPATH
 REPO="${HWP_REGRESSION_REPO:-$(cd "$(dirname "$0")/.." && pwd)}"
 
 NO_BUILD=false
@@ -163,20 +165,80 @@ refuse() {
   exit 2
 }
 
-# The regenerated set is private evidence. Resolve both paths before creating
-# the destination so repository paths and symlink aliases are rejected before
-# anything can be written, moved or deleted there.
+# The regenerated set is private evidence. Check the destination before creating
+# it, so that the repository is rejected before anything can be written, moved or
+# deleted there. The comparison is by directory and not by name: a volume that
+# ignores case takes the repository in any spelling.
+if [[ -z "${HWP_REGRESSION_REPO:-}" && ! "$REPO" -ef "$(dirname "$0")/.." ]]; then
+  refuse "the repository root ends with a line break or cannot be read: $REPO" "Rename the checkout."
+fi
 command -v python3 >/dev/null 2>&1 || {
   echo "python3 is required to resolve a private regression destination" >&2
   exit 2
 }
-REPO_REAL="$(python3 -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve(strict=False))' "$REPO")"
-DEST_REAL="$(python3 -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).expanduser().resolve(strict=False))' "$DEST")"
-if [[ "$DEST_REAL" == "$REPO_REAL" || "$DEST_REAL" == "$REPO_REAL/"* ]]; then
-  refuse "regression destination must be outside the repository: $DEST_REAL"
-fi
+DEST="$(python3 -I -c '
+import os
+import sys
+from pathlib import Path
+
+
+def refuse(*lines):
+    sys.stderr.buffer.write(b"".join(os.fsencode(line) + b"\n" for line in lines))
+    sys.exit(2)
+
+
+def resolve(given):
+    """`given` without links. Only names that are confirmed missing may follow what exists."""
+    path = os.path.join(os.getcwd(), os.path.expanduser(given))
+    if given.startswith("~") and path.endswith(given):
+        raise ValueError("no home directory for " + repr(given.split("/")[0]))
+    missing = []
+    while True:
+        try:
+            # Older versions of resolve() accept ".." after a file; the system does not.
+            os.stat(path)
+            return Path(path).resolve(strict=True).joinpath(*missing)
+        except FileNotFoundError:
+            path, name = os.path.split(path.rstrip("/"))
+            try:
+                os.lstat(os.path.join(path, name))
+                raise ValueError("a link leads nowhere: " + repr(os.path.join(path, name)))
+            except FileNotFoundError:
+                pass
+            if name == "..":
+                raise ValueError("a missing directory is followed by ..")
+            if name != ".":
+                missing.insert(0, name)
+
+
+try:
+    repo = os.stat(sys.argv[1])
+    os.scandir(sys.argv[1]).close()
+except OSError as error:
+    refuse("the repository root cannot be read: %s" % error,
+           "Run scripts/hancom-regression.sh from a checkout that you can read.")
+try:
+    dest = resolve(sys.argv[2])
+    above = []
+    for folder in (dest, *dest.parents):
+        try:
+            above.append(folder.stat())
+        except FileNotFoundError:
+            pass
+except (OSError, RuntimeError, ValueError) as error:
+    refuse("the destination cannot be checked: %s" % error,
+           "Check the path and the permissions of its parent directories, or choose a directory "
+           "outside the repository that you can use.")
+if any(os.path.samestat(folder, repo) for folder in above):
+    refuse("regression destination must be outside the repository: %s" % dest)
+# The shell drops line breaks at the end of what this prints, and would use another directory. The
+# rows of the index are split at tabs and line breaks.
+if any(ch in sys.argv[2] + str(dest) for ch in "\t\r\n"):
+    refuse("the destination name has a tab or a line break: %r" % str(dest), "Choose another name.")
+sys.stdout.buffer.write(os.fsencode(str(dest)))
+' "$REPO" "$DEST")" || exit 2
 # BASHOPTS or BASH_ENV can turn these on. The generation names below need exact matches and a
-# scan that may find none; the comparison above only refuses more with them, so it comes first.
+# scan that may find none.
 shopt -u nocasematch nocaseglob failglob
 
 # Progress for whoever reads the output. A reader that has gone away must not end the run.
@@ -188,11 +250,36 @@ progress() {
 warn() {
   env printf '%s\n' "$@" >&2 || true
 }
-DEST="$DEST_REAL"
-if ! mkdir -p "$DEST" || [[ ! -d "$DEST" ]]; then
-  refuse "the destination is not a directory this run can create or use: $DEST" \
-    "Choose a directory you can write to."
-fi
+
+# A run that ends before it publishes takes the directories it made away again, as far as they are
+# empty. The deepest one comes first.
+MADE=()
+# shellcheck disable=SC2329  # invoked by the EXIT traps
+remove_made() {
+  local folder
+  for folder in ${MADE[@]+"${MADE[@]}"}; do
+    rmdir "$folder" 2>/dev/null && continue
+    # Another run uses it, or it is gone.
+    [[ -d "$folder" && -z "$(ls -A "$folder" 2>/dev/null)" ]] || break
+    warn "this run made $folder and cannot remove it. Remove it by hand."
+  done
+}
+trap remove_made EXIT
+missing=()
+folder="$DEST"
+while [[ ! -d "$folder" ]]; do
+  missing=("$folder" ${missing[@]+"${missing[@]}"})
+  folder="${folder%/*}"
+  folder="${folder:-/}"
+done
+for folder in ${missing[@]+"${missing[@]}"}; do
+  if mkdir "$folder"; then
+    MADE=("$folder" ${MADE[@]+"${MADE[@]}"})
+  elif [[ ! -d "$folder" ]]; then
+    refuse "the destination is not a directory this run can create or use: $DEST" \
+      "Choose a directory you can write to."
+  fi
+done
 
 # --- binary resolution -------------------------------------------------------
 # The release binary, or an executable the caller took explicit responsibility
@@ -265,17 +352,26 @@ command exec 9<"$DEST" || {
 }
 python3 -I -c '
 import fcntl
+import os
 import sys
 
 try:
     fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
 except BlockingIOError:
-    raise SystemExit("another run is using this destination: " + sys.argv[1]
-                     + ". Wait until it ends, or choose another destination.")
+    try:
+        os.write(2, os.fsencode("another run is using this destination: " + sys.argv[1]
+                                + ". Wait until it ends, or choose another destination.\n"))
+    except OSError:
+        pass  # The status says it too.
+    sys.exit(3)
 except OSError as error:
     raise SystemExit("the destination cannot be locked: %s: %s. Choose one on a local disk."
                      % (sys.argv[1], error))
-' "$DEST" || exit 2
+' "$DEST" || {
+  # The run that holds the lock may not have written anything yet: leave it its directory.
+  [[ "$?" != 3 ]] || MADE=()
+  exit 2
+}
 
 set -e
 
@@ -305,6 +401,8 @@ try:
     print("link" if stat.S_ISLNK(found.st_mode) else "other")
 except FileNotFoundError:
     print("absent")
+except OSError as error:
+    sys.exit(str(error))
 ' "$DEST" "${CURRENT##*/}")" || {
   refuse "$CURRENT could not be checked." \
     "Check the permissions of the destination, or choose an empty destination."
@@ -372,6 +470,7 @@ cleanup() {
     serves "$GEN_FINAL" || state=$?
     [[ "$state" -ne 1 ]] || rm -rf "$GEN_FINAL" || true
   fi
+  remove_made
 }
 trap cleanup EXIT
 # After the trap, so that no exit leaves it behind.
@@ -396,9 +495,19 @@ import os
 import sys
 
 source, target = sys.argv[1:3]
+
+
+def cannot_copy(error):
+    raise SystemExit("the fonts cannot be copied into the destination: %s. Check its free space and "
+                     "permissions, or choose one with a shorter path." % error)
+
+
 if not os.path.isdir(source):
     raise SystemExit("HWP_CERT_FONT_DIR is not a directory: " + source)
-os.mkdir(target, 0o755)
+try:
+    os.mkdir(target, 0o755)
+except OSError as error:
+    cannot_copy(error)
 # The limits of certify (certification.rs MAX_FONT_FILES, MAX_FONT_FILE_BYTES,
 # MAX_FONT_TOTAL_BYTES): a set past them would publish policies certify refuses.
 MAX_FILES, MAX_FILE_BYTES, MAX_TOTAL_BYTES = 128, 32 * 1024 * 1024, 128 * 1024 * 1024
@@ -421,9 +530,12 @@ for name in sorted(os.listdir(source)):
     if digest in seen:
         raise SystemExit("HWP_CERT_FONT_DIR holds the same font bytes twice: " + name)
     seen.add(digest)
-    fd = os.open(os.path.join(target, name), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
-    with os.fdopen(fd, "wb") as handle:
-        handle.write(data)
+    try:
+        fd = os.open(os.path.join(target, name), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+    except OSError as error:
+        cannot_copy(error)
     manifest.append({"path": "fonts/" + name, "sha256": digest})
 if not manifest:
     raise SystemExit("HWP_CERT_FONT_DIR holds no .ttf/.otf/.ttc file: " + source)
@@ -531,7 +643,7 @@ index_command() {
     arg="${arg//"$WORK"\//}"
     arg="${arg//"$STAGE"\//}"
     arg="${arg//"$DEST"\//}"
-    arg="${arg//"$REPO_REAL"\//}"
+    arg="${arg//"$REPO"\//}"
     [[ "$arg" == /* ]] && arg='<redacted-path>'
     case "$arg" in
       *[![:alnum:]/._=:@-]*) arg="'${arg//\'/\'\\\'\'}'" ;;

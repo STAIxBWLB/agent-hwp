@@ -20,6 +20,8 @@ set -uo pipefail
 # A caller's POSIX mode would keep bash from reading BASH_ENV in the cases that set it.
 unset POSIXLY_CORRECT
 
+# With CDPATH set, `cd` would print the directory.
+unset CDPATH
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 GATE="$REPO/scripts/hancom-regression.sh"
 STUB_HWP="$REPO/scripts/tests/stub-hwp.sh"
@@ -726,11 +728,19 @@ status=0
 env HWP_BIN="$STUB_HWP" HWP_REGRESSION_GENERATOR="$STUB_GEN" "${shell_env[@]}" \
   HWP_REGRESSION_REPO="$ROOT/case-repo" bash "$GATE" "$ROOT/CASE-REPO/out" \
   >"$ROOT/case-repo.log" 2>&1 || status=$?
-if [[ "$status" == '2' && ! -e "$ROOT/CASE-REPO/out" ]] \
-  && grep -F 'outside the repository' "$ROOT/case-repo.log" >/dev/null; then
-  pass 'nocasematch still refuses the repository in another case'
+# Where case counts, it is another directory (#1066), and the run goes on to the generator.
+refused=no
+if grep -F 'outside the repository' "$ROOT/case-repo.log" >/dev/null; then refused=yes; fi
+if [[ "$ROOT/case-repo" -ef "$ROOT/CASE-REPO" ]]; then
+  if [[ "$status" == '2' && "$refused" == yes && ! -e "$ROOT/CASE-REPO/out" ]]; then
+    pass 'nocasematch still refuses the repository in another case'
+  else
+    fail 'repository in another case' "expected exit 2, got $status"
+  fi
+elif [[ "$refused" == no && "$status" != '2' ]]; then
+  pass 'nocasematch does not refuse another directory whose name differs in case'
 else
-  fail 'repository in another case' "expected exit 2, got $status"
+  fail 'directory whose name differs in case' "refused=$refused status=$status"
 fi
 printf '%s\n' 'shopt -s failglob' >"$ROOT/shell-env"
 # Series O comes from the real generator: its own globs match nothing on a first run either.
@@ -950,6 +960,139 @@ if [[ "$status" == '2' ]]; then
   pass 'the repository root is refused as a destination'
 else
   fail 'dest guard' "expected exit 2, got $status"
+fi
+
+# refused_destination <name of the case> <repository> <destination> <words of the message>
+# Nothing may be created, and no traceback may be printed.
+refused_destination() {
+  local status=0 before after
+  before="$(cd "$ROOT" && find . -path ./stubs -prune -o -print 2>/dev/null | sort)" || true
+  env HWP_BIN="$STUB_HWP" HWP_REGRESSION_GENERATOR="$STUB_GEN" HWP_REGRESSION_REPO="$2" \
+    bash "$GATE" "$3" >"$ROOT/refused.log" 2>&1 || status=$?
+  after="$(cd "$ROOT" && find . -path ./stubs -prune -o -print 2>/dev/null | sort)" || true
+  if [[ "$status" == '2' && "$before" == "$after" ]] \
+    && grep -F "$4" "$ROOT/refused.log" >/dev/null \
+    && ! grep -F 'Traceback' "$ROOT/refused.log" >/dev/null; then
+    pass "$1 is refused as a destination"
+  else
+    fail "$1" "status=$status $(tail -1 "$ROOT/refused.log")"
+  fi
+}
+: >"$ROOT/refused.log"
+newline=$'\n'
+inside="$ROOT/CheckOut"
+mkdir -p "$inside/scripts" "$inside$newline" "$ROOT/locked"
+ln -s CheckOut "$ROOT/to-checkout"
+ln -s "CheckOut$newline" "$ROOT/to-newline"
+ln -s missing "$ROOT/to-nowhere"
+ln -s to-itself "$ROOT/to-itself"
+ln -s locked "$ROOT/to"$'\t'"locked"
+ln -s ../CheckOut "$ROOT/locked/link"
+
+outside='must be outside the repository'
+unchecked='the destination cannot be checked'
+refused_destination 'a new directory in the repository' "$inside" "$inside/scripts/new/set" "$outside"
+refused_destination 'a link to the repository' "$inside" "$ROOT/to-checkout/new" "$outside"
+if [[ -d "$ROOT/checkout" ]]; then
+  refused_destination 'the repository in another case' "$inside" "$ROOT/checkout/new" "$outside"
+else
+  echo 'skip the repository in another case: this volume keeps case apart'
+fi
+# Without its line break each of these is the repository.
+refused_destination 'a name that ends with a line break' "$inside" "$inside$newline" 'line break'
+refused_destination 'a link to such a name' "$inside" "$ROOT/to-newline" 'line break'
+refused_destination 'a link that leads nowhere' "$inside" "$ROOT/to-nowhere/set" "$unchecked"
+refused_destination 'a link to itself' "$inside" "$ROOT/to-itself" "$unchecked"
+refused_destination 'a parent of a missing directory' "$inside" "$ROOT/missing/../CheckOut" "$unchecked"
+refused_destination 'an unknown home directory' "$inside" '~no-such-user-here/set' "$unchecked"
+refused_destination 'a name that is too long' "$inside" "$ROOT/$(printf '%0300d' 0)" "$unchecked"
+refused_destination 'a name that is too long in a new directory' "$inside" \
+  "$ROOT/new/set/$(printf '%0300d' 0)" 'not a directory this run can create or use'
+# The directory fits the limit of the system and a name this script adds to it does not: one in it, and
+# the fonts directory of a generation, which the staging directory (30 to 34 bytes) still leaves out.
+mkdir "$ROOT/deep-fonts"
+printf 'a font' >"$ROOT/deep-fonts/a.ttf"
+limit="$(getconf PATH_MAX "$ROOT")"
+deep_path() { # bytes that stay free below it
+  local path bytes
+  path="$(cd "$ROOT" && pwd -P)/deep"
+  while bytes="$(printf '%s' "$path" | wc -c)" && [[ $((limit - bytes)) -gt 150 ]]; do
+    path="$path/$(printf '%099d' 0)"
+  done
+  printf '%s/%s' "$path" "$(printf "%0$((limit - bytes - $1 - 1))d" 0)"
+}
+refused_destination 'a path with no room for the names in it' "$inside" "$(deep_path 6)" \
+  'current could not be checked'
+HWP_CERT_FONT_DIR="$ROOT/deep-fonts" refused_destination 'a path with no room for the fonts' \
+  "$inside" "$(deep_path 36)" 'the fonts cannot be copied into the destination'
+refused_destination 'a link with a tab in its name' "$inside" "$ROOT/to"$'\t'"locked" 'tab or a line break'
+refused_destination 'a parent of a file' "$inside" "$ROOT/refused.log/../new" "$unchecked"
+refused_destination 'a name with a tab' "$inside" "$ROOT/a"$'\t'"b/set" 'tab or a line break'
+chmod 000 "$ROOT/locked"
+if ls "$ROOT/locked/" >/dev/null 2>&1; then
+  echo 'skip a link that cannot be looked up: this user can read every directory'
+else
+  refused_destination 'a link that cannot be looked up' "$inside" "$ROOT/locked/link/new" "$unchecked"
+fi
+chmod 755 "$ROOT/locked"
+mkdir -m 311 "$ROOT/unlisted"
+if ls "$ROOT/unlisted" >/dev/null 2>&1; then
+  echo 'skip a repository that cannot be listed: this user can read every directory'
+else
+  refused_destination 'a repository that cannot be listed' "$ROOT/unlisted" "$ROOT/new" \
+    'the repository root cannot be read'
+fi
+refused_destination 'a destination for a repository that is gone' "$ROOT/gone-repo" "$ROOT/new" \
+  'the repository root cannot be read'
+
+# Without a binary the run ends after it made the destination.
+status=0
+env HWP_BIN="$ROOT/no-binary" HWP_REGRESSION_GENERATOR="$STUB_GEN" HWP_REGRESSION_REPO="$inside" \
+  bash "$GATE" "$ROOT/new/set" >"$ROOT/refused.log" 2>&1 || status=$?
+if [[ "$status" == '2' && ! -e "$ROOT/new" ]]; then
+  pass 'a run without a binary leaves no new destination behind'
+else
+  fail 'new destination without a binary' "status=$status $(tail -1 "$ROOT/refused.log")"
+fi
+
+# A directory that cannot be removed again is named, after the reason of the refusal.
+stub_command rmdir 'exit 1'
+status=0
+env PATH="$STUB_DIR:$PATH" HWP_BIN="$STUB_HWP" HWP_REGRESSION_GENERATOR="$STUB_GEN" \
+  HWP_REGRESSION_REPO="$inside" \
+  bash "$GATE" "$ROOT/kept/$(printf '%0300d' 0)" >"$ROOT/refused.log" 2>&1 || status=$?
+if [[ "$status" == '2' ]] \
+  && grep -F 'not a directory this run can create or use' "$ROOT/refused.log" >/dev/null \
+  && grep -F 'kept and cannot remove it' "$ROOT/refused.log" >/dev/null; then
+  pass 'a new directory that cannot be removed is named'
+else
+  fail 'new directory that cannot be removed' "status=$status $(tail -1 "$ROOT/refused.log")"
+fi
+rmdir "$ROOT/kept"
+
+# `cd` prints the directory that CDPATH led it to, which must not become a part of the root.
+cp "$GATE" "$inside/scripts/gate.sh"
+status=0
+(cd "$inside" && env -u HWP_REGRESSION_REPO HWP_BIN="$STUB_HWP" \
+  HWP_REGRESSION_GENERATOR="$STUB_GEN" CDPATH=. \
+  bash scripts/gate.sh ./new) >"$ROOT/refused.log" 2>&1 || status=$?
+if [[ "$status" == '2' && ! -e "$inside/new" ]] && grep -F "$outside" "$ROOT/refused.log" >/dev/null; then
+  pass 'the repository is refused with CDPATH set'
+else
+  fail 'CDPATH' "status=$status $(tail -1 "$ROOT/refused.log")"
+fi
+
+# The checkout whose name ends with a line break is not the one without it.
+mkdir "$inside$newline/scripts"
+cp "$GATE" "$inside$newline/scripts/gate.sh"
+status=0
+env -u HWP_REGRESSION_REPO HWP_BIN="$STUB_HWP" HWP_REGRESSION_GENERATOR="$STUB_GEN" \
+  bash "$inside$newline/scripts/gate.sh" "$inside$newline/new" >"$ROOT/refused.log" 2>&1 || status=$?
+if [[ "$status" == '2' && ! -e "$inside$newline/new" ]] \
+  && grep -F 'repository root ends with a line break' "$ROOT/refused.log" >/dev/null; then
+  pass 'a checkout whose name ends with a line break is refused'
+else
+  fail 'checkout with a line break' "status=$status $(tail -1 "$ROOT/refused.log")"
 fi
 
 # --- 8. the certification font manifest --------------------------------------

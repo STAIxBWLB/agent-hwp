@@ -223,6 +223,11 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   nothing when it cannot tell what `current` serves; a destination that takes no new directory is
   refused with exit 2, and so is a `current` that cannot be looked up
   ([#1042](https://github.com/STAIxBWLB/agent-hwp/issues/1042)).
+- `scripts/hancom-regression.sh` refuses a destination inside the repository in any spelling, such as
+  another case on a volume that ignores case. It also refuses a name with a tab or a line break
+  and a path it cannot check, takes the directories it made away again when it refuses, and gives the same
+  answer with `CDPATH` set
+  ([#1066](https://github.com/STAIxBWLB/agent-hwp/issues/1066)).
 - Reading `.hwpx` skips elements inside a table's `hp:inMargin`, and keeps an empty paragraph that a
   table cell writes as a self-closing `hp:p`
   ([#991](https://github.com/STAIxBWLB/agent-hwp/issues/991)).
