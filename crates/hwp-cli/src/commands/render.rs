@@ -811,7 +811,7 @@ fn stage_receipt(
         ("--layout-json", paths.layout),
         ("--report", paths.report),
     ] {
-        if staged.shares_name_with(path)? {
+        if name_failed_file(staged.shares_name_with(path), false, flag, path)? {
             anyhow::bail!(
                 "--receipt 경로가 {flag} 경로와 같은 파일입니다 (파일시스템이 같은 이름으로 취급): {}. 아무 파일도 쓰지 않았습니다. --receipt에 다른 이름을 지정하세요",
                 paths.receipt.display()

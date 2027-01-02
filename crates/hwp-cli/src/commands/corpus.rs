@@ -2524,8 +2524,11 @@ mod tests {
     fn a_report_name_too_long_to_stage_gets_the_advice_to_shorten_it() {
         let parent = std::env::temp_dir();
         let error = AtomicCorpusDir::new(&parent.join("n".repeat(220)));
-        let error = format!("{:#}", error.err().expect("too long"));
-        assert!(error.contains("더 짧은 파일 이름이나 경로"), "{error}");
+        let error = error.err().expect("too long");
+        assert!(
+            crate::commands::output::staging_name_too_long(&error),
+            "{error:#}"
+        );
     }
 
     fn compiled_official_letter() -> hwp_model::Document {

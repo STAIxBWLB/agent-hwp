@@ -146,6 +146,13 @@ pub(crate) fn execute_text_with_fonts(
         font_files,
         roots,
     )
+    .map_err(|error| {
+        // The private copy of a reference document is made outside the steps that redact.
+        if super::output::staging_name_too_long(&error) {
+            return sanitize_failure(error, "", "");
+        }
+        error
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -169,7 +176,7 @@ fn execute_expanded(
             let report = crate::commands::compose::execute_spec_with_source_and_fonts(
                 document, base_dir, output, dry_run, false, None, font_files, roots,
             )
-            .map_err(compose_failure)?;
+            .map_err(|error| sanitize_failure(error, "compose_rejected", "/source/document"))?;
             let validation = if dry_run {
                 ValidationStatus::NotRun
             } else {
@@ -200,8 +207,12 @@ fn execute_expanded(
                     // #904: on the bounded snapshot, after its size limit, in every output mode.
                     refuse_covered_row_reference(snapshot, output)?;
                     hwpx::patch::fill_template_values(snapshot, staged, placeholders, fields)
-                        .map_err(|_| {
-                            sanitized_downstream("reference_fill_rejected", "/source/bindings")
+                        .map_err(|error| {
+                            sanitize_failure(
+                                error.into(),
+                                "reference_fill_rejected",
+                                "/source/bindings",
+                            )
                         })
                 },
                 |staged, counts| {
@@ -243,8 +254,9 @@ fn execute_expanded(
                 |snapshot, staged, _| {
                     // #904: on the bounded snapshot, after its size limit, in every output mode.
                     refuse_covered_row_reference(snapshot, output)?;
-                    strict_reference_gate(snapshot, staged).map_err(|_| {
-                        sanitized_downstream(
+                    strict_reference_gate(snapshot, staged).map_err(|error| {
+                        sanitize_failure(
+                            error,
                             "unsupported_reference_object",
                             "/source/strict_unsupported_objects",
                         )
@@ -252,7 +264,9 @@ fn execute_expanded(
                     crate::commands::compose::execute_spec_with_source_and_fonts(
                         document, base_dir, staged, dry_run, false, None, font_files, roots,
                     )
-                    .map_err(compose_failure)
+                    .map_err(|error| {
+                        sanitize_failure(error, "compose_rejected", "/source/document")
+                    })
                 },
                 |_, _| Ok(()),
             )?;
@@ -539,15 +553,16 @@ fn spec_format(format: SpecFormatArg) -> SpecInputFormat {
     }
 }
 
-/// The path of the output says nothing about the data, so its failure keeps its own advice.
-fn compose_failure(error: anyhow::Error) -> anyhow::Error {
+/// Redacts a failure, which can hold data. A path that is too long says nothing about the data, so it
+/// keeps its own advice (#1072).
+fn sanitize_failure(error: anyhow::Error, code: &str, pointer: &str) -> anyhow::Error {
     if !super::output::staging_name_too_long(&error) {
-        return sanitized_downstream("compose_rejected", "/source/document");
+        return sanitized_downstream(code, pointer);
     }
     template_error(TemplateError::single(
         "output_name_too_long",
         "",
-        "the output name is too long to stage a file beside it; give -o a shorter file name or directory",
+        "the path of the output is too long to stage a file beside it; give -o a shorter file name or directory",
     ))
 }
 

@@ -44,9 +44,8 @@ impl std::error::Error for PathOutputFailure {
     }
 }
 
-/// The file system refused the path of a private directory or of a file in it, which is longer than
-/// the path of the file it is made for (#1072). Every output path gives this advice; [`staging_name_too_long`]
-/// lets a command add the option that took the name.
+/// The file system refused the path of a private directory, which is longer than the path of the file
+/// it is made for (#1072).
 #[derive(Debug)]
 struct StagingNameTooLong(PathBuf);
 
@@ -54,17 +53,23 @@ impl std::fmt::Display for StagingNameTooLong {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             formatter,
-            "출력 이름이 너무 길어 그 옆에 임시 작업공간을 만들 수 없습니다. 더 짧은 파일 이름이나 경로를 지정하세요: {}",
+            "출력 파일 옆에 만들 임시 작업공간의 이름이나 경로가 너무 깁니다: {}",
             self.0.display()
         )
     }
 }
 
-pub(super) fn staging_name_too_long(error: &anyhow::Error) -> bool {
-    error
+/// Whether a path was too long for the file system. `runtime::report_failure` gives the advice for
+/// every command; a command that knows the option that took the name can add it.
+pub(crate) fn staging_name_too_long(error: &anyhow::Error) -> bool {
+    let error = error
         .downcast_ref::<PathOutputFailure>()
-        .map_or(error, |failure| &failure.0)
-        .is::<StagingNameTooLong>()
+        .map_or(error, |failure| &failure.0);
+    error.is::<StagingNameTooLong>()
+        || error
+            .chain()
+            .filter_map(|cause| cause.downcast_ref::<std::io::Error>())
+            .any(is_length_error)
 }
 
 fn is_length_error(error: &std::io::Error) -> bool {
@@ -238,17 +243,7 @@ pub(crate) fn read_private_input_snapshot<T>(
         Emitted::Other,
         &std::env::temp_dir().join("ahwp-input"),
         DestinationSnapshot::Missing,
-    )
-    .map_err(|error| {
-        if !staging_name_too_long(&error) {
-            return error;
-        }
-        // The user gave no output name here.
-        anyhow::anyhow!(
-            "임시 디렉터리의 경로가 너무 깁니다. TMPDIR(Windows는 TEMP)에 더 짧은 디렉터리를 지정하세요: {}",
-            error.root_cause()
-        )
-    })?;
+    )?;
     let (snapshot, hash) = copy_input_snapshot(input, u64::MAX, &workspace.workspace)?;
     reader(&snapshot, &hash)
 }
@@ -646,13 +641,7 @@ impl NewFile {
         probe.push(".probe");
         let probe = PathBuf::from(probe);
         fs::write(&probe, b"")
-            .map_err(|error| {
-                if is_length_error(&error) {
-                    workspace_failure(error, probe.clone())
-                } else {
-                    error.into()
-                }
-            })
+            .map_err(anyhow::Error::from)
             .and_then(|()| super::corpus::rename_noreplace(&probe, staged.path()))
             .context("기존 파일을 덮어쓰지 않고 새 파일을 만들 수 있는지 확인하지 못했습니다")?;
         Ok(Self(staged))
@@ -1368,13 +1357,6 @@ impl StagedOutput {
             match create_private_workspace(&workspace) {
                 Ok(()) => {
                     let staged = workspace.join(file_name);
-                    // The directory can fit where the file in it does not.
-                    if let Err(error) = fs::symlink_metadata(&staged)
-                        && is_length_error(&error)
-                    {
-                        let _ = fs::remove_dir(&workspace);
-                        return Err(workspace_failure(error, staged));
-                    }
                     return Ok(Self {
                         destination: destination.to_path_buf(),
                         workspace,
@@ -1632,23 +1614,25 @@ impl StagedDirectory {
             .unwrap_or("media");
         let workspace = create_unique_workspace(parent, display_name, "hwp-media")?;
         let staged = workspace.join("tree");
-        if matches!(snapshot, DirectorySnapshot::Directory { .. }) {
-            copy_directory_tree(destination, &staged).with_context(|| {
-                format!(
-                    "기존 미디어 디렉터리를 임시 작업공간으로 복제하지 못했습니다: {}",
-                    destination.display()
-                )
-            })?;
-            recheck_directory_destination(destination, &snapshot)?;
-        }
-        Ok(Self {
+        // Owns the workspace from here, so that a failed copy removes it.
+        let directory = Self {
             destination: destination.to_path_buf(),
             workspace,
             staged,
             snapshot,
             changed: false,
             preserve_workspace: false,
-        })
+        };
+        if matches!(directory.snapshot, DirectorySnapshot::Directory { .. }) {
+            copy_directory_tree(destination, &directory.staged).with_context(|| {
+                format!(
+                    "기존 미디어 디렉터리를 임시 작업공간으로 복제하지 못했습니다: {}",
+                    destination.display()
+                )
+            })?;
+            recheck_directory_destination(destination, &directory.snapshot)?;
+        }
+        Ok(directory)
     }
 
     fn path(&self) -> &Path {
@@ -3445,10 +3429,11 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// #1072: a directory that fits the path limit of the system, for a file that does not fit in it.
+    /// #1072: a path too long for the system, in the directory itself, in a file in it, and in a tree
+    /// that is copied to it. Nothing is left behind.
     #[cfg(unix)]
     #[test]
-    fn a_staged_file_too_deep_for_its_directory_is_named_too_long() {
+    fn a_path_too_long_to_stage_is_told_and_leaves_nothing() {
         let root = test_dir("deep").canonicalize().unwrap();
         // PATH_MAX, with the final NUL.
         let limit = if cfg!(target_os = "macos") {
@@ -3456,30 +3441,36 @@ mod tests {
         } else {
             4096
         };
-        let name = "n".repeat(120);
-        let mut lengths = [0, 0, 0];
-        for room in (160..700).step_by(20) {
-            let mut parent = root.clone();
-            let length = |path: &Path| path.as_os_str().len();
+        let length = |path: &Path| path.as_os_str().len();
+        let mut seen = std::collections::BTreeSet::new();
+        for room in (30..300).step_by(6) {
+            let mut parent = root.join(room.to_string());
             while length(&parent) + 1 < limit - room {
                 let left = limit - room - length(&parent) - 1;
                 parent.push("d".repeat(left.min(200)));
             }
             fs::create_dir_all(&parent).unwrap();
-            let destination = parent.join(&name);
-            let before = fs::read_dir(&parent).unwrap().count();
-            let staged = StagedOutput::new(Emitted::Other, &destination, None);
-            let receipt = NewFile::stage(&destination);
-            let fits = receipt.is_ok();
-            assert!(staged.is_ok() || !fits, "{room}");
-            for error in staged.err().into_iter().chain(receipt.err()) {
+            let media = parent.join("m");
+            fs::create_dir_all(&media).unwrap();
+            fs::write(media.join("i".repeat(20)), b"x").unwrap();
+            let results = [
+                StagedOutput::new(Emitted::Other, &parent.join("o"), None).map(drop),
+                NewFile::stage(&parent.join("r")).map(drop),
+                StagedDirectory::new(&media).map(drop),
+            ];
+            seen.insert(results.each_ref().map(Result::is_ok));
+            for error in results.into_iter().filter_map(Result::err) {
                 assert!(staging_name_too_long(&error), "{room}: {error:#}");
             }
-            assert_eq!(fs::read_dir(&parent).unwrap().count(), before, "{room}");
-            let workspace = length(&parent) + name.len() + 70 < limit;
-            lengths[usize::from(workspace) + usize::from(fits)] += 1;
+            assert_eq!(fs::read_dir(&parent).unwrap().count(), 1, "{room}");
+            fs::remove_dir_all(&media).unwrap();
         }
-        assert!(lengths.iter().all(|&count| count > 0), "{lengths:?}");
+        // The copy fails where the directory of the tree still fits.
+        assert!(seen.contains(&[true, true, false]), "{seen:?}");
+        assert!(
+            seen.contains(&[true; 3]) && seen.contains(&[false; 3]),
+            "{seen:?}"
+        );
         fs::remove_dir_all(root).unwrap();
     }
 

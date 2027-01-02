@@ -116,7 +116,12 @@ impl DocumentPhase {
             return safe_diagnostic(message.clone());
         }
         if let Some(path_failure) = error.downcast_ref::<super::output::PathOutputFailure>() {
-            return safe_diagnostic(path_failure.diagnostic());
+            let mut message = path_failure.diagnostic();
+            if super::output::staging_name_too_long(&error) {
+                // The text alone goes on, so the advice of `runtime::report_failure` is added here.
+                message.push_str(". 더 짧은 파일 이름이나 디렉터리를 쓰세요");
+            }
+            return safe_diagnostic(message);
         }
         if let Some(refusal) = error.downcast_ref::<super::output::InPlaceProtectionRefusal>() {
             return safe_diagnostic(refusal.to_string());

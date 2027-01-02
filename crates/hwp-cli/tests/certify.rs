@@ -77,6 +77,33 @@ fn run(mode: &str) -> (std::process::ExitStatus, PathBuf, PathBuf) {
     (status, root, report)
 }
 
+/// #1072: the private directory has a longer name than the report directory.
+#[test]
+fn a_report_name_too_long_to_stage_gets_the_advice_to_shorten_it() {
+    let root = temp_dir("long-report");
+    write_empty_hwpx(&root.join("a.hwpx"));
+    let policy = serde_json::to_vec(&policy("optional")).unwrap();
+    fs::write(root.join("policy.json"), policy).unwrap();
+    let report = "n".repeat(220);
+    let run = Command::new(env!("CARGO_BIN_EXE_ahwp"))
+        .current_dir(&root)
+        .args([
+            "certify",
+            "a.hwpx",
+            "--policy",
+            "policy.json",
+            "--report",
+            &report,
+        ])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(!run.status.success(), "{stderr}");
+    assert!(stderr.contains("The path is too long."), "{stderr}");
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn optional_unavailable_passes_native_only_but_required_is_partial() {
     let (optional_status, optional_root, optional_report) = run("optional");
