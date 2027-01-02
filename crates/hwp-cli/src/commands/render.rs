@@ -278,23 +278,33 @@ fn run_with_report_with_options(
                 outputs.iter().map(|(path, _)| path.as_path()),
             )?;
             if let Some(layout_path) = layout_path {
-                write_layout(layout_path, &doc, &opts, &selected)?;
+                name_failed_file(
+                    write_layout(layout_path, &doc, &opts, &selected),
+                    false,
+                    "--layout-json",
+                    layout_path,
+                )?;
                 policy.diagnostic(Label::LayoutReport, &layout_path.display().to_string());
             }
             if let Some(report_path) = report_path {
                 ensure_report_not_on_layout(report_path, layout_path)?;
-                write_report(
+                name_failed_file(
+                    write_report(
+                        report_path,
+                        input_report
+                            .clone()
+                            .expect("report path guarantees an input report"),
+                        raster_format_name(format),
+                        dpi,
+                        result.total_pages,
+                        selected,
+                        &result.diagnostics.fonts,
+                        result.diagnostics.font_resolution_complete,
+                        result.report,
+                    ),
+                    false,
+                    "--report",
                     report_path,
-                    input_report
-                        .clone()
-                        .expect("report path guarantees an input report"),
-                    raster_format_name(format),
-                    dpi,
-                    result.total_pages,
-                    selected,
-                    &result.diagnostics.fonts,
-                    result.diagnostics.font_resolution_complete,
-                    result.report,
                 )?;
                 policy.diagnostic(Label::RenderReport, &report_path.display().to_string());
             }
@@ -344,23 +354,33 @@ fn run_with_report_with_options(
                 outputs.iter().map(|(path, _)| path.as_path()),
             )?;
             if let Some(layout_path) = layout_path {
-                write_layout(layout_path, &doc, &opts, &selected)?;
+                name_failed_file(
+                    write_layout(layout_path, &doc, &opts, &selected),
+                    false,
+                    "--layout-json",
+                    layout_path,
+                )?;
                 policy.diagnostic(Label::LayoutReport, &layout_path.display().to_string());
             }
             if let Some(report_path) = report_path {
                 ensure_report_not_on_layout(report_path, layout_path)?;
-                write_report(
+                name_failed_file(
+                    write_report(
+                        report_path,
+                        input_report
+                            .clone()
+                            .expect("report path guarantees an input report"),
+                        "svg",
+                        dpi,
+                        total_pages,
+                        selected,
+                        &result.fonts,
+                        result.font_resolution_complete,
+                        result.report,
+                    ),
+                    false,
+                    "--report",
                     report_path,
-                    input_report
-                        .clone()
-                        .expect("report path guarantees an input report"),
-                    "svg",
-                    dpi,
-                    total_pages,
-                    selected,
-                    &result.fonts,
-                    result.font_resolution_complete,
-                    result.report,
                 )?;
                 policy.diagnostic(Label::RenderReport, &report_path.display().to_string());
             }
@@ -726,7 +746,17 @@ fn check_receipt_paths(
             Some(parent) if !parent.as_os_str().is_empty() => parent,
             _ => Path::new("."),
         };
-        if !parent.is_dir() {
+        let found =
+            std::fs::metadata(parent).map_err(|error| hwpx::long_name::explain(error, parent));
+        if let Err(error) = &found
+            && hwp_cli::path_length::is_length_error(error)
+        {
+            anyhow::bail!(
+                "{flag} 경로가 너무 깁니다 ({}): {error}. 아무 파일도 쓰지 않았습니다. {flag}에 더 짧은 경로를 지정하세요",
+                path.display()
+            );
+        }
+        if !found.is_ok_and(|found| found.is_dir()) {
             anyhow::bail!(
                 "{flag} 경로의 디렉터리가 없습니다 ({}). 아무 파일도 쓰지 않았습니다. 디렉터리를 만들거나 {flag}에 있는 디렉터리의 경로를 지정하세요",
                 parent.display()
@@ -754,8 +784,16 @@ fn check_receipt_paths(
 /// A receipt run removes and replaces nothing at `--receipt`, so nothing may be there: not an
 /// earlier receipt, an empty file or a link either.
 fn check_receipt_path_is_free(path: &Path) -> anyhow::Result<()> {
-    match std::fs::symlink_metadata(path) {
+    match std::fs::symlink_metadata(path)
+        .map_err(|error| hwpx::long_name::explain(error, path))
+    {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) if hwp_cli::path_length::is_length_error(&error) => {
+            Err(anyhow::Error::new(error).context(format!(
+                "--receipt 경로가 너무 깁니다 ({}). 아무 파일도 쓰지 않았습니다. --receipt에 더 짧은 파일 이름을 지정하세요",
+                path.display()
+            )))
+        }
         Err(error) => Err(anyhow::Error::new(error).context(format!(
             "--receipt 경로를 확인할 수 없습니다 ({}). 아무 파일도 쓰지 않았습니다. 권한을 확인하거나 --receipt에 다른 경로를 지정하세요",
             path.display()
@@ -775,18 +813,23 @@ fn stage_receipt(
     output: &Path,
 ) -> anyhow::Result<crate::commands::output::NewFile> {
     check_receipt_path_is_free(paths.receipt)?;
-    let staged = crate::commands::output::NewFile::stage(paths.receipt).with_context(|| {
-        format!(
-            "--receipt 파일을 만들 준비를 하지 못했습니다 ({}). 아무 파일도 쓰지 않았습니다. 디렉터리의 쓰기 권한과 남은 공간을 확인하거나, --receipt에 다른 디스크의 경로를 지정하세요",
+    let staged = crate::commands::output::NewFile::stage(paths.receipt).map_err(|error| {
+        let advice = if crate::commands::output::staging_name_too_long(&error) {
+            "이름이 너무 깁니다. --receipt에 더 짧은 파일 이름을 지정하세요"
+        } else {
+            "디렉터리의 쓰기 권한과 남은 공간을 확인하거나, --receipt에 다른 디스크의 경로를 지정하세요"
+        };
+        error.context(format!(
+            "--receipt 파일을 만들 준비를 하지 못했습니다 ({}). 아무 파일도 쓰지 않았습니다. {advice}",
             paths.receipt.display()
-        )
+        ))
     })?;
     for (flag, path) in [
         ("-o", output),
         ("--layout-json", paths.layout),
         ("--report", paths.report),
     ] {
-        if staged.shares_name_with(path)? {
+        if name_failed_file(staged.shares_name_with(path), false, flag, path)? {
             anyhow::bail!(
                 "--receipt 경로가 {flag} 경로와 같은 파일입니다 (파일시스템이 같은 이름으로 취급): {}. 아무 파일도 쓰지 않았습니다. --receipt에 다른 이름을 지정하세요",
                 paths.receipt.display()
@@ -796,22 +839,33 @@ fn stage_receipt(
     Ok(staged)
 }
 
-/// Names the flag of a file that failed in a receipt run, and what to do. Other runs keep their
-/// message.
+/// Names the flag of a file that failed in a receipt run or for its long name, and what to do.
+/// Other failures keep their message.
 fn name_failed_file<T>(
     result: anyhow::Result<T>,
     in_receipt_run: bool,
     flag: &str,
     path: &Path,
 ) -> anyhow::Result<T> {
-    if !in_receipt_run {
-        return result;
-    }
-    result.with_context(|| {
-        format!(
-            "{flag} 파일을 쓰지 못해 영수증을 남기지 않았습니다 ({}). 경로가 쓸 수 있는 파일인지와 남은 공간을 확인하고 다시 렌더하세요",
+    result.map_err(|error| {
+        let too_long = crate::commands::output::staging_name_too_long(&error);
+        if !in_receipt_run && !too_long {
+            return error;
+        }
+        let failed = if in_receipt_run {
+            "쓰지 못해 영수증을 남기지 않았습니다"
+        } else {
+            "쓰지 못했습니다"
+        };
+        let advice = if too_long {
+            format!("이름이 너무 깁니다. {flag}에 더 짧은 파일 이름을 지정하세요")
+        } else {
+            "경로가 쓸 수 있는 파일인지와 남은 공간을 확인하고 다시 렌더하세요".to_string()
+        };
+        error.context(format!(
+            "{flag} 파일을 {failed} ({}). {advice}",
             path.display()
-        )
+        ))
     })
 }
 
@@ -1116,6 +1170,21 @@ mod tests {
     use super::*;
 
     /// The path was free when the run checked it, and another process took it while the run drew.
+    /// #1072: only a name that is too long gets the advice to shorten it.
+    #[test]
+    fn a_failure_other_than_a_long_name_keeps_its_advice() {
+        let failed = |in_receipt_run| {
+            let result: anyhow::Result<()> = Err(anyhow::anyhow!("원인"));
+            let error = name_failed_file(result, in_receipt_run, "-o", Path::new("a.pdf"));
+            format!("{:#}", error.unwrap_err())
+        };
+        assert_eq!(failed(false), "원인");
+        let in_receipt_run = failed(true);
+        assert!(in_receipt_run.contains("남은 공간"), "{in_receipt_run}");
+        assert!(in_receipt_run.ends_with(": 원인"), "{in_receipt_run}");
+        assert!(!in_receipt_run.contains("더 짧은"), "{in_receipt_run}");
+    }
+
     #[test]
     fn a_receipt_path_taken_during_the_render_keeps_its_file() {
         let dir =

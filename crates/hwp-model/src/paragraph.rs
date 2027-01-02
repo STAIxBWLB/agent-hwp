@@ -209,6 +209,56 @@ impl Paragraph {
             .iter()
             .any(|control| matches!(control, Control::Generic(g) if g.column_def.is_some()))
     }
+
+    /// Whether `edited` is this paragraph with at most its lines laid out again. The saved lines and
+    /// the widths of the tabs, also those of nested paragraphs, follow from the content, and the
+    /// "last paragraph in the list" flag follows from the list. The bit for a column definition
+    /// (`0x02` of the break type) is left out too. The `.hwp` writer and its check both use this to
+    /// tell whether an edit changed a paragraph (#1037).
+    pub fn same_but_for_layout(&self, edited: &Self) -> bool {
+        fn strip(paragraph: &mut Paragraph) {
+            paragraph.line_segs.clear();
+            paragraph.header.chars_flags &= !0x80;
+            for ch in &mut paragraph.chars {
+                if let HwpChar::InlineCtrl { code, payload } = ch
+                    && *code == crate::ctrl_char::TAB
+                {
+                    payload.fill(0);
+                }
+            }
+            for control in &mut paragraph.controls {
+                let caption = match control {
+                    Control::Table(table) => {
+                        let cells = table.cells.iter_mut();
+                        cells.flat_map(|cell| &mut cell.paragraphs).for_each(strip);
+                        &mut table.caption
+                    }
+                    Control::Picture(picture) => &mut picture.caption,
+                    Control::Generic(generic) => {
+                        let lists = generic.paragraph_lists.iter_mut();
+                        lists.flat_map(|list| &mut list.paragraphs).for_each(strip);
+                        &mut generic.caption
+                    }
+                    Control::SectionDef(_) => continue,
+                };
+                let caption = caption.iter_mut();
+                caption
+                    .flat_map(|caption| &mut caption.paragraphs)
+                    .for_each(strip);
+            }
+        }
+        if self.header.instance_id != edited.header.instance_id {
+            return false;
+        }
+        let [mut original, mut edited] = [self.clone(), edited.clone()];
+        for paragraph in [&mut original, &mut edited] {
+            strip(paragraph);
+            if paragraph.defines_columns() {
+                paragraph.header.break_type &= !0x02;
+            }
+        }
+        original == edited
+    }
 }
 
 #[cfg(test)]

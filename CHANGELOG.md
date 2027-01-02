@@ -115,6 +115,11 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   object, with at least 1440 HWPUNIT (about 5 mm) for the text of each cell and no line spacing below the
   letter height in it. Beside a list number or a visible control character, after a column break, in a section with
   notes and in a document with a keep rule, the line keeps the height of its text.
+- A command that fails because a path is too long, as with an output name that leaves no room for the
+  temporary directory beside it, now advises a shorter name or temporary directory (#1072).
+  `ahwp render` names the option that took the name, except for the files of page images, which the
+  message names by their path. `ahwp template` reports the code `output_name_too_long`. An export with
+  `--media-dir` that fails while it copies the existing directory leaves no temporary directory behind.
 - **An inline table that ends exactly at the page or column end stays there in the preview** (#987): a
   rounding difference could move the table to the next page or column although the line cache keeps it,
   or leave out a floating object in one of its cells. The fit is now decided in whole HWPUNIT, as in the
@@ -132,6 +137,11 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   (#1070). In a two-column body a paragraph that holds only a picture took two or three, so the
   report of a large document ended earlier than it had to. Over the limit, the parts that open first in the document are kept and nothing
   after the first part that is left out; the order of the rows is as before.
+- `ahwp render --layout-json` no longer reports one box over both columns of a page for a paragraph
+  whose text is in one column and whose picture, chart or floating table is in the other. Each
+  column has its own row, and an object belongs to the column it is drawn in. A paragraph whose text
+  runs over the whole body keeps one row on a page. The letters of a chart in a body paragraph no
+  longer count as source characters of the paragraph. The drawn page does not change (#1071).
 - `ahwp render` paints the shading of a paragraph above every picture behind the text, as Hangul does
   (#992). A page with such a picture in its body used to move the shading of all its paragraphs below
   the behind-text pictures, those of the header and footer included, so the picture hid the shading.
@@ -204,7 +214,7 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   column, each with the characters drawn there (#1010). Without a gap between the columns, or when a
   file has no saved lines and the text moves to the next column inside a paragraph, it could report
   one box over both columns. A picture or table anchored in the paragraph belongs to the row of the
-  column it is anchored in, and the letters of its caption, of a chart or of an equation are not
+  column it is drawn in (#1071), and the letters of its caption, of a chart or of an equation are not
   counted as characters of a paragraph in columns. `source_chars` of a list item in the body no
   longer counts the characters of its number or bullet. A paragraph that holds only a chart now has
   a `para` segment in the segments output, so its layout row has an id to join to. The drawn page
@@ -231,6 +241,11 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   nothing when it cannot tell what `current` serves; a destination that takes no new directory is
   refused with exit 2, and so is a `current` that cannot be looked up
   ([#1042](https://github.com/STAIxBWLB/agent-hwp/issues/1042)).
+- `scripts/hancom-regression.sh` refuses a destination inside the repository in any spelling, such as
+  another case on a volume that ignores case. It also refuses a name with a tab or a line break
+  and a path it cannot check, takes the directories it made away again when it refuses, and gives the same
+  answer with `CDPATH` set
+  ([#1066](https://github.com/STAIxBWLB/agent-hwp/issues/1066)).
 - Reading `.hwpx` skips elements inside a table's `hp:inMargin`, and keeps an empty paragraph that a
   table cell writes as a self-closing `hp:p`
   ([#991](https://github.com/STAIxBWLB/agent-hwp/issues/991)).
@@ -267,6 +282,12 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   table on its new page also when it paints nothing. A table that moves to the next column starts
   at its top, without the space before its paragraph. A text paragraph whose first line opens the next page restarts the number on
   that page too.
+- An edit of an `.hwp` gives a changed paragraph with a column definition its column bit when the
+  original lacked it, as Hangul and `ahwp compose` do. A paragraph that is only laid out
+  again keeps its header. `ahwp edit --verify`, `fill` and `redact --verify` notice when a changed
+  paragraph is written without the bit, except for the one that holds the section definition.
+  After paragraphs were added or removed, only the last one of the body is marked as the last
+  ([#1037](https://github.com/STAIxBWLB/agent-hwp/issues/1037)).
 - `ahwp edit` keeps the column width and position of the lines it breaks again in a `.hwp` with equal
   columns. It stored them as wide as the page body. The text below a changed paragraph space or a
   grown table moves with it there
