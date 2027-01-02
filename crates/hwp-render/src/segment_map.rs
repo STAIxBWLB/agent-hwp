@@ -334,6 +334,9 @@ pub(crate) struct SegmentRecorder {
     anchor: isize,
     open: Vec<OpenSpan>,
     spans: Vec<Span>,
+    /// The spans of [`CarriedSegments`] that wait for their page. They opened before whatever is
+    /// recorded until then, so [`Self::room`] counts them already.
+    carried: usize,
     /// Monotonic span identity, so a child can name a parent that has not closed yet.
     next_uid: usize,
     /// Per page, the item count at which *content* ended and page furniture began. A span that
@@ -386,6 +389,7 @@ impl SegmentRecorder {
             anchor: 0,
             open: Vec::new(),
             spans: Vec::new(),
+            carried: 0,
             next_uid: 0,
             content_end: std::collections::HashMap::new(),
             segmented: std::collections::HashSet::new(),
@@ -459,15 +463,23 @@ impl SegmentRecorder {
         self.next_uid = self.next_uid.max(fork.next_uid);
         self.map.truncated |= fork.map.truncated;
         self.segmented.extend(fork.segmented);
-        for mut span in fork.spans {
+        // The scratch layout holds its spans in the order they closed. Where not all of them have
+        // room, those that opened first stay.
+        let mut spans = fork.spans;
+        let room = self.room();
+        if spans.len() > room {
+            self.map.truncated = true;
+            let mut order: Vec<_> = spans.iter().map(|s| (s.uid, s.start_page)).collect();
+            let cut = *order.select_nth_unstable(room).1;
+            spans.retain(|span| (span.uid, span.start_page) < cut);
+        }
+        for mut span in spans {
             let Some((offset, len)) = first.filter(|_| span.start_page != rest_page) else {
+                // It opened before anything recorded from here on, so its place is taken now.
+                self.carried += 1;
                 later.spans.push(span);
                 continue;
             };
-            if self.full() {
-                self.map.truncated = true;
-                continue;
-            }
             if span.end_page >= rest_page {
                 let end = if span.end_page == rest_page {
                     span.end_item.min(rest_len)
@@ -512,10 +524,7 @@ impl SegmentRecorder {
     /// spans (including bookmarks) must take that page even without geometry.
     pub(crate) fn attach_carried(&mut self, carried: CarriedSegments, at: usize, count: usize) {
         for mut span in carried.spans {
-            if self.full() {
-                self.map.truncated = true;
-                continue;
-            }
+            self.carried = self.carried.saturating_sub(1);
             let start = span.start_item.min(count);
             let end = span.end_item.clamp(start, count);
             if end > start {
@@ -758,7 +767,14 @@ impl SegmentRecorder {
     /// Whether nothing more is recorded: the section holds too many spans, or a part was dropped
     /// before. The rows stay a prefix of the document, also when empty parts leave places free.
     fn full(&self) -> bool {
-        self.map.truncated || self.spans.len() + self.open.len() >= MAX_PENDING_SPANS
+        self.room() == 0
+    }
+
+    fn room(&self) -> usize {
+        if self.map.truncated {
+            return 0;
+        }
+        MAX_PENDING_SPANS.saturating_sub(self.spans.len() + self.open.len() + self.carried)
     }
 
     fn begin(&mut self, kind: &'static str, id: String, path: SegmentPath, page: &PageList) {
@@ -1192,6 +1208,7 @@ impl SegmentRecorder {
             self.open.clear();
             self.map.truncated = true;
         }
+        self.carried = 0;
         let spans = std::mem::take(&mut self.spans);
         // Attached ranges of spans that never closed (an abort) are dropped with them.
         let mut attached_by_uid: std::collections::HashMap<usize, Vec<AttachedItems>> =
@@ -3061,6 +3078,47 @@ mod tests {
         fork.end_segment(&page_with(1));
         rec.absorb(fork, None, (0, 1));
         assert!(rec.segmented.is_empty());
+    }
+
+    /// A cell and its text wait for the next page while a later paragraph closes on this one. They
+    /// opened first, so where the recorder has room for two or one, the later paragraph, and then the
+    /// text, is left out.
+    #[test]
+    fn carried_parts_keep_their_places_in_a_full_recorder() {
+        let text = Paragraph {
+            chars: vec![HwpChar::Text('A')],
+            ..Default::default()
+        };
+        let mut doc = table_markdown();
+        let cell = first_table(&mut doc).cells[0].clone();
+        for room in [4, 3, 2] {
+            let mut rec = SegmentRecorder::new();
+            // The open paragraph takes one place.
+            rec.carried = MAX_PENDING_SPANS - room;
+            rec.begin_paragraph(0, 0, &para_with_an_object(), &page_with(0));
+            let mut fork = rec.fork();
+            fork.begin_cell(0, &cell, &page_with(0));
+            fork.begin_cell_paragraph(0, &text, &page_with(0));
+            let mut piece = page_with(0);
+            piece.items.push(glyphs(0, "A"));
+            fork.end_segment(&piece);
+            fork.end_segment(&piece);
+            let carried = rec.absorb(fork, None, (0, 1));
+            rec.end_segment(&page_with(0));
+            let mut page = page_with(0);
+            rec.begin_paragraph(0, 1, &text, &page);
+            page.items.push(glyphs(0, "A"));
+            rec.end_segment(&page);
+            rec.page_pushed();
+            rec.attach_carried(carried, 0, 1);
+            rec.resolve(&[page, piece]);
+            let map = rec.finish();
+            let mut ids: Vec<_> = added(&map).into_iter().map(|row| row.0).collect();
+            ids.sort();
+            let all = ["0.0", "0.0.0", "0.0.0.0", "0.1"];
+            assert_eq!(ids, all[..room], "room for {room}");
+            assert_eq!(map.truncated, room < 4, "room for {room}");
+        }
     }
 
     /// Every picture up to the cap has its row, also when the paragraphs hold more parts than the
