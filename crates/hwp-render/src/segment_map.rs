@@ -509,12 +509,13 @@ impl SegmentRecorder {
             return later;
         }
         self.next_uid = self.next_uid.max(fork.next_uid);
+        // What the scratch layout recorded before it was full stays.
+        let room = self.room();
         self.map.truncated |= fork.map.truncated;
         self.segmented.extend(fork.segmented);
         // The scratch layout holds its spans in the order they closed. Where not all of them have
         // room, those that opened first stay.
         let mut spans = fork.spans;
-        let room = self.room();
         if spans.len() > room {
             self.map.truncated = true;
             let mut order: Vec<_> = spans.iter().map(|s| (s.uid, s.start_page)).collect();
@@ -3346,6 +3347,29 @@ mod tests {
             assert_eq!(ids, all[..room], "room for {room}");
             assert_eq!(map.truncated, room < 4, "room for {room}");
         }
+    }
+
+    /// A scratch layout that dropped a part keeps the ones it recorded before.
+    #[test]
+    fn a_full_scratch_layout_keeps_what_it_recorded() {
+        let mut doc = table_markdown();
+        let cell = first_table(&mut doc).cells[0].clone();
+        let mut rec = SegmentRecorder::new();
+        rec.begin_paragraph(0, 0, &para_with_an_object(), &page_with(0));
+        let mut fork = rec.fork();
+        fork.begin_cell(0, &cell, &page_with(0));
+        let mut piece = page_with(0);
+        piece.items.push(glyphs(0, "A"));
+        fork.end_segment(&piece);
+        fork.map.truncated = true;
+        let carried = rec.absorb(fork, None, (0, 1));
+        rec.end_segment(&page_with(0));
+        rec.page_pushed();
+        rec.attach_carried(carried, 0, 1);
+        rec.resolve(&[page_with(0), piece]);
+        let map = rec.finish();
+        assert!(map.truncated);
+        assert!(map.rows.iter().any(|row| row.id.ends_with(".0.0.0")));
     }
 
     /// Every picture up to the cap has its row, also when the paragraphs hold more parts than the
