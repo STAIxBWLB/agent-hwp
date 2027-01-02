@@ -7675,7 +7675,8 @@ fn match_authored_groups(expected: &[hwp_model::Paragraph], actual: &mut [hwp_mo
 /// with the header it had, so there the bit is expected only when the file has it. Any other
 /// definition, also one merged into an HWP5 document, is written by this program and always has the
 /// bit. This changes the expected document alone: a bit that the expected document or the writer
-/// states and the reopened file lacks stays a difference.
+/// states and the reopened file lacks stays a difference. The first paragraph of a section is the
+/// exception: [`canonical_document`] sets its section and column bits on both sides of the comparison.
 fn state_column_definition_bits(
     expected: &mut std::borrow::Cow<'_, hwp_model::Document>,
     written: &hwp_model::Document,
@@ -8746,6 +8747,26 @@ mod tests {
             !expected_bit("hwp5", &copied, &without),
             "a copied header keeps its own bit"
         );
+        // The comparison of a later definition sees the bit, in both directions.
+        let mut later = base.clone();
+        let definition = (columns.sections[0].paragraphs[0].controls.iter())
+            .find(|control| {
+                matches!(control, hwp_model::Control::Generic(generic) if generic.column_def.is_some())
+            })
+            .expect("the column definition set above");
+        later.meta.source_format = "hwpx".into();
+        (later.sections[0].paragraphs[1].controls).push(definition.clone());
+        later.sections[0].paragraphs[1].header.break_type = 0;
+        let differs = |written: &hwp_model::Document| {
+            let mut expected = std::borrow::Cow::Borrowed(&later);
+            state_column_definition_bits(&mut expected, written);
+            let target = Some(SemanticTarget::Hwp);
+            semantic_signature_for(&expected, target) != semantic_signature_for(written, target)
+        };
+        assert!(differs(&later), "a later definition without its bit passed");
+        let mut marked = later.clone();
+        marked.sections[0].paragraphs[1].header.break_type = 0x02;
+        assert!(!differs(&marked), "the bit the writer adds is a difference");
         let mut legacy = base.clone();
         legacy.header.char_shapes[0].attr |= 1 << 2;
         let mut changed = legacy.clone();

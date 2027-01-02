@@ -1204,6 +1204,10 @@ fn column_width_in(
         return Some(body_width);
     }
     let width = if definition.same_width {
+        // A negative gap has no meaning, as in `insert_blocks`.
+        if definition.gap < 0 {
+            return None;
+        }
         body_width.checked_sub(definition.gap.checked_mul(count - 1)?)? / count
     } else {
         let columns = definition.placed_columns(body_width)?;
@@ -1300,10 +1304,15 @@ impl TableFitter<'_> {
                         TableFit::To(target) => {
                             let fitted = fit_generated_table(table, target, self.format);
                             if !fitted
-                                && nested
                                 && grid_width(table).is_some_and(|total| total > i64::from(target))
                             {
-                                self.unfitted_nested += 1;
+                                if !nested && target < i32::from(table.cols) {
+                                    anyhow::bail!(
+                                        "템플릿의 단 폭이 너무 좁아 {}열 표를 맞출 수 없습니다. 템플릿의 단 개수와 단 간격을 확인하세요",
+                                        table.cols
+                                    );
+                                }
+                                self.unfitted_nested += usize::from(nested);
                             }
                             fitted
                         }
@@ -2338,6 +2347,17 @@ mod tests {
         definition.gap = body;
         let error = column_width_at(&full, section, paragraph).unwrap_err();
         assert!(error.to_string().contains("단 폭"), "{error}");
+        // A negative gap would make the columns wider than the body holds.
+        let definition = &mut full
+            .sections
+            .iter_mut()
+            .find(|entry| entry.section == section)
+            .and_then(|entry| entry.columns.last_mut())
+            .unwrap()
+            .definition;
+        definition.gap = -2000;
+        let error = column_width_at(&full, section, paragraph).unwrap_err();
+        assert!(error.to_string().contains("단 간격"), "{error}");
         // So do columns that do not state one width each.
         let definition = &mut full
             .sections
@@ -2442,6 +2462,29 @@ mod tests {
         }
         .paragraph(paragraph, width, fit_tables)
         .unwrap();
+    }
+
+    /// A column narrower than one unit per table column cannot hold the table, so the build stops
+    /// instead of leaving the table as wide as it was.
+    #[test]
+    fn a_body_table_with_more_columns_than_the_width_has_units_is_refused() {
+        let document = hwp_convert::from_markdown("| A | B |\n| --- | --- |\n| 1 | 2 |\n");
+        let mut shapes = Vec::new();
+        let mut fit = |width| {
+            let mut paragraphs = document.sections[0].paragraphs.clone();
+            let mut fitter = super::TableFitter {
+                format: PaperOutputFormat::Hwpx,
+                para_shapes: &mut shapes,
+                unfitted_nested: 0,
+            };
+            fitter.para_shapes.clone_from(&document.header.para_shapes);
+            paragraphs
+                .iter_mut()
+                .try_for_each(|paragraph| fitter.paragraph(paragraph, width, true))
+        };
+        let error = fit(1).unwrap_err();
+        assert!(error.to_string().contains("2열 표"), "{error}");
+        fit(2).unwrap();
     }
 
     /// An explicit cell margin other than the 510 default: the nested table fits the inside of

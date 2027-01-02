@@ -862,3 +862,41 @@ fn a_template_with_a_negative_side_margin_or_gutter_is_refused() {
         assert!(!output.exists(), "{field}: an output was written");
     }
 }
+
+/// #996: the gutter takes width only where the renderer gives it some, on a page bound at the left.
+#[test]
+fn a_gutter_of_a_top_bound_or_facing_page_does_not_narrow_the_table() {
+    let source = read(&repo("fixtures/samples/journal-template.hwp"));
+    for (binding, width) in [
+        (0, COLUMN_WIDTH - 1000),
+        (2, COLUMN_WIDTH),
+        (4, COLUMN_WIDTH),
+    ] {
+        let dir = temp_path::TempPath::new("ahwp-paper-gutter", "dir");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut document = source.clone();
+        let page = document.sections[0]
+            .paragraphs
+            .iter_mut()
+            .flat_map(|paragraph| &mut paragraph.controls)
+            .find_map(|control| match control {
+                Control::SectionDef(def) => def.page.as_mut(),
+                _ => None,
+            })
+            .unwrap();
+        page.gutter.0 += 2000;
+        page.attr = (page.attr & !0b110) | binding;
+        let template = dir.join("template.hwpx");
+        hwpx::write_document(&document, &template).unwrap();
+        let inputs = inputs("ahwp-paper-gutter-in", &template);
+        let output = dir.join("out.hwpx");
+        build(&template, &inputs, &output);
+        let written = read(&output);
+        let table = table_with(&top_level_tables(&written), "PLAIN_A");
+        assert_eq!(
+            row_widths(table),
+            vec![i64::from(width); usize::from(table.rows)],
+            "binding {binding}"
+        );
+    }
+}
