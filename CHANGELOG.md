@@ -188,7 +188,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   ([#1007](https://github.com/STAIxBWLB/agent-hwp/issues/1007)).
 - The `insert_blocks` edit and `ahwp paper build` size tables and pictures to the text width the
   preview uses when the page has a gutter with facing pages or top binding. Before, they took the
-  gutter off the width as well. A page area with one column always takes the whole text width
+  gutter off the width as well. A page area with one column always takes the whole text width.
+  `paper build` refuses a template whose columns have no usable width; before, it left the tables
+  there unfitted without a message
   ([#996](https://github.com/STAIxBWLB/agent-hwp/issues/996)).
 
 ## [2.9.0]

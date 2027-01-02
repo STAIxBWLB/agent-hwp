@@ -1180,7 +1180,7 @@ fn column_width_at(
         .map(Some)
         .ok_or_else(|| {
             anyhow::anyhow!(
-                "템플릿 {}번째 구역의 단 폭을 알 수 없습니다. 단 개수와 단 간격이 본문 폭 안에 들어가는지 확인하세요",
+                "템플릿 {}번째 구역의 단 폭을 알 수 없습니다. 단 개수, 단별 폭, 단 간격이 서로 맞고 본문 폭 안에 들어가는지 확인하세요",
                 section.section + 1
             )
         })
@@ -2338,6 +2338,19 @@ mod tests {
         definition.gap = body;
         let error = column_width_at(&full, section, paragraph).unwrap_err();
         assert!(error.to_string().contains("단 폭"), "{error}");
+        // So do columns that do not state one width each.
+        let definition = &mut full
+            .sections
+            .iter_mut()
+            .find(|entry| entry.section == section)
+            .and_then(|entry| entry.columns.last_mut())
+            .unwrap()
+            .definition;
+        definition.same_width = false;
+        definition.widths = vec![8192];
+        definition.gaps = vec![0];
+        let error = column_width_at(&full, section, paragraph).unwrap_err();
+        assert!(error.to_string().contains("단별 폭"), "{error}");
 
         // One column is the body, whatever the definition says about equal widths.
         for (same_width, widths) in [(true, vec![]), (false, vec![]), (false, vec![8192])] {
