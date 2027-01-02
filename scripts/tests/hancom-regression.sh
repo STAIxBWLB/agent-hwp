@@ -1008,16 +1008,23 @@ refused_destination 'an unknown home directory' "$inside" '~no-such-user-here/se
 refused_destination 'a name that is too long' "$inside" "$ROOT/$(printf '%0300d' 0)" "$unchecked"
 refused_destination 'a name that is too long in a new directory' "$inside" \
   "$ROOT/new/set/$(printf '%0300d' 0)" 'not a directory this run can create or use'
-# The directory fits the limit of the system and the names this script adds to it do not: a name in
-# it, and one in the fonts directory of a generation.
+# The directory fits the limit of the system and a name this script adds to it does not: one in it, and
+# the fonts directory of a generation, which the staging directory (30 to 34 bytes) still leaves out.
+mkdir "$ROOT/deep-fonts"
+printf 'a font' >"$ROOT/deep-fonts/a.ttf"
 limit="$(getconf PATH_MAX "$ROOT")"
-for room in 6 40; do
-  deep="$(cd "$ROOT" && pwd -P)/deep"
-  bytes() { printf '%s' "$deep" | wc -c; }
-  while [[ $((limit - $(bytes))) -gt 150 ]]; do deep="$deep/$(printf '%099d' 0)"; done
-  deep="$deep/$(printf "%0$((limit - $(bytes) - room))d" 0)"
-  refused_destination "a path with room for $room more bytes" "$inside" "$deep" 'do not fit in it'
-done
+deep_path() { # bytes that stay free below it
+  local path bytes
+  path="$(cd "$ROOT" && pwd -P)/deep"
+  while bytes="$(printf '%s' "$path" | wc -c)" && [[ $((limit - bytes)) -gt 150 ]]; do
+    path="$path/$(printf '%099d' 0)"
+  done
+  printf '%s/%s' "$path" "$(printf "%0$((limit - bytes - $1 - 1))d" 0)"
+}
+refused_destination 'a path with no room for the names in it' "$inside" "$(deep_path 6)" \
+  'current could not be checked'
+HWP_CERT_FONT_DIR="$ROOT/deep-fonts" refused_destination 'a path with no room for the fonts' \
+  "$inside" "$(deep_path 36)" 'the fonts cannot be copied into the destination'
 refused_destination 'a link with a tab in its name' "$inside" "$ROOT/to"$'\t'"locked" 'tab or a line break'
 refused_destination 'a parent of a file' "$inside" "$ROOT/refused.log/../new" "$unchecked"
 refused_destination 'a name with a tab' "$inside" "$ROOT/a"$'\t'"b/set" 'tab or a line break'

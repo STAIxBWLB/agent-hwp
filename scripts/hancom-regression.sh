@@ -177,7 +177,6 @@ command -v python3 >/dev/null 2>&1 || {
   exit 2
 }
 DEST="$(python3 -I -c '
-import errno
 import os
 import sys
 from pathlib import Path
@@ -226,15 +225,6 @@ try:
             above.append(folder.stat())
         except FileNotFoundError:
             pass
-    try:
-        # The names of a run below it, such as <generation>/fonts/<name>, need far less.
-        os.lstat(dest.joinpath(*["x" * 99] * 5))
-    except (FileNotFoundError, NotADirectoryError):
-        pass
-    except OSError as error:
-        if error.errno == errno.ENAMETOOLONG:
-            raise ValueError("its path is so long that the files of a run do not fit in it")
-        raise
 except (OSError, RuntimeError, ValueError) as error:
     refuse("the destination cannot be checked: %s" % error,
            "Check the path and the permissions of its parent directories, or choose a directory "
@@ -362,13 +352,17 @@ command exec 9<"$DEST" || {
 }
 python3 -I -c '
 import fcntl
+import os
 import sys
 
 try:
     fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
 except BlockingIOError:
-    print("another run is using this destination: " + sys.argv[1]
-          + ". Wait until it ends, or choose another destination.", file=sys.stderr)
+    try:
+        os.write(2, os.fsencode("another run is using this destination: " + sys.argv[1]
+                                + ". Wait until it ends, or choose another destination.\n"))
+    except OSError:
+        pass  # The status says it too.
     sys.exit(3)
 except OSError as error:
     raise SystemExit("the destination cannot be locked: %s: %s. Choose one on a local disk."
@@ -501,9 +495,19 @@ import os
 import sys
 
 source, target = sys.argv[1:3]
+
+
+def cannot_copy(error):
+    raise SystemExit("the fonts cannot be copied into the destination: %s. Check its free space and "
+                     "permissions, or choose one with a shorter path." % error)
+
+
 if not os.path.isdir(source):
     raise SystemExit("HWP_CERT_FONT_DIR is not a directory: " + source)
-os.mkdir(target, 0o755)
+try:
+    os.mkdir(target, 0o755)
+except OSError as error:
+    cannot_copy(error)
 # The limits of certify (certification.rs MAX_FONT_FILES, MAX_FONT_FILE_BYTES,
 # MAX_FONT_TOTAL_BYTES): a set past them would publish policies certify refuses.
 MAX_FILES, MAX_FILE_BYTES, MAX_TOTAL_BYTES = 128, 32 * 1024 * 1024, 128 * 1024 * 1024
@@ -526,9 +530,12 @@ for name in sorted(os.listdir(source)):
     if digest in seen:
         raise SystemExit("HWP_CERT_FONT_DIR holds the same font bytes twice: " + name)
     seen.add(digest)
-    fd = os.open(os.path.join(target, name), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
-    with os.fdopen(fd, "wb") as handle:
-        handle.write(data)
+    try:
+        fd = os.open(os.path.join(target, name), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+    except OSError as error:
+        cannot_copy(error)
     manifest.append({"path": "fonts/" + name, "sha256": digest})
 if not manifest:
     raise SystemExit("HWP_CERT_FONT_DIR holds no .ttf/.otf/.ttc file: " + source)
