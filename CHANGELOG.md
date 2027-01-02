@@ -107,6 +107,14 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- **The preview counts an inline table shorter than a text line with its own height** (#987): without
+  saved lines, a paragraph whose only content is such a table kept the height of an empty text line,
+  so the next paragraph started lower in the preview than in the converted `.hwp`, and a table that
+  fits at the page end moved to the next page. So did the columns after a page area that ends with
+  such a table. This holds for a table whose rows all have a stated height that adds up to that of its
+  object, with at least 1440 HWPUNIT (about 5 mm) for the text of each cell and no line spacing below the
+  letter height in it. Beside a list number or a visible control character, after a column break, in a section with
+  notes and in a document with a keep rule, the line keeps the height of its text.
 - A command that fails because a path is too long, as with an output name that leaves no room for the
   temporary directory beside it, now advises a shorter name or temporary directory (#1072).
   `ahwp render` names the option that took the name, except for the files of page images, which the

@@ -179,16 +179,16 @@ pub(crate) fn region_table_height(
     uncached_inline_table_line_height(anchor, height)
 }
 
-/// The line of a body paragraph without a saved line whose inline table outgrew its stored height
-/// (#969): the height [`region_table_height`] gives it, outer margins included, as cache synthesis
-/// writes it. `None` where the table did not grow, so that a stored height above the rows stays a
-/// floor in the preview, and for a table taller than the body.
+/// The line of a body paragraph without a saved line that holds an inline table (#969): the height
+/// [`region_table_height`] gives it, outer margins included, as cache synthesis writes it. The
+/// stored height where the table did not grow, because a stored height above the rows stays a floor
+/// in the preview. `None` for a table taller than the body.
 ///
 /// ponytail: these keep the line they had, listed in #997: a table with a caption, with spacing
 /// taken from its line, with any object in a cell, or with a cell painted at another width than it is
 /// measured with ([`paints_what_it_measures`]). So does every table of a document with a keep rule
 /// and of a section with notes, which the caller leaves out.
-pub(crate) fn grown_inline_table_line(
+pub(crate) fn known_inline_table_line(
     doc: &Document,
     para: &Paragraph,
     width: i32,
@@ -206,7 +206,55 @@ pub(crate) fn grown_inline_table_line(
     {
         return None;
     }
-    region_table_height(doc, para, width, height, store, warnings).filter(|&line| line > stored)
+    region_table_height(doc, para, width, height, store, warnings).map(|line| line.max(stored))
+}
+
+/// Whether `para` holds an inline table and nothing else that draws, the object of the table is as
+/// tall as the stated heights of its rows, every cell is wide enough for the line that synthesis
+/// breaks its text at, and no text in it is set closer than its letters are tall. The preview gives the line of any other table the height of a text line
+/// (#1079).
+pub(crate) fn is_plain_inline_table(doc: &Document, para: &Paragraph) -> bool {
+    let Some((table, _)) = inline_table_anchor(para) else {
+        return false;
+    };
+    let silent = |ch: &HwpChar| matches!(ch, HwpChar::ExtCtrl { .. } | HwpChar::CharCtrl(13));
+    let mut rows = vec![0i64; usize::from(table.rows)];
+    for cell in table.cells.iter().filter(|cell| cell.row_span <= 1) {
+        if let Some(row) = rows.get_mut(usize::from(cell.row)) {
+            *row = i64::from(cell.height.0).max(*row);
+        }
+    }
+    // Saved lines that start again at the top of the cell are drawn below the ones before them.
+    let restarts = |cell: &hwp_model::Cell| {
+        let block = cell.paragraphs.last().map_or(0, para_line_block);
+        cell.paragraphs
+            .iter()
+            .any(|para| !para.line_segs.is_empty())
+            && crate::layout::cell_cache_total(cell, None) * 100.0 > block as f32 + 0.5
+    };
+    // The text of a narrower cell is drawn on more lines than the height of the table counts, and
+    // lines set closer than their letters are drawn further apart.
+    let roomy = |cell: &hwp_model::Cell, width: i32| {
+        let mut paragraphs = cell.paragraphs.iter();
+        !restarts(cell)
+            && paragraphs.all(|para| {
+                let metrics = paragraph_metrics(doc, para);
+                list_line_width(doc, para, width) >= NARROW_LIST_LINE
+                    && metrics.advance >= metrics.height
+            })
+    };
+    let stated = |cell: &hwp_model::Cell| {
+        let covered = rows.iter().skip(cell.row.into()).take(cell.row_span.into());
+        cell.height.0 > 0 && (cell.row_span <= 1 || i64::from(cell.height.0) <= covered.sum())
+    };
+    para.chars.iter().all(silent)
+        && rows.iter().all(|row| *row > 0)
+        && (table.cells.iter().zip(table.cell_text_widths()))
+            .all(|(cell, width)| stated(cell) && roomy(cell, width))
+        && table
+            .placement
+            .as_ref()
+            .is_some_and(|placement| i64::from(placement.height) == rows.iter().sum::<i64>())
 }
 
 /// Whether every cell is painted at the width its text is measured with, [`Table::cell_widths`].
@@ -882,6 +930,9 @@ struct ColumnPage {
     column: u16,
     top: i32,
     bottom: i32,
+    /// A line stands in the current column. Without one only the space before a paragraph can have
+    /// moved the cursor.
+    filled: bool,
 }
 
 impl ColumnPage {
@@ -893,6 +944,7 @@ impl ColumnPage {
         self.bottom = self.top;
         self.count = count;
         self.column = 0;
+        self.filled = false;
     }
 
     // A retained line does not go through fit(). Its flags or a restart
@@ -931,16 +983,19 @@ impl ColumnPage {
         self.bottom = self
             .bottom
             .max(self.top.saturating_add(line.v_pos).saturating_add(extent));
+        self.filled = true;
     }
 
     fn next_page(&mut self) {
         self.column = 0;
         self.top = 0;
         self.bottom = 0;
+        self.filled = false;
     }
 
     fn next_column(&mut self) -> bool {
         self.column += 1;
+        self.filled = false;
         if self.column < self.count {
             return false;
         }
@@ -962,7 +1017,8 @@ impl ColumnPage {
         }
         if *v > 0 {
             *v = 0;
-            return self.next_column();
+            // The first line of a column stays in it without the space before it (#987).
+            return self.filled && self.next_column();
         }
         false
     }
@@ -1044,9 +1100,9 @@ fn synthesize_linesegs_inner(
         }
         Some(match prepass_page_limit {
             Some(limit) => crate::layout::synthesized_body_anchors_with_page_limit(
-                &flow, store, warnings, limit,
+                &flow, &snap, store, warnings, limit,
             ),
-            None => crate::layout::synthesized_body_anchors(&flow, store, warnings),
+            None => crate::layout::synthesized_body_anchors(&flow, &snap, store, warnings),
         })
     } else {
         None
@@ -1630,14 +1686,7 @@ const NARROW_LIST_LINE: i32 = 1440;
 /// (`corpus/hancom-repro/issue-912/`).
 fn list_line_box(doc: &Document, para: &Paragraph, container: i32) -> LineBox {
     let left = paragraph_left_margin(doc, para);
-    let right = doc
-        .header
-        .para_shapes
-        .get(para.para_shape.0 as usize)
-        .map_or(0, |shape| (shape.margin_right / 2).max(0));
-    let width = (container.div_euclid(4) * 4)
-        .saturating_sub(left)
-        .saturating_sub(right);
+    let width = list_line_width(doc, para, container);
     if width < NARROW_LIST_LINE {
         return LineBox {
             col_start: 0,
@@ -1648,6 +1697,18 @@ fn list_line_box(doc: &Document, para: &Paragraph, container: i32) -> LineBox {
         col_start: left,
         width,
     }
+}
+
+/// The width that the margins of a list paragraph leave of its container.
+fn list_line_width(doc: &Document, para: &Paragraph, container: i32) -> i32 {
+    let right = doc
+        .header
+        .para_shapes
+        .get(para.para_shape.0 as usize)
+        .map_or(0, |shape| (shape.margin_right / 2).max(0));
+    (container.div_euclid(4) * 4)
+        .saturating_sub(paragraph_left_margin(doc, para))
+        .saturating_sub(right)
 }
 
 /// Space before a header, footer or table-cell paragraph (#912). The first paragraph of the list
@@ -4537,11 +4598,13 @@ fn column_fit_reports_only_actual_page_changes() {
     let mut page = ColumnPage {
         count: 2,
         top: 1000,
+        filled: true,
         ..Default::default()
     };
     let mut v = 8000;
     assert!(!page.fit(&mut v, 2000, 10000));
     assert_eq!((page.column, v), (1, 0));
+    page.filled = true;
     v = 8000;
     assert!(
         page.fit(&mut v, 2000, 10000),
@@ -4549,6 +4612,13 @@ fn column_fit_reports_only_actual_page_changes() {
     );
     assert_eq!((page.column, page.top, v), (0, 0, 0));
     page.start_region(1);
+    page.filled = true;
     v = 8000;
     assert!(page.fit(&mut v, 3000, 10000), "single column also wraps");
+    // The space before the first line of a column takes no column and no page.
+    page.start_region(1);
+    page.top = 1000;
+    v = 8000;
+    assert!(!page.fit(&mut v, 2000, 10000));
+    assert_eq!((page.column, page.top, v), (0, 1000, 0));
 }
