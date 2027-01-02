@@ -292,6 +292,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   columns. It stored them as wide as the page body. The text below a changed paragraph space or a
   grown table moves with it there
   ([#985](https://github.com/STAIxBWLB/agent-hwp/issues/985)).
+- A table cell that starts outside the columns of its table, which the preview does not draw, no longer
+  widens the drawn cells. Their text stood on fewer lines than in the stored width
+  ([#1013](https://github.com/STAIxBWLB/agent-hwp/issues/1013)).
 
 ## [2.9.0]
 

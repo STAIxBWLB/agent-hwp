@@ -2226,7 +2226,7 @@ fn covered_rows(table: &Table) -> Vec<bool> {
 
 /// Whether the renderer draws `cell`: one that starts outside the table's columns is left out, so
 /// it sizes no row either.
-fn in_columns(table: &Table, cell: &hwp_model::Cell) -> bool {
+pub(crate) fn in_columns(table: &Table, cell: &hwp_model::Cell) -> bool {
     cell.col < table.cols.max(1)
 }
 

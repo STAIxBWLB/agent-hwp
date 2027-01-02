@@ -11068,10 +11068,12 @@ fn derive_col_widths(col_w: &mut [f32], table: &Table, avail_width: f32) {
     }
 }
 
-/// Actual table width in pt: maximum sum of cell widths per row, covering every column.
+/// Actual table width in pt: maximum sum of cell widths per row, covering every column. A cell that
+/// starts outside the columns is not drawn and adds nothing (#1013).
 fn table_true_width(table: &Table) -> f32 {
     let mut by_row: std::collections::HashMap<u16, f32> = std::collections::HashMap::new();
-    for cell in &table.cells {
+    let drawn = |cell: &&hwp_model::Cell| crate::lineseg::in_columns(table, cell);
+    for cell in table.cells.iter().filter(drawn) {
         *by_row.entry(cell.row).or_default() += cell.width.to_pt() as f32;
     }
     by_row.values().copied().fold(0.0, f32::max)
@@ -23254,6 +23256,42 @@ mod merged_cell_growth_tests {
         table.cells[3].col = table.cols;
         assert_ne!(saved.last(), Some(&9000), "setup: the saved line counts");
         assert_eq!(drawn(&table).last(), Some(&9000));
+    }
+
+    /// #1013: such a cell does not widen the drawn ones, which would put their text on fewer lines, and
+    /// it does not raise the line of a table without a stored height either, also beside a cell with an
+    /// object that the synthesis does not measure.
+    #[test]
+    fn a_cell_outside_the_columns_changes_no_width_and_no_line() {
+        let mut inner = inline_table(1, &[(0, 1, 500)], &[]);
+        inner.cells[0].paragraphs = vec![Paragraph::default()];
+        for object in [false, true] {
+            let mut table = inline_table(1, &[(0, 1, 3000)], &[]);
+            table.cells[0].width = HwpUnit(2000);
+            let mut para = Paragraph {
+                chars: "012345".chars().map(hwp_model::HwpChar::Text).collect(),
+                ..Default::default()
+            };
+            if object {
+                para.controls.push(Control::Table(inner.clone()));
+            }
+            table.cells[0].paragraphs = vec![para];
+            let line = |table: &Table| {
+                let extent = crate::lineseg::inline_table_object_extent(table);
+                (extent, inline_table_advance_hu(table))
+            };
+            let widths = |table: &Table| table_col_widths(table, 1, 400.0);
+            let before = (line(&table), widths(&table));
+            assert_eq!(before, ((Some((3000, 0, 0)), Some(2000)), vec![20.0]));
+            for (row, row_span) in [(0, 1), (0, 2), (1, 1)] {
+                let mut table = table.clone();
+                let mut outside = table.cells[0].clone();
+                (outside.col, outside.row, outside.row_span) = (table.cols, row, row_span);
+                (outside.width, outside.height) = (HwpUnit(9000), HwpUnit(20000));
+                table.cells.push(outside);
+                assert_eq!((line(&table), widths(&table)), before, "{row} {row_span}");
+            }
+        }
     }
 
     /// A row is sized by merged cells only when no other cell starts there and one of them stores
