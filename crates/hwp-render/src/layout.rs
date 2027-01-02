@@ -3289,7 +3289,11 @@ fn layout_document_pages(
                         }
                         bg_slice_bottom =
                             (line.baseline + dy + line.descent(max_size)).max(grid_bottom);
-                        if switched_columns {
+                        // The line of a table is counted below, when its height is known.
+                        if switched_columns
+                            && !(flowing
+                                && crate::lineseg::inline_table_line_height(para).is_some())
+                        {
                             extend_switch_extent(
                                 &mut switch_extent,
                                 pages.len(),
@@ -13905,6 +13909,33 @@ mod cached_equation_flow_tests {
             });
             assert!(at[0][0].1 - 12.0 < 64.0, "setup: {at:?}");
             assert_eq!(at[0], at[1], "{percent}");
+        }
+    }
+
+    /// Two columns that end with such a table return to one column below the table, as the saved
+    /// lines do, and not below the empty text line of its paragraph (rules B11 and B22).
+    #[test]
+    fn a_short_table_at_the_end_of_columns_counts_as_it_is_saved() {
+        for (size, percent) in [(4000, 100), (4000, 160), (4000, 200), (1000, 160)] {
+            let mut doc = spaced_lines(3, 160, 500);
+            reshape(&mut doc, 1..2, |shape| shape.line_spacing = percent);
+            restyle(&mut doc, 1, |shape| shape.base_size = size);
+            doc.sections[0].paragraphs[1].chars.clear();
+            keep_anchor(&mut doc, hwp_model::ctrl_char::OBJECT, low_inline_table());
+            let paras = &mut doc.sections[0].paragraphs;
+            paras[0].controls.push(column_control(keep_columns(2)));
+            paras[2].controls.push(column_control(keep_columns(1)));
+            let last = |doc: &mut Document| drawn_baselines(doc).last().unwrap().1;
+            let preview = last(&mut doc);
+            let mut store = crate::fonts::tests::isolated_layout_font(&mut doc);
+            let mut warnings = crate::RenderIssueAccumulator::new();
+            crate::lineseg::synthesize_linesegs(&mut doc, &mut store, &mut warnings);
+            let saved = last(&mut doc);
+            // The first baseline of 10 point text is 12 points down here and 8.5 when saved.
+            let what = format!("{size} {percent}: {preview} {saved}");
+            assert!((preview - 12.0 - (saved - 8.5)).abs() < 0.05, "{what}");
+            let want = 16.0 + 28.0 + 11.36;
+            assert!((preview - 12.0 - want).abs() < 0.05, "{what}");
         }
     }
 
