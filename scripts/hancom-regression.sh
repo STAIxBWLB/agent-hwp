@@ -69,7 +69,9 @@ trap '' PIPE
 # HWP_REGRESSION_REPO is a seam for scripts/tests/hancom-regression.sh only: it
 # runs a patched copy of this file from a temporary directory and must still
 # point at the real checkout. It does not widen any gate.
-REPO="${HWP_REGRESSION_REPO:-$(cd "$(dirname "$0")/.." && pwd)}"
+# With CDPATH set, `cd` would look elsewhere and print the directory.
+unset CDPATH
+REPO="${HWP_REGRESSION_REPO:-$(cd "$(dirname "$0")/.." && pwd -P)}"
 
 NO_BUILD=false
 declare -a POSITIONAL=()
@@ -163,20 +165,70 @@ refuse() {
   exit 2
 }
 
-# The regenerated set is private evidence. Resolve both paths before creating
-# the destination so repository paths and symlink aliases are rejected before
-# anything can be written, moved or deleted there.
+# The regenerated set is private evidence. Check the destination before creating
+# it, so that the repository is rejected before anything can be written, moved or
+# deleted there. The comparison is by directory and not by name: a volume that
+# ignores case takes the repository in any spelling.
 command -v python3 >/dev/null 2>&1 || {
   echo "python3 is required to resolve a private regression destination" >&2
   exit 2
 }
-REPO_REAL="$(python3 -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve(strict=False))' "$REPO")"
-DEST_REAL="$(python3 -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).expanduser().resolve(strict=False))' "$DEST")"
-if [[ "$DEST_REAL" == "$REPO_REAL" || "$DEST_REAL" == "$REPO_REAL/"* ]]; then
-  refuse "regression destination must be outside the repository: $DEST_REAL"
-fi
+DEST="$(python3 -I -c '
+import os
+import sys
+from pathlib import Path
+
+
+def refuse(*lines):
+    sys.stderr.buffer.write(b"".join(os.fsencode(line) + b"\n" for line in lines))
+    sys.exit(2)
+
+
+def resolve(given):
+    """`given` without links. Only names that are confirmed missing may follow what exists."""
+    path = os.path.join(os.getcwd(), os.path.expanduser(given))
+    if given.startswith("~") and path.endswith(given):
+        raise ValueError("no home directory for " + repr(given.split("/")[0]))
+    missing = []
+    while True:
+        try:
+            return Path(path).resolve(strict=True).joinpath(*missing)
+        except FileNotFoundError:
+            path, name = os.path.split(path.rstrip("/"))
+            if os.path.lexists(os.path.join(path, name)):
+                raise ValueError("a link leads nowhere: " + repr(os.path.join(path, name)))
+            if name == "..":
+                raise ValueError("a missing directory is followed by ..")
+            if name != ".":
+                missing.insert(0, name)
+
+
+try:
+    repo = os.stat(sys.argv[1])
+except OSError as error:
+    refuse("the repository root cannot be read: %s" % error,
+           "Run scripts/hancom-regression.sh from a checkout that you can read.")
+try:
+    dest = resolve(sys.argv[2])
+    above = []
+    for folder in (dest, *dest.parents):
+        try:
+            above.append(folder.stat())
+        except FileNotFoundError:
+            pass
+except (OSError, RuntimeError, ValueError) as error:
+    refuse("the destination cannot be checked: %s" % error,
+           "Check the path and the permissions of its parent directories, or choose a directory "
+           "outside the repository that you can use.")
+if any(os.path.samestat(folder, repo) for folder in above):
+    refuse("regression destination must be outside the repository: %s" % dest)
+# The shell drops line breaks at the end of what this prints, and would use another directory.
+if str(dest).endswith("\n"):
+    refuse("the destination name ends with a line break: %r" % str(dest), "Choose another name.")
+sys.stdout.buffer.write(os.fsencode(str(dest)))
+' "$REPO" "$DEST")" || exit 2
 # BASHOPTS or BASH_ENV can turn these on. The generation names below need exact matches and a
-# scan that may find none; the comparison above only refuses more with them, so it comes first.
+# scan that may find none.
 shopt -u nocasematch nocaseglob failglob
 
 # Progress for whoever reads the output. A reader that has gone away must not end the run.
@@ -188,7 +240,6 @@ progress() {
 warn() {
   env printf '%s\n' "$@" >&2 || true
 }
-DEST="$DEST_REAL"
 if ! mkdir -p "$DEST" || [[ ! -d "$DEST" ]]; then
   refuse "the destination is not a directory this run can create or use: $DEST" \
     "Choose a directory you can write to."
@@ -531,7 +582,7 @@ index_command() {
     arg="${arg//"$WORK"\//}"
     arg="${arg//"$STAGE"\//}"
     arg="${arg//"$DEST"\//}"
-    arg="${arg//"$REPO_REAL"\//}"
+    arg="${arg//"$REPO"\//}"
     [[ "$arg" == /* ]] && arg='<redacted-path>'
     case "$arg" in
       *[![:alnum:]/._=:@-]*) arg="'${arg//\'/\'\\\'\'}'" ;;

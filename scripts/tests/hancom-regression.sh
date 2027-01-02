@@ -952,6 +952,71 @@ else
   fail 'dest guard' "expected exit 2, got $status"
 fi
 
+# refused_destination <name of the case> <repository> <destination> <words of the message>
+# Nothing may be created, and no traceback may be printed.
+refused_destination() {
+  local status=0 before after
+  before="$(cd "$ROOT" && find . -path ./stubs -prune -o -print 2>/dev/null | sort)" || true
+  env HWP_BIN="$STUB_HWP" HWP_REGRESSION_GENERATOR="$STUB_GEN" HWP_REGRESSION_REPO="$2" \
+    bash "$GATE" "$3" >"$ROOT/refused.log" 2>&1 || status=$?
+  after="$(cd "$ROOT" && find . -path ./stubs -prune -o -print 2>/dev/null | sort)" || true
+  if [[ "$status" == '2' && "$before" == "$after" ]] \
+    && grep -F "$4" "$ROOT/refused.log" >/dev/null \
+    && ! grep -F 'Traceback' "$ROOT/refused.log" >/dev/null; then
+    pass "$1 is refused as a destination"
+  else
+    fail "$1" "status=$status $(tail -1 "$ROOT/refused.log")"
+  fi
+}
+: >"$ROOT/refused.log"
+newline=$'\n'
+inside="$ROOT/CheckOut"
+mkdir -p "$inside/scripts" "$inside$newline" "$ROOT/locked"
+ln -s CheckOut "$ROOT/to-checkout"
+ln -s "CheckOut$newline" "$ROOT/to-newline"
+ln -s missing "$ROOT/to-nowhere"
+ln -s to-itself "$ROOT/to-itself"
+ln -s ../CheckOut "$ROOT/locked/link"
+
+outside='must be outside the repository'
+unchecked='the destination cannot be checked'
+refused_destination 'a new directory in the repository' "$inside" "$inside/scripts/new/set" "$outside"
+refused_destination 'a link to the repository' "$inside" "$ROOT/to-checkout/new" "$outside"
+if [[ -d "$ROOT/checkout" ]]; then
+  refused_destination 'the repository in another case' "$inside" "$ROOT/checkout/new" "$outside"
+else
+  echo 'skip the repository in another case: this volume keeps case apart'
+fi
+# Without its line break each of these is the repository.
+refused_destination 'a name that ends with a line break' "$inside" "$inside$newline" 'line break'
+refused_destination 'a link to such a name' "$inside" "$ROOT/to-newline" 'line break'
+refused_destination 'a link that leads nowhere' "$inside" "$ROOT/to-nowhere/set" "$unchecked"
+refused_destination 'a link to itself' "$inside" "$ROOT/to-itself" "$unchecked"
+refused_destination 'a parent of a missing directory' "$inside" "$ROOT/missing/../CheckOut" "$unchecked"
+refused_destination 'an unknown home directory' "$inside" '~no-such-user-here/set' "$unchecked"
+refused_destination 'a name that is too long' "$inside" "$ROOT/$(printf '%0300d' 0)" "$unchecked"
+chmod 000 "$ROOT/locked"
+if ls "$ROOT/locked/" >/dev/null 2>&1; then
+  echo 'skip a link that cannot be looked up: this user can read every directory'
+else
+  refused_destination 'a link that cannot be looked up' "$inside" "$ROOT/locked/link/new" "$unchecked"
+fi
+chmod 755 "$ROOT/locked"
+refused_destination 'a destination for a repository that is gone' "$ROOT/gone-repo" "$ROOT/new" \
+  'the repository root cannot be read'
+
+# `cd` prints the directory that CDPATH led it to, which must not become a part of the root.
+cp "$GATE" "$inside/scripts/gate.sh"
+status=0
+(cd "$inside" && env -u HWP_REGRESSION_REPO HWP_BIN="$STUB_HWP" \
+  HWP_REGRESSION_GENERATOR="$STUB_GEN" CDPATH=. \
+  bash scripts/gate.sh "$inside/new") >"$ROOT/refused.log" 2>&1 || status=$?
+if [[ "$status" == '2' && ! -e "$inside/new" ]] && grep -F "$outside" "$ROOT/refused.log" >/dev/null; then
+  pass 'the repository is refused with CDPATH set'
+else
+  fail 'CDPATH' "status=$status $(tail -1 "$ROOT/refused.log")"
+fi
+
 # --- 8. the certification font manifest --------------------------------------
 # Without HWP_CERT_FONT_DIR the run says so loudly and the index records "none",
 # so a fontless set cannot pass as one certified against real fonts.
