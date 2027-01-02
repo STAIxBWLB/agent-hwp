@@ -21,8 +21,21 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   table, an inline object or a visual anchored to the paragraph. No visual floats at or after a column
   break, at a heading that `section_strips` replaces, or, whenever `toc` is on, at the empty first
   paragraph it reserves. Table
-  cells and the body of a section with several columns take inline visuals only, and `ahwp render`
-  does not lay text out around a `square` or `top_and_bottom` picture yet.
+  cells and the body of a section with several columns take inline visuals only.
+- `ahwp render` lays body text out around a `square` or `top_and_bottom` picture anchored to a
+  paragraph (#989). It used to draw the text over the picture, or the picture below its place when the
+  file held saved lines, and it ignored the stated offsets. Saved lines beside or below the picture
+  stay where they are, and a later paragraph starts below the picture only when the picture would
+  cover its saved lines or when it holds a column definition or an object that takes space. The
+  picture goes above saved lines only when they show that it pushed them down. Two saved parts of one
+  line, left and right of an object, are drawn side by side instead of one below the other. The
+  picture must be the only object laid out in its paragraph and come before its text, in a body of one
+  column. In a file without saved lines a `square` picture must also touch the left or right edge of
+  the column. Text on both sides of a picture in such a file, a caption, a rotation, a negative
+  vertical offset and a paragraph that crosses the page or moves to the next one whole (#1027) keep
+  the old drawing. The lines that `ahwp` saves in a file do not change, so text can still be drawn
+  over the picture in a `.hwp` that `ahwp compose` or `ahwp convert` wrote: it holds lines that ignore
+  the picture. Render the `.hwpx` from `ahwp compose` instead, which holds none.
 - Put a DocumentSpec 2.1 picture in a section's header or footer with `location.header` or
   `location.footer` (#880), for example a chapter tab that repeats on every page of its chapter.
   Supported are the paper and the page with `behind_text`. `ahwp render` now draws such pictures at
@@ -210,7 +223,11 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   generation on every run; a second run used to leave it on the old one. It removes a generation only
   when `current` demonstrably serves another, refuses a destination another run is using, exits 4
   when it cannot confirm what `current` serves, and parses under the bash 3.2 of macOS
-  ([#1040](https://github.com/STAIxBWLB/agent-hwp/issues/1040)).
+  ([#1040](https://github.com/STAIxBWLB/agent-hwp/issues/1040)). A prune removes only directories
+  named `gen-YYYYMMDDTHHMMSSZ`, never a link or another `gen-*` folder beside them, and removes
+  nothing when it cannot tell what `current` serves; a destination that takes no new directory is
+  refused with exit 2, and so is a `current` that cannot be looked up
+  ([#1042](https://github.com/STAIxBWLB/agent-hwp/issues/1042)).
 - Reading `.hwpx` skips elements inside a table's `hp:inMargin`, and keeps an empty paragraph that a
   table cell writes as a self-closing `hp:p`
   ([#991](https://github.com/STAIxBWLB/agent-hwp/issues/991)).
