@@ -6807,8 +6807,10 @@ fn canonical_document(
                 .iter()
                 .any(|control| matches!(control, hwp_model::Control::SectionDef(_)))
         {
-            // write_document materializes section/column marker bits only on this paragraph
-            // (genuine-save compatibility rule A13); page/column breaks and unknown bits remain.
+            // write_document always materializes both the section and the column marker bit on this
+            // paragraph (genuine-save compatibility rule A13). The column bit of a later definition
+            // is compared, see `state_column_definition_bits`; page/column breaks and unknown bits
+            // remain.
             first.header.break_type |= 0x03;
         }
         let page = hwp5::write::section_page_def(section);
@@ -7670,6 +7672,43 @@ fn match_authored_groups(expected: &[hwp_model::Paragraph], actual: &mut [hwp_mo
     }
 }
 
+/// Sets the column bit the HWP5 writer adds to a body paragraph that carries a column definition
+/// (#1007). A definition read from an HWP5 file has its own payload, and its paragraph may be copied
+/// with the header it had, so there the bit is expected only when the file has it. Any other
+/// definition, also one merged into an HWP5 document, is written by this program and always has the
+/// bit. This changes the expected document alone: a bit that the expected document or the writer
+/// states and the reopened file lacks stays a difference. The first paragraph of a section is the
+/// exception when it holds the section definition: [`canonical_document`] sets its section and column
+/// bits on both sides of the comparison.
+fn state_column_definition_bits(
+    expected: &mut std::borrow::Cow<'_, hwp_model::Document>,
+    written: &hwp_model::Document,
+) {
+    let native = expected.meta.source_format == "hwp5";
+    let unstated = |paragraph: &hwp_model::Paragraph| {
+        paragraph.defines_columns() && paragraph.header.break_type & 0x02 == 0
+    };
+    if !(expected.sections.iter()).any(|section| section.paragraphs.iter().any(unstated)) {
+        return;
+    }
+    for (index, section) in expected.to_mut().sections.iter_mut().enumerate() {
+        for (at, paragraph) in section.paragraphs.iter_mut().enumerate() {
+            let copied = native
+                && paragraph.controls.iter().any(|control| {
+                    matches!(control, hwp_model::Control::Generic(generic)
+                        if generic.column_def.is_some() && !generic.data.is_empty())
+                });
+            let kept = copied
+                && !(written.sections.get(index))
+                    .and_then(|section| section.paragraphs.get(at))
+                    .is_some_and(|paragraph| paragraph.header.break_type & 0x02 != 0);
+            if unstated(paragraph) && !kept {
+                paragraph.header.break_type |= 0x02;
+            }
+        }
+    }
+}
+
 fn verify_loaded_output_projected(
     output: &Path,
     doc: &hwp_model::Document,
@@ -7718,6 +7757,9 @@ fn verify_loaded_output_projected(
                     }
                 });
             }
+        }
+        if matches!(target, Some(SemanticTarget::Hwp)) {
+            state_column_definition_bits(&mut expected, doc);
         }
         let expected = expected.as_ref();
         if groups {
@@ -8652,6 +8694,82 @@ mod tests {
             signature(&changed),
             "page-break bits remain significant"
         );
+        // #1007: the column bit is expected of the reopened file, never taken from it.
+        let mut columns = base.clone();
+        let definition = (columns.sections[0].paragraphs[0].controls.iter_mut())
+            .find_map(|control| match control {
+                hwp_model::Control::Generic(generic) => Some(generic),
+                _ => None,
+            })
+            .expect("a new document starts with its section controls");
+        definition.column_def = Some(hwp_model::ColumnDef {
+            count: 2,
+            kind: 0,
+            direction: 0,
+            same_width: true,
+            gap: 2268,
+            widths: Vec::new(),
+            gaps: Vec::new(),
+            divider: None,
+        });
+        let mut copied = columns.clone();
+        for control in &mut copied.sections[0].paragraphs[0].controls {
+            if let hwp_model::Control::Generic(generic) = control
+                && generic.column_def.is_some()
+            {
+                generic.data = vec![0x04, 0x10, 0xdc, 0x08];
+            }
+        }
+        let expected_bit =
+            |source: &str, document: &hwp_model::Document, written: &hwp_model::Document| {
+                let mut document = document.clone();
+                document.meta.source_format = source.into();
+                document.sections[0].paragraphs[0].header.break_type &= !0x02;
+                let mut expected = std::borrow::Cow::Owned(document);
+                state_column_definition_bits(&mut expected, written);
+                expected.sections[0].paragraphs[0].header.break_type & 0x02 != 0
+            };
+        let stated =
+            |source: &str, written: &hwp_model::Document| expected_bit(source, &columns, written);
+        let mut with = columns.clone();
+        with.sections[0].paragraphs[0].header.break_type |= 0x02;
+        let mut without = columns.clone();
+        without.sections[0].paragraphs[0].header.break_type &= !0x02;
+        assert!(stated("hwpx", &with));
+        assert!(
+            stated("hwpx", &without),
+            "a file that lost the bit must differ from the expected document"
+        );
+        assert!(stated("hwp5", &with));
+        assert!(
+            stated("hwp5", &without),
+            "a definition merged into an HWP5 document is written with the bit"
+        );
+        assert!(expected_bit("hwp5", &copied, &with));
+        assert!(
+            !expected_bit("hwp5", &copied, &without),
+            "a copied header keeps its own bit"
+        );
+        // The comparison of a later definition sees the bit, in both directions.
+        let mut later = base.clone();
+        let definition = (columns.sections[0].paragraphs[0].controls.iter())
+            .find(|control| {
+                matches!(control, hwp_model::Control::Generic(generic) if generic.column_def.is_some())
+            })
+            .expect("the column definition set above");
+        later.meta.source_format = "hwpx".into();
+        (later.sections[0].paragraphs[1].controls).push(definition.clone());
+        later.sections[0].paragraphs[1].header.break_type = 0;
+        let differs = |written: &hwp_model::Document| {
+            let mut expected = std::borrow::Cow::Borrowed(&later);
+            state_column_definition_bits(&mut expected, written);
+            let target = Some(SemanticTarget::Hwp);
+            semantic_signature_for(&expected, target) != semantic_signature_for(written, target)
+        };
+        assert!(differs(&later), "a later definition without its bit passed");
+        let mut marked = later.clone();
+        marked.sections[0].paragraphs[1].header.break_type = 0x02;
+        assert!(!differs(&marked), "the bit the writer adds is a difference");
         let mut legacy = base.clone();
         legacy.header.char_shapes[0].attr |= 1 << 2;
         let mut changed = legacy.clone();

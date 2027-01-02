@@ -89,7 +89,7 @@ synthesize     = synth_pictures || synth_gso || opts.edited
 1. `synthesize_pictures`(§7 그림 합성), `degrade_hwpx_gso`(§8 글상자 저하), `strip_unwritable_pictures`(합성 불가 컨트롤 드롭).
 2. 리스트별 마지막 문단 플래그 `set_last_para_flag`(§6).
 3. `ensure_para_shape_defaults`(ParaShape 누락 기준값 보정: `line_spacing_old` 0→160, `border_fill_id` 0→2).
-4. 각 섹션 첫 문단 `break_type |= 0x03`.
+4. 각 섹션 첫 문단 `break_type |= 0x03`, 단 정의를 담은 나머지 본문 문단은 `|= 0x02`.
 5. `emit_paragraph` 내부에서 문단끝 0x0d·char_shape dedup·빈 문단 PARA_TEXT 생략(§6).
 6. `assign_instance_ids`: PARA_HEADER instance_id가 0이면 유니크 non-zero 부여(0x10000001부터). **한글은 instance_id=0을 비정상으로 보고 손상 판정**(표본은 전부 non-zero).
 7. `emit_doc_info`에서 COMPATIBLE_DOCUMENT 주입(§5), TAB_DEF/NUMBERING 기본값 주입(§4·안전망), DOCUMENT_PROPERTIES 시작번호 `max(1)`.
