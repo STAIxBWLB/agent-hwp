@@ -4530,6 +4530,44 @@ fn an_edit_of_a_native_file_with_a_bookmark_keeps_the_columns() {
     }
 }
 
+/// #1038: a bookmark leaves the saved lines of every paragraph of a native file, also below a switch
+/// of columns in the middle of a page with a footnote, which an edit does not break again.
+#[test]
+fn a_new_bookmark_keeps_the_lines_of_a_native_file() {
+    let dir = workspace("bookmark-native");
+    let sample =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/samples/journal-template.hwp");
+    let before = hwp5::read_document(&sample).unwrap().document;
+    let paragraphs = &before.sections[0].paragraphs;
+    let texts: Vec<String> = paragraphs.iter().map(|p| p.plain_text()).collect();
+    let all = texts.join("\n");
+    let mut checked = 0;
+    for (at, text) in texts.iter().enumerate().skip(16) {
+        let ending: Vec<char> = text.trim_end().chars().rev().take(12).collect();
+        let anchor: String = ending.into_iter().rev().collect();
+        let plain = paragraphs[at].controls.is_empty() && paragraphs[at].line_segs.len() > 1;
+        if !plain || all.matches(&anchor).count() != 1 {
+            continue;
+        }
+        let args = ["--create-bookmark", &format!("{anchor}=>mark"), "-o"];
+        let input = sample.to_str().unwrap();
+        success(run(
+            &dir,
+            &[&["edit", input], &args[..], &["marked.hwp"]].concat(),
+        ));
+        let after = hwp5::read_document(&dir.join("marked.hwp"))
+            .unwrap()
+            .document;
+        let marked = &after.sections[0].paragraphs;
+        assert!(marked[at].controls.iter().any(is_bookmark), "setup: {at}");
+        for (old, new) in paragraphs.iter().zip(marked) {
+            assert_eq!(old.line_segs, new.line_segs, "{at}");
+        }
+        checked += 1;
+    }
+    assert!(checked > 3, "{checked}");
+}
+
 /// #985: the second edit of a file that had no saved lines keeps the columns, although the first one
 /// left lines in the edited paragraph only.
 #[test]

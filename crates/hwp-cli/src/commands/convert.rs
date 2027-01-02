@@ -1572,6 +1572,14 @@ fn write_hwp_impl_with_dirs(
                             let floating_original = matched
                                 .map(|index| &saved[index])
                                 .filter(|old| unchanged_content(old, paragraph));
+                            // A new bookmark leaves the lines of its paragraph as they were, so
+                            // the paragraph is kept with it (#1038).
+                            let marked = original.is_some_and(|old| {
+                                old.controls.len() < paragraph.controls.len()
+                                    && old.line_segs.len() == paragraph.line_segs.len()
+                                    && hwp_convert::same_but_for_bookmarks(old, paragraph)
+                            });
+                            let original = if marked { Some(paragraph) } else { original };
                             hwp_render::lineseg::NativeBodyCache {
                                 original,
                                 floating_original,

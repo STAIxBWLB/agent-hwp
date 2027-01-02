@@ -675,7 +675,8 @@ pub(crate) fn only_floating_pictures(para: &hwp_model::Paragraph, scope: Scope) 
     })
 }
 
-/// Whether the paragraph holds pictures that `placed` accepts and nothing else.
+/// Whether the paragraph holds pictures that `placed` accepts and nothing else but bookmarks, which
+/// draw nothing (#1038).
 pub(crate) fn only_pictures(
     para: &hwp_model::Paragraph,
     placed: impl Fn(&hwp_model::Control) -> bool,
@@ -688,17 +689,18 @@ pub(crate) fn only_pictures(
         ] => chars,
         chars => chars,
     };
+    let mut objects = (para.controls.iter())
+        .filter(|control| !crate::layout::is_bookmark(control))
+        .peekable();
     !chars.is_empty()
-        && chars.iter().all(|char| {
-            matches!(
-                char,
-                hwp_model::HwpChar::ExtCtrl {
-                    code: hwp_model::ctrl_char::OBJECT,
-                    ..
-                }
-            )
+        && chars.iter().all(|char| match char {
+            hwp_model::HwpChar::ExtCtrl { code, ctrl_id, .. } => {
+                *code == hwp_model::ctrl_char::OBJECT || ctrl_id == b"bokm"
+            }
+            _ => false,
         })
-        && para.controls.iter().all(placed)
+        && objects.peek().is_some()
+        && objects.all(placed)
 }
 
 /// Whether a native component tree holds a group (SC_CONTAINER, tag 0x56) at any depth.

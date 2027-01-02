@@ -1271,6 +1271,7 @@ fn placed_unequal_columns(
                     definitions += 1;
                     definitions == 1
                 }
+                _ if is_bookmark(control) => true,
                 Control::Generic(g) => {
                     index == 0
                         && (matches!(&g.ctrl_id, b"head" | b"foot")
@@ -1561,7 +1562,7 @@ fn switched_body_is_text_only(body: &[Paragraph]) -> bool {
     })
 }
 
-fn is_bookmark(control: &Control) -> bool {
+pub(crate) fn is_bookmark(control: &Control) -> bool {
     control.ctrl_id() == *b"bokm"
 }
 
@@ -1572,6 +1573,17 @@ fn is_blank(para: &Paragraph) -> bool {
         HwpChar::ExtCtrl { ctrl_id, .. } => ctrl_id == b"bokm",
         c => *c == HwpChar::CharCtrl(hwp_model::ctrl_char::PARA_BREAK),
     })
+}
+
+/// The WCHAR length of a paragraph without the bookmarks it ends in: a last line that holds only
+/// those is an empty one (#1038).
+fn drawn_len(para: &Paragraph) -> u32 {
+    if is_blank(para) {
+        return 0;
+    }
+    let ending = (para.chars.iter().rev())
+        .take_while(|c| matches!(c, HwpChar::ExtCtrl { ctrl_id, .. } if ctrl_id == b"bokm"));
+    para.wchar_len() - ending.map(HwpChar::wchar_width).sum::<u32>()
 }
 
 /// Whether a control's own text, at any depth (text-box paragraphs, table cells), holds an
@@ -3651,8 +3663,8 @@ fn layout_document_pages(
                 let line_end = para
                     .line_segs
                     .get(i + 1)
-                    .map_or_else(|| para.wchar_len(), |next| next.text_start);
-                if line_end <= line_start || is_blank(para) {
+                    .map_or_else(|| drawn_len(para), |next| next.text_start);
+                if line_end <= line_start {
                     continue;
                 }
                 let note_end = para_foot_notes.partition_point(|&(offset, _)| offset < line_end);
@@ -4720,7 +4732,7 @@ fn cached_cell_split_plan(
             .enumerate()
             .rev()
             .find_map(|(para_index, para)| {
-                let wchar_len = para.wchar_len();
+                let wchar_len = drawn_len(para);
                 lines_for(para_index)
                     .iter()
                     .rposition(|seg| seg.text_start < wchar_len)
@@ -4736,7 +4748,7 @@ fn cached_cell_split_plan(
         if lines.is_empty() {
             // Empty paragraphs are harmless; text without cached geometry is
             // not, because it could cross the required split.
-            if !para.chars.is_empty() {
+            if !is_blank(para) {
                 return None;
             }
             continue;
@@ -4752,7 +4764,7 @@ fn cached_cell_split_plan(
         for (seg_index, seg) in lines.iter().enumerate() {
             let line_end = lines
                 .get(seg_index + 1)
-                .map_or(wchar_len, |next| next.text_start);
+                .map_or_else(|| drawn_len(para), |next| next.text_start);
             if line_end <= seg.text_start {
                 // A trailing empty cache record is legal.  It carries no
                 // visible content and therefore cannot define a split.
@@ -4855,16 +4867,15 @@ fn cached_cell_split_plan(
             // are emitted once without inventing a page split. A paragraph
             // containing text would need a cached range and was rejected in
             // the validation pass above.
-            if !para.controls.is_empty() {
+            if !para.controls.iter().all(is_bookmark) {
                 groups[current].selections[para_index] = BoxParaSelection::All;
             }
             continue;
         }
-        let wchar_len = para.wchar_len();
         for (seg_index, seg) in lines.iter().enumerate() {
             let line_end = lines
                 .get(seg_index + 1)
-                .map_or(wchar_len, |next| next.text_start);
+                .map_or_else(|| drawn_len(para), |next| next.text_start);
             if line_end <= seg.text_start {
                 continue;
             }
@@ -4896,7 +4907,8 @@ fn cached_cell_split_plan(
                     .iter()
                     .enumerate()
                     .any(|(para_index, selection)| {
-                        !cell.paragraphs[para_index].controls.is_empty()
+                        let controls = &cell.paragraphs[para_index].controls;
+                        !controls.iter().all(is_bookmark)
                             && match selection {
                                 BoxParaSelection::All => true,
                                 BoxParaSelection::Segments(range) => range.start == 0,
@@ -7738,13 +7750,13 @@ fn cell_cache_total(cell: &hwp_model::Cell, adjusted: Option<&[Vec<hwp_model::Li
         let line_segs = adjusted
             .and_then(|lines| lines.get(para_index))
             .map_or(para.line_segs.as_slice(), Vec::as_slice);
-        let wchar_len = para.wchar_len();
+        let wchar_len = drawn_len(para);
         let mut para_start = true;
         for (index, seg) in line_segs.iter().enumerate() {
             let line_end = line_segs
                 .get(index + 1)
                 .map_or(wchar_len, |next| next.text_start);
-            if line_end <= seg.text_start && !para.chars.is_empty() {
+            if line_end <= seg.text_start && !is_blank(para) {
                 continue;
             }
             let restarts = previous_v.is_some_and(|previous| {
@@ -9314,7 +9326,7 @@ fn layout_table_cell_fragments<'s>(
             let has_cell_payload = cell
                 .paragraphs
                 .iter()
-                .any(|para| !para.chars.is_empty() || !para.controls.is_empty());
+                .any(|para| !is_blank(para) || !para.controls.iter().all(is_bookmark));
             if !has_cell_payload {
                 continue;
             }
@@ -10138,10 +10150,10 @@ fn cacheless_cell_fragment_lines(
     warnings: &mut RenderIssueAccumulator,
 ) -> Option<CellRenderLines> {
     if paragraphs.iter().any(|para| {
-        para.chars.is_empty()
+        is_blank(para)
             || !para.line_segs.is_empty()
             || para.controls.iter().any(|control| {
-                !matches!(control, Control::Generic(g) if matches!(&g.ctrl_id, b"fn  " | b"en  "))
+                !matches!(control, Control::Generic(g) if matches!(&g.ctrl_id, b"fn  " | b"en  " | b"bokm"))
             })
     }) {
         return None;
@@ -10526,8 +10538,8 @@ fn layout_box_para_iter<'a>(
                 let line_start = seg.text_start;
                 let line_end = line_segs
                     .get(i + 1)
-                    .map_or_else(|| para.wchar_len(), |next| next.text_start);
-                if line_end <= line_start || is_blank(para) {
+                    .map_or_else(|| drawn_len(para), |next| next.text_start);
+                if line_end <= line_start {
                     continue;
                 }
                 let gap_pt = seg.baseline_gap as f32 / 100.0;
@@ -10939,7 +10951,7 @@ fn last_content_seg_in(para: &Paragraph, segs: &[hwp_model::LineSeg]) -> usize {
             let ls = segs[j].text_start;
             let le = segs
                 .get(j + 1)
-                .map_or_else(|| para.wchar_len(), |s| s.text_start);
+                .map_or_else(|| drawn_len(para), |s| s.text_start);
             le > ls
         })
         .unwrap_or(n.saturating_sub(1))

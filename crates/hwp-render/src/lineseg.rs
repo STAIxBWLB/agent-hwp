@@ -4554,6 +4554,13 @@ mod inline_picture_line_tests {
         });
         marked.controls.push(Control::Generic(mark));
         assert_eq!(inline_picture_line_height(&marked), Some(HEIGHT));
+        assert!(crate::gso::only_pictures(&marked, |control| matches!(
+            control,
+            Control::Picture(_)
+        )));
+        marked.chars.remove(0);
+        marked.controls.remove(0);
+        assert!(!crate::gso::only_pictures(&marked, |_| true));
     }
 }
 

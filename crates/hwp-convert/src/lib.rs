@@ -44,6 +44,7 @@ pub use math_latex::{MathConversion, MathMode};
 pub use address::{Address, Granularity, ResolveError, ResolvedTarget, TargetKind, resolve};
 pub use bookmark::{
     BookmarkInfo, bookmark_name, create_bookmark, list_bookmarks, make_bokm_ctrl_data,
+    same_but_for_bookmarks,
 };
 pub use csv::to_csv;
 pub use docx::to_docx;
