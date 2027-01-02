@@ -754,7 +754,18 @@ pub(crate) fn write_validated_files_avoiding(
     let mut staged = outputs
         .iter()
         .enumerate()
-        .map(|(index, (destination, _))| StagedOutput::new(emitted(index), destination, input))
+        .map(|(index, (destination, _))| {
+            StagedOutput::new(emitted(index), destination, input).map_err(|error| {
+                // The message names the private directory; the caller knows the file by its path.
+                if staging_name_too_long(&error) {
+                    return error.context(format!(
+                        "출력 파일을 쓰지 못했습니다: {}",
+                        destination.display()
+                    ));
+                }
+                error
+            })
+        })
         .collect::<anyhow::Result<Vec<_>>>()?;
     for ((_, bytes), output) in outputs.iter().zip(&staged) {
         fs::write(output.path(), bytes).with_context(|| {
@@ -1675,9 +1686,30 @@ impl StagedDirectory {
 impl Drop for StagedDirectory {
     fn drop(&mut self) {
         if !self.preserve_workspace {
-            let _ = fs::remove_dir_all(&self.workspace);
+            remove_copied_tree(&self.workspace);
         }
     }
+}
+
+/// Removes a private copy, also where it took over directories that nobody may write to (#1072).
+fn remove_copied_tree(directory: &Path) {
+    if fs::remove_dir_all(directory).is_ok() {
+        return;
+    }
+    fn make_writable(directory: &Path) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let _ = fs::set_permissions(directory, fs::Permissions::from_mode(0o700));
+        }
+        for entry in fs::read_dir(directory).into_iter().flatten().flatten() {
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                make_writable(&entry.path());
+            }
+        }
+    }
+    make_writable(directory);
+    let _ = fs::remove_dir_all(directory);
 }
 
 struct StagedOutputPair {
@@ -3453,6 +3485,15 @@ mod tests {
             let media = parent.join("m");
             fs::create_dir_all(&media).unwrap();
             fs::write(media.join("i".repeat(20)), b"x").unwrap();
+            // Copied before or after the long name, they must not keep a failed copy in place.
+            let locked = ["a", "b", "y", "z"].map(|name| media.join(name));
+            for directory in &locked {
+                fs::create_dir(directory).unwrap();
+                fs::write(directory.join("f"), b"x").unwrap();
+                let mut permissions = fs::metadata(directory).unwrap().permissions();
+                permissions.set_readonly(true);
+                fs::set_permissions(directory, permissions).unwrap();
+            }
             let results = [
                 StagedOutput::new(Emitted::Other, &parent.join("o"), None).map(drop),
                 NewFile::stage(&parent.join("r")).map(drop),
@@ -3463,6 +3504,12 @@ mod tests {
                 assert!(staging_name_too_long(&error), "{room}: {error:#}");
             }
             assert_eq!(fs::read_dir(&parent).unwrap().count(), 1, "{room}");
+            for directory in locked {
+                use std::os::unix::fs::PermissionsExt as _;
+                let mode = fs::metadata(&directory).unwrap().permissions().mode();
+                assert_eq!(mode & 0o222, 0, "the source keeps its permissions");
+                fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
+            }
             fs::remove_dir_all(&media).unwrap();
         }
         // The copy fails where the directory of the tree still fits.

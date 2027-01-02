@@ -87,6 +87,7 @@ fn a_report_name_too_long_to_stage_gets_the_advice_to_shorten_it() {
     let report = "n".repeat(220);
     let run = Command::new(env!("CARGO_BIN_EXE_ahwp"))
         .current_dir(&root)
+        .env("HWP_LANG", "en")
         .args([
             "certify",
             "a.hwpx",

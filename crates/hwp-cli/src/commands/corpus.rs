@@ -776,6 +776,23 @@ fn failed_format(format: CorpusFormat, reason: &'static str) -> FormatSummary {
     }
 }
 
+fn path_too_long(error: &anyhow::Error) -> bool {
+    // A template failure is text already ([`super::template`]).
+    super::output::staging_name_too_long(error)
+        || error.to_string().contains("output_name_too_long")
+}
+
+/// The summary states a reason code only, and no path of this computer. What to do about a path that
+/// is too long in the private directory goes to the terminal (#1072).
+fn warn_path_too_long(case: &CorpusCase, error: &anyhow::Error) {
+    if path_too_long(error) {
+        eprintln!(
+            "경고: corpus 작업공간의 경로가 너무 깁니다 ({}). --report에 더 짧은 이름이나 디렉터리를 지정하세요",
+            case.id
+        );
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_format(
     case: &CorpusCase,
@@ -801,16 +818,20 @@ fn run_format(
         certification: None,
     };
     let documents_dir = stage.join("documents").join(&case.id);
-    if fs::create_dir(&documents_dir).is_err() && !documents_dir.is_dir() {
+    if let Err(error) = fs::create_dir(&documents_dir)
+        && !documents_dir.is_dir()
+    {
+        warn_path_too_long(case, &error.into());
         summary.reason_codes.push("workspace_failed");
         return summary;
     }
     let extension = format.extension();
     let first = documents_dir.join(format!("run-a.{extension}"));
     let second = documents_dir.join(format!("run-b.{extension}"));
-    if generate(generator, isolated_source_base, &first, font_files).is_err()
-        || generate(generator, isolated_source_base, &second, font_files).is_err()
+    if let Err(error) = generate(generator, isolated_source_base, &first, font_files)
+        .and_then(|()| generate(generator, isolated_source_base, &second, font_files))
     {
+        warn_path_too_long(case, &error);
         summary.reason_codes.push("generation_failed");
         return summary;
     }
@@ -2517,6 +2538,34 @@ mod tests {
 
     fn workspace_root() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
+    }
+
+    /// #1072: a document of the corpus that does not fit in the private directory is told apart from
+    /// one that fails for another reason, also where a template made it.
+    #[test]
+    fn a_document_path_that_is_too_long_is_recognized() {
+        let document = r#"{"version":"1.0","sections":[{"blocks":[{"type":"paragraph","runs":[{"type":"text","text":"A"}]}]}]}"#;
+        let spec = PreparedGenerator::DocumentSpec {
+            input: document.to_string(),
+            format: InputFormat::Json,
+        };
+        let template = PreparedGenerator::TemplateSpecData {
+            template_input: format!(
+                r#"{{"version":"1.0","variables":{{}},"source":{{"mode":"compose","document":{document}}}}}"#
+            ),
+            template_format: InputFormat::Json,
+            data_input: r#"{"version":"1.0","values":{}}"#.to_string(),
+            data_format: InputFormat::Json,
+        };
+        let parent = std::env::temp_dir();
+        for generator in [spec, template] {
+            let output = parent.join(format!("{}.hwpx", "n".repeat(220)));
+            let error = generate(&generator, &parent, &output, &[]).unwrap_err();
+            assert!(path_too_long(&error), "{error:#}");
+            let missing = parent.join("no-such-directory").join("a.hwpx");
+            let error = generate(&generator, &parent, &missing, &[]).unwrap_err();
+            assert!(!path_too_long(&error), "{error:#}");
+        }
     }
 
     /// #1072: the private directory has a longer name than the report directory.

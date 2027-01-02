@@ -143,6 +143,11 @@ impl DocumentPhase {
         if let Some(mismatch) = error.downcast_ref::<super::edit::SemanticVerificationMismatch>() {
             return safe_diagnostic(mismatch.to_string());
         }
+        if super::output::staging_name_too_long(&error) {
+            return safe_diagnostic(
+                "redact: 파일 경로가 너무 깁니다. 더 짧은 파일 이름이나 디렉터리를 쓰세요",
+            );
+        }
         if let Some(kind) = filesystem_error_kind(&error) {
             use std::io::ErrorKind;
             let advice = match kind {
@@ -1164,8 +1169,20 @@ fn report_json(
     report
 }
 
-/// Writes `--report`, or prints the report to stdout on `--dry-run` without `--report`.
+/// Writes `--report`, or prints the report to stdout on `--dry-run` without `--report`. The callers
+/// keep the text of a failure only, so the advice for a path that is too long is part of it (#1072).
 fn emit(request: &RedactRequest<'_>, report: &Value) -> anyhow::Result<()> {
+    write_report(request, report).map_err(|error| {
+        if super::output::staging_name_too_long(&error) {
+            return error.context(
+                "경로가 너무 깁니다. --report에 더 짧은 파일 이름이나 디렉터리를 지정하세요",
+            );
+        }
+        error
+    })
+}
+
+fn write_report(request: &RedactRequest<'_>, report: &Value) -> anyhow::Result<()> {
     let bytes = serde_json::to_vec_pretty(report)?;
     if let Some(path) = request.report {
         crate::commands::output::reject_report_over_published(
@@ -1220,6 +1237,31 @@ Other paragraph",
         let diagnostic = super::DocumentPhase::Verify.refusal(mismatch).to_string();
         assert!(diagnostic.contains("paragraphs"), "{diagnostic}");
         assert!(!diagnostic.contains("Private"), "{diagnostic}");
+    }
+
+    /// #1072: a file in the private directory has a longer path than the directory.
+    #[test]
+    fn redact_says_that_a_path_is_too_long_wherever_it_fails() {
+        let io = || std::fs::metadata("n".repeat(300)).unwrap_err();
+        for error in [anyhow::Error::from(io()), hwpx::HwpxError::Io(io()).into()] {
+            if !super::super::output::staging_name_too_long(&error) {
+                continue; // Windows can report such a name as another error.
+            }
+            for phase in [super::DocumentPhase::Boundary, super::DocumentPhase::Write] {
+                let error = error
+                    .chain()
+                    .last()
+                    .unwrap()
+                    .downcast_ref::<std::io::Error>();
+                let code = error.unwrap().raw_os_error().unwrap();
+                let error = std::io::Error::from_raw_os_error(code);
+                let diagnostic = phase.refusal(hwpx::HwpxError::Io(error).into()).to_string();
+                assert!(
+                    diagnostic.contains("더 짧은 파일 이름이나 디렉터리"),
+                    "{diagnostic}"
+                );
+            }
+        }
     }
 
     #[test]

@@ -47,6 +47,7 @@ impl Fixture {
     fn run(&self, args: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_ahwp"))
             .current_dir(&*self.0)
+            .env("HWP_LANG", "en")
             .args(args)
             .output()
             .unwrap()
@@ -784,6 +785,8 @@ fn a_name_too_long_to_stage_is_named_with_its_option() {
                 assert_eq!(run.status.success(), !long, "{what}");
                 assert_eq!(stderr.contains(&advice(flag)), long && named, "{what}");
                 assert_eq!(stderr.contains(TOO_LONG), long, "{what}");
+                let path = format!(": {}", files[position]);
+                assert!(!long || named || stderr.contains(&path), "{what}");
                 assert!(!stderr.contains("남은 공간"), "{what}");
                 let made: Vec<String> = fixture.names().difference(&before).cloned().collect();
                 // The files of a run are published in this order, the receipt last. It is staged
@@ -878,6 +881,39 @@ fn other_commands_say_that_an_output_name_is_too_long() {
         "{stderr}"
     );
     assert_eq!(fixture.names(), before);
+    // The document is written before its report.
+    let report = format!("{long}.json");
+    let args = [
+        "redact",
+        "a.hwpx",
+        "--metadata-only",
+        "-o",
+        "r.hwpx",
+        "--report",
+        &report,
+    ];
+    let run = fixture.run(&args);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(!run.status.success());
+    for text in [
+        "이미 게시했습니다",
+        "--report에 더 짧은 파일 이름이나 디렉터리",
+    ] {
+        assert!(stderr.contains(text), "{stderr}");
+    }
+    assert!(fixture.path("r.hwpx").exists());
+
+    let run = Command::new(env!("CARGO_BIN_EXE_ahwp"))
+        .current_dir(&*fixture.0)
+        .env("HWP_LANG", "ko")
+        .args(["convert", "a.hwpx", "-o", "a.md", "--media-dir", &long])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(
+        stderr.contains("경로가 너무 깁니다. 더 짧은 파일 이름"),
+        "{stderr}"
+    );
 }
 
 /// #1072: a command without an output name copies its input to the temporary directory. Where that copy
@@ -892,7 +928,8 @@ fn a_long_temporary_directory_is_told_where_the_copy_does_not_fit() {
     } else {
         4096
     };
-    let mut results = std::collections::BTreeSet::new();
+    let slots = ["slots", "a.hwpx", "--forms", "--json", "--occurrences"];
+    let mut results = [const { std::collections::BTreeSet::new() }; 2];
     for room in [60, 84, 88, 92, 96, 100, 104, 108, 112, 130, 200] {
         let mut directory = root.clone();
         while directory.as_os_str().len() + 1 < limit - room {
@@ -900,23 +937,37 @@ fn a_long_temporary_directory_is_told_where_the_copy_does_not_fit() {
             directory.push("d".repeat(left.min(200)));
         }
         std::fs::create_dir_all(&directory).unwrap();
-        let run = Command::new(env!("CARGO_BIN_EXE_ahwp"))
-            .current_dir(&*fixture.0)
-            .env("TMPDIR", &directory)
-            .args(["paper", "inspect", "a.hwpx"])
-            .output()
-            .unwrap();
-        let stderr = String::from_utf8_lossy(&run.stderr);
-        let fits = run.status.success();
-        assert_eq!(
-            !fits,
-            stderr.contains("(TMPDIR, on Windows TMP)"),
-            "{room}: {stderr}"
-        );
-        assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 0, "{room}");
-        results.insert(fits);
+        for (command, results) in [&["paper", "inspect", "a.hwpx"][..], &slots]
+            .into_iter()
+            .zip(&mut results)
+        {
+            let run = Command::new(env!("CARGO_BIN_EXE_ahwp"))
+                .current_dir(&*fixture.0)
+                .env("TMPDIR", &directory)
+                .env("HWP_LANG", "en")
+                .args(command)
+                .output()
+                .unwrap();
+            let stderr = String::from_utf8_lossy(&run.stderr);
+            let fits = run.status.success();
+            assert_eq!(
+                !fits,
+                stderr.contains("(TMPDIR, on Windows TMP)"),
+                "{command:?} {room}: {stderr}"
+            );
+            assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 0, "{room}");
+            results.insert(fits);
+            // The name that `slots` plans is 88 characters long and the copy of its input 14. Here
+            // the copy fits, and the planned file, which is never written, would not.
+            if room == 200 {
+                assert!(fits, "{command:?}: {stderr}");
+            }
+        }
     }
-    assert_eq!(results.len(), 2, "one that fits and one that does not");
+    assert!(
+        results.iter().all(|results| results.len() == 2),
+        "{results:?}"
+    );
 }
 
 #[test]

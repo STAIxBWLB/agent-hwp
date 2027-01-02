@@ -130,24 +130,26 @@ pub(crate) fn execute_text_with_fonts(
         | ExpandedOutput::ReferenceRegenerate { path, .. } => immutable_inputs.push(path),
         ExpandedOutput::Compose(_) => {}
     }
-    crate::commands::output::reject_output_aliases(output, &immutable_inputs)?;
+    let accepted = crate::commands::output::reject_output_aliases(output, &immutable_inputs);
 
     let input_hashes = InputHashes {
         template: template_spec::sha256_hex(template_input.as_bytes()),
         data: template_spec::sha256_hex(data_input.as_bytes()),
     };
-    execute_expanded(
-        expanded,
-        &template,
-        base_dir,
-        output,
-        dry_run,
-        input_hashes,
-        font_files,
-        roots,
-    )
+    (accepted.and_then(|()| {
+        execute_expanded(
+            expanded,
+            &template,
+            base_dir,
+            output,
+            dry_run,
+            input_hashes,
+            font_files,
+            roots,
+        )
+    }))
     .map_err(|error| {
-        // The private copy of a reference document is made outside the steps that redact.
+        // The output is looked up, and a reference document copied, outside the steps that redact.
         if super::output::staging_name_too_long(&error) {
             return sanitize_failure(error, "", "");
         }

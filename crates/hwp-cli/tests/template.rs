@@ -209,20 +209,26 @@ fn reference_dry_run_and_publish_share_strict_preservation_contract() {
     assert_success(&cat);
     assert!(String::from_utf8_lossy(&cat.stdout).contains("제주한라대학교 운영 보고"));
 
-    // #1072: the private copy of the reference beside a long output name.
-    let long = hwp()
-        .arg("template")
-        .arg(&template)
-        .arg("--data")
-        .arg(&data)
-        .arg("-o")
-        .arg(dir.join(format!("{}.hwpx", "n".repeat(220))))
-        .output()
-        .unwrap();
-    let stderr = String::from_utf8_lossy(&long.stderr);
-    assert!(!long.status.success());
-    assert!(stderr.contains("output_name_too_long"), "{stderr}");
-    assert!(!stderr.contains("nnnn"), "{stderr}");
+    // #1072: the private copy of the reference beside a long output name, and a name that the file
+    // system does not even look up.
+    for length in [220, 251] {
+        let long = hwp()
+            .arg("template")
+            .arg(&template)
+            .arg("--data")
+            .arg(&data)
+            .arg("-o")
+            .arg(dir.join(format!("{}.hwpx", "n".repeat(length))))
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&long.stderr);
+        assert!(!long.status.success());
+        // Windows has another error for a name over the limit itself.
+        if length == 220 || cfg!(unix) {
+            assert!(stderr.contains("output_name_too_long"), "{stderr}");
+            assert!(!stderr.contains("nnnn"), "{stderr}");
+        }
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }
 
