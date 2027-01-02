@@ -29,6 +29,9 @@ INDEX_NAME='hancom-regression-index.json'
 ROOT="$(mktemp -d)"
 trap 'rm -rf "$ROOT"' EXIT
 
+# Bash expands the value of BASH_ENV, so the path goes in a variable of its own.
+shell_env=('BASH_ENV=$SHELL_ENV_FILE' "SHELL_ENV_FILE=$ROOT/shell-env")
+
 failures=0
 pass() { printf 'ok   %s\n' "$1"; }
 fail() { printf 'FAIL %s: %s\n' "$1" "$2" >&2; failures=$((failures + 1)); }
@@ -259,6 +262,11 @@ exec "\$real" "\$@"
 STUB
   chmod +x "$STUB_DIR/$1"
 }
+# Stub code that runs when the name of an operand matches. Only the last path component counts: the
+# temporary directory can have any name.
+on_entry() { # pattern, shell code
+  printf 'for entry; do case "${entry##*/}" in %s) %s ;; esac; done' "$1" "$2"
+}
 # A destination with one published generation and a receipt in it.
 published_destination() { # name
   late="$ROOT/$1"
@@ -464,7 +472,7 @@ fi
 # Names from a failed command must not decide what is deleted, first publication included.
 for tool in basename readlink; do
   if [[ "$tool" == basename ]]; then
-    stub_command basename 'case "$*" in */gen-*) exit 1 ;; esac'
+    stub_command basename "$(on_entry 'gen-*' 'exit 1')"
   else
     stub_command readlink 'if ((calls >= 2)); then exit 1; fi'
   fi
@@ -491,7 +499,7 @@ done
 
 published_destination prune
 mkdir "$late/gen-00000000T000000Z"
-stub_command rm 'case "$*" in *gen-00000000T000000Z*) exit 1 ;; esac'
+stub_command rm "$(on_entry 'gen-00000000T000000Z' 'exit 1')"
 status="$(run_gate "$late" PATH="$STUB_DIR:$PATH")"
 if [[ "$status" == '3' && "$(readlink "$late/current")" != "$first" \
   && -f "$late/current/$INDEX_NAME" && -f "$late/$first/receipts/kept.txt" ]] \
@@ -528,7 +536,7 @@ fi
 # A type lookup that fails makes no generation, so nothing is chosen as the previous one or removed.
 published_destination no-type
 mkdir "$late/gen-00000000T000000Z"
-stub_command find 'case "$*" in */gen-*) exit 1 ;; esac'
+stub_command find "$(on_entry 'gen-*' 'exit 1')"
 status="$(run_gate "$late" PATH="$STUB_DIR:$PATH")"
 if [[ "$status" == '3' && "$(generations_in "$late")" == '3' \
   && -f "$late/$first/receipts/kept.txt" ]] \
@@ -548,7 +556,7 @@ echo 'mine' >"$late/gen-drafts/note.txt"
 ln -s gen-drafts "$late/gen-00000000T000001Z"
 mkdir "$late/gen-20250101t120000z"
 printf '%s\n' 'shopt -s nocasematch nocaseglob' 'find() { command find -L "$@"; }' >"$ROOT/shell-env"
-status="$(run_gate "$late" BASH_ENV="$ROOT/shell-env")"
+status="$(run_gate "$late" "${shell_env[@]}")"
 if [[ "$status" == '3' && "$(readlink "$late/current")" != "$first" \
   && -f "$late/$first/receipts/kept.txt" ]]; then
   pass 'a link to current does not hide the previous generation'
@@ -598,7 +606,7 @@ no_temporary_left() { # title
 }
 late="$ROOT/no-staging"
 mkdir -p "$late"
-stub_command mkdir 'case "$*" in */.staging-*) exit 1 ;; esac'
+stub_command mkdir "$(on_entry '.staging-*' 'exit 1')"
 status="$(run_gate "$late" PATH="$STUB_DIR:$MKTEMP_DIR:$PATH")"
 if [[ "$status" == '2' && -z "$(ls -A "$late")" ]] \
   && grep -F 'choose a directory you can write to' "$late.log" >/dev/null; then
@@ -607,7 +615,7 @@ else
   fail 'no staging' "expected exit 2, got $status"
 fi
 no_temporary_left 'a destination that takes no new directory'
-stub_command mkdir 'case "$*" in */.staging-*) "$real" "$@"; exit 1 ;; esac'
+stub_command mkdir "$(on_entry '.staging-*' '"$real" "$@"; exit 1')"
 status="$(run_gate "$late" PATH="$STUB_DIR:$PATH")"
 if [[ "$status" == '2' && -z "$(ls -A "$late")" ]]; then
   pass 'a mkdir that fails after it made the directory leaves nothing behind'
@@ -681,7 +689,7 @@ printf '%s\n' 'shopt -s nocasematch' >"$ROOT/shell-env"
 mkdir "$ROOT/case-repo"
 mkdir "$ROOT/CASE-REPO" 2>/dev/null || true # the same directory where case does not count
 status=0
-env HWP_BIN="$STUB_HWP" HWP_REGRESSION_GENERATOR="$STUB_GEN" BASH_ENV="$ROOT/shell-env" \
+env HWP_BIN="$STUB_HWP" HWP_REGRESSION_GENERATOR="$STUB_GEN" "${shell_env[@]}" \
   HWP_REGRESSION_REPO="$ROOT/case-repo" bash "$GATE" "$ROOT/CASE-REPO/out" \
   >"$ROOT/case-repo.log" 2>&1 || status=$?
 if [[ "$status" == '2' && ! -e "$ROOT/CASE-REPO/out" ]] \
@@ -698,7 +706,7 @@ printf '%s\n' '#!/usr/bin/env bash' \
   'exec bash "$SERIES_O_GEN" "$@"' >"$ROOT/real-series-o.sh"
 chmod +x "$ROOT/real-series-o.sh"
 dest="$ROOT/failglob"
-status="$(run_gate "$dest" BASH_ENV="$ROOT/shell-env" HWP_REGRESSION_GENERATOR="$ROOT/real-series-o.sh" \
+status="$(run_gate "$dest" "${shell_env[@]}" HWP_REGRESSION_GENERATOR="$ROOT/real-series-o.sh" \
   LEGACY_GEN="$STUB_GEN" SERIES_O_GEN="$REPO/tools/gen_verification_set.sh")"
 if [[ "$status" == '3' && -L "$dest/current" ]]; then
   pass 'failglob does not stop a first run'
