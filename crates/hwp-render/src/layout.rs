@@ -1630,21 +1630,22 @@ pub fn has_body_keeps(doc: &Document) -> bool {
     doc.sections.iter().any(|s| section_has_keeps(doc, s))
 }
 
-/// Extra height of a B11 body line when the inline grid outgrows its block.
-/// The table-spans probe establishes this for uncaptioned tables with font-based
-/// line spacing and no vertical outer margins. Both ends use the same origin. The grid is painted
-/// without the table's cell spacing, which cache synthesis counts around every row (#987).
+/// Extra height of a B11 body line when the inline grid outgrows its block. Both ends use the same
+/// origin.
 fn inline_grid_growth(table: &Table, block_end: f32, grid_end: f32) -> f32 {
-    if table.caption.is_none()
+    inline_grid_spacing(table).map_or(0.0, |spacing| (grid_end + spacing - block_end).max(0.0))
+}
+
+/// The cell spacing in the line of a B11 table that outgrows its block. The grid is painted without
+/// it, and cache synthesis counts it around every row (#987). `None` where the line does not grow:
+/// the table-spans probe establishes the growth for uncaptioned tables with font-based line spacing
+/// and no vertical outer margins.
+fn inline_grid_spacing(table: &Table) -> Option<f32> {
+    (table.caption.is_none()
         && table.placement.as_ref().is_some_and(|p| {
             p.treat_as_char && !p.affect_line_spacing && p.out_margins[2..] == [0, 0]
-        })
-    {
-        let spacing = f32::from(table.cell_spacing) * (f32::from(table.rows) + 1.0) / 100.0;
-        (grid_end + spacing - block_end).max(0.0)
-    } else {
-        0.0
-    }
+        }))
+    .then(|| f32::from(table.cell_spacing) * (f32::from(table.rows) + 1.0) / 100.0)
 }
 
 /// The body frame at the start of a kept group. The column may be narrower
@@ -1712,6 +1713,8 @@ fn binds_next(doc: &Document, paras: &[Paragraph], index: usize) -> bool {
 struct KeepLookahead {
     next: usize,
     list: crate::list::ListState,
+    /// The group measured last ends with the line of an inline table.
+    ends_with_table: bool,
 }
 
 impl KeepLookahead {
@@ -1773,6 +1776,7 @@ impl KeepLookahead {
                 anchors_allowed,
                 &mut scratch,
             );
+            self.ends_with_table = crate::lineseg::inline_table_anchor(para).is_some();
             needed += extent;
             top += extent;
             if !continues {
@@ -1893,6 +1897,7 @@ fn kept_extent(
             advance as f32 / 100.0 + growth + after
         } else {
             crate::lineseg::inline_table_line_height(para).unwrap_or(advance) as f32 / 100.0
+                + growth
         };
         bottom = bottom.max(top + line);
     }
@@ -2331,23 +2336,32 @@ fn layout_document_pages(
                 .flatten()
                 .map(|height| height as f32 / 100.);
             let lone_inline_table = crate::lineseg::inline_table_anchor(para).is_some();
+            // The line of an inline table is counted in HWPUNIT, a text line as it is drawn.
+            let mut table_last = needed > 0.0 && lookahead.ends_with_table;
             let needed = if para.line_segs.is_empty()
                 && let Some(height) = region_object
             {
-                needed.max(height + para_geometry(doc, para).spacing_top)
+                let height = height + para_geometry(doc, para).spacing_top;
+                table_last |= lone_inline_table && height >= needed;
+                needed.max(height)
             } else {
                 needed
+            };
+            let exceeds = if table_last {
+                exceeds_in_units
+            } else {
+                |value, limit| value > limit
             };
             let moving_group = (needed > 0.0
                 && (has_flow_in_current_band || (flowing && content_bottom > body_top))
                 && !explicit_page
                 && needed <= body_bottom - body_top + 0.001
-                && exceeds_in_units(group_top + needed, body_bottom))
+                && exceeds(group_top + needed, body_bottom))
             .then_some(needed);
             let advance_column = (switched_columns || placed_break)
                 && col_band + 1 < col_count
                 && moving_group.is_none_or(|needed| {
-                    !exceeds_in_units(
+                    !exceeds(
                         needed,
                         body_bottom - band_origin_on(switch_top, pages.len()),
                     )
@@ -6019,7 +6033,7 @@ fn flow_table_cell_anchor<'s>(
     page: &PageList,
     control: &Control,
     table: &Table,
-    (y, avail_width, inline_line): (f32, f32, Option<f32>),
+    (y, avail_width, inline_line): (f32, f32, Option<(f32, f32)>),
     anchor: &crate::gso::AnchorCtx,
     ctx: &TableSplitCtx<'_, 's>,
     notes: &'s [Note<'s>],
@@ -6038,7 +6052,7 @@ fn flow_table_cell_anchor<'s>(
     let treat_as_char = table.placement.as_ref().is_some_and(|p| p.treat_as_char);
     let fit = inline_line
         .filter(|_| treat_as_char)
-        .map_or(height, |line| height.max(line));
+        .map_or(height, |(line, spacing)| (height + spacing).max(line));
     let earlier = page_notes_reservation_height(
         doc,
         store,
@@ -6514,7 +6528,12 @@ fn layout_para_objects<'s>(
                     .flatten()
                     .map(|h| h as f32 / 100.0);
                 let grown_line = b11_growth.as_ref().and_then(|(_, line)| *line);
-                let inline_line = grown_line.or(stored_line);
+                // A measured line holds the cell spacing already.
+                let inline_line = match (grown_line, stored_line) {
+                    (Some(line), _) => Some((line, 0.0)),
+                    (None, Some(line)) => Some((line, inline_grid_spacing(table).unwrap_or(0.0))),
+                    (None, None) => None,
+                };
                 // Phase B (row Q7): the one decision both cell passes use.
                 let cell_anchor = match (anchor, b20_origin, split.as_deref()) {
                     (None, _, _) => None,
@@ -7836,7 +7855,8 @@ fn layout_table<'s>(
     mut top_caption: Option<CaptionPrelude>,
     // Rule B11 (#644): the anchor line height (pt) of a table-only inline anchor, which rule A
     // fits at the body bottom when it is taller than the row grid.
-    inline_line: Option<f32>,
+    // The line of a body paragraph that is this table, and the cell spacing its rows add to it.
+    inline_line: Option<(f32, f32)>,
     mut split: Option<&mut TableSplitCtx<'_, 's>>,
     warnings: &mut RenderIssueAccumulator,
     rec: &mut SegmentRecorder,
@@ -8002,7 +8022,7 @@ fn layout_table<'s>(
     // with the header and the first band that can be separated from it.
     let fit_h = inline_line
         .filter(|_| treat_as_char)
-        .map_or(total_h, |line| total_h.max(line));
+        .map_or(total_h, |(line, spacing)| (total_h + spacing).max(line));
     let unsplit_h = fit_h + top_caption_extent;
     let keeps_whole = |height| {
         treat_as_char
@@ -18246,6 +18266,69 @@ mod inline_table_anchor_cursor_tests {
         }
     }
 
+    /// #987: that cell spacing also counts where the table, alone or kept with the paragraph before
+    /// it, is fitted to the page.
+    #[test]
+    fn a_table_with_cell_spacing_beside_a_keep_rule_fits_with_its_whole_line() {
+        for with_heading in [false, true] {
+            for filler in [5, 12] {
+                for short in [-1, 0, 1, 283, 1400] {
+                    let (mut doc, strip) = grown_strip_document(filler, 4, [0, 0]);
+                    strip_table(&mut doc, strip).cell_spacing = 283;
+                    if with_heading {
+                        keep_with_next(&mut doc, strip - 1);
+                    } else {
+                        keep_rule(&mut doc, strip);
+                    }
+                    let (doc, strip) = body_ending_at_the_strip((doc, strip), short);
+                    let anchors = anchors_of(&doc);
+                    let at = |i| anchors.slot(0, i).expect("anchor").v_pos;
+                    let first = if with_heading { strip - 1 } else { strip };
+                    assert_eq!(at(first) == 0, short > 0, "{with_heading} {filler} {short}");
+                }
+            }
+        }
+    }
+
+    fn keep_with_next(doc: &mut Document, at: usize) {
+        let host = doc.sections[0].paragraphs[at].para_shape.0;
+        let mut shape = doc.header.para_shapes[usize::from(host)].clone();
+        shape.attr1 |= 1 << 17;
+        doc.header.para_shapes.push(shape);
+        doc.sections[0].paragraphs[at].para_shape =
+            hwp_model::ParaShapeId(doc.header.para_shapes.len() as u16 - 1);
+    }
+
+    /// #987: two paragraphs of text that are kept together stay together also where the sum of
+    /// their lines rounds to the body bottom: text lines break as they are drawn.
+    #[test]
+    fn text_kept_together_is_not_split_by_rounding() {
+        let mut moved = 0;
+        for filler in [5, 12, 20] {
+            for space in (0..600).step_by(7) {
+                let (mut doc, strip) = strip_document(filler);
+                doc.sections[0].paragraphs.truncate(strip);
+                let text = doc.sections[0].paragraphs[strip - 1].clone();
+                doc.sections[0].paragraphs.push(text);
+                let (mut doc, last) = with_space_before((doc, strip), space);
+                keep_with_next(&mut doc, last - 1);
+                // The body ends where the drawn text line does.
+                let end = anchors_of(&doc).slot(0, last).expect("anchor").v_pos + 1600;
+                let (body, _) = synthesized_lines(&doc);
+                for control in &mut doc.sections[0].paragraphs[0].controls {
+                    if let Control::SectionDef(def) = control {
+                        def.page.as_mut().expect("page").margin_bottom.0 += body - end;
+                    }
+                }
+                let anchors = anchors_of(&doc);
+                let at = |i| anchors.slot(0, i).expect("anchor").v_pos;
+                assert!(at(last) > 0, "{filler} {space}: the pair is split");
+                moved += usize::from(at(last - 1) == 0);
+            }
+        }
+        assert!(moved > 0, "no pair reached the rounding");
+    }
+
     /// #987: a saved line of the table paragraph keeps its place when only the lines in the cells
     /// are missing, and the next paragraph starts where the whole cache puts it.
     #[test]
@@ -18264,12 +18347,17 @@ mod inline_table_anchor_cursor_tests {
                 .iter_mut()
                 .for_each(|para| para.line_segs.clear());
         }
-        let tops = |doc: &Document| {
+        let places = |doc: &Document| {
             let mut doc = doc.clone();
             let mut store = crate::fonts::tests::isolated_layout_font(&mut doc);
             let mut warnings = crate::RenderIssueAccumulator::new();
             let (_, map) = layout_document_with_segments(&doc, &mut store, &mut warnings);
-            [strip, strip + 1].map(|index| {
+            let table = map
+                .rows
+                .iter()
+                .find(|r| r.kind == crate::segment_map::kind::TABLE);
+            let table = table.and_then(|row| row.bbox).expect("table");
+            let tops = [strip, strip + 1].map(|index| {
                 let end = format!(".0.{index}");
                 let row = map
                     .rows
@@ -18279,9 +18367,13 @@ mod inline_table_anchor_cursor_tests {
                     })
                     .expect("row");
                 (row.page, row.bbox.expect("box").y0)
-            })
+            });
+            (tops, table.y1 - table.y0)
         };
-        assert_eq!(tops(&without_cells), tops(&saved));
+        let (tops, height) = places(&without_cells);
+        assert_eq!(tops, places(&saved).0);
+        // The merged cell still counts with its stored height.
+        assert!(height > 200.0, "{height}");
     }
 
     /// #987: the sum of the rows and of what the merged cell adds to them has a rounding
