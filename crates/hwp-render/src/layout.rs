@@ -18337,6 +18337,7 @@ mod inline_table_anchor_cursor_tests {
     /// ends with the body, also where the two fill a page of their own (20 paragraphs above).
     #[test]
     fn a_merged_table_and_the_text_after_it_are_not_split_by_rounding() {
+        let mut own_page = 0;
         for filler in [5, 12, 20] {
             for step in 0..90 {
                 let (space, extra) = (step * 7, 20000 + step * 13);
@@ -18358,8 +18359,10 @@ mod inline_table_anchor_cursor_tests {
                 let anchors = anchors_of(&doc);
                 let at = |i| anchors.slot(0, i).expect("anchor").v_pos;
                 assert!(at(strip + 1) > 0, "{filler} {space}: the pair is split");
+                own_page += usize::from(anchors.slot(0, strip).expect("anchor").starts_page);
             }
         }
+        assert!(own_page > 0, "no pair fills a page of its own");
     }
 
     /// #987: a saved line of the table paragraph keeps its place when only the lines in the cells
