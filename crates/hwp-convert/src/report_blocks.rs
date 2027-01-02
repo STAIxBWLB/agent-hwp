@@ -553,8 +553,23 @@ struct Heading {
     title: String,
 }
 
+/// Why a required body TOC could not be inserted.
+#[derive(Debug, thiserror::Error)]
+pub enum BodyTocError {
+    #[error("{0}")]
+    Invalid(&'static str),
+    #[error(
+        "This heading contains an object but no text for the contents. Add a text label to the heading paragraph."
+    )]
+    MissingLabel { section: usize, paragraph: usize },
+}
+
 /// Every level-2 and level-3 heading (strips included) of `sections`, in document order.
-fn toc_headings(doc: &Document, sections: Range<usize>) -> Vec<Heading> {
+fn toc_headings(
+    doc: &Document,
+    sections: Range<usize>,
+    require_labels: bool,
+) -> Result<Vec<Heading>, BodyTocError> {
     let mut listed = Vec::new();
     for section in sections {
         for (paragraph, p) in doc.sections[section].paragraphs.iter().enumerate() {
@@ -562,7 +577,17 @@ fn toc_headings(doc: &Document, sections: Range<usize>) -> Vec<Heading> {
                 continue;
             };
             let title = heading_title(doc, p);
-            if !title.is_empty() {
+            if title.is_empty() {
+                // A strip already supplied its label through heading_title. A picture or
+                // equation has no such text, even when there are other valid headings.
+                if require_labels
+                    && p.chars.iter().any(|ch| {
+                        matches!(ch, HwpChar::ExtCtrl { code, .. } if *code == ctrl_char::OBJECT)
+                    })
+                {
+                    return Err(BodyTocError::MissingLabel { section, paragraph });
+                }
+            } else {
                 listed.push(Heading {
                     section,
                     paragraph,
@@ -572,7 +597,7 @@ fn toc_headings(doc: &Document, sections: Range<usize>) -> Vec<Heading> {
             }
         }
     }
-    listed
+    Ok(listed)
 }
 
 /// The TOC's title paragraph and the paragraph anchoring its table, `width` HWPUNIT wide, with
@@ -638,7 +663,7 @@ pub fn insert_toc(doc: &mut Document) -> Option<TocPlan> {
     if doc.sections.is_empty() {
         return None;
     }
-    let listed = toc_headings(doc, 0..1);
+    let listed = toc_headings(doc, 0..1, false).ok()?;
     let [mut toc_title, toc_para] = toc_front(doc, &listed, BODY_WIDTH)?;
     move_leading_definitions(&mut doc.sections[0].paragraphs[0], &mut toc_title);
     // The section/column break bits (0x03) belong to the paragraph that carries the
@@ -710,22 +735,28 @@ pub fn insert_toc(doc: &mut Document) -> Option<TocPlan> {
 /// of the page it stands on, and no existing paragraph changes its index. A column break that ends
 /// the section before the TOC becomes a page break. An error leaves the document untouched.
 ///
-/// `body` must start after the first section and end inside the document.
-pub fn insert_body_toc(doc: &mut Document, body: Range<usize>) -> Result<TocPlan, &'static str> {
+/// `body` must start after the first section and end inside the document. An object-only
+/// heading without a text label is reported at its section and paragraph before insertion.
+pub fn insert_body_toc(doc: &mut Document, body: Range<usize>) -> Result<TocPlan, BodyTocError> {
+    use BodyTocError::Invalid;
     let host = body
         .start
         .checked_sub(1)
         .filter(|_| body.start < body.end && body.end <= doc.sections.len())
-        .ok_or("there is no section before the body to put the contents in")?;
+        .ok_or(Invalid(
+            "there is no section before the body to put the contents in",
+        ))?;
     let body_section = body.start;
-    let listed = toc_headings(doc, body);
+    let listed = toc_headings(doc, body, true)?;
     if listed.is_empty() {
-        return Err(
+        return Err(Invalid(
             "no 개요 2 or 개요 3 heading in the body sections to list. Give the chapter headings one of these styles",
-        );
+        ));
     }
     if doc.sections[body_section].paragraphs.is_empty() {
-        return Err("the first body section has no paragraph to start page 1 on. Add one to it");
+        return Err(Invalid(
+            "the first body section has no paragraph to start page 1 on. Add one to it",
+        ));
     }
     let width = doc.sections[host]
         .section_def()
@@ -734,12 +765,13 @@ pub fn insert_body_toc(doc: &mut Document, body: Range<usize>) -> Result<TocPlan
     // The page column is at most half as wide, and must hold one letter between its margins.
     let letter = doc.header.char_shapes.first().map_or(1000, |s| s.base_size);
     if width / 2 < 2 * i32::from(CELL_MARGIN) + letter {
-        return Err(
+        return Err(Invalid(
             "the page of the section before the body is too narrow for the contents. Make that page wider or its side margins smaller",
-        );
+        ));
     }
-    let [mut toc_title, toc_para] = toc_front(doc, &listed, width)
-        .ok_or("the body has more headings than one table can list")?;
+    let [mut toc_title, toc_para] = toc_front(doc, &listed, width).ok_or(Invalid(
+        "the body has more headings than one table can list",
+    ))?;
     let paragraphs = &mut doc.sections[host].paragraphs;
     // A section with nothing on its page yet, or one that ends with a break, gives the TOC a
     // fresh page; a second break would leave a blank one. A column break opens a page here only
@@ -1153,7 +1185,7 @@ mod tests {
         ] {
             let mut changed = d.clone();
             let error = insert_body_toc(&mut changed, body.clone()).expect_err(reason);
-            assert!(error.contains(reason), "{body:?}: {error}");
+            assert!(error.to_string().contains(reason), "{body:?}: {error}");
             assert_eq!(changed, d, "{body:?}");
         }
         // Two cells of a page this narrow have no room for a letter between their margins.
@@ -1171,7 +1203,10 @@ mod tests {
         }
         let before = narrow.clone();
         let error = insert_body_toc(&mut narrow, 1..2).expect_err("too narrow");
-        assert!(error.contains("too narrow for the contents"), "{error}");
+        assert!(
+            error.to_string().contains("too narrow for the contents"),
+            "{error}"
+        );
         assert_eq!(narrow, before);
     }
 }

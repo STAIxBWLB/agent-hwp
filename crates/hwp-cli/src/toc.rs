@@ -179,13 +179,12 @@ fn toc_fits_one_page(
         map.rows.iter().any(|r| r.id == id && Some(r.page) != page)
     });
     let rows = usize::from(table.rows);
+    let mut text_limits = std::collections::HashMap::new();
     let clipped = table.cells.iter().enumerate().any(|(k, cell)| {
         let mut indices = table_path.indices.clone();
         indices.push(k);
-        let id = hwp_render::segment_id::cell_id(
-            &hwp_render::segment_id::SegmentPath { section, indices },
-            cell,
-        );
+        let mut path = hwp_render::segment_id::SegmentPath { section, indices };
+        let id = hwp_render::segment_id::cell_id(&path, cell);
         let mut placed = map.rows.iter().filter(|r| r.id == id);
         match placed.next() {
             None => true,
@@ -194,43 +193,60 @@ fn toc_fits_one_page(
                     .pages
                     .get(row.page)
                     .map_or(0.0, |p| body_bottom_pt(doc, section, p.height_pt));
-                Some(row.page) != page
+                if Some(row.page) != page
                     || placed.next().is_some()
                     || row.bbox.is_some_and(|b| b.y1 > bottom)
+                {
+                    return true;
+                }
+                if closes_front && let Some(bounds) = row.bbox {
+                    // Each generated cell has a single paragraph and a solid border. The
+                    // cell box starts half a stroke before the grid and grows with the text.
+                    // Only the paragraph box gives the text edge without the right stroke.
+                    let half_stroke = doc
+                        .header
+                        .border_fills
+                        .get(usize::from(cell.border_fill.0).saturating_sub(1))
+                        .map_or(0.0, |fill| fill.sides[0].width_mm() * 72.0 / 25.4 / 2.0);
+                    let right = bounds.x0 + half_stroke + cell.width.to_pt() as f32;
+                    for (i, paragraph) in cell.paragraphs.iter().enumerate() {
+                        path.indices.push(i);
+                        let id = hwp_render::segment_id::paragraph_id(&path, paragraph);
+                        path.indices.pop();
+                        text_limits.insert(id, (right, cell.col, paragraph));
+                    }
+                }
+                false
             }
         }
     });
-    // The layout breaks no line at a nonbreaking space, and it does not go back to an earlier place,
-    // so a label that reaches its cell's edge there runs over the cell.
-    // The recorded box of a cell holds its borders and grows with its text. Up to one cell margin the
-    // text stays in the empty margin of the next cell, and the borders are thinner than that.
-    let overrun = closes_front
-        && table.cells.iter().enumerate().any(|(k, cell)| {
-            let mut indices = table_path.indices.clone();
-            indices.push(k);
-            let id = hwp_render::segment_id::cell_id(
-                &hwp_render::segment_id::SegmentPath { section, indices },
-                cell,
-            );
-            let room = cell.width.0 as f32 / 100.0 + f32::from(cell.margins[0]) / 100.0;
-            map.rows
-                .iter()
-                .filter(|r| r.id == id)
-                .any(|r| r.bbox.is_some_and(|b| b.x1 - b.x0 > room))
-        });
-    if overrun && !clipped && page.is_some() {
-        anyhow::bail!(
-            "{switch}: 목차에 넣을 제목이 묶음 빈칸에서 줄을 나누지 못해 목차 칸을 넘습니다\n해결: 제목의 묶음 빈칸을 보통 빈칸으로 바꾸거나 제목을 줄이세요. 본문 앞 구역의 본문 폭을 넓혀도 됩니다"
-        );
-    }
-    if title_apart && !clipped && page.is_some() {
-        anyhow::bail!(
-            "{switch}: 목차 제목과 목차 표(항목 {rows}개)가 같은 쪽에 들어가지 않습니다\n해결: 본문 앞 구역의 쪽 높이를 늘리거나 위아래 여백을 줄이세요. 목차에 넣을 제목(개요 2·개요 3)을 줄여도 됩니다"
-        );
-    }
     if page.is_none() || clipped {
         anyhow::bail!(
             "{switch}: 목차 항목이 한 쪽을 넘습니다 (항목 {rows}개). 목차 표는 쪽을 넘겨 나뉘지 않아 넘친 항목이 잘립니다\n해결: 목차에 넣을 제목(`##`·`###`, 개요 2·개요 3)을 줄이거나 {switch}를 끄고 생성한 뒤 한글에서 목차를 넣으세요"
+        );
+    }
+    // Consult each paragraph once, and only if the whole table was placed.
+    if closes_front {
+        for row in &map.rows {
+            let Some(&(right, col, paragraph)) = text_limits.get(&row.id) else {
+                continue;
+            };
+            if row.bbox.is_some_and(|b| b.x1 > right) {
+                if col == 0 && paragraph.own_text().contains(' ') {
+                    anyhow::bail!(
+                        "{switch}: 목차에 넣을 제목이 묶음 빈칸에서 줄을 나누지 못해 목차 칸을 넘습니다\n해결: 제목의 묶음 빈칸을 보통 빈칸으로 바꾸거나 제목을 줄이세요. 본문 앞 구역의 본문 폭을 넓혀도 됩니다"
+                    );
+                }
+                let column = if col == 0 { "제목" } else { "쪽 번호" };
+                anyhow::bail!(
+                    "{switch}: 목차의 {column} 열에서 글자가 칸의 오른쪽 경계선을 넘습니다\n해결: 본문 앞 구역의 본문 폭을 넓히세요"
+                );
+            }
+        }
+    }
+    if title_apart {
+        anyhow::bail!(
+            "{switch}: 목차 제목과 목차 표(항목 {rows}개)가 같은 쪽에 들어가지 않습니다\n해결: 본문 앞 구역의 쪽 높이를 늘리거나 위아래 여백을 줄이세요. 목차에 넣을 제목(개요 2·개요 3)을 줄여도 됩니다"
         );
     }
     Ok(page)

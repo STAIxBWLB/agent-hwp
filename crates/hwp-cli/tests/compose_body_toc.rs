@@ -833,6 +833,13 @@ fn a_label_just_across_the_divider_is_refused() {
 #[test]
 fn a_label_that_cannot_break_is_refused_when_it_leaves_its_cell() {
     let dir = workspace("label");
+    // The generated TOC uses the document's default face. Supply that family to the
+    // child even on a fontless host. The precise boundary above uses an isolated store.
+    fs::write(
+        dir.join("fixture.ttf"),
+        font::weight_font("함초롬바탕", 400),
+    )
+    .unwrap();
     let title = |letters: usize, space: &str| vec!["A"; letters].join(space);
     for target in FORMATS {
         for (letters, space) in [(90, " "), (9, "\u{a0}")] {
@@ -845,7 +852,12 @@ fn a_label_that_cannot_break_is_refused_when_it_leaves_its_cell() {
         spec["document"]["sections"][2]["blocks"] = json!([para("개요 2", &title(90, "\u{a0}"))]);
         fs::write(dir.join("spec.json"), spec.to_string()).unwrap();
         let refused = format!("refused-{target}");
-        let output = run(&dir, &["compose", "spec.json", "-o", &refused]);
+        let output = Command::new(env!("CARGO_BIN_EXE_ahwp"))
+            .current_dir(&*dir)
+            .env("HWP_FONT_DIR", &*dir)
+            .args(["compose", "spec.json", "-o", &refused])
+            .output()
+            .unwrap();
         let error = String::from_utf8_lossy(&output.stderr);
         assert!(!output.status.success(), "{target}: the label was composed");
         assert!(

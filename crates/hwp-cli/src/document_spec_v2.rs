@@ -521,7 +521,18 @@ pub fn compile_spec_v2_with_fonts(
             let first = compiled.next().unwrap_or_default();
             let last = compiled.next_back().unwrap_or(first);
             let plan = hwp_convert::report_blocks::insert_body_toc(&mut document, first..last + 1)
-                .map_err(|reason| compile_error("$.report_blocks.body_toc", reason))?;
+                .map_err(|reason| match reason {
+                    hwp_convert::report_blocks::BodyTocError::MissingLabel {
+                        section,
+                        paragraph,
+                    } => under_document(compile_error(
+                        body_sources.path(section, paragraph),
+                        reason.to_string(),
+                    )),
+                    hwp_convert::report_blocks::BodyTocError::Invalid(message) => {
+                        compile_error("$.report_blocks.body_toc", message)
+                    }
+                })?;
             Some(plan)
         }
         None => None,
