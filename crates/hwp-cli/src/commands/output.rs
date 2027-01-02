@@ -44,8 +44,8 @@ impl std::error::Error for PathOutputFailure {
     }
 }
 
-/// The file system refused the name of a private directory, which is longer than the name of the
-/// file it is made for (#1072). Every output path gives this advice; [`staging_name_too_long`]
+/// The file system refused the path of a private directory or of a file in it, which is longer than
+/// the path of the file it is made for (#1072). Every output path gives this advice; [`staging_name_too_long`]
 /// lets a command add the option that took the name.
 #[derive(Debug)]
 struct StagingNameTooLong(PathBuf);
@@ -67,12 +67,21 @@ pub(super) fn staging_name_too_long(error: &anyhow::Error) -> bool {
         .is::<StagingNameTooLong>()
 }
 
-fn workspace_failure(error: std::io::Error, workspace: PathBuf) -> anyhow::Error {
+fn is_length_error(error: &std::io::Error) -> bool {
+    if cfg!(windows) {
+        // ERROR_FILENAME_EXCED_RANGE: the kind also stands for a name with a wrong character.
+        error.raw_os_error() == Some(206)
+    } else {
+        error.kind() == std::io::ErrorKind::InvalidFilename
+    }
+}
+
+pub(super) fn workspace_failure(error: std::io::Error, workspace: PathBuf) -> anyhow::Error {
     // Windows reports some paths that are too long as missing.
     let missing = cfg!(windows)
         && error.kind() == std::io::ErrorKind::NotFound
         && workspace.parent().is_some_and(Path::is_dir);
-    if missing || error.kind() == std::io::ErrorKind::InvalidFilename {
+    if missing || is_length_error(&error) {
         return anyhow::Error::new(error).context(StagingNameTooLong(workspace));
     }
     anyhow::Error::new(error).context(format!(
@@ -229,7 +238,17 @@ pub(crate) fn read_private_input_snapshot<T>(
         Emitted::Other,
         &std::env::temp_dir().join("ahwp-input"),
         DestinationSnapshot::Missing,
-    )?;
+    )
+    .map_err(|error| {
+        if !staging_name_too_long(&error) {
+            return error;
+        }
+        // The user gave no output name here.
+        anyhow::anyhow!(
+            "임시 디렉터리의 경로가 너무 깁니다. TMPDIR(Windows는 TEMP)에 더 짧은 디렉터리를 지정하세요: {}",
+            error.root_cause()
+        )
+    })?;
     let (snapshot, hash) = copy_input_snapshot(input, u64::MAX, &workspace.workspace)?;
     reader(&snapshot, &hash)
 }
@@ -627,7 +646,13 @@ impl NewFile {
         probe.push(".probe");
         let probe = PathBuf::from(probe);
         fs::write(&probe, b"")
-            .map_err(anyhow::Error::from)
+            .map_err(|error| {
+                if is_length_error(&error) {
+                    workspace_failure(error, probe.clone())
+                } else {
+                    error.into()
+                }
+            })
             .and_then(|()| super::corpus::rename_noreplace(&probe, staged.path()))
             .context("기존 파일을 덮어쓰지 않고 새 파일을 만들 수 있는지 확인하지 못했습니다")?;
         Ok(Self(staged))
@@ -1343,6 +1368,13 @@ impl StagedOutput {
             match create_private_workspace(&workspace) {
                 Ok(()) => {
                     let staged = workspace.join(file_name);
+                    // The directory can fit where the file in it does not.
+                    if let Err(error) = fs::symlink_metadata(&staged)
+                        && is_length_error(&error)
+                    {
+                        let _ = fs::remove_dir(&workspace);
+                        return Err(workspace_failure(error, staged));
+                    }
                     return Ok(Self {
                         destination: destination.to_path_buf(),
                         workspace,
@@ -3411,6 +3443,44 @@ mod tests {
         let result = refuse_covered_rows(&broken);
         assert!(result.is_err(), "an unreadable staged .hwpx fails the scan");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// #1072: a directory that fits the path limit of the system, for a file that does not fit in it.
+    #[cfg(unix)]
+    #[test]
+    fn a_staged_file_too_deep_for_its_directory_is_named_too_long() {
+        let root = test_dir("deep").canonicalize().unwrap();
+        // PATH_MAX, with the final NUL.
+        let limit = if cfg!(target_os = "macos") {
+            1024
+        } else {
+            4096
+        };
+        let name = "n".repeat(120);
+        let mut lengths = [0, 0, 0];
+        for room in (160..700).step_by(20) {
+            let mut parent = root.clone();
+            let length = |path: &Path| path.as_os_str().len();
+            while length(&parent) + 1 < limit - room {
+                let left = limit - room - length(&parent) - 1;
+                parent.push("d".repeat(left.min(200)));
+            }
+            fs::create_dir_all(&parent).unwrap();
+            let destination = parent.join(&name);
+            let before = fs::read_dir(&parent).unwrap().count();
+            let staged = StagedOutput::new(Emitted::Other, &destination, None);
+            let receipt = NewFile::stage(&destination);
+            let fits = receipt.is_ok();
+            assert!(staged.is_ok() || !fits, "{room}");
+            for error in staged.err().into_iter().chain(receipt.err()) {
+                assert!(staging_name_too_long(&error), "{room}: {error:#}");
+            }
+            assert_eq!(fs::read_dir(&parent).unwrap().count(), before, "{room}");
+            let workspace = length(&parent) + name.len() + 70 < limit;
+            lengths[usize::from(workspace) + usize::from(fits)] += 1;
+        }
+        assert!(lengths.iter().all(|&count| count > 0), "{lengths:?}");
+        fs::remove_dir_all(root).unwrap();
     }
 
     fn test_dir(name: &str) -> PathBuf {

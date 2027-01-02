@@ -742,10 +742,15 @@ fn a_name_too_long_to_stage_is_named_with_its_option() {
     let advice = |flag: &str| format!("{flag}에 더 짧은 파일 이름을 지정하세요");
     let pdf = ["-o", "--layout-json", "--report", "--receipt"];
     let png = ["-o", "--layout-json", "--report"];
-    for (format, flags) in [("pdf", &pdf[..]), ("pdf", &pdf[..3]), ("png", &png[..])] {
+    for (format, flags) in [
+        ("pdf", &pdf[..]),
+        ("pdf", &pdf[..3]),
+        ("png", &png[..]),
+        ("svg", &png[..]),
+    ] {
         for (position, flag) in flags.iter().enumerate() {
             // The one file of a page image is named by the general message.
-            let named = !(format == "png" && *flag == "-o");
+            let named = format == "pdf" || *flag != "-o";
             // The run with short names only is the same for every option.
             for long in [true, false]
                 .into_iter()
@@ -824,6 +829,47 @@ fn a_name_too_long_to_stage_is_named_with_its_option() {
     let run = |args: Vec<String>| fixture.run(&args.iter().map(String::as_str).collect::<Vec<_>>());
     assert!(!run(args("a.pdf", &receipt)).status.success());
     assert_eq!(std::fs::read(fixture.path(&receipt)).unwrap(), b"kept");
+    assert_eq!(fixture.names(), before);
+}
+
+/// #1072: the same advice in the commands that report their failures another way.
+#[test]
+fn other_commands_say_that_an_output_name_is_too_long() {
+    let fixture = Fixture::new("long-name-commands");
+    let long = "n".repeat(220);
+    std::fs::write(
+        fixture.path("t.json"),
+        r#"{"version":"1.0","variables":{},"source":{"mode":"compose","document":{"version":"1.0","sections":[{"blocks":[{"type":"paragraph","runs":[{"type":"text","text":"A"}]}]}]}}}"#,
+    )
+    .unwrap();
+    std::fs::write(fixture.path("d.json"), r#"{"version":"1.0","values":{}}"#).unwrap();
+    let before = fixture.names();
+    let output = format!("{long}.hwpx");
+    let run = fixture.run(&["template", "t.json", "--data", "d.json", "-o", &output]);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(!run.status.success());
+    assert!(stderr.contains("output_name_too_long"), "{stderr}");
+    assert!(!stderr.contains("nnnn"), "{stderr}");
+    let short = [
+        "template",
+        "t.json",
+        "--data",
+        "d.json",
+        "-o",
+        "t.hwpx",
+        "--dry-run",
+    ];
+    let run = fixture.run(&short);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let args = ["convert", "a.hwpx", "-o", "a.md", "--media-dir", &long];
+    let run = fixture.run(&args);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(!run.status.success());
+    assert!(stderr.contains("더 짧은 파일 이름이나 경로"), "{stderr}");
     assert_eq!(fixture.names(), before);
 }
 

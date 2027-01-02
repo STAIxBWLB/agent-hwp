@@ -169,7 +169,7 @@ fn execute_expanded(
             let report = crate::commands::compose::execute_spec_with_source_and_fonts(
                 document, base_dir, output, dry_run, false, None, font_files, roots,
             )
-            .map_err(|_| sanitized_downstream("compose_rejected", "/source/document"))?;
+            .map_err(compose_failure)?;
             let validation = if dry_run {
                 ValidationStatus::NotRun
             } else {
@@ -252,7 +252,7 @@ fn execute_expanded(
                     crate::commands::compose::execute_spec_with_source_and_fonts(
                         document, base_dir, staged, dry_run, false, None, font_files, roots,
                     )
-                    .map_err(|_| sanitized_downstream("compose_rejected", "/source/document"))
+                    .map_err(compose_failure)
                 },
                 |_, _| Ok(()),
             )?;
@@ -537,6 +537,18 @@ fn spec_format(format: SpecFormatArg) -> SpecInputFormat {
         SpecFormatArg::Json => SpecInputFormat::Json,
         SpecFormatArg::Yaml => SpecInputFormat::Yaml,
     }
+}
+
+/// The path of the output says nothing about the data, so its failure keeps its own advice.
+fn compose_failure(error: anyhow::Error) -> anyhow::Error {
+    if !super::output::staging_name_too_long(&error) {
+        return sanitized_downstream("compose_rejected", "/source/document");
+    }
+    template_error(TemplateError::single(
+        "output_name_too_long",
+        "",
+        "the output name is too long to stage a file beside it; give -o a shorter file name or directory",
+    ))
 }
 
 fn sanitized_downstream(code: &str, pointer: &str) -> anyhow::Error {
