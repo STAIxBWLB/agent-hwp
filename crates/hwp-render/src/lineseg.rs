@@ -763,6 +763,16 @@ fn native_body_suffix_fits(
     source_boundary || synthesized_bottom <= i64::from(first.v_pos)
 }
 
+/// Whether the space before and after is the same. Edits only add paragraph shapes, so both ids are
+/// read from the edited header.
+fn same_spacing(header: &hwp_model::DocHeader, original: &Paragraph, current: &Paragraph) -> bool {
+    let spacing = |para: &Paragraph| {
+        let shape = header.para_shapes.get(usize::from(para.para_shape.0));
+        shape.map(|shape| (shape.spacing_top, shape.spacing_bottom))
+    };
+    spacing(original) == spacing(current)
+}
+
 fn native_body_height_neutral(original: &Paragraph, current: &Paragraph) -> bool {
     !original.line_segs.is_empty()
         && (original.header.break_type & 0x0c) == (current.header.break_type & 0x0c)
@@ -1017,16 +1027,11 @@ fn synthesize_linesegs_inner(
         // 23528 and col_start 0. The one-column return restores 49324. The journal
         // resave starts its switch at 150 HU, the new paragraph's space-before.
         let width = body_width as f32 / 100.0;
-        let flowing = match native.as_ref().and_then(|walk| walk.source.get(si)) {
-            // The lines after the edit are gone here, so the saved records decide (#985).
-            Some(source) => {
-                let saved = source
-                    .iter()
-                    .filter_map(|s| s.original.or(s.floating_original));
-                crate::layout::one_kind(saved.map(|p| !p.line_segs.is_empty()))
-                    && crate::layout::supported_columns(&snap.sections[si], width)
-            }
-            None => crate::layout::flowing_columns(&snap.sections[si], width),
+        // An edit drops the lines after it, so there a partly missing cache says nothing (#985).
+        let flowing = if native.is_some() {
+            crate::layout::supported_columns(&snap.sections[si], width)
+        } else {
+            crate::layout::flowing_columns(&snap.sections[si], width)
         };
         let mut region = flowing.then(ColumnPage::default);
         let mut column_width = None;
@@ -1200,10 +1205,10 @@ fn synthesize_linesegs_inner(
             // Rule B11 (#644): a table-only inline anchor's saved line is the object block, which
             // can be taller than the measured grid (fixed rows, a stored object height). Rule A
             // fits that line height at the body bottom, so test the larger of the two.
-            // Without a native source no line was saved, so the rows decide the height (#954).
+            // Without a native source no line was saved, so the rows decide the height (#954). In
+            // columns they also do for a table that an edit changed (#985).
             let current = &doc.sections[si].paragraphs[pi];
-            let uncached_block = native
-                .is_none()
+            let uncached_block = (native.is_none() || region.is_some() && !unchanged)
                 .then(|| uncached_inline_table_line_height(current, content_h))
                 .flatten();
             let inline_fit = uncached_block.or_else(|| {
@@ -1381,7 +1386,10 @@ fn synthesize_linesegs_inner(
                         0,
                     )));
                     keep_body_suffix = source.and_then(|s| s.original).is_some_and(|original| {
-                        native_body_height_neutral(original, current)
+                        // ponytail: one column keeps the lines after a changed spacing where they
+                        // were; drop the region test to move them there too (#985 AC3).
+                        (region.is_none() || same_spacing(&snap.header, original, current))
+                            && native_body_height_neutral(original, current)
                             && native_body_suffix_fits(original, next, bottom)
                     });
                 }

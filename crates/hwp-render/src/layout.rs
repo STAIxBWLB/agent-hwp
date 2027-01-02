@@ -1189,18 +1189,13 @@ pub fn column_paragraph_refusal(index: usize, para: &Paragraph, limit: i32) -> O
 /// visuals with either a complete saved body or no body cache. A partly
 /// missing cache is not a new layout. B20/B22/B23 retain their own tests.
 pub(crate) fn flowing_columns(section: &Section, body_width: f32) -> bool {
-    let saved = section.paragraphs.iter().map(|p| !p.line_segs.is_empty());
-    one_kind(saved) && supported_columns(section, body_width)
-}
-
-/// Whether the paragraphs all have saved lines, or none has any.
-pub(crate) fn one_kind(mut saved: impl Iterator<Item = bool>) -> bool {
+    let mut saved = section.paragraphs.iter().map(|p| p.line_segs.is_empty());
     let first = saved.next();
-    saved.all(|kind| Some(kind) == first)
+    saved.all(|none| Some(none) == first) && supported_columns(section, body_width)
 }
 
-/// [`flowing_columns`] without its rule for the saved lines. An edit drops the lines after it, so
-/// there that rule is for the lines before the edit (#985).
+/// [`flowing_columns`] without its rule for the saved lines, for an edit, which drops the lines
+/// after it (#985).
 pub(crate) fn supported_columns(section: &Section, body_width: f32) -> bool {
     let Some(first) = section.paragraphs.first() else {
         return false;

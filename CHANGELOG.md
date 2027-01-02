@@ -199,7 +199,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - `ahwp compose` names an unknown `section`, `paragraph`, `row` or `column` field and the fields allowed
   in its place (#983). It asked for an integer, even when the value was one.
 - `ahwp edit` keeps the column width and position of the lines it breaks again in a `.hwp` with equal
-  columns. It stored them as wide as the page body
+  columns. It stored them as wide as the page body. The text below a changed paragraph space or a
+  grown table moves with it there
   ([#985](https://github.com/STAIxBWLB/agent-hwp/issues/985)).
 
 ## [2.9.0]
