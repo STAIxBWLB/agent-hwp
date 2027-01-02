@@ -44,43 +44,31 @@ impl std::error::Error for PathOutputFailure {
     }
 }
 
-/// The file system refused the path of a private directory, which is longer than the path of the file
-/// it is made for (#1072).
-#[derive(Debug)]
-struct StagingNameTooLong(PathBuf);
-
-impl std::fmt::Display for StagingNameTooLong {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            formatter,
-            "출력 파일 옆에 만들 임시 작업공간의 이름이나 경로가 너무 깁니다: {}",
-            self.0.display()
-        )
-    }
-}
-
 /// Whether a path was too long for the file system. `runtime::report_failure` gives the advice for
 /// every command; a command that knows the option that took the name can add it.
 pub(crate) fn staging_name_too_long(error: &anyhow::Error) -> bool {
     let error = error
         .downcast_ref::<PathOutputFailure>()
         .map_or(error, |failure| &failure.0);
-    error.is::<StagingNameTooLong>() || hwp_cli::path_length::caused(error)
+    hwp_cli::path_length::caused(error)
 }
 
 pub(super) fn workspace_failure(error: std::io::Error, workspace: PathBuf) -> anyhow::Error {
-    let error = hwpx::long_name::explain(error, &workspace);
     // Windows reports some paths that are too long as missing.
     let missing = cfg!(windows)
         && error.kind() == std::io::ErrorKind::NotFound
         && workspace.parent().is_some_and(Path::is_dir);
-    if missing || hwp_cli::path_length::is_length_error(&error) {
-        return anyhow::Error::new(error).context(StagingNameTooLong(workspace));
-    }
-    anyhow::Error::new(error).context(format!(
-        "출력 파일 옆에 임시 작업공간을 만들 수 없습니다: {}",
-        workspace.display()
-    ))
+    let error = if missing {
+        hwpx::long_name::mark(error)
+    } else {
+        hwpx::long_name::explain(error, &workspace)
+    };
+    let what = if hwp_cli::path_length::is_length_error(&error) {
+        "출력 파일 옆에 만들 임시 작업공간의 이름이나 경로가 너무 깁니다"
+    } else {
+        "출력 파일 옆에 임시 작업공간을 만들 수 없습니다"
+    };
+    anyhow::Error::new(error).context(format!("{what}: {}", workspace.display()))
 }
 
 /// Writes a temporary file beside `destination`, retaining its extension, verifies it, then publishes.
@@ -2277,7 +2265,9 @@ impl DestinationSnapshot {
 fn inspect_destination_metadata(
     destination: &Path,
 ) -> anyhow::Result<Option<(fs::Metadata, FileIdentity)>> {
-    match fs::symlink_metadata(destination) {
+    match fs::symlink_metadata(destination)
+        .map_err(|error| hwpx::long_name::explain(error, destination))
+    {
         Ok(metadata) => {
             let file_type = metadata.file_type();
             if file_type.is_symlink() {
@@ -3461,6 +3451,33 @@ mod tests {
         let result = refuse_covered_rows(&broken);
         assert!(result.is_err(), "an unreadable staged .hwpx fails the scan");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// #1072: the two codes Windows gives for a working name that is too long count as such, and the
+    /// message keeps the text of the system.
+    #[cfg(windows)]
+    #[test]
+    fn a_working_name_too_long_for_windows_keeps_the_error_of_the_system() {
+        let root = test_dir("windows-length");
+        for (code, length, want) in [
+            (123, 256, true),
+            (123, 255, false),
+            (2, 20, true),
+            (5, 256, false),
+        ] {
+            let of = || std::io::Error::from_raw_os_error(code);
+            let error = workspace_failure(of(), root.join("n".repeat(length)));
+            assert_eq!(
+                staging_name_too_long(&error),
+                want,
+                "{code} {length}: {error:#}"
+            );
+            assert!(
+                format!("{error:#}").contains(&of().to_string()),
+                "{error:#}"
+            );
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 
     /// #1072: a path too long for the system, in the directory itself, in a file in it, and in a tree

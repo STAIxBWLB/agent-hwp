@@ -784,8 +784,16 @@ fn check_receipt_paths(
 /// A receipt run removes and replaces nothing at `--receipt`, so nothing may be there: not an
 /// earlier receipt, an empty file or a link either.
 fn check_receipt_path_is_free(path: &Path) -> anyhow::Result<()> {
-    match std::fs::symlink_metadata(path) {
+    match std::fs::symlink_metadata(path)
+        .map_err(|error| hwpx::long_name::explain(error, path))
+    {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) if hwp_cli::path_length::is_length_error(&error) => {
+            Err(anyhow::Error::new(error).context(format!(
+                "--receipt 경로가 너무 깁니다 ({}). 아무 파일도 쓰지 않았습니다. --receipt에 더 짧은 파일 이름을 지정하세요",
+                path.display()
+            )))
+        }
         Err(error) => Err(anyhow::Error::new(error).context(format!(
             "--receipt 경로를 확인할 수 없습니다 ({}). 아무 파일도 쓰지 않았습니다. 권한을 확인하거나 --receipt에 다른 경로를 지정하세요",
             path.display()

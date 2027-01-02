@@ -1416,6 +1416,11 @@ fn tool_compare_scoped(args: &mut Value, ctx: &dyn FileAuthority) -> McpToolResu
     )])
 }
 
+/// The message for an output that could not be written. Nothing adds the advice to it later.
+fn write_failure(error: anyhow::Error) -> String {
+    format!("{error}{}", hwp_cli::path_length::advice(&error))
+}
+
 fn tool_render_scoped(args: &mut Value, ctx: &dyn FileAuthority) -> McpToolResult {
     let path = checked_read_path(ctx, arg_str(args, "path")?)?;
     if args.get("page").is_some() && args.get("pages").is_some() {
@@ -1533,8 +1538,7 @@ fn tool_render_scoped(args: &mut Value, ctx: &dyn FileAuthority) -> McpToolResul
                 files.push(derived.clone());
                 outputs.push((derived, png));
             }
-            crate::commands::render::publish_render_set(&outputs, &path)
-                .map_err(|error| error.to_string())?;
+            crate::commands::render::publish_render_set(&outputs, &path).map_err(write_failure)?;
             (files, selected)
         }
         hwp_cli::cli::RenderFormat::Svg => {
@@ -1553,8 +1557,7 @@ fn tool_render_scoped(args: &mut Value, ctx: &dyn FileAuthority) -> McpToolResul
                 files.push(derived.clone());
                 outputs.push((derived, result.pages[page_no - 1].as_bytes().to_vec()));
             }
-            crate::commands::render::publish_render_set(&outputs, &path)
-                .map_err(|error| error.to_string())?;
+            crate::commands::render::publish_render_set(&outputs, &path).map_err(write_failure)?;
             (files, selected)
         }
         // The format argument above only parses png|svg|pdf, so these are unreachable through
@@ -1575,7 +1578,7 @@ fn tool_render_scoped(args: &mut Value, ctx: &dyn FileAuthority) -> McpToolResul
             let result = hwp_render::render_document_pdf(&doc, &opts, Some(&selected))
                 .map_err(|e| e.to_string())?;
             crate::commands::render::write_render_bytes(&output, &path, &result.data)
-                .map_err(|error| error.to_string())?;
+                .map_err(write_failure)?;
             (vec![output.clone()], selected)
         }
     };
@@ -7656,6 +7659,25 @@ mod tests {
         for path in [&source, &page2, &page3] {
             let _ = std::fs::remove_file(path);
         }
+    }
+
+    /// #1072: the name fits, but not the longer one of the private directory beside it.
+    #[test]
+    fn mcp_render_says_that_an_output_name_is_too_long() {
+        let source = temp_file("render-long-source.hwpx");
+        create_three_page_hwpx(&source);
+        for format in ["png", "svg", "pdf"] {
+            let output = temp_file(&format!("{}.{format}", "n".repeat(216)));
+            let error = tool_render(
+                &json!({"path": source, "format": format, "dpi": 36, "output_path": output}),
+                &ctx(),
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(error.contains("더 짧은 파일 이름"), "{format}: {error}");
+            assert!(!output.exists());
+        }
+        std::fs::remove_file(source).unwrap();
     }
 
     #[test]

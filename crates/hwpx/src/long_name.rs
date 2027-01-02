@@ -1,15 +1,20 @@
-//! Names a path component that Windows refuses for its length (#1072).
+//! Tells that Windows refused a path for its length, where its error code does not (#1072).
 
 use std::path::Path;
 
-/// What [`explain`] adds to the message. The code of the system alone does not say it.
-pub const TOO_LONG: &str = "a name in the path is longer than 255 characters";
+/// What [`mark`] adds to the message.
+pub const TOO_LONG: &str = "the path or a name in it is too long";
 
-/// Windows reports a name past 255 characters as one with a wrong character (ERROR_INVALID_NAME).
-/// The error keeps its kind and its text, with [`TOO_LONG`] before them.
+/// Says that the path is too long. The error keeps its kind and its text.
+pub fn mark(error: std::io::Error) -> std::io::Error {
+    std::io::Error::new(error.kind(), format!("{TOO_LONG}: {error}"))
+}
+
+/// Marks the error Windows gives for a name past 255 characters: a name with a wrong character
+/// (ERROR_INVALID_NAME).
 pub fn explain(error: std::io::Error, path: &Path) -> std::io::Error {
     if cfg!(windows) && error.raw_os_error() == Some(123) && has_long_name(path) {
-        return std::io::Error::new(error.kind(), format!("{TOO_LONG}: {error}"));
+        return mark(error);
     }
     error
 }
