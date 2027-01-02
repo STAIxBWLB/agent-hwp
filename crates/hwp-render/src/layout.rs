@@ -976,7 +976,7 @@ impl BodyAnchors {
 
 /// Obtain body anchors from the same flow that plans floating-table fragments.
 /// The caller supplies cell caches and clears body caches before this measurement. `source` is the
-/// document before the caller changed its copy for it: the stored table heights are read there
+/// document before the caller changed its copy for it: the stored table heights and cell lines are read there
 /// ([`crate::lineseg::is_plain_inline_table`]).
 ///
 /// The prepass gets its own accumulator, so it neither spends the caller's page/display-item
@@ -20214,6 +20214,49 @@ mod inline_table_anchor_cursor_tests {
             doc.sections[0].paragraphs.push(floating);
             assert_eq!(synthesized_lines(&doc).1[strip + 1].v_pos, alone, "{rows}");
         }
+    }
+
+    /// #987: that first pass reads the saved lines of the cells too. Lines that start again at the
+    /// top of the cell leave the table its text line there, as in the preview.
+    #[test]
+    fn a_floating_table_after_it_leaves_a_table_with_restarting_lines_its_text_line() {
+        let (mut doc, strip) = short_table_document(1);
+        restarting_cell(&mut doc, strip);
+        // Two lines of 5 pt below each other are higher than the row and lower than the text line.
+        let cell = &mut strip_table(&mut doc, strip).cells[0];
+        let tight = cell.paragraphs[0].para_shape;
+        let small = usize::from(cell.paragraphs[0].char_shape_runs[0].1.0);
+        for para in &mut cell.paragraphs {
+            let line = &mut para.line_segs[0];
+            (line.line_height, line.text_height, line.baseline_gap) = (500, 500, 425);
+        }
+        doc.header.char_shapes[small].base_size = 500;
+        // Lines at 100 percent: the text line of an empty paragraph of 10 pt is 16 pt tall.
+        doc.sections[0].paragraphs[strip].para_shape = tight;
+        let host = doc.sections[0].paragraphs[strip].char_shape_runs[0].1;
+        doc.header.char_shapes[usize::from(host.0)].base_size = 1000;
+        let floating = floating_copy(&(doc.clone(), strip));
+        doc.sections[0].paragraphs.push(floating);
+        let places = [strip, strip + 1].map(|at| synthesized_lines(&doc).1[at].v_pos);
+        assert_eq!(places[1] - places[0], 1600);
+    }
+
+    /// #987, #1022: a cell that stores less than its column is as wide as the column, so the table
+    /// is plain and stays where its line fits.
+    #[test]
+    fn a_short_inline_table_with_a_cell_narrower_than_its_column_stays_on_the_page() {
+        let (mut doc, strip) = short_table_document(1);
+        let table = strip_table(&mut doc, strip);
+        (table.rows, table.row_cell_counts) = (2, vec![1, 1]);
+        table.placement.as_mut().expect("placement").height = 1000;
+        table.cells[0].list_attr |= hwp_model::Cell::OWN_MARGIN;
+        table.cells[0].margins = [400, 400, 0, 0];
+        let mut below = table.cells[0].clone();
+        (below.row, below.width.0) = (1, 2200);
+        table.cells[0].width.0 = 4000;
+        table.cells.push(below);
+        let para = &doc.sections[0].paragraphs[strip];
+        assert!(crate::lineseg::is_plain_inline_table(&doc, para));
     }
 
     /// Two lines of 7 pt text set 4.2 pt apart. They are drawn 7 pt apart, so the cell is 14 pt tall

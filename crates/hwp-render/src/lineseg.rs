@@ -234,9 +234,7 @@ pub(crate) fn is_plain_inline_table(doc: &Document, para: &Paragraph) -> bool {
     };
     // The text of a narrower cell is drawn on more lines than the height of the table counts, and
     // lines set closer than their letters are drawn further apart.
-    let roomy = |cell: &hwp_model::Cell| {
-        let [left, right, ..] = table.cell_margins(cell).map(i32::from);
-        let width = cell.width.0 - left - right;
+    let roomy = |cell: &hwp_model::Cell, width: i32| {
         let mut paragraphs = cell.paragraphs.iter();
         !restarts(cell)
             && paragraphs.all(|para| {
@@ -251,7 +249,8 @@ pub(crate) fn is_plain_inline_table(doc: &Document, para: &Paragraph) -> bool {
     };
     para.chars.iter().all(silent)
         && rows.iter().all(|row| *row > 0)
-        && table.cells.iter().all(|cell| stated(cell) && roomy(cell))
+        && (table.cells.iter().zip(table.cell_text_widths()))
+            .all(|(cell, width)| stated(cell) && roomy(cell, width))
         && table
             .placement
             .as_ref()
@@ -1101,9 +1100,9 @@ fn synthesize_linesegs_inner(
         }
         Some(match prepass_page_limit {
             Some(limit) => crate::layout::synthesized_body_anchors_with_page_limit(
-                &flow, doc, store, warnings, limit,
+                &flow, &snap, store, warnings, limit,
             ),
-            None => crate::layout::synthesized_body_anchors(&flow, doc, store, warnings),
+            None => crate::layout::synthesized_body_anchors(&flow, &snap, store, warnings),
         })
     } else {
         None
