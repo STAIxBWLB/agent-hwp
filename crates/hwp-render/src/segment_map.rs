@@ -296,6 +296,35 @@ pub(crate) struct CarriedSegments {
     attached: Vec<AttachedItems>,
 }
 
+/// The equal columns of a page, in points: `count` of them, each `width` wide and `gap` apart, the
+/// first one at `left`. The text of the open paragraph has ended in the one with index `band`.
+/// Unequal columns are placed only when the section holds no object.
+#[derive(Clone, Copy)]
+pub(crate) struct BodyColumns {
+    pub left: f32,
+    pub width: f32,
+    pub gap: f32,
+    pub count: usize,
+    pub band: usize,
+}
+
+impl BodyColumns {
+    /// The index of the column an object drawn at `x` belongs to: the last one that begins at or
+    /// before it, the gap before a column included. Compared in half HWPUNIT, the finest step of a
+    /// centered object or a column of an odd width: in points the two sums for one place can differ
+    /// in the last bit.
+    fn index_at(&self, x: f32) -> usize {
+        let units = |points: f32| (points * 200.0).round();
+        (1..self.count)
+            .rev()
+            .find(|&index| {
+                let left = self.left + index as f32 * (self.width + self.gap) - self.gap;
+                units(left) <= units(x)
+            })
+            .unwrap_or(0)
+    }
+}
+
 /// Records which source segment produced which display items, as index spans around the
 /// layout loops.
 ///
@@ -325,6 +354,8 @@ pub(crate) struct SegmentRecorder {
     /// The column of the open body paragraph its objects are anchored in: the one it started in,
     /// until [`Self::anchor_here`] moves it.
     anchor: isize,
+    /// The columns of the page the open body paragraph's text ended on, for [`Self::object_column`].
+    columns: Option<(BodyColumns, isize)>,
     open: Vec<OpenSpan>,
     spans: Vec<Span>,
     /// Monotonic span identity, so a child can name a parent that has not closed yet.
@@ -377,6 +408,7 @@ impl SegmentRecorder {
             para_path: SegmentPath::default(),
             column: 0,
             anchor: 0,
+            columns: None,
             open: Vec::new(),
             spans: Vec::new(),
             next_uid: 0,
@@ -564,6 +596,17 @@ impl SegmentRecorder {
                 end: at + count,
                 chars_from: None,
             });
+        }
+    }
+
+    /// The items of `page` from `start` on draw a chart of the innermost open span. In a body
+    /// paragraph they count for its box and not for its characters, which the letters of a chart
+    /// are not.
+    // ponytail: body paragraphs only, an attached range is taken out of the boxes of the cell and
+    // the table around it. Skip ranges of a child in `resolve` to cover a chart in a cell.
+    pub(crate) fn chart_drawn(&mut self, start: usize, page: &PageList) {
+        if self.open.len() == 1 {
+            self.items_attached(self.current_owner(), start, page.items.len() - start);
         }
     }
 
@@ -797,6 +840,7 @@ impl SegmentRecorder {
         };
         self.column = 0;
         self.anchor = 0;
+        self.columns = None;
         self.begin_para(self.para_path.clone(), para, page);
     }
 
@@ -805,14 +849,30 @@ impl SegmentRecorder {
         self.reopen_paragraph(self.column + 1, page);
     }
 
+    /// The first line of the open body paragraph went to a new page, so the paragraph has no part
+    /// on the page before, not even an unmeasured one.
+    pub(crate) fn begins_here(&mut self, page: &PageList) {
+        if let Some(open) = self.open.last_mut() {
+            open.start_page = self.page;
+            open.start_item = page.items.len();
+        }
+    }
+
     /// The objects of the open body paragraph that follow its text are anchored in the column the
     /// text has reached: its first line moved there, or the paragraph went on to a new page.
     pub(crate) fn anchor_here(&mut self) {
         self.anchor = self.column;
     }
 
+    /// The objects of the open body paragraph stay at the left edge of the body, `band` columns
+    /// before the one the paragraph starts in, whatever column its text reaches on this page.
+    pub(crate) fn anchor_at_left_edge(&mut self, band: usize) {
+        self.anchor = self.column - band as isize;
+    }
+
     /// The text of the open body paragraph of a section in columns has ended and its objects are
-    /// placed next, in the column of their anchor. When `para` has one, opens the paragraph's
+    /// placed next, in the column of their anchor unless [`Self::object_column`] finds them in
+    /// another one of `columns`. When `para` has one, opens the paragraph's
     /// part there for them, so that no letter of a caption, a chart or an equation counts as text
     /// of the paragraph, and returns the span of the text, which still owns the background and
     /// the borders drawn after them.
@@ -820,11 +880,13 @@ impl SegmentRecorder {
         &mut self,
         para: &Paragraph,
         page: &PageList,
+        columns: BodyColumns,
     ) -> Option<usize> {
         if !para.controls.iter().any(crate::gso::is_laid_object) {
             return None;
         }
         let text = self.current_owner();
+        self.columns = Some((columns, self.column - columns.band as isize));
         self.reopen_paragraph(self.anchor, page);
         if let Some(open) = self.open.last_mut() {
             open.part.resumed = true;
@@ -832,15 +894,18 @@ impl SegmentRecorder {
         text
     }
 
-    /// The next object of the paragraph [`Self::objects_in_columns`] opened is placed from the
-    /// paragraph's entry (`at_entry`) or from the anchor its text reached. Opens the part there
-    /// when it is another one; does nothing, and asks nothing, inside a cell or an object or for a
-    /// paragraph without such a part.
-    pub(crate) fn object_column(&mut self, at_entry: impl FnOnce() -> bool, page: &PageList) {
+    /// The next object of the paragraph [`Self::objects_in_columns`] opened is drawn at `left`
+    /// when it has a position of its own on the page, else at the anchor the text reached. Opens
+    /// the part there when it is another one; does nothing, and asks nothing, inside a cell or an
+    /// object or for a paragraph without such a part.
+    pub(crate) fn object_column(&mut self, left: impl FnOnce() -> Option<f32>, page: &PageList) {
         if !self.open.last().is_some_and(|open| open.part.resumed) {
             return;
         }
-        let column = if at_entry() { 0 } else { self.anchor };
+        let column = match (left(), &self.columns) {
+            (Some(left), Some((columns, first))) => first + columns.index_at(left) as isize,
+            _ => self.anchor,
+        };
         if self.column == column {
             return;
         }
@@ -2743,6 +2808,40 @@ mod tests {
         );
     }
 
+    /// Two columns of 100 points with a gap of 10, the paragraph's first line in the left one.
+    fn two_columns() -> BodyColumns {
+        BodyColumns {
+            left: 0.0,
+            width: 100.0,
+            gap: 10.0,
+            count: 2,
+            band: 0,
+        }
+    }
+
+    /// An object belongs to the last column that begins at or before its left edge, the gap before
+    /// a column included, at the precision of the file. The right column begins at 29055 HWPUNIT,
+    /// and with an odd body width at 31181.5 (#1071).
+    #[test]
+    fn an_object_on_the_boundary_is_in_the_right_column() {
+        for (left, width, right) in [(5669.0, 23386.0, 29055.0), (8504.0, 22677.5, 31181.5)] {
+            let columns = BodyColumns {
+                left: left / 100.0,
+                width: width / 100.0,
+                gap: 0.0,
+                count: 2,
+                band: 0,
+            };
+            for (at, column) in [(0.0, 0), (right - 0.5, 0), (right, 1), (right + 0.5, 1)] {
+                assert_eq!(columns.index_at(at / 100.0), column, "{at} of {right}");
+            }
+        }
+        let gap = two_columns();
+        for (left, column) in [(-5.0, 0), (99.99, 0), (100.0, 1), (110.0, 1), (500.0, 1)] {
+            assert_eq!(gap.index_at(left), column, "{left}");
+        }
+    }
+
     /// A paragraph that anchors a table.
     fn para_with_an_object() -> Paragraph {
         let table = first_table(&mut table_markdown()).clone();
@@ -2777,7 +2876,7 @@ mod tests {
             let mut rec = SegmentRecorder::new();
             rec.begin_paragraph(0, 0, &para, &page_with(0));
             rec.next_column(&page_with(1));
-            rec.objects_in_columns(&para, &page_with(2));
+            rec.objects_in_columns(&para, &page_with(2), two_columns());
             rec.end_segment(&page_with(2));
             assert_eq!(rec.spans.len(), parts);
         }
@@ -2827,7 +2926,7 @@ mod tests {
                 for _ in 0..columns {
                     rec.next_column(&page_with(0));
                 }
-                rec.objects_in_columns(&picture, &page_with(0));
+                rec.objects_in_columns(&picture, &page_with(0), two_columns());
                 rec.end_segment(&page_with(1));
                 rec.begin_paragraph(0, 4, &Paragraph::default(), &page_with(1));
                 rec.end_segment(&page_with(2));
@@ -2852,7 +2951,7 @@ mod tests {
             if index + 1 >= MAX_SEGMENT_ROWS {
                 rec.next_column(&page);
             }
-            rec.objects_in_columns(&picture, &page);
+            rec.objects_in_columns(&picture, &page, two_columns());
             page.items.append(&mut page_with(1).items);
             rec.end_segment(&page);
         }
@@ -2928,14 +3027,14 @@ mod tests {
         let para = para_with_an_object();
         for mut rec in [SegmentRecorder::new(), SegmentRecorder::disabled()] {
             rec.next_column(&page);
-            assert_eq!(rec.objects_in_columns(&para, &page), None);
+            assert_eq!(rec.objects_in_columns(&para, &page, two_columns()), None);
             assert!(rec.open.is_empty() && rec.spans.is_empty());
         }
         let mut rec = SegmentRecorder::new();
         rec.map.truncated = true;
         rec.begin_paragraph(0, 0, &para, &page);
         rec.next_column(&page);
-        assert_eq!(rec.objects_in_columns(&para, &page), None);
+        assert_eq!(rec.objects_in_columns(&para, &page, two_columns()), None);
         assert_eq!(rec.open.len(), 1, "the paragraph's own span stays open");
         rec.end_segment(&page);
         assert!(rec.spans.is_empty() && rec.open.is_empty());

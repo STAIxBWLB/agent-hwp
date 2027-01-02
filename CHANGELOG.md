@@ -86,6 +86,11 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   two-column body a paragraph that holds only a picture took two or three, so the report of a large
   document ended earlier than it had to. What opened first in the document is listed first, and nothing
   after the first part that is left out.
+- `ahwp render --layout-json` no longer reports one box over both columns of a page for a paragraph
+  whose text is in one column and whose picture, chart or floating table is in the other. Each
+  column has its own row, and an object belongs to the column it is drawn in. The letters of a chart
+  in a body paragraph no longer count as source characters of the paragraph. The drawn page does not
+  change (#1071).
 - `ahwp render` paints the shading of a paragraph above every picture behind the text, as Hangul does
   (#992). A page with such a picture in its body used to move the shading of all its paragraphs below
   the behind-text pictures, those of the header and footer included, so the picture hid the shading.
