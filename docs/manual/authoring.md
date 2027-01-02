@@ -520,8 +520,9 @@ ahwp new --from report.md -o report.hwpx --preset report --toc --section-strips 
   multi-column section yet: compose refuses the pair, so turn `toc` off or keep every section in one
   column. A strip is 150 mm wide, or as wide as the text of a narrower page, and in a multi-column
   section as wide as its column. A page or column too narrow for a strip is refused, and in a
-  multi-column section so is a title with no-break spaces when its text through the last of them does
-  not fit on one line. With `toc` a strip is 150 mm wide on every page.
+  multi-column section so is a title with no-break spaces when its text through the letter after the
+  last of them does not fit on one line. Every letter counts as wide as it is high there (the dashes
+  `⸺` and `⸻` two and three times that), so a title that would just fit can be refused too. With `toc` a strip is 150 mm wide on every page.
 - Contents after a cover (DocumentSpec 2.1): instead of `toc`, give the ids of the first and last body
   section, for example
   `"report_blocks": {"body_toc": {"first_section": "chapter-1", "last_section": "chapter-2"}}`.

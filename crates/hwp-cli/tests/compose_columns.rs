@@ -1743,6 +1743,17 @@ fn a_section_strip_title_joined_by_no_break_spaces_is_refused_in_a_narrow_column
         refused(&dir, &input(2, 148, late), file, "Use ordinary spaces");
         compose(&dir, &input(2, 210, late), file);
         compose(&dir, &input(2, 148, "1. 사업추진계획수립 및 평가"), file);
+        // A dash three letters wide counts as three, joined or not.
+        compose(&dir, &input(2, 150, "1. 사업추진계획\u{a0}및 평가"), file);
+        let dash = "1. 사업추진계획\u{a0}\u{2e3b} 평가";
+        refused(&dir, &input(2, 150, dash), file, "Use ordinary spaces");
+        compose(&dir, &input(2, 98, "1. 가 나"), file);
+        refused(
+            &dir,
+            &input(2, 98, "1. 가 \u{2e3b}"),
+            file,
+            "Use a wider page",
+        );
         for (width, strip) in [(210, 42520), (105, 18424)] {
             let doc = compose(&dir, &input(1, width, joined), file);
             let widths: Vec<i32> = (doc.sections[0].paragraphs.iter())

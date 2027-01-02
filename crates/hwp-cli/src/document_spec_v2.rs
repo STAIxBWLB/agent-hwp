@@ -812,23 +812,21 @@ fn refuse_report_blocks_in_columns(
 
 /// A strip has a number cell of a fixed width, so a narrow page or column leaves its title no room.
 /// Beside a column a title through the last letter that a no-break space joins has to fit on one
-/// line too: the joined letters could reach into the next column (#984).
+/// line too, and so has its widest letter: they could reach into the next column (#984).
 fn refuse_strips_without_room(
     document: &hwp_model::Document,
     sources: &document_spec::BodySources,
     width: &impl Fn(usize, usize) -> i32,
     in_columns: &impl Fn(usize) -> bool,
 ) -> Result<(), ComposeError> {
-    use hwp_convert::report_blocks::{
-        letters_through_last_joint, min_strip_width, section_strip_heading,
-    };
+    use hwp_convert::report_blocks::{letters_on_one_line, min_strip_width, section_strip_heading};
     for (at, section) in document.sections.iter().enumerate() {
         for (index, paragraph) in section.paragraphs.iter().enumerate() {
             let Some((_, title)) = section_strip_heading(document, paragraph) else {
                 continue;
             };
             let joined = if in_columns(at) {
-                letters_through_last_joint(&title).max(1)
+                letters_on_one_line(&title)
             } else {
                 1
             };
@@ -841,7 +839,7 @@ fn refuse_strips_without_room(
                         "a section strip needs a line of at least {:.3} mm, and a line there is {:.3} mm. Use {}a wider page, smaller side margins or fewer columns, or turn section_strips off",
                         mm(least),
                         mm(width),
-                        if joined > 1 {
+                        if joined > 1 && title.contains('\u{a0}') {
                             "ordinary spaces for the no-break spaces in the title, "
                         } else {
                             ""
