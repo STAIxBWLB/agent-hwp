@@ -14,8 +14,8 @@
 # is the gate's own control flow, which does not depend on real HWP bytes. The
 # two exceptions are the font-manifest end-to-end check, which runs the debug
 # binary's certify on an emitted policy (HWP_REGRESSION_CERTIFY_BIN overrides),
-# and the failglob case, which runs the real tools/gen_verification_set.sh for
-# Series O with the stub binary.
+# and the cases that run the real tools/gen_verification_set.sh with the stub
+# binary: Series O under failglob, its cleanup, and a directory it cannot make.
 set -uo pipefail
 # A caller's POSIX mode would keep bash from reading BASH_ENV in the cases that set it.
 unset POSIXLY_CORRECT
@@ -616,10 +616,13 @@ no_temporary_left() { # title
 }
 # The generator stops before it writes when a directory of its own cannot be made: the only one of the
 # legacy mode, and the second one of the other mode.
-for broken in '1 --legacy' '2'; do
-  for code in 1 0; do
-    late="$ROOT/generator-${broken%% *}-$code"
-    stub_command mktemp "[ \"\$calls\" -lt ${broken%% *} ] || exit $code
+for broken in '1 --legacy' '1' '2'; do
+  # Nothing is made, with a failure or without one, or the directory is made and a failure reported.
+  for code in 1 0 made; do
+    late="$ROOT/generator-${broken// /}-$code"
+    refused="exit $code"
+    [[ "$code" != made ]] || refused='made="$("$real" "$@")"; echo "$made" >>"${0%/*}/made"; echo "$made"; exit 1'
+    stub_command mktemp "[ \"\$calls\" -lt ${broken%% *} ] || { $refused; }
 made=\"\$(\"\$real\" \"\$@\")\" || exit
 echo \"\$made\" >>\"\${0%/*}/made\"; echo \"\$made\"; exit"
     status=0
@@ -627,10 +630,11 @@ echo \"\$made\" >>\"\${0%/*}/made\"; echo \"\$made\"; exit"
       ${broken#"${broken%% *}"} "$late" >"$late.log" 2>&1 || status=$?
     left="$(while IFS= read -r made; do ls -d "$made" 2>/dev/null; done \
       < <(cat "$STUB_DIR/made" 2>/dev/null))"
-    if [[ "$status" -ne 0 && -z "$(ls -A "$late")" && -z "$left" ]]; then
-      pass "the generator stops without directory ${broken%% *} (mktemp status $code)"
+    if [[ "$status" == '1' && -z "$(ls -A "$late")" && -z "$left" ]] \
+      && grep -F '남은 공간과 폴더 권한을 확인하세요' "$late.log" >/dev/null; then
+      pass "the generator stops without directory $broken (mktemp: $code)"
     else
-      fail "generator without directory ${broken%% *}" "status=$status left: $left"
+      fail "generator without directory $broken ($code)" "status=$status left: $left"
     fi
   done
 done
@@ -742,6 +746,22 @@ if [[ "$status" == '3' && -L "$dest/current" ]]; then
   pass 'failglob does not stop a first run'
 else
   fail 'failglob on a first run' "expected exit 3, got $status"
+fi
+
+# The generator clears the files of its own sets, the retired profile included, and no other.
+late="$ROOT/kept-copy"
+mkdir "$late"
+for name in gaejosik.hwp gaejosik.hwpx report-copy.hwpx; do
+  echo 'old' >"$late/phase-02.2-$name"
+done
+status=0
+env "${shell_env[@]}" HWP_BIN="$STUB_HWP" bash "$REPO/tools/gen_verification_set.sh" "$late" \
+  >"$late.log" 2>&1 || status=$?
+if [[ "$status" == '0' && -f "$late/phase-02.2-report-copy.hwpx" && -f "$late/phase-02.2-report.hwpx" ]] \
+  && ! compgen -G "$late/phase-02.2-gaejosik.*" >/dev/null; then
+  pass 'the generator keeps a copy with a name of its own and removes a retired profile'
+else
+  fail 'generator cleanup' "status=$status left: $(ls "$late" | tr '\n' ' ')"
 fi
 
 dest="$ROOT/through"

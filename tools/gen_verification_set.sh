@@ -13,8 +13,6 @@
 #   tools/gen_verification_set.sh [destination]
 #   tools/gen_verification_set.sh --legacy [destination]
 set -uo pipefail
-# The cleanup globs below may match nothing, and a caller's BASH_ENV can turn this on.
-shopt -u failglob
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 MODE="phase-02.2"
@@ -50,15 +48,23 @@ if [[ ! -x "$HWP" ]]; then
 fi
 [[ -x "$HWP" ]] || { echo "ahwp 바이너리 없음"; exit 1; }
 
+# Both modes remove what they made here, also when the command that made it reports a failure.
+WORK="" STAGE=""
+trap 'rm -rf ${WORK:+"$WORK"} ${STAGE:+"$STAGE"}' EXIT
+# Without a directory the files below would go to the root of the file system.
+WORK="$(mktemp -d)" && [[ -n "$WORK" ]] || {
+  echo "임시 디렉터리를 만들 수 없음. 남은 공간과 폴더 권한을 확인하세요(Linux에서는 TMPDIR로 위치를 바꿀 수 있음)." >&2
+  exit 1
+}
+
 if [[ "$MODE" == "phase-02.2" ]]; then
   # Legacy mode reports individual failures. The Phase 2.2 bundle must stop
   # on the first one and preserve the previously published index.
   set -e
-  WORK="" STAGE=""
-  trap 'rm -rf ${WORK:+"$WORK"} ${STAGE:+"$STAGE"}' EXIT
-  WORK="$(mktemp -d)"
-  STAGE="$(mktemp -d "$DEST/.phase-02.2-stage.XXXXXX")"
-  [[ -n "$WORK" && -n "$STAGE" ]]
+  STAGE="$(mktemp -d "$DEST/.phase-02.2-stage.XXXXXX")" && [[ -n "$STAGE" ]] || {
+    echo "대상 폴더에 임시 디렉터리를 만들 수 없음: $DEST. 남은 공간과 폴더 권한을 확인하세요." >&2
+    exit 1
+  }
   INDEX="$DEST/phase-02.2-index.tsv"
   STAGED_INDEX="$STAGE/phase-02.2-index.tsv"
   MARKS='1. | 가. | 1) | 가) | (1) | (가) | ① | ㉮'
@@ -164,7 +170,10 @@ if not result.get("valid") or result.get("warnings"):
   # published fourteen artifacts) would keep its retired files alongside the new
   # ones while the index and the count below claim twelve. Clear the whole
   # generation before publishing so glob-based consumers see exactly the indexed set.
-  rm -f "$DEST"/phase-02.2-*.hwp "$DEST"/phase-02.2-*.hwpx
+  # By name: a copy that someone keeps under a name of their own stays.
+  for profile in official report plan notice minutes press gaejosik; do
+    rm -f "$DEST/phase-02.2-$profile.hwp" "$DEST/phase-02.2-$profile.hwpx"
+  done
 
   # The index is the completion receipt. Publish it only after every staged
   # artifact passed self-reread and structure validation.
@@ -181,13 +190,6 @@ if not result.get("valid") or result.get("warnings"):
   echo 'No Hancom observation or pass receipt has been created.'
   exit 0
 fi
-
-# This mode goes on after a failure, and without the directory its files would go to the root.
-WORK="$(mktemp -d)" && [[ -n "$WORK" ]] || {
-  echo "임시 디렉터리를 만들 수 없음. 남은 공간과 폴더 권한을 확인하세요(Linux에서는 TMPDIR로 위치를 바꿀 수 있음)." >&2
-  exit 1
-}
-trap 'rm -rf "$WORK"' EXIT
 
 FIX="$REPO/fixtures/hwp5"
 # Representative approval document with %fmu formula, table and page number; skip A5/A6 if absent.
