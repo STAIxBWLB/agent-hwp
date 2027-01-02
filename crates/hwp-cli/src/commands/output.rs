@@ -44,6 +44,43 @@ impl std::error::Error for PathOutputFailure {
     }
 }
 
+/// The file system refused the name of a private directory, which is longer than the name of the
+/// file it is made for (#1072). Every output path gives this advice; [`staging_name_too_long`]
+/// lets a command add the option that took the name.
+#[derive(Debug)]
+struct StagingNameTooLong(PathBuf);
+
+impl std::fmt::Display for StagingNameTooLong {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "출력 이름이 너무 길어 그 옆에 임시 작업공간을 만들 수 없습니다. 더 짧은 파일 이름이나 경로를 지정하세요: {}",
+            self.0.display()
+        )
+    }
+}
+
+pub(super) fn staging_name_too_long(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<PathOutputFailure>()
+        .map_or(error, |failure| &failure.0)
+        .is::<StagingNameTooLong>()
+}
+
+fn workspace_failure(error: std::io::Error, workspace: PathBuf) -> anyhow::Error {
+    // Windows reports some paths that are too long as missing.
+    let missing = cfg!(windows)
+        && error.kind() == std::io::ErrorKind::NotFound
+        && workspace.parent().is_some_and(Path::is_dir);
+    if missing || error.kind() == std::io::ErrorKind::InvalidFilename {
+        return anyhow::Error::new(error).context(StagingNameTooLong(workspace));
+    }
+    anyhow::Error::new(error).context(format!(
+        "출력 파일 옆에 임시 작업공간을 만들 수 없습니다: {}",
+        workspace.display()
+    ))
+}
+
 /// Writes a temporary file beside `destination`, retaining its extension, verifies it, then publishes.
 ///
 /// `input` is used only to check safe in-place input/output use and aliases.
@@ -1317,14 +1354,7 @@ impl StagedOutput {
                     });
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(e) => {
-                    return Err(e).with_context(|| {
-                        format!(
-                            "출력 파일 옆에 임시 작업공간을 만들 수 없습니다: {}",
-                            workspace.display()
-                        )
-                    });
-                }
+                Err(e) => return Err(workspace_failure(e, workspace)),
             }
         }
         anyhow::bail!(
@@ -2154,14 +2184,7 @@ fn create_unique_workspace(
         match create_private_workspace(&workspace) {
             Ok(()) => return Ok(workspace),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(error) => {
-                return Err(error).with_context(|| {
-                    format!(
-                        "출력 파일 옆에 임시 작업공간을 만들 수 없습니다: {}",
-                        workspace.display()
-                    )
-                });
-            }
+            Err(error) => return Err(workspace_failure(error, workspace)),
         }
     }
     anyhow::bail!(

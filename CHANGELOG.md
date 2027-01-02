@@ -90,6 +90,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- An output whose name leaves no room for the temporary directory beside it now fails with the
+  advice to choose a shorter name, and `ahwp render` names the option that took it (#1072).
 - **An inline table that ends exactly at the page or column end stays there in the preview** (#987): a
   rounding difference could move the table to the next page or column although the line cache keeps it,
   or leave out a floating object in one of its cells. The fit is now decided in whole HWPUNIT, as in the

@@ -734,6 +734,99 @@ fn a_pdf_that_cannot_be_written_is_named_with_the_missing_receipt() {
     assert!(!fixture.path("a-receipt.json").exists());
 }
 
+/// #1072: the private directory beside an output has a longer name than the output itself, so a
+/// name the file system accepts can still be too long. The error names the option.
+#[test]
+fn a_name_too_long_to_stage_is_named_with_its_option() {
+    let fixture = Fixture::new("long-name");
+    let advice = |flag: &str| format!("{flag}에 더 짧은 파일 이름을 지정하세요");
+    let pdf = ["-o", "--layout-json", "--report", "--receipt"];
+    let png = ["-o", "--layout-json", "--report"];
+    for (format, flags) in [("pdf", &pdf[..]), ("pdf", &pdf[..3]), ("png", &png[..])] {
+        for (position, flag) in flags.iter().enumerate() {
+            // The one file of a page image is named by the general message.
+            let named = !(format == "png" && *flag == "-o");
+            // The run with short names only is the same for every option.
+            for long in [true, false]
+                .into_iter()
+                .take(if position == 0 { 2 } else { 1 })
+            {
+                let before = fixture.names();
+                let files: Vec<String> = (flags.iter().enumerate())
+                    .map(|(at, _)| {
+                        let extension = if at == 0 { format } else { "json" };
+                        let stem = if long && at == position {
+                            "n".repeat(220)
+                        } else {
+                            format!("short{at}")
+                        };
+                        format!("{stem}.{extension}")
+                    })
+                    .collect();
+                let long_path = fixture.path(&files[position]);
+                std::fs::write(&long_path, b"").expect("the name itself is valid");
+                std::fs::remove_file(&long_path).unwrap();
+                let mut args = vec!["render", "a.hwpx", "--pages", "1"];
+                for (flag, file) in flags.iter().zip(&files) {
+                    args.extend([*flag, file.as_str()]);
+                }
+                let run = fixture.run(&args);
+                let stderr = String::from_utf8_lossy(&run.stderr);
+                let what = format!("{format} {flags:?} {flag} {long}: {stderr}");
+                assert_eq!(run.status.success(), !long, "{what}");
+                assert_eq!(stderr.contains(&advice(flag)), long && named, "{what}");
+                assert_eq!(
+                    stderr.contains("더 짧은 파일 이름이나 경로"),
+                    long,
+                    "{what}"
+                );
+                assert!(!stderr.contains("남은 공간"), "{what}");
+                let made: Vec<String> = fixture.names().difference(&before).cloned().collect();
+                // The files of a run are published in this order, the receipt last. It is staged
+                // before the others, so its name stops the run before any of them.
+                let expected = match (long, *flag) {
+                    (false, _) => &files[..],
+                    (true, "--receipt") => &[],
+                    (true, _) => &files[..position],
+                };
+                assert_eq!(
+                    made,
+                    {
+                        let mut expected = expected.to_vec();
+                        expected.sort();
+                        expected
+                    },
+                    "{what}"
+                );
+                for name in made {
+                    std::fs::remove_file(fixture.path(&name)).unwrap();
+                }
+            }
+        }
+    }
+    // A file that already has the long name of the receipt is not replaced.
+    let receipt = format!("{}.json", "n".repeat(220));
+    std::fs::write(fixture.path(&receipt), b"kept").unwrap();
+    let before = fixture.names();
+    let args = |output: &'static str, receipt: &str| {
+        let mut args: Vec<String> = ["render", "a.hwpx", "--pages", "1", "-o", output]
+            .map(String::from)
+            .into();
+        for (flag, file) in [
+            ("--layout-json", "l.json"),
+            ("--report", "r.json"),
+            ("--receipt", receipt),
+        ] {
+            args.extend([flag.to_string(), file.to_string()]);
+        }
+        args
+    };
+    let run = |args: Vec<String>| fixture.run(&args.iter().map(String::as_str).collect::<Vec<_>>());
+    assert!(!run(args("a.pdf", &receipt)).status.success());
+    assert_eq!(std::fs::read(fixture.path(&receipt)).unwrap(), b"kept");
+    assert_eq!(fixture.names(), before);
+}
+
 #[test]
 fn the_receipt_schema_is_pinned() {
     // Published contract: a change to v1 needs a new schema version, not a new digest.
