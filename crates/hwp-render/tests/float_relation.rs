@@ -3694,6 +3694,20 @@ fn x1_a_crossing_table_with_little_room_moves_whole_to_the_next_right_column() {
             got.len() == 1 && box_close(got[0], want),
             "X1 wrap {wrap}: want {want:?}, got {got:?}"
         );
+        // #1071: the paragraph has a row there too, without characters of the table.
+        let id = format!(".0.{CROSS_AT}");
+        let rows: Vec<_> = (segment_rows(&doc).1.rows.into_iter())
+            .filter(|row| row.kind == "para" && row.page > CROSS_PAGE && row.id.ends_with(&id))
+            .collect();
+        let [row] = rows.as_slice() else {
+            panic!("X1 wrap {wrap}: one row: {rows:?}");
+        };
+        let b = row.bbox.expect("a box");
+        assert!(
+            box_close((row.page, b.x0, b.y0, b.x1, b.y1), want),
+            "{row:?}"
+        );
+        assert_eq!(row.chars, None);
         assert!(
             !switched_keeps_the_fallback(|_| crossing_doc(400, 5.0, 100.0, wrap, &[])).is_empty(),
             "X1 wrap {wrap}: the section must stay measured"
