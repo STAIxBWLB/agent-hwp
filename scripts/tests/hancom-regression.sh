@@ -26,7 +26,8 @@ STUB_HWP="$REPO/scripts/tests/stub-hwp.sh"
 STUB_GEN="$REPO/scripts/tests/stub-generator.sh"
 INDEX_NAME='hancom-regression-index.json'
 
-ROOT="$(mktemp -d)"
+# Without it every path below would start at the root of the file system.
+ROOT="$(mktemp -d)" && [ -n "$ROOT" ] || { echo 'no temporary directory' >&2; exit 1; }
 trap 'rm -rf "$ROOT"' EXIT
 
 # Bash expands the value of BASH_ENV, so the path goes in a variable of its own.
@@ -236,7 +237,8 @@ echo 'observed' >"$dest/current/receipts/kept.txt"
 sleep 1 # a generation is named by the second
 status="$(run_gate "$dest")"
 after_target="$(readlink "$dest/current")"
-stray="$(find "$dest" -type l ! -path "$dest/current" | wc -l | tr -d ' ')"
+# From inside: `-path` takes a pattern, and the path of the temporary directory can hold a bracket.
+stray="$(cd "$dest" && find . -type l ! -path ./current | wc -l | tr -d ' ')"
 if [[ "$status" == '3' && "$before_target" != "$after_target" \
   && -f "$dest/current/$INDEX_NAME" && "$stray" == '0' \
   && -f "$dest/${before_target%/}/receipts/kept.txt" ]]; then
@@ -915,7 +917,7 @@ import sys
 gen, index_name = sys.argv[1:3]
 assert json.load(open(os.path.join(gen, index_name)))["font_manifest"] == "none"
 assert not os.path.exists(os.path.join(gen, "fonts"))
-for policy in glob.glob(os.path.join(gen, "*.policy.json")):
+for policy in glob.glob(os.path.join(glob.escape(gen), "*.policy.json")):
     assert "manifest" not in json.load(open(policy))["document"]["fonts"]
 PY
 then
@@ -953,7 +955,7 @@ for pin in expected:
     assert os.path.isfile(copied) and not os.path.islink(copied)
     assert hashlib.sha256(open(copied, "rb").read()).hexdigest() == pin["sha256"]
 assert sorted(os.listdir(os.path.join(gen, "fonts"))) == ["a-Regular.otf", "b-Regular.ttf", "c[wght].ttc"]
-policies = glob.glob(os.path.join(gen, "*.policy.json"))
+policies = glob.glob(os.path.join(glob.escape(gen), "*.policy.json"))
 assert policies
 for policy in policies:
     fonts = json.load(open(policy))["document"]["fonts"]
