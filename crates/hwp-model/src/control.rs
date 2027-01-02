@@ -888,6 +888,62 @@ impl Table {
     pub fn cell_margins(&self, cell: &Cell) -> [u16; 4] {
         cell.resolved_margins(self.default_cell_margins())
     }
+
+    /// The width Hangul lays each cell out at (#1022): that of its columns, or its own stored width
+    /// where that is larger or a column's width is not known. A column is as wide as the widest of
+    /// its cells that span one column.
+    pub fn cell_widths(&self) -> Vec<i32> {
+        let mut columns: Vec<i32> = Vec::new();
+        // A cell outside the declared grid belongs to no column of the table.
+        let single =
+            |cell: &&Cell| cell.col_span == 1 && cell.col < self.cols && cell.row < self.rows;
+        for cell in self.cells.iter().filter(single) {
+            let col = usize::from(cell.col);
+            if columns.len() <= col {
+                columns.resize(col + 1, 0);
+            }
+            columns[col] = cell.width.0.max(columns[col]);
+        }
+        // The width and the number of unknown columns before each column edge, so that a merged cell
+        // costs two lookups however many columns it spans.
+        let mut edges = vec![(0i64, 0usize)];
+        let (mut sum, mut unknown) = (0, 0);
+        for width in columns {
+            sum += i64::from(width);
+            unknown += usize::from(width <= 0);
+            edges.push((sum, unknown));
+        }
+        let width = |cell: &Cell| {
+            let first = usize::from(cell.col);
+            let last = first + usize::from(cell.col_span.max(1));
+            let columns = match (edges.get(first), edges.get(last)) {
+                // A file can state any i32 as the width.
+                (Some(first), Some(last)) if first.1 == last.1 => {
+                    i32::try_from(last.0 - first.0).unwrap_or(i32::MAX)
+                }
+                _ => 0,
+            };
+            cell.width.0.max(columns)
+        };
+        self.cells.iter().map(width).collect()
+    }
+
+    /// The width between the left and right margins of each cell, the one its text is laid out in
+    /// (#1022). It depends on the table's margins and on the other cells of its columns too, so an
+    /// edit of another row can change it.
+    pub fn cell_text_widths(&self) -> Vec<i32> {
+        let defaults = self.default_cell_margins();
+        let cells = self.cells.iter().zip(self.cell_widths());
+        cells
+            .map(|(cell, width)| {
+                // The margins are resolved on a copy: identity writes need the stored ones.
+                let margins = cell.resolved_margins(defaults);
+                width
+                    .saturating_sub(i32::from(margins[0]) + i32::from(margins[1]))
+                    .max(1)
+            })
+            .collect()
+    }
 }
 
 impl Cell {
@@ -1801,6 +1857,58 @@ mod tests {
         assert_eq!(other.synth_attr(), 0x080a_2311);
         other.text_wrap = TextWrap::Through;
         assert_eq!(other.synth_attr(), 0x080a_2311);
+    }
+
+    /// #1022: a merged cell has the sum of its columns, unless a column is unknown (or outside the
+    /// table) or its own width is larger. Widths that add up past `i32` stop at its maximum.
+    #[test]
+    fn a_merged_cell_is_as_wide_as_its_known_columns() {
+        let cell = |col, col_span, width| Cell {
+            col,
+            col_span,
+            width: HwpUnit(width),
+            ..margin_cell([0; 4])
+        };
+        for (cells, expected) in [
+            (vec![(0, 1, 5), (1, 1, 7), (0, 2, 1)], vec![5, 7, 12]),
+            (
+                vec![(0, 1, 5), (0, 1, 9), (1, 1, 7), (0, 2, 20)],
+                vec![9, 9, 7, 20],
+            ),
+            // Column 1 has no cell of its own, or none with a width.
+            (
+                vec![(0, 1, 5), (2, 1, 7), (0, 3, 3), (2, 1, 1)],
+                vec![5, 7, 3, 7],
+            ),
+            (
+                vec![(0, 1, 5), (1, 1, 0), (2, 1, -7), (0, 2, 3), (1, 2, 4)],
+                vec![5, 0, 0, 3, 4],
+            ),
+            (
+                vec![(0, 1, 5), (0, 2, 3), (4, 1, 6), (9, 3, 2)],
+                vec![5, 3, 6, 2],
+            ),
+            (
+                vec![(0, 1, i32::MAX), (1, 1, i32::MAX), (0, 2, 3)],
+                vec![i32::MAX; 3],
+            ),
+        ] {
+            let mut table = margin_table([0; 4]);
+            table.cols = 5;
+            table.cells = cells
+                .iter()
+                .map(|&(col, span, width)| cell(col, span, width))
+                .collect();
+            assert_eq!(table.cell_widths(), expected, "{cells:?}");
+        }
+        // The table declares one column: the cell at column 1 is no part of the merged cell.
+        let mut table = margin_table([0; 4]);
+        table.cells = vec![cell(0, 1, 4000), cell(1, 1, 6000), cell(0, 2, 4000)];
+        assert_eq!(table.cell_widths(), [4000, 6000, 4000]);
+        // It declares one row: a cell below it does not widen the column.
+        table.cells = vec![cell(0, 1, 4000), cell(0, 1, 8000)];
+        table.cells[1].row = table.rows;
+        assert_eq!(table.cell_widths(), [4000, 8000]);
     }
 
     fn margin_table(inner: [u16; 4]) -> Table {

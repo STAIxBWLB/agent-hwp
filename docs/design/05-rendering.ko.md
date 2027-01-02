@@ -225,7 +225,7 @@ v_pos += line_advance
 
 ### 2.4 표 높이 (`table_height`, `fill_nested`, `para_line_block`)
 
-`fill_nested`가 먼저 셀/글상자 내부 문단의 줄배치를 채운다(셀 폭 = `cell.width - margins[0] - margins[1]`, 셀마다 v_pos 리셋, `content_h=i32::MAX`로 페이지 분할 없음. 글자 여백을 밝힌 HWPX 도형은 그 여백 사이의 폭을 쓰며 묶음의 자식은 저마다 자기 폭을 쓴다. 그 밖의 글상자는 `gso_shapes[0].w - 566`). 캐시가 전혀 없는 목록은 이웃 문단과 같은 임시 합성으로 그리지만, 빈 문단만은 합성하지 않는다: 그래서 `marker_for_render`에 닿지 않아 보이지 않는 목록 번호를 소비하지 않고, 대신 줄 하나는 그대로 소유한다. 그 줄이 흐름 커서를 `paragraph_metrics`만큼 전진시키고, 그 줄 하단이 행이 재는 값이 된다(셀의 마지막 문단일 때도 마찬가지다)([#422](https://github.com/STAIxBWLB/agent-hwp/issues/422)).
+`fill_nested`가 먼저 셀/글상자 내부 문단의 줄배치를 채운다(셀의 글 폭 = 셀이 걸친 열의 폭(저장된 셀 폭이 더 크면 그 폭)에서 그 셀에 적용되는 좌우 여백을 뺀 값이며, 두 규칙은 [07-hangul-compat-rules.ko.md](07-hangul-compat-rules.ko.md)에 있다(#1022). 셀마다 v_pos 리셋, `content_h=i32::MAX`로 페이지 분할 없음. 글자 여백을 밝힌 HWPX 도형은 그 여백 사이의 폭을 쓰며 묶음의 자식은 저마다 자기 폭을 쓴다. 그 밖의 글상자는 `gso_shapes[0].w - 566`). 캐시가 전혀 없는 목록은 이웃 문단과 같은 임시 합성으로 그리지만, 빈 문단만은 합성하지 않는다: 그래서 `marker_for_render`에 닿지 않아 보이지 않는 목록 번호를 소비하지 않고, 대신 줄 하나는 그대로 소유한다. 그 줄이 흐름 커서를 `paragraph_metrics`만큼 전진시키고, 그 줄 하단이 행이 재는 값이 된다(셀의 마지막 문단일 때도 마찬가지다)([#422](https://github.com/STAIxBWLB/agent-hwp/issues/422)).
 
 표 높이 공식(정품 실측 도출):
 ```

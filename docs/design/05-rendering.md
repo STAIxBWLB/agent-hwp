@@ -601,8 +601,10 @@ the standard flag value of a genuine body line.
 
 ### 2.4 Table height (`table_height`, `fill_nested`, `para_line_block`)
 
-`fill_nested` first fills the line layout of paragraphs inside cells and text boxes (cell width is
-`cell.width - margins[0] - margins[1]`, v_pos resets per cell, and `content_h=i32::MAX` disables page
+`fill_nested` first fills the line layout of paragraphs inside cells and text boxes (a cell's
+text width is the width of its columns, or its own stored width where that is larger, less the left
+and right margins that apply to it, as [07-hangul-compat-rules.md](07-hangul-compat-rules.md)
+defines both (#1022); v_pos resets per cell, and `content_h=i32::MAX` disables page
 splitting; an HWPX shape that states its text margins
 uses the width between them, each child of a group its own, and any other text box uses
 `gso_shapes[0].w - 566`). A wholly cache-less list is drawn through
