@@ -2725,6 +2725,13 @@ fn layout_document_pages(
                         let text = crate::lineseg::paragraph_metrics(doc, para).height;
                         (height as f32 / 100.0, text as f32 / 100.0)
                     });
+                    // A table that has just moved to this column needs no room for the space before
+                    // its paragraph, which the synthesized lines drop there.
+                    let table_top = if body_overflow {
+                        top - geom.spacing_top
+                    } else {
+                        top
+                    };
                     for (i, line) in lines.iter().enumerate() {
                         let start_item = line.start;
                         let mut opens_page = None;
@@ -2732,7 +2739,7 @@ fn layout_document_pages(
                         let room = table_room
                             .map_or(empty_line, |(table, text)| table.min(empty_line).max(text));
                         let line_end = match table_room {
-                            Some(_) => top + dy + room,
+                            Some(_) => table_top + dy + room,
                             None => line.baseline + dy + line.descent(max_size),
                         };
                         // The empty line of an inline table can end where the table does.
@@ -2744,10 +2751,15 @@ fn layout_document_pages(
                             }
                         };
                         let overflows = past_body(line_end);
+                        // Added in the order of `line_end`: text is compared without rounding.
+                        let next_column_end = match table_room {
+                            Some(_) => region_top + room,
+                            None => region_top + line.ascent(max_size) + line.descent(max_size),
+                        };
                         if (lines_in_band > 0 || band_has_content) && overflows {
                             if switched_columns
                                 && band + 1 < col_count
-                                && (!flowing || !past_body(region_top + room))
+                                && (!flowing || !past_body(next_column_end))
                             {
                                 band += 1;
                             } else {
@@ -18480,8 +18492,14 @@ mod inline_table_anchor_cursor_tests {
     /// line fits there, also when an empty text line does not.
     #[test]
     fn a_short_inline_table_opens_the_next_column_with_room_for_its_line() {
-        for (room, page) in [(1550, false), (1000, false), (900, true)] {
+        for (room, space, page) in [
+            (1550, 0, false),
+            (1000, 0, false),
+            (900, 0, true),
+            (1550, 709, false),
+        ] {
             let (mut doc, strip) = short_table_document(2);
+            let space_before = |doc, strip| with_space_before((doc, strip), space).0;
             for (at, count) in [(0, 1), (strip - 1, 2)] {
                 let columns = super::cached_equation_flow_tests::keep_columns(count);
                 doc.sections[0].paragraphs[at]
@@ -18493,6 +18511,7 @@ mod inline_table_anchor_cursor_tests {
             for shape in &mut doc.header.para_shapes {
                 (shape.spacing_top, shape.spacing_bottom) = (0, 0);
             }
+            doc = space_before(doc, strip);
             let mut small = doc.header.char_shapes[0].clone();
             small.base_size = 500;
             doc.header.char_shapes.push(small);
@@ -18522,6 +18541,56 @@ mod inline_table_anchor_cursor_tests {
             assert_eq!(pages.0, pages.1, "{room}");
             assert_eq!(pages.0 > 0, page, "{room}: {pages:?}");
         }
+    }
+
+    /// Two lines of 9 pt text, in columns exactly one line of 14.4 high, stand side by side.
+    #[test]
+    fn a_line_as_high_as_the_next_column_stays_in_it() {
+        let mut doc = hwp_convert::from_markdown(&["A"; 46].join("\n\n"));
+        for shape in &mut doc.header.para_shapes {
+            (shape.line_spacing_type, shape.line_spacing) = (0, 160);
+            (shape.spacing_top, shape.spacing_bottom) = (0, 0);
+        }
+        let mut small = doc.header.char_shapes[0].clone();
+        small.base_size = 900;
+        doc.header.char_shapes.push(small);
+        let small = hwp_model::CharShapeId(doc.header.char_shapes.len() as u16 - 1);
+        let paras = &mut doc.sections[0].paragraphs;
+        for para in &mut paras[44..] {
+            para.char_shape_runs = vec![(0, small)];
+        }
+        for para in &mut *paras {
+            para.line_segs.clear();
+        }
+        let Control::SectionDef(def) = &mut paras[0].controls[0] else {
+            panic!("the first control defines the section");
+        };
+        let page = def.page.as_mut().expect("page");
+        (page.height.0, page.margin_top.0, page.margin_bottom.0) = (84189, 5670, 5670);
+        (page.margin_header.0, page.margin_footer.0) = (0, 0);
+        for (at, count) in [(0, 1), (44, 2)] {
+            let columns = super::cached_equation_flow_tests::keep_columns(count);
+            paras[at]
+                .controls
+                .push(super::cached_equation_flow_tests::column_control(columns));
+        }
+        // 43 lines of 1600, then one of 1000 with 473 before it, which ends at 70273.
+        let (mut doc, _) = with_space_before((doc, 43), 473);
+        let mut store = crate::fonts::tests::isolated_layout_font(&mut doc);
+        let mut warnings = crate::RenderIssueAccumulator::new();
+        let (pages, map) = layout_document_with_segments(&doc, &mut store, &mut warnings);
+        let boxes: Vec<_> = [44, 45]
+            .map(|at| {
+                let row = map
+                    .rows
+                    .iter()
+                    .find(|r| r.id.ends_with(&format!(".0.{at}")));
+                let row = row.expect("a row");
+                (row.page, row.bbox.expect("a box").y1)
+            })
+            .into();
+        assert_eq!(pages.pages.len(), 1, "{boxes:?}");
+        assert_eq!(boxes[0], boxes[1]);
     }
 
     /// #987: on a page that may hold footnotes the paragraph after a short table stays below the
