@@ -841,6 +841,35 @@ fn 글상자_hwpx출신_안전저하_텍스트보존() {
     assert!(!reread.plain_text().is_empty(), "유효 문서(빈 본문 아님)");
 }
 
+/// An empty text box is lost as a decoration, whether the reader gave it an empty list or none (#995).
+#[test]
+fn an_empty_text_box_is_reported_the_same_with_and_without_a_list() {
+    use hwp_model::{Control, HwpChar};
+
+    let [with, without] = [true, false].map(|list| {
+        let mut doc = hwp_convert::from_markdown("text");
+        doc.meta.source_format = "hwpx".to_string();
+        let mut gso = text_box(Vec::new());
+        if !list {
+            gso.paragraph_lists.clear();
+        }
+        let para = &mut doc.sections[0].paragraphs[0];
+        para.chars.push(HwpChar::ExtCtrl {
+            code: 11,
+            ctrl_id: *b"rect",
+            payload: vec![0; 12],
+            ctrl_index: Some(para.controls.len() as u32),
+        });
+        para.controls.push(Control::Generic(gso));
+        let out = tmp(&format!("empty_box_{list}.hwp"));
+        let options = hwp5::WriteOptions::default();
+        let report = hwp5::write_document_with_report(&doc, &out, &options).unwrap();
+        (report.warnings, report.preservation)
+    });
+    assert_eq!(with, without);
+    assert!(!with.1.is_lossless(), "the lost box is reported");
+}
+
 /// A text box taken out of a paragraph takes its eight units along, so the later line and the later
 /// style run still start at the same character (#1009).
 #[test]

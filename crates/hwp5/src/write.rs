@@ -2568,9 +2568,20 @@ fn generic_payload_is_unwritable(generic: &hwp_model::GenericControl) -> bool {
 /// Hoists unsupported HWPX text-box and caption content into the body without a shape wrapper.
 /// Caption reparenting retains the typed wrapper loss. Leave content-free decorations for stripping.
 /// Recurse through emitted cells, paragraph lists and captions, never raw extraction mirrors.
+///
+/// A caller that lays out the lines itself does this first ([`hoist_unwritable_text`]), so that the
+/// moved paragraphs get the lines of their new place (#995).
 fn degrade_hwpx_gso(doc: &mut Document, warnings: &mut WriteReport) {
     for section in &mut doc.sections {
         degrade_hwpx_gso_list(&mut section.paragraphs, warnings);
+    }
+}
+
+/// The step of the writer that moves the text of boxes and captions it cannot write into the text
+/// around them, for a caller that lays out the lines before it writes.
+pub fn hoist_unwritable_text(doc: &mut Document, report: &mut WriteReport) {
+    if doc.meta.source_format != "hwp5" || has_synthesizable_gso(doc) {
+        degrade_hwpx_gso(doc, report);
     }
 }
 
@@ -2617,8 +2628,10 @@ fn degrade_hwpx_gso_list(paras: &mut Vec<Paragraph>, warnings: &mut WriteReport)
             if !g.raw_children.is_empty() || !g.data.is_empty() {
                 continue;
             }
-            let text_box =
-                g.ctrl_id != *b"gso " && !g.gso_shapes.is_empty() && !g.paragraph_lists.is_empty();
+            // An empty text box is a decoration, whose loss stripping reports.
+            let text_box = g.ctrl_id != *b"gso "
+                && !g.gso_shapes.is_empty()
+                && (g.paragraph_lists.iter()).any(|list| !list.paragraphs.is_empty());
             let caption = g.caption.as_ref().filter(|caption| {
                 !caption.paragraphs.is_empty() && (text_box || generic_payload_is_unwritable(g))
             });
@@ -2645,6 +2658,10 @@ fn degrade_hwpx_gso_list(paras: &mut Vec<Paragraph>, warnings: &mut WriteReport)
                 warnings.warning("HWPX 도형 캡션을 본문으로 옮김(원래 개체·캡션 배치 보존 불가)");
             }
             removed.push(i as u32);
+        }
+        // Lines of the box start at its top and are as wide as the box.
+        for para in &mut hoisted {
+            para.line_segs.clear();
         }
         if !removed.is_empty() {
             let mut kept = Vec::with_capacity(p.controls.len());

@@ -112,10 +112,16 @@ synthesize     = synth_pictures || synth_gso || opts.edited
   shape records). **A picture newly inserted by editing** must be synthesized even for an hwp5 origin,
   or strip drops it.
 - `has_synthesizable_gso`: true when a control has `ctrl_id != "gso "` yet carries `gso_shapes`
-  (a structured shape created by the hwpx reader).
+  (a structured shape created by the hwpx reader), or cannot be written but has a caption, whose text
+  moves into the body (#995).
 - `opts.edited`: an hwp5 original was read, modified and is being written back. Picture
   re-synthesis (`synthesize_pictures`) is **not** done (the shape records already exist), but the
   paragraph invariants and line layout must be re-established.
+
+Before either drawing pass, `fill_section_head_foot` fills the missing list headers of headers and
+footers and the paragraph of an empty list (#995). When the CLI lays out the lines, it fills the empty
+lists and moves the text of unwritable boxes and captions first (`hoist_unwritable_text`), so the moved
+paragraphs get lines at their new place.
 
 ### What happens when synthesize = true (the synthesis path)
 

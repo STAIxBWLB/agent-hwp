@@ -157,6 +157,9 @@ pub fn parse_section(xml: &str) -> Result<(Section, Vec<String>)> {
                     .paragraphs
                     .push(parse_paragraph(&mut reader, &e, &mut warnings)?);
             }
+            Event::Empty(e) if e.local_name().as_ref().as_bytes() == b"p" => {
+                section.paragraphs.push(paragraph_header(&e));
+            }
             Event::Eof => break,
             _ => {}
         }
@@ -1460,6 +1463,9 @@ fn parse_caption(
     };
     loop {
         match next_event(reader)? {
+            Event::Empty(e) if e.local_name().as_ref().as_bytes() == b"p" => {
+                caption.paragraphs.push(paragraph_header(&e));
+            }
             Event::Start(e) => match e.local_name().as_ref().as_bytes() {
                 b"subList" => match attr(&e, "textDirection").as_deref() {
                     Some("VERTICAL") => caption.direction = CaptionDirection::Vertical,
@@ -3123,9 +3129,29 @@ mod image_fill_tests {
         }
     }
 
-    /// #995: a paragraph in a text box reads the same with one tag as with two.
+    /// #995: a paragraph in the body, a caption or a text box reads the same with one tag as with two.
     #[test]
-    fn a_self_closing_paragraph_of_a_text_box_is_read() {
+    fn a_self_closing_paragraph_is_read_in_every_list() {
+        let read = |blank: &str| {
+            let text = r#"<hp:p styleIDRef="2"><hp:run><hp:t>b</hp:t></hp:run></hp:p>"#;
+            let xml = format!(
+                r#"<hs:sec><hp:p><hp:run><hp:container id="1"><hp:sz width="6000" height="2400"/><hp:pos treatAsChar="1"/><hp:caption side="BOTTOM"><hp:subList>{blank}{text}</hp:subList></hp:caption></hp:container></hp:run></hp:p>{blank}{text}</hs:sec>"#
+            );
+            let (mut section, _) = parse_section(&xml).unwrap();
+            let Control::Generic(group) = section.paragraphs[0].controls.remove(0) else {
+                panic!("{xml}")
+            };
+            (
+                group.caption.unwrap().paragraphs,
+                section.paragraphs.split_off(1),
+            )
+        };
+        let single = read(r#"<hp:p styleIDRef="3"/>"#);
+        for list in [&single.0, &single.1] {
+            let styles = list.iter().map(|para| para.style.0);
+            assert_eq!(styles.collect::<Vec<_>>(), [3, 2]);
+        }
+        assert_eq!(single, read(r#"<hp:p styleIDRef="3"></hp:p>"#));
         let read = |blank: &str| {
             let xml = format!(
                 r#"<hs:sec><hp:p><hp:run><hp:rect id="1"><hp:sz width="6000" height="2400"/><hp:pos treatAsChar="1"/><hp:drawText><hp:subList vertAlign="CENTER">{blank}<hp:p styleIDRef="2"><hp:run><hp:t>b</hp:t></hp:run></hp:p></hp:subList></hp:drawText></hp:rect></hp:run></hp:p></hs:sec>"#

@@ -148,6 +148,37 @@ fn a_merge_writes_blank_cells_and_plain_captions_in_both_orders() {
     }
 }
 
+/// The text of a box that the `.hwp` cannot hold moves below its paragraph, and its lines with it: they
+/// do not start again at the top, which reads as a page break (#995).
+#[test]
+fn a_moved_text_box_has_the_lines_of_its_new_place() {
+    let dir = temp_path::TempPath::new("ahwp-moved-box", "dir");
+    std::fs::create_dir(&*dir).unwrap();
+    let spec = json!({"version": "2.0",
+        "document": {"version": "1.0", "sections": [{"blocks":
+            [paragraph("first"), paragraph("second"), paragraph("third")]}]},
+        "visuals": [{"id": "box", "location": {"section": 0, "paragraph": 2},
+            "policy": {"hwpx": "required_native"}, "alt": "A box.", "width_mm": 60, "height_mm": 24,
+            "content": {"type": "text_box", "text": "one\ntwo", "fill": "#F2F4F7", "border": "#344054"}}]});
+    std::fs::write(dir.join("spec.json"), spec.to_string()).unwrap();
+    ahwp(&dir, &["compose", "spec.json", "-o", "box.hwpx"]);
+    ahwp(&dir, &["convert", "box.hwpx", "-o", "box.hwp"]);
+    let document = hwp5::read_document(&dir.join("box.hwp")).unwrap().document;
+    let text = document.plain_text();
+    let at = |word: &str| text.find(word).unwrap_or_else(|| panic!("{word}: {text}"));
+    assert!(
+        at("second") < at("one") && at("two") < at("third"),
+        "{text}"
+    );
+    let tops: Vec<i32> = (document.sections[0].paragraphs.iter())
+        .flat_map(|para| &para.line_segs)
+        .map(|line| line.v_pos)
+        .collect();
+    let lined = |para: &hwp_model::Paragraph| !para.line_segs.is_empty();
+    assert!(document.sections[0].paragraphs.iter().all(lined));
+    assert!(tops.is_sorted_by(|a, b| a < b), "{tops:?}");
+}
+
 /// A header, footer or note whose list is empty in the `.hwpx`, or in the JSON of one, has a
 /// paragraph with a line in the `.hwp`, as every list of Hangul has (#995).
 #[test]

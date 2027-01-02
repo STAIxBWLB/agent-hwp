@@ -81,8 +81,10 @@ synthesize     = synth_pictures || synth_gso || opts.edited
 ```
 
 - `has_synthesizable_picture`: `extras`가 빈 `Picture`(=hwp5 도형 레코드 미보유)가 있으면 참. **편집으로 새로 삽입된 그림**은 출처가 hwp5여도 합성해야 strip에 드롭되지 않는다.
-- `has_synthesizable_gso`: `ctrl_id != "gso "` 인데 `gso_shapes`가 있는(hwpx reader가 만든 구조화 도형) 컨트롤이 있으면 참.
+- `has_synthesizable_gso`: `ctrl_id != "gso "` 인데 `gso_shapes`가 있는(hwpx reader가 만든 구조화 도형) 컨트롤이 있거나, 쓸 수 없는데 캡션이 있어 그 텍스트를 본문으로 옮길 컨트롤이 있으면 참(#995).
 - `opts.edited`: hwp5 원본을 읽었으나 내용을 바꿔 다시 쓰는 경우. 그림 재합성(`synthesize_pictures`)은 **하지 않으나**(이미 도형 레코드 보유) 문단 불변식·줄 배치는 다시 세워야 한다.
+
+두 그리기 단계 전에 `fill_section_head_foot`이 머리말·꼬리말의 빈 리스트 헤더와 빈 리스트의 문단을 채운다(#995). CLI가 줄을 배치할 때는 먼저 빈 리스트를 채우고 쓸 수 없는 글상자와 캡션의 텍스트를 옮겨(`hoist_unwritable_text`), 옮긴 문단이 새 자리의 줄을 갖게 한다.
 
 ### synthesize=true (합성 경로)일 때 하는 일
 
