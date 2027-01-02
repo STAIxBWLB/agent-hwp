@@ -327,7 +327,7 @@ hwpx reader가 만든 도형(`ctrl_id != "gso "` + `gso_shapes` 보유)은 hwp5 
   typed loss report의 `OpaqueControlUnrepresentable`을 유지하므로 `--strict`는 공개를 거부한다.
 - **순수 장식(본문·캡션 내용 없음)**: `strip_unwritable_pictures`가 드롭한다.
 
-hoist 시 제거된 컨트롤의 ExtCtrl 문자를 `chars.retain`으로 삭제하고 남은 `ctrl_index`를 재매핑한다(strip과 동일 로직). `synth.rs`의 `글상자_hwpx출신_안전저하_텍스트보존`이 회귀 방지.
+hoist 시 `remove_chars_rebasing`이 제거된 컨트롤의 ExtCtrl 문자를 삭제하고 그 뒤의 글자 모양·줄 시작 위치를 함께 옮기며, 남은 `ctrl_index`를 재매핑한다(strip과 동일 로직). 글상자 문단이 들어간 목록은 문단 수를 다시 적는다. `synth.rs`의 `글상자_hwpx출신_안전저하_텍스트보존`이 회귀 방지.
 
 ---
 

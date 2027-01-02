@@ -1771,6 +1771,13 @@ fn collect_sub_lists(
                     depth += 1;
                 }
             }
+            // `<hp:subList/>` is a list without a paragraph, as `<hp:subList></hp:subList>` is.
+            Event::Empty(e) if e.local_name().as_ref().as_bytes() == b"subList" => {
+                generic.paragraph_lists.push(ParagraphList {
+                    header_data: Vec::new(),
+                    paragraphs: Vec::new(),
+                });
+            }
             Event::End(e) if e.local_name().as_ref().as_bytes() == end_name => {
                 depth -= 1;
                 if depth == 0 {
@@ -3098,6 +3105,31 @@ mod image_fill_tests {
             })
             .expect("shape control");
         assert_eq!(shape.text_margins, Some([1417, 567, 283, 141]));
+    }
+
+    /// #995: a header or note whose list is written `<hp:subList/>` keeps an empty list, as one with
+    /// both tags does, and the text after it is read.
+    #[test]
+    fn a_self_closing_list_is_an_empty_list() {
+        for (open, close) in [
+            (r#"<hp:header id="0" applyPageType="BOTH">"#, "</hp:header>"),
+            (r#"<hp:footNote number="1">"#, "</hp:footNote>"),
+        ] {
+            for list in ["<hp:subList/>", "<hp:subList></hp:subList>"] {
+                let xml = format!(
+                    r#"<hs:sec><hp:p><hp:run><hp:ctrl>{open}{list}{close}</hp:ctrl><hp:t>a</hp:t></hp:run></hp:p></hs:sec>"#
+                );
+                let (section, _) = parse_section(&xml).unwrap();
+                let Control::Generic(control) = &section.paragraphs[0].controls[0] else {
+                    panic!("{xml}")
+                };
+                let paragraphs: Vec<_> = (control.paragraph_lists.iter())
+                    .map(|list| list.paragraphs.len())
+                    .collect();
+                assert_eq!(paragraphs, [0], "{xml}");
+                assert_eq!(section.paragraphs[0].plain_text(), "a");
+            }
+        }
     }
 
     /// #672: a note's own `hp:autoNum` keeps its kind, number and format. The expected payloads
