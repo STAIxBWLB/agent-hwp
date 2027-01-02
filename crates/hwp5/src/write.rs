@@ -1198,8 +1198,9 @@ fn restore_legacy_note_xmlns(doc: &mut Document) {
     }
 }
 
-/// Whether the writer creates HWP5 records for the pictures and headers of `doc`: always for
-/// another source format, and for an HWP5 source only once it holds a new picture or equation.
+/// Whether the writer creates HWP5 records for the pictures of `doc`: always for another source
+/// format, and for an HWP5 source only once it holds a new picture or equation. The list headers of
+/// headers and footers do not depend on it ([`fill_section_head_foot`]).
 fn synthesizes_pictures(doc: &Document) -> bool {
     doc.meta.source_format != "hwp5" || has_synthesizable_picture_or_equation(doc, true)
 }
@@ -2679,21 +2680,31 @@ fn degrade_hwpx_gso_list(paras: &mut Vec<Paragraph>, warnings: &mut WriteReport)
     *paras = out;
 }
 
-/// Recursively checks for HWPX-origin structured shapes: non-gso ctrl_id plus gso_shapes.
+/// Recursively checks for HWPX-origin structured shapes: non-gso ctrl_id plus gso_shapes. Looks in
+/// the lists that [`degrade_hwpx_gso_list`] visits, captions included.
 fn has_synthesizable_gso(doc: &Document) -> bool {
     fn in_para(p: &Paragraph) -> bool {
-        p.controls.iter().any(|c| match c {
-            Control::Generic(g) => {
-                (g.ctrl_id != *b"gso " && !g.gso_shapes.is_empty())
-                    || g.paragraph_lists
+        p.controls.iter().any(|c| {
+            let caption = match c {
+                Control::Table(t) => t.caption.as_ref(),
+                Control::Picture(p) => p.caption.as_ref(),
+                Control::Generic(g) if g.raw_children.is_empty() => g.caption.as_ref(),
+                _ => None,
+            };
+            caption.is_some_and(|caption| caption.paragraphs.iter().any(in_para))
+                || match c {
+                    Control::Generic(g) => {
+                        (g.ctrl_id != *b"gso " && !g.gso_shapes.is_empty())
+                            || g.paragraph_lists
+                                .iter()
+                                .any(|l| l.paragraphs.iter().any(in_para))
+                    }
+                    Control::Table(t) => t
+                        .cells
                         .iter()
-                        .any(|l| l.paragraphs.iter().any(in_para))
-            }
-            Control::Table(t) => t
-                .cells
-                .iter()
-                .any(|cell| cell.paragraphs.iter().any(in_para)),
-            _ => false,
+                        .any(|cell| cell.paragraphs.iter().any(in_para)),
+                    _ => false,
+                }
         })
     }
     doc.sections
@@ -3159,7 +3170,7 @@ pub fn section_page_def(section: &Section) -> Option<hwp_model::PageDef> {
         })
 }
 
-/// The LIST_HEADER [`synthesize_pictures`] gives a head/foot list that has none: text width is
+/// The LIST_HEADER [`fill_section_head_foot`] gives a head/foot list that has none: text width is
 /// the body width, text height the header/footer margin, and the list attribute is 0 as in
 /// genuine headers. `None` for any other control.
 pub fn synthesized_head_foot_list_header(

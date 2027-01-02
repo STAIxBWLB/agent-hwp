@@ -3167,11 +3167,18 @@ fn a_hwp_header_list_states_the_width_of_the_body() {
             input["sections"][0]["header"] = json!({"default":[para("Header")]});
             input["sections"][0]["footer"] = json!({"default":[para("One"), para("Two")]});
             let lists = written(&compose(&dir, &input, "header.hwpx"));
-            // Values that came from a `.hwp` stay as they are.
-            assert_eq!(
-                written(&hwp5::read_document(&path).unwrap().document),
-                lists
-            );
+            // Values that came from a `.hwp` stay as they are, also when they do not fit its page.
+            let mut native = hwp5::read_document(&path).unwrap().document;
+            for control in native.sections[0]
+                .paragraphs
+                .iter_mut()
+                .flat_map(|p| &mut p.controls)
+            {
+                if let Control::SectionDef(def) = control {
+                    def.page.as_mut().unwrap().margin_left.0 += 1000;
+                }
+            }
+            assert_eq!(written(&native), lists);
             lists
         });
         assert_eq!(lists[0], lists[1], "{orientation}");

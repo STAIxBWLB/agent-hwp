@@ -30,7 +30,7 @@ fn paragraph(text: &str) -> Value {
 #[test]
 fn a_merge_of_both_formats_sizes_every_header_and_footer_list() {
     let dir = temp_path::TempPath::new("ahwp-merge-head-foot", "dir");
-    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir(&*dir).unwrap();
     for (name, text) in [("a.hwp", "first"), ("b.hwpx", "second")] {
         let spec = json!({"version": "1.0", "sections": [{
             "header": {"default": [paragraph(&format!("{text} header"))]},
@@ -76,5 +76,53 @@ fn a_merge_of_both_formats_sizes_every_header_and_footer_list() {
             }
         }
         assert_eq!(lists, 4, "{output}: a header and a footer from each input");
+    }
+}
+
+/// A header, footer or note whose list is empty in the `.hwpx` has a paragraph with a line in the
+/// `.hwp`, as every list of Hangul has (#995).
+#[test]
+fn an_empty_list_has_a_paragraph_with_a_line() {
+    let dir = temp_path::TempPath::new("ahwp-empty-list", "dir");
+    std::fs::create_dir(&*dir).unwrap();
+    std::fs::write(dir.join("note.md"), "A note[^1].\n\n[^1]: text\n").unwrap();
+    ahwp(&dir, &["new", "--from", "note.md", "-o", "note.hwpx"]);
+    let spec = json!({"version": "1.0", "sections": [{
+        "header": {"default": [paragraph("header")]},
+        "footer": {"default": [paragraph("footer")]},
+        "blocks": [paragraph("text")]
+    }]});
+    std::fs::write(dir.join("spec.json"), spec.to_string()).unwrap();
+    ahwp(&dir, &["compose", "spec.json", "-o", "head.hwpx"]);
+    for (input, count) in [("note.hwpx", 1), ("head.hwpx", 2)] {
+        let mut document = hwpx::read_document(&dir.join(input)).unwrap().document;
+        let mut emptied = 0;
+        let controls = document.sections[0].paragraphs.iter_mut();
+        for control in controls.flat_map(|p| &mut p.controls) {
+            if let Control::Generic(generic) = control {
+                for list in &mut generic.paragraph_lists {
+                    list.paragraphs.clear();
+                    emptied += 1;
+                }
+            }
+        }
+        assert_eq!(emptied, count, "{input}");
+        hwpx::write_document(&document, &dir.join("empty.hwpx")).unwrap();
+        ahwp(&dir, &["convert", "empty.hwpx", "-o", "empty.hwp"]);
+        let document = hwp5::read_document(&dir.join("empty.hwp"))
+            .unwrap()
+            .document;
+        let lists: Vec<_> = (document.sections[0].paragraphs.iter())
+            .flat_map(|para| &para.controls)
+            .filter_map(|control| match control {
+                Control::Generic(generic) => generic.paragraph_lists.first(),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(lists.len(), count, "{input}");
+        for list in lists {
+            let lines: Vec<_> = list.paragraphs.iter().map(|p| p.line_segs.len()).collect();
+            assert_eq!(lines, [1], "{input}");
+        }
     }
 }

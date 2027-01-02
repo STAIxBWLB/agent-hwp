@@ -1788,6 +1788,18 @@ fn collect_sub_lists(
             _ => {}
         }
     }
+    // Every list of an HWP5 header, footer or note holds a paragraph with a line, so a list without
+    // one gets it here, before anything lays out its lines (#995).
+    if [&b"header"[..], b"footer", b"footNote", b"endNote"].contains(&end_name) {
+        for list in &mut generic.paragraph_lists {
+            if list.paragraphs.is_empty() {
+                list.paragraphs.push(Paragraph {
+                    char_shape_runs: vec![(0, CharShapeId(0))],
+                    ..Paragraph::default()
+                });
+            }
+        }
+    }
     Ok(())
 }
 
@@ -1803,6 +1815,9 @@ fn read_sub_list(reader: &mut XmlReader<'_>, warnings: &mut Vec<String>) -> Resu
             Event::Start(inner) if inner.local_name().as_ref().as_bytes() == b"p" => {
                 list.paragraphs
                     .push(parse_paragraph(reader, &inner, warnings)?);
+            }
+            Event::Empty(inner) if inner.local_name().as_ref().as_bytes() == b"p" => {
+                list.paragraphs.push(paragraph_header(&inner));
             }
             Event::End(inner) if inner.local_name().as_ref().as_bytes() == b"subList" => break,
             Event::Eof => break,
@@ -3107,15 +3122,23 @@ mod image_fill_tests {
         assert_eq!(shape.text_margins, Some([1417, 567, 283, 141]));
     }
 
-    /// #995: a header or note whose list is written `<hp:subList/>` keeps an empty list, as one with
-    /// both tags does, and the text after it is read.
+    /// #995: a header or note whose list names no paragraph gets a blank one, with one tag or two.
+    /// One written `<hp:p/>` is a paragraph with its own style. The text after the list is read.
     #[test]
-    fn a_self_closing_list_is_an_empty_list() {
+    fn a_list_without_a_paragraph_gets_a_blank_one() {
         for (open, close) in [
             (r#"<hp:header id="0" applyPageType="BOTH">"#, "</hp:header>"),
             (r#"<hp:footNote number="1">"#, "</hp:footNote>"),
         ] {
-            for list in ["<hp:subList/>", "<hp:subList></hp:subList>"] {
+            let text = r#"<hp:p styleIDRef="2"><hp:run><hp:t>b</hp:t></hp:run></hp:p>"#;
+            for (list, styles) in [
+                ("<hp:subList/>".to_string(), &[0][..]),
+                ("<hp:subList></hp:subList>".to_string(), &[0]),
+                (
+                    format!(r#"<hp:subList><hp:p styleIDRef="3"/>{text}</hp:subList>"#),
+                    &[3, 2],
+                ),
+            ] {
                 let xml = format!(
                     r#"<hs:sec><hp:p><hp:run><hp:ctrl>{open}{list}{close}</hp:ctrl><hp:t>a</hp:t></hp:run></hp:p></hs:sec>"#
                 );
@@ -3123,11 +3146,11 @@ mod image_fill_tests {
                 let Control::Generic(control) = &section.paragraphs[0].controls[0] else {
                     panic!("{xml}")
                 };
-                let paragraphs: Vec<_> = (control.paragraph_lists.iter())
-                    .map(|list| list.paragraphs.len())
+                let read: Vec<u16> = (control.paragraph_lists[0].paragraphs.iter())
+                    .map(|para| para.style.0)
                     .collect();
-                assert_eq!(paragraphs, [0], "{xml}");
-                assert_eq!(section.paragraphs[0].plain_text(), "a");
+                assert_eq!(read, styles, "{xml}");
+                assert!(section.paragraphs[0].plain_text().ends_with('a'), "{xml}");
             }
         }
     }
