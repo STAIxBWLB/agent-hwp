@@ -3227,8 +3227,9 @@ pub fn synthesized_head_foot_list_header(
 /// so the count of 1 that its LIST_HEADER will state is the number of paragraph records behind it
 /// (#995). A caller that lays out the lines itself does this first: the last paragraph of every list
 /// needs a line too (rule B3). A paragraph without a character shape, as `<hp:p/>` is read, gets the
-/// first one (rule A7); the paragraphs of an HWP5 source stay as they are.
-pub fn fill_empty_head_foot_lists(doc: &mut Document) {
+/// first one (rule A7). So does a table cell without a paragraph, which Hangul takes for damage (rule
+/// A6). The paragraphs and cells of an HWP5 source stay as they are.
+pub fn fill_empty_lists(doc: &mut Document) {
     fn fill(para: &mut Paragraph, native: bool) {
         if !native && para.char_shape_runs.is_empty() {
             para.char_shape_runs = vec![(0, hwp_model::CharShapeId(0))];
@@ -3239,9 +3240,12 @@ pub fn fill_empty_head_foot_lists(doc: &mut Document) {
             }
             match control {
                 Control::Table(table) => {
-                    let cells = table.cells.iter_mut();
-                    (cells.flat_map(|cell| &mut cell.paragraphs))
-                        .for_each(|para| fill(para, native));
+                    for cell in &mut table.cells {
+                        if !native && cell.paragraphs.is_empty() {
+                            cell.paragraphs.push(Paragraph::default());
+                        }
+                        (cell.paragraphs.iter_mut()).for_each(|para| fill(para, native));
+                    }
                 }
                 Control::Generic(g) if g.raw_children.is_empty() => {
                     let holds_text = matches!(&g.ctrl_id, b"head" | b"foot" | b"fn  " | b"en  ");
@@ -3266,10 +3270,10 @@ pub fn fill_empty_head_foot_lists(doc: &mut Document) {
 /// Fills the empty list headers of an HWPX-origin header or footer, with or without pictures in the
 /// document (#995): [`synthesized_head_foot_list_header`], or the plain template for a section that
 /// states no page, where no size is known. One that already holds values stays as it is. An empty list
-/// gets its paragraph first ([`fill_empty_head_foot_lists`]). The caller's semantic check applies the
+/// gets its paragraph first ([`fill_empty_lists`]). The caller's semantic check applies the
 /// same projection.
 pub fn fill_section_head_foot(doc: &mut Document) {
-    fill_empty_head_foot_lists(doc);
+    fill_empty_lists(doc);
     for section in &mut doc.sections {
         let page = section_page_def(section);
         for para in &mut section.paragraphs {

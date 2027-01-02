@@ -134,7 +134,7 @@ fn prepare_hwp_merge_input(document: &mut hwp_model::Document) {
         );
     }
     hwp5::write::ensure_para_shape_defaults(&mut document.header);
-    hwp5::write::fill_empty_head_foot_lists(document);
+    hwp5::write::fill_empty_lists(document);
 }
 
 /// `hwp merge` entry point. Resolves the password once and applies it uniformly

@@ -89,7 +89,8 @@ fn a_merge_writes_blank_cells_and_plain_captions_in_both_orders() {
     let dir = temp_path::TempPath::new("ahwp-merge-cell", "dir");
     std::fs::create_dir(&*dir).unwrap();
     let table = json!({"type": "table", "columns": [{"width_mm": 40}],
-        "rows": [{"height_mm": 10, "cells": [{"blocks": [paragraph("CELL")]}]}]});
+        "rows": [{"height_mm": 10, "cells": [{"blocks": [paragraph("CELL")]}]},
+            {"height_mm": 10, "cells": [{"blocks": [paragraph("REMOVED")]}]}]});
     for (name, blocks) in [
         ("cover.hwp", json!([paragraph("cover")])),
         ("full.hwpx", json!([paragraph("form"), table])),
@@ -114,6 +115,12 @@ fn a_merge_writes_blank_cells_and_plain_captions_in_both_orders() {
             let start = xml[..text].rfind("<hp:p ").unwrap();
             let end = text + xml[text..].find("</hp:p>").unwrap() + "</hp:p>".len();
             let group = r#"<hp:p paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0"><hp:container id="1"><hp:sz width="6000" height="2400"/><hp:pos treatAsChar="1" vertOffset="0" horzOffset="0"/><hp:caption side="BOTTOM" gap="240" lastWidth="3200"><hp:subList><hp:p paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0"><hp:t>group caption</hp:t></hp:run></hp:p></hp:subList></hp:caption></hp:container></hp:run></hp:p>"#;
+            // The list of the other cell has one tag and no paragraph.
+            let none = xml.find("REMOVED").unwrap();
+            let open = xml[..none].rfind("<hp:subList").unwrap();
+            let shut = none + xml[none..].find("</hp:subList>").unwrap() + "</hp:subList>".len();
+            assert!(end < open, "setup: {xml}");
+            let xml = format!("{}<hp:subList/>{}", &xml[..open], &xml[shut..]);
             let close = xml.rfind("</hs:sec>").unwrap();
             bytes = format!(
                 "{}<hp:p paraPrIDRef=\"0\" styleIDRef=\"0\"/>{}{group}{}",
@@ -136,14 +143,18 @@ fn a_merge_writes_blank_cells_and_plain_captions_in_both_orders() {
         let cells: Vec<_> = (document.sections.iter().flat_map(|s| &s.paragraphs))
             .flat_map(|para| &para.controls)
             .filter_map(|control| match control {
-                Control::Table(table) => Some(&table.cells[0].paragraphs),
+                Control::Table(table) => Some(&table.cells),
                 _ => None,
             })
+            .flatten()
             .collect();
-        assert_eq!(cells.len(), 1, "{output}");
-        assert_eq!(cells[0].len(), 1, "{output}");
-        assert_eq!(cells[0][0].plain_text().trim(), "", "setup: {output}");
-        assert_eq!(cells[0][0].char_shape_runs.len(), 1, "{output}");
+        assert_eq!(cells.len(), 2, "{output}");
+        for cell in cells {
+            assert_eq!(cell.paragraphs.len(), 1, "{output}");
+            let para = &cell.paragraphs[0];
+            assert_eq!(para.plain_text().trim(), "", "setup: {output}");
+            assert_eq!(para.char_shape_runs.len(), 1, "{output}");
+        }
         assert!(document.plain_text().contains("group caption"), "{output}");
     }
 }
@@ -185,7 +196,8 @@ fn a_moved_text_box_has_the_lines_of_its_new_place() {
 fn an_empty_list_has_a_paragraph_with_a_line() {
     let dir = temp_path::TempPath::new("ahwp-empty-list", "dir");
     std::fs::create_dir(&*dir).unwrap();
-    std::fs::write(dir.join("note.md"), "A note[^1].\n\n[^1]: text\n").unwrap();
+    let note = "A note[^1].\n\n| a | b |\n|---|---|\n| c | d |\n\n[^1]: text\n";
+    std::fs::write(dir.join("note.md"), note).unwrap();
     ahwp(&dir, &["new", "--from", "note.md", "-o", "note.hwpx"]);
     let spec = json!({"version": "1.0", "sections": [{
         "header": {"default": [paragraph("header")]},
@@ -218,6 +230,19 @@ fn an_empty_list_has_a_paragraph_with_a_line() {
         ahwp(&dir, &["new", "--from", "empty.json", "-o", "json.hwp"]);
         for output in ["empty.hwp", "json.hwp"] {
             let document = hwp5::read_document(&dir.join(output)).unwrap().document;
+            for control in (document.sections[0].paragraphs.iter()).flat_map(|p| &p.controls) {
+                let Control::Table(table) = control else {
+                    continue;
+                };
+                assert_eq!(table.cells.len(), 4, "{output}");
+                for cell in &table.cells {
+                    assert_eq!(cell.paragraphs.len(), 1, "{output}");
+                    let para = &cell.paragraphs[0];
+                    assert_eq!(para.line_segs.len(), 1, "{output}");
+                    assert_eq!(para.char_shape_runs.len(), 1, "{output}");
+                    assert_eq!(para.plain_text().is_empty(), output == "json.hwp");
+                }
+            }
             let lists: Vec<_> = (document.sections[0].paragraphs.iter())
                 .flat_map(|para| &para.controls)
                 .filter_map(|control| match control {
@@ -247,6 +272,13 @@ fn empty_lists(model: &mut Value) {
                 .flatten()
             {
                 list["paragraphs"] = json!([]);
+            }
+            for cell in (fields.get_mut("cells"))
+                .and_then(Value::as_array_mut)
+                .into_iter()
+                .flatten()
+            {
+                cell["paragraphs"] = json!([]);
             }
             fields.values_mut().for_each(empty_lists);
         }

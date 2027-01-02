@@ -1466,17 +1466,18 @@ fn parse_caption(
             Event::Empty(e) if e.local_name().as_ref().as_bytes() == b"p" => {
                 caption.paragraphs.push(paragraph_header(&e));
             }
-            Event::Start(e) => match e.local_name().as_ref().as_bytes() {
-                b"subList" => match attr(&e, "textDirection").as_deref() {
+            Event::Start(e) | Event::Empty(e)
+                if e.local_name().as_ref().as_bytes() == b"subList" =>
+            {
+                match attr(&e, "textDirection").as_deref() {
                     Some("VERTICAL") => caption.direction = CaptionDirection::Vertical,
                     Some("HORIZONTAL") => caption.direction = CaptionDirection::Horizontal,
                     _ => {}
-                },
-                b"p" => caption
-                    .paragraphs
-                    .push(parse_paragraph(reader, &e, warnings)?),
-                _ => {}
-            },
+                }
+            }
+            Event::Start(e) if e.local_name().as_ref().as_bytes() == b"p" => caption
+                .paragraphs
+                .push(parse_paragraph(reader, &e, warnings)?),
             Event::End(e) if e.local_name().as_ref().as_bytes() == b"caption" => break,
             Event::Eof => break,
             _ => {}
