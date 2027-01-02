@@ -232,8 +232,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   at its top, without the space before its paragraph. A text paragraph whose first line opens the next page restarts the number on
   that page too.
 - An edit of an `.hwp` gives a changed paragraph with a column definition its column bit when the
-  original lacked it, as Hangul and `ahwp compose` do. `ahwp edit --verify`, `fill` and `redact`
-  notice when such a paragraph is written without the bit
+  original lacked it, as Hangul and `ahwp compose` do. A paragraph that is only laid out
+  again keeps its header. `ahwp edit --verify`, `fill` and `redact --verify` notice when a changed
+  paragraph is written without the bit, except for the one that holds the section definition
   ([#1037](https://github.com/STAIxBWLB/agent-hwp/issues/1037)).
 
 ## [2.9.0]

@@ -734,7 +734,7 @@ fn merge_section_roots(
                 if source_node.tag != tag::PARA_HEADER {
                     return source_node.clone();
                 }
-                let merged = merge_paragraph_node(
+                let merged = merge_body_paragraph_node(
                     source_node,
                     emitted_paragraphs[paragraph_index],
                     &original.paragraphs[paragraph_index],
@@ -749,7 +749,7 @@ fn merge_section_roots(
     let mut roots = Vec::with_capacity(emitted_roots.len());
     for (edited_index, emitted_node) in emitted_paragraphs.iter().enumerate() {
         if let Some(original_index) = matches[edited_index] {
-            roots.push(merge_paragraph_node(
+            roots.push(merge_body_paragraph_node(
                 source_paragraphs[original_index],
                 emitted_node,
                 &original.paragraphs[original_index],
@@ -829,6 +829,27 @@ fn match_paragraphs(original: &[Paragraph], edited: &[Paragraph]) -> Vec<Option<
     matches
 }
 
+/// [`merge_paragraph_node`] for a paragraph of the section body. One whose content an edit changed
+/// states its column definition as in every other document (#1007), also when the source did not
+/// (#1037). One that is only laid out again, or that holds a table whose cells are, keeps the bit it
+/// had.
+fn merge_body_paragraph_node(
+    source: &RecordNode,
+    emitted: &RecordNode,
+    original: &Paragraph,
+    edited: &Paragraph,
+) -> RecordNode {
+    let mut merged = merge_paragraph_node(source, emitted, original, edited);
+    // Byte 11 of PARA_HEADER is the break type.
+    if edited.defines_columns()
+        && !original.same_but_for_layout(edited)
+        && let Some(break_type) = merged.data.get_mut(11)
+    {
+        *break_type |= 0x02;
+    }
+    merged
+}
+
 fn merge_paragraph_node(
     source: &RecordNode,
     emitted: &RecordNode,
@@ -845,13 +866,6 @@ fn merge_paragraph_node(
         .collect::<Vec<_>>();
     let control_matches = match_controls(&original.controls, &edited.controls);
     let mut merged = emitted.clone();
-    // A paragraph that is written again states its column definition as in every other document
-    // (#1007), also when the source did not (#1037). Byte 11 of PARA_HEADER is the break type.
-    if edited.defines_columns()
-        && let Some(break_type) = merged.data.get_mut(11)
-    {
-        *break_type |= 0x02;
-    }
     let mut edited_control_index = 0usize;
     for child in &mut merged.children {
         if child.tag != tag::CTRL_HEADER {
