@@ -802,10 +802,10 @@ fn column_body_cursor(paragraph: &Paragraph, space_after: i32, body_height: i32)
     ) else {
         return saved_body_cursor(paragraph, space_after);
     };
-    let advance = line.line_height.saturating_add(line.line_spacing);
     Some(
         line.v_pos
-            .saturating_add(advance.max(height))
+            .saturating_add(line.line_height.max(height))
+            .saturating_add(line.line_spacing)
             .saturating_add(space_after),
     )
 }
@@ -1284,7 +1284,8 @@ fn synthesize_linesegs_inner(
             let measured_block = (native.is_none() || region.is_some())
                 .then(|| uncached_inline_table_line_height(current, content_h))
                 .flatten();
-            let uncached_block = saved_block.max(measured_block);
+            // A table taller than the body has no measured height, with or without a saved line.
+            let uncached_block = measured_block.map(|height| height.max(saved_block.unwrap_or(0)));
             let inline_fit = uncached_block.or_else(|| {
                 floating_source
                     .is_none()

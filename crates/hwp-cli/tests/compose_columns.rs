@@ -4631,3 +4631,86 @@ fn an_edit_moves_what_stands_below_it_to_the_right_place() {
         edit(&blocks(from, "Last"), &args, &blocks(to, "End"));
     }
 }
+
+/// #985: an inline table in columns takes the same room in an edit as in a fresh compose, whether
+/// its rows fit their height, need more or need more than the body, with and without outer margins,
+/// and also where a version before #985 left its line as low as its object.
+#[test]
+fn an_edit_gives_every_table_the_room_of_a_fresh_compose() {
+    let dir = workspace("edit-tables");
+    let blocks = |letters: usize, margin: u32, spaced: bool, last: &str| {
+        let letters = (0..letters).flat_map(|at| {
+            let text = json!({"type":"text","text":"a"});
+            [json!({"type":"line_break"}), text]
+                .into_iter()
+                .skip(usize::from(at == 0))
+        });
+        let runs = letters.collect::<Vec<_>>();
+        let mut grid = table(1, 40, 10);
+        grid["outer_margin_mm"] = json!(margin);
+        grid["rows"][0]["cells"][0] = json!({"blocks":[{"type":"paragraph","runs":runs}]});
+        let mut first = para("First");
+        if spaced {
+            first["style"] = json!("spaced");
+        }
+        let end = json!({"type":"break","kind":"column"});
+        let mut spec = spec(json!([
+            change(),
+            para("Left"),
+            end,
+            first,
+            grid,
+            para(last)
+        ]));
+        spec["page"] = json!({"width_mm":210,"height_mm":297,"orientation":"landscape"});
+        spec["styles"] = json!({"spaced": {"spacing_after_pt": 36}});
+        spec
+    };
+    let mut wrong = vec![];
+    for margin in [0, 6] {
+        let low = compose(&dir, &blocks(1, margin, false, "Last"), "low.hwp");
+        for letters in [1, 4, 22, 25, 30] {
+            for spaced in [false, true] {
+                let want = compose(&dir, &blocks(letters, margin, spaced, "End"), "fresh.hwp");
+                let original = blocks(letters, margin, false, "Last");
+                let mut original = compose(&dir, &original, "original.hwp");
+                for old in [false, true] {
+                    if old {
+                        let at = original.sections[0].paragraphs.len() - 2;
+                        let line = |doc: &Document| doc.sections[0].paragraphs[at].line_segs[0];
+                        let (kept, short) = (line(&original).v_pos, line(&low));
+                        let lines = &mut original.sections[0].paragraphs[at].line_segs;
+                        lines[0] = short;
+                        lines[0].v_pos = kept;
+                        let options = hwp5::WriteOptions {
+                            preserve_linesegs: true,
+                            ..Default::default()
+                        };
+                        let path = dir.join("original.hwp");
+                        hwp5::write_document(&original, &path, &options).unwrap();
+                    }
+                    let mut args = vec!["edit", "original.hwp", "--replace", "Last=>End"];
+                    if spaced {
+                        args.extend(["--set-para", "First=>bottom:12.7"]);
+                    }
+                    args.extend(["-o", "edited.hwp"]);
+                    success(run(&dir, &args));
+                    let edited = hwp5::read_document(&dir.join("edited.hwp")).unwrap();
+                    let (got, want) = (saved_lines(&edited.document), saved_lines(&want));
+                    if got != want {
+                        let tops = |lines: &[Vec<(i32, i32, i32)>]| {
+                            let lines = &lines[lines.len() - 3..];
+                            lines.iter().map(|p| p[0].0).collect::<Vec<_>>()
+                        };
+                        wrong.push(format!(
+                            "margin {margin}, {letters} lines, spaced {spaced}, old {old}: {:?}, not {:?}",
+                            tops(&got),
+                            tops(&want)
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
