@@ -26,11 +26,12 @@ pub fn advice(error: &anyhow::Error) -> &'static str {
     }
 }
 
+/// The code of a refusal for the length.
 #[cfg(unix)]
-const CODE: i32 = libc::ENAMETOOLONG;
-// ERROR_FILENAME_EXCED_RANGE. The error kind also stands for a name with a wrong character.
+pub const CODE: i32 = libc::ENAMETOOLONG;
+/// ERROR_FILENAME_EXCED_RANGE. The error kind also stands for a name with a wrong character.
 #[cfg(not(unix))]
-const CODE: i32 = 206;
+pub const CODE: i32 = 206;
 
 #[cfg(test)]
 mod tests {

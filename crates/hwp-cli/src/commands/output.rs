@@ -69,11 +69,23 @@ pub(crate) fn staging_name_too_long(error: &anyhow::Error) -> bool {
 }
 
 pub(super) fn workspace_failure(error: std::io::Error, workspace: PathBuf) -> anyhow::Error {
-    // Windows reports some paths that are too long as missing.
-    let missing = cfg!(windows)
-        && error.kind() == std::io::ErrorKind::NotFound
-        && workspace.parent().is_some_and(Path::is_dir);
-    if missing || hwp_cli::path_length::is_length_error(&error) {
+    // Windows reports some paths that are too long as missing, and a name past 255 characters as one
+    // with a wrong character (ERROR_INVALID_NAME).
+    let long_name = || {
+        let name = workspace.file_name().unwrap_or_default();
+        name.to_string_lossy().encode_utf16().count() > 255
+    };
+    let unnamed_length = cfg!(windows)
+        && workspace.parent().is_some_and(Path::is_dir)
+        && (error.kind() == std::io::ErrorKind::NotFound
+            || (error.raw_os_error() == Some(123) && long_name()));
+    // The later steps know the length error alone.
+    let error = if unnamed_length {
+        std::io::Error::from_raw_os_error(hwp_cli::path_length::CODE)
+    } else {
+        error
+    };
+    if hwp_cli::path_length::is_length_error(&error) {
         return anyhow::Error::new(error).context(StagingNameTooLong(workspace));
     }
     anyhow::Error::new(error).context(format!(
