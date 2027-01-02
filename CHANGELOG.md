@@ -259,6 +259,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   table on its new page also when it paints nothing. A table that moves to the next column starts
   at its top, without the space before its paragraph. A text paragraph whose first line opens the next page restarts the number on
   that page too.
+- `ahwp edit` keeps the column width and position of the lines it breaks again in a `.hwp` with equal
+  columns. It stored them as wide as the page body. The text below a changed paragraph space or a
+  grown table moves with it there
+  ([#985](https://github.com/STAIxBWLB/agent-hwp/issues/985)).
 
 ## [2.9.0]
 

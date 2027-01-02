@@ -796,6 +796,40 @@ fn native_body_suffix_fits(
     source_boundary || synthesized_bottom <= i64::from(first.v_pos)
 }
 
+/// [`saved_body_cursor`] in columns. The rows decide how tall an inline table is, also where the
+/// edit that deleted a row left the height of its object (#985).
+fn column_body_cursor(paragraph: &Paragraph, space_after: i32, body_height: i32) -> Option<i32> {
+    let (Some(height), [line]) = (
+        uncached_inline_table_line_height(paragraph, body_height),
+        paragraph.line_segs.as_slice(),
+    ) else {
+        return saved_body_cursor(paragraph, space_after);
+    };
+    Some(
+        line.v_pos
+            .saturating_add(line.line_height.max(height))
+            .saturating_add(line.line_spacing)
+            .saturating_add(space_after),
+    )
+}
+
+/// Whether the lines stand where they were and are as tall, with the same space before and after.
+/// Columns that open below count the height without the line spacing. Edits only add paragraph
+/// shapes, so both ids are read from the edited header.
+fn same_place(header: &hwp_model::DocHeader, original: &Paragraph, current: &Paragraph) -> bool {
+    let spacing = |para: &Paragraph| {
+        let shape = header.para_shapes.get(usize::from(para.para_shape.0));
+        shape.map(|shape| (shape.spacing_top, shape.spacing_bottom))
+    };
+    let places = |para: &Paragraph| {
+        para.line_segs
+            .iter()
+            .map(|line| (line.v_pos, line.line_height, line.line_spacing))
+            .collect::<Vec<_>>()
+    };
+    spacing(original) == spacing(current) && places(original) == places(current)
+}
+
 fn native_body_height_neutral(original: &Paragraph, current: &Paragraph) -> bool {
     !original.line_segs.is_empty()
         && (original.header.break_type & 0x0c) == (current.header.break_type & 0x0c)
@@ -889,7 +923,7 @@ impl ColumnPage {
         }
     }
 
-    // The B11 line keeps its stored object height after a cell grows.
+    // In one column the B11 line keeps its stored object height after a cell grows.
     // Both retained and rewritten anchors must clear the measured grid and
     // caption (#954), excluding line spacing, paragraph spacing and flow padding.
     fn record_line(&mut self, line: &LineSeg, table_height: Option<i32>) {
@@ -1049,9 +1083,14 @@ fn synthesize_linesegs_inner(
         // With 49324 HU available and a 2268 HU gap, both columns store seg_width
         // 23528 and col_start 0. The one-column return restores 49324. The journal
         // resave starts its switch at 150 HU, the new paragraph's space-before.
-        let mut region =
-            crate::layout::flowing_columns(&snap.sections[si], body_width as f32 / 100.0)
-                .then(ColumnPage::default);
+        let width = body_width as f32 / 100.0;
+        // An edit drops the lines after it, so there a partly missing cache says nothing (#985).
+        let flowing = if native.is_some() {
+            crate::layout::supported_columns(&snap.sections[si], width)
+        } else {
+            crate::layout::flowing_columns(&snap.sections[si], width)
+        };
+        let mut region = flowing.then(ColumnPage::default);
         let mut column_width = None;
         let mut v_pos = 0i32;
         let native_mode = native.is_some() && !use_fragment_flow;
@@ -1113,6 +1152,13 @@ fn synthesize_linesegs_inner(
             } else {
                 None
             };
+            let saved_cursor_here = |para: &Paragraph, columns: bool| {
+                if columns {
+                    column_body_cursor(para, sp_bottom, content_h)
+                } else {
+                    saved_body_cursor(para, sp_bottom)
+                }
+            };
             let mut replay = |page: &mut ColumnPage, current: &Paragraph| {
                 let height =
                     region_table_height(&snap, current, body_width, content_h, store, warnings);
@@ -1124,7 +1170,7 @@ fn synthesize_linesegs_inner(
                     .expect("matched source body paragraph");
                 if !original.line_segs.is_empty() {
                     doc.sections[si].paragraphs[pi].line_segs = original.line_segs.clone();
-                    v_pos = saved_body_cursor(&doc.sections[si].paragraphs[pi], sp_bottom)
+                    v_pos = saved_cursor_here(&doc.sections[si].paragraphs[pi], region.is_some())
                         .expect("nonempty source cache");
                     if let Some(page) = &mut region {
                         replay(page, &doc.sections[si].paragraphs[pi]);
@@ -1158,7 +1204,8 @@ fn synthesize_linesegs_inner(
                     v_pos = if native_floating_host(source).is_some() {
                         native_floating_cursor(source, delta, next_top, line_cursor, sp_bottom)
                     } else {
-                        saved_body_cursor(current, sp_bottom).expect("nonempty translated cache")
+                        saved_cursor_here(current, region.is_some())
+                            .expect("nonempty translated cache")
                     };
                     floating_delta = Some((
                         delta,
@@ -1175,9 +1222,11 @@ fn synthesize_linesegs_inner(
             // of at a section-top cursor that contradicts the kept caches. An explicit page
             // break still wins: it restarts the page regardless of the seed. The seed comes from
             // a saved record, so the arithmetic saturates: an out-of-page cursor must degrade to
-            // a page start, never to a panic or a release-mode wrap (#509).
+            // a page start, never to a panic or a release-mode wrap (#509). In columns this loop has
+            // already followed the kept lines by the rows of their tables (#985).
             if let Some(seed) = seeds
                 .iter()
+                .filter(|_| region.is_none() || !native_mode)
                 .find(|seed| seed.section == si && seed.paragraph == pi)
                 && (0..=content_h).contains(&seed.v_pos_hu)
             {
@@ -1223,12 +1272,23 @@ fn synthesize_linesegs_inner(
             // Rule B11 (#644): a table-only inline anchor's saved line is the object block, which
             // can be taller than the measured grid (fixed rows, a stored object height). Rule A
             // fits that line height at the body bottom, so test the larger of the two.
-            // Without a native source no line was saved, so the rows decide the height (#954).
+            // Without a native source no line was saved, so the rows decide the height (#954). In
+            // columns they also do for a table that an edit changed. One that only moved keeps the
+            // height of its saved line, unless its rows need more or the body has become lower
+            // (#985).
             let current = &doc.sections[si].paragraphs[pi];
-            let uncached_block = native
-                .is_none()
+            let saved_block = source
+                .filter(|source| region.is_some() && source.unchanged)
+                .and_then(|source| source.original)
+                .filter(|original| inline_table_anchor(original).is_some())
+                .and_then(|original| original.line_segs.first())
+                .map(|line| line.line_height)
+                .filter(|&height| height <= content_h);
+            let measured_block = (native.is_none() || region.is_some())
                 .then(|| uncached_inline_table_line_height(current, content_h))
                 .flatten();
+            // A table taller than the body has no measured height, with or without a saved line.
+            let uncached_block = measured_block.map(|height| height.max(saved_block.unwrap_or(0)));
             let inline_fit = uncached_block.or_else(|| {
                 floating_source
                     .is_none()
@@ -1340,9 +1400,9 @@ fn synthesize_linesegs_inner(
                 // The line advance replaces the measured block (whose 566 padding the anchor line
                 // does not carry), except when the cell grid itself outgrew the object (an edited
                 // cell): then the flow still clears the grown table, as `saved_body_cursor` does.
-                // An uncached block already is the grid (#954).
+                // A block measured from the rows already is the grid (#954).
                 let grid = table_total.saturating_sub(TABLE_BLOCK_PADDING);
-                table_total = if uncached_block.is_none() && grid > block {
+                table_total = if measured_block.is_none() && grid > block {
                     table_total.max(line_cursor.saturating_sub(anchor_v))
                 } else {
                     0
@@ -1374,10 +1434,8 @@ fn synthesize_linesegs_inner(
             if let Some(page) = &mut region
                 && let Some(line) = segs.last()
             {
-                let height = uncached_block.or_else(|| {
-                    uncached_inline_table_line_height(&doc.sections[si].paragraphs[pi], content_h)
-                });
-                page.record_line(line, height);
+                let current = &doc.sections[si].paragraphs[pi];
+                page.record_line(line, uncached_inline_table_line_height(current, content_h));
             }
             doc.sections[si].paragraphs[pi].line_segs = segs;
             if keep_body_suffix {
@@ -1404,7 +1462,10 @@ fn synthesize_linesegs_inner(
                         0,
                     )));
                     keep_body_suffix = source.and_then(|s| s.original).is_some_and(|original| {
-                        native_body_height_neutral(original, current)
+                        // ponytail: one column keeps the lines after a changed spacing where they
+                        // were; drop the region test to move them there too (#985 AC3).
+                        (region.is_none() || same_place(&snap.header, original, current))
+                            && native_body_height_neutral(original, current)
                             && native_body_suffix_fits(original, next, bottom)
                     });
                 }

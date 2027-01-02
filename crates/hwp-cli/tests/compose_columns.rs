@@ -1542,7 +1542,12 @@ fn grown_native_anchor_reserves_space_for_both_columns() {
             + i32::from(margins[3])
             + i32::from(outer[2])
             + i32::from(outer[3]);
-        assert!(grown > line.line_height, "{grown} vs {}", line.line_height);
+        if edit == 1 {
+            // The line of the edited table is as tall as the table, as in a fresh compose (#985).
+            assert_eq!(line.line_height, grown);
+        } else {
+            assert!(grown > line.line_height, "{grown} vs {}", line.line_height);
+        }
         let top = line.v_pos + grown + 1136;
         let mut previous = -1;
         let mut column = 0;
@@ -1557,7 +1562,10 @@ fn grown_native_anchor_reserves_space_for_both_columns() {
                 break;
             }
         }
+        // A file saved before #985 keeps the height the line had before the table grew.
+        let short = original.sections[0].paragraphs[1].line_segs[0];
         original = doc;
+        original.sections[0].paragraphs[1].line_segs[0] = short;
     }
     assert!(
         failures.is_empty(),
@@ -4274,4 +4282,423 @@ fn an_inline_picture_that_fits_an_empty_page_moves_there() {
             );
         }
     }
+}
+
+/// Position, start and width of the saved lines of every body paragraph.
+fn saved_lines(doc: &Document) -> Vec<Vec<(i32, i32, i32)>> {
+    let paras = doc.sections[0].paragraphs.iter();
+    paras
+        .map(|p| {
+            let lines = p.line_segs.iter();
+            lines.map(|l| (l.v_pos, l.col_start, l.seg_width)).collect()
+        })
+        .collect()
+}
+
+/// #985: `ahwp edit` stores the lines it breaks again in the columns, as a fresh compose of the same
+/// text does, before, at and after an explicit column break, and also where the edit adds or removes
+/// lines or a paragraph.
+#[test]
+fn an_edit_of_a_native_file_keeps_the_columns() {
+    let dir = workspace("edit-columns");
+    let long = "가나다 라마바 ".repeat(40);
+    let texts = [
+        "Title",
+        "First left",
+        "Second left",
+        "First right",
+        "Second right",
+        "Last",
+    ];
+    let blocks = |texts: &[String], right: usize| {
+        let mut blocks: Vec<Value> = texts.iter().map(|text| para(text)).collect();
+        blocks.insert(right, json!({"type":"break","kind":"column"}));
+        blocks.insert(1, change());
+        spec(Value::Array(blocks))
+    };
+    let texts = texts.map(String::from);
+    compose(&dir, &blocks(&texts, 3), "original.hwp");
+    // The text and its change: the letters of each paragraph, a new one after it, and its removal. A
+    // paragraph that carries a break, or the one the break is counted from, is not removed.
+    let mut edits = vec![];
+    for (at, old) in texts.iter().enumerate() {
+        for new in ["Changed", long.trim_end()] {
+            let mut want = texts.to_vec();
+            want[at] = new.into();
+            edits.push((["--replace".to_string(), format!("{old}=>{new}")], want, 3));
+        }
+        if at > 0 {
+            let right = if at < 3 { 4 } else { 3 };
+            let mut want = texts.to_vec();
+            want.insert(at + 1, "New".into());
+            let new = format!("{old}=>New");
+            edits.push((["--insert-para".to_string(), new], want, right));
+        }
+    }
+    for at in [2, 4, 5] {
+        let right = if at < 3 { 2 } else { 3 };
+        let mut want = texts.to_vec();
+        want.remove(at);
+        edits.push((
+            ["--delete-para".to_string(), texts[at].clone()],
+            want,
+            right,
+        ));
+    }
+    let mut wrong = vec![];
+    for ([flag, change], want, right) in edits {
+        let want = saved_lines(&compose(&dir, &blocks(&want, right), "fresh.hwp"));
+        let args = ["edit", "original.hwp", &flag, &change, "-o", "edited.hwp"];
+        success(run(&dir, &args));
+        let edited = hwp5::read_document(&dir.join("edited.hwp")).unwrap();
+        let got = saved_lines(&edited.document);
+        if got != want {
+            let i = (0..want.len()).find(|&i| got.get(i) != want.get(i));
+            let i = i.unwrap_or(0);
+            let first =
+                |lines: &[Vec<(i32, i32, i32)>]| lines.get(i).and_then(|p| p.first()).copied();
+            let change: String = change.chars().take(30).collect();
+            wrong.push(format!(
+                "{flag} {change}: paragraph {i} {:?}, not {:?}",
+                first(&got),
+                first(&want)
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// #985: the second edit of a file that had no saved lines keeps the columns, although the first one
+/// left lines in the edited paragraph only.
+#[test]
+fn a_second_edit_of_a_file_without_lines_keeps_the_columns() {
+    let dir = workspace("edit-twice");
+    let blocks = |last: &str| {
+        let end = json!({"type":"break","kind":"column"});
+        spec(json!([
+            para("Title"),
+            change(),
+            para("Left"),
+            end,
+            para(last)
+        ]))
+    };
+    compose(&dir, &blocks("Last"), "original.hwpx");
+    let args = [
+        "convert",
+        "original.hwpx",
+        "-o",
+        "0.hwp",
+        "--preserve-layout",
+    ];
+    success(run(&dir, &args));
+    for (i, change) in ["Last=>Once", "Once=>Twice", "Twice=>Again"]
+        .iter()
+        .enumerate()
+    {
+        let (from, to) = (format!("{i}.hwp"), format!("{}.hwp", i + 1));
+        success(run(&dir, &["edit", &from, "--replace", change, "-o", &to]));
+        let edited = hwp5::read_document(&dir.join(&to)).unwrap().document;
+        let want = saved_lines(&compose(&dir, &blocks("Once"), "fresh.hwp"));
+        let got = saved_lines(&edited);
+        assert_eq!(got.last(), want.last(), "edit {}", i + 1);
+        assert!(got[0].is_empty(), "the other paragraphs stay without lines");
+    }
+}
+
+/// #985: a changed space after a paragraph, and a table that grew, move the lines below them in the
+/// column as in a fresh compose, also where unchanged paragraphs stand between the two edits.
+#[test]
+fn an_edit_moves_the_lines_below_a_changed_space_or_table() {
+    let dir = workspace("edit-space");
+    for right in [false, true] {
+        let blocks = |spaced: bool, last: &str| {
+            let end = json!({"type":"break","kind":"column"});
+            let mut blocks = vec![para("Title"), change()];
+            if right {
+                blocks.extend([para("Left"), end]);
+            }
+            let mut first = para("First");
+            if spaced {
+                first["style"] = json!("spaced");
+            }
+            blocks.extend([first, para("Second"), para(last)]);
+            let mut spec = spec(Value::Array(blocks));
+            spec["styles"] = json!({"spaced": {"spacing_after_pt": 36}});
+            spec
+        };
+        compose(&dir, &blocks(false, "Last"), "original.hwp");
+        let args = ["edit", "original.hwp", "--set-para", "First=>bottom:12.7"];
+        let args = [&args[..], &["--replace", "Last=>End", "-o", "edited.hwp"]].concat();
+        success(run(&dir, &args));
+        let edited = hwp5::read_document(&dir.join("edited.hwp"))
+            .unwrap()
+            .document;
+        let want = compose(&dir, &blocks(true, "End"), "fresh.hwp");
+        assert_eq!(saved_lines(&edited), saved_lines(&want), "right {right}");
+
+        let blocks = |letters: &str| {
+            let mut runs = vec![];
+            for letter in letters.split('\n') {
+                runs.extend([
+                    json!({"type":"line_break"}),
+                    json!({"type":"text","text":letter}),
+                ]);
+            }
+            let text = json!({"type":"paragraph","runs":runs[1..]});
+            let end = json!({"type":"break","kind":"column"});
+            let mut grid = table(1, 40, 10);
+            grid["rows"][0]["cells"][0] = json!({"blocks":[text]});
+            let mut blocks = vec![para("Title"), change()];
+            if right {
+                blocks.extend([para("Left"), end]);
+            }
+            blocks.extend([grid, text, para("Last")]);
+            spec(Value::Array(blocks))
+        };
+        compose(&dir, &blocks("X"), "original.hwp");
+        for letters in ["A", "A\nB\nC\nD"] {
+            let change = format!("X=>{letters}");
+            let args = [
+                "edit",
+                "original.hwp",
+                "--replace",
+                &change,
+                "-o",
+                "edited.hwp",
+            ];
+            success(run(&dir, &args));
+            let edited = hwp5::read_document(&dir.join("edited.hwp"))
+                .unwrap()
+                .document;
+            let want = compose(&dir, &blocks(letters), "fresh.hwp");
+            assert_eq!(
+                saved_lines(&edited),
+                saved_lines(&want),
+                "{letters:?} right {right}"
+            );
+        }
+    }
+}
+
+/// #985: an unchanged table below a changed space keeps the height of its rows, and a paragraph that
+/// an edit moves to the next page takes the ones below it along.
+#[test]
+fn an_edit_moves_what_stands_below_it_to_the_right_place() {
+    let dir = workspace("edit-below");
+    let edits = |original: &Value, edits: &[&[&str]], fresh: &Value| {
+        let original = compose(&dir, original, "edited.hwp");
+        for args in edits {
+            std::fs::rename(dir.join("edited.hwp"), dir.join("original.hwp")).unwrap();
+            let args = [&["edit", "original.hwp"], *args, &["-o", "edited.hwp"]].concat();
+            success(run(&dir, &args));
+        }
+        let edited = hwp5::read_document(&dir.join("edited.hwp")).unwrap();
+        let fresh = compose(&dir, fresh, "fresh.hwp");
+        assert_eq!(
+            saved_lines(&edited.document),
+            saved_lines(&fresh),
+            "{edits:?}"
+        );
+        [original, fresh].map(|doc| saved_lines(&doc))
+    };
+    let edit = |original: &Value, args: &[&str], fresh: &Value| edits(original, &[args], fresh);
+    let end = || json!({"type":"break","kind":"column"});
+
+    let blocks = |spaced: bool, last: &str| {
+        let mut runs = vec![json!({"type":"text","text":"A"})];
+        for letter in ["B", "C", "D"] {
+            runs.extend([
+                json!({"type":"line_break"}),
+                json!({"type":"text","text":letter}),
+            ]);
+        }
+        let mut grid = table(1, 40, 10);
+        grid["rows"][0]["cells"][0] = json!({"blocks":[{"type":"paragraph","runs":runs}]});
+        let mut first = para("First");
+        if spaced {
+            first["style"] = json!("spaced");
+        }
+        let blocks = json!([
+            para("Title"),
+            change(),
+            para("Left"),
+            end(),
+            first,
+            grid,
+            para(last)
+        ]);
+        let mut spec = spec(blocks);
+        spec["styles"] = json!({"spaced": {"spacing_after_pt": 36}});
+        spec
+    };
+    let args = ["--set-para", "First=>bottom:12.7", "--replace", "Last=>End"];
+    edit(&blocks(false, "Last"), &args, &blocks(true, "End"));
+
+    // Y opened the page before the edit, and X does after it.
+    let blocks = |large: bool, last: &str| {
+        let mut blocks = vec![change(), para("Left"), end()];
+        blocks.extend((0..35).map(|_| para("R")));
+        let mut x = para("X");
+        if large {
+            x["style"] = json!("large");
+        }
+        blocks.extend([x, para("Y"), para(last)]);
+        let mut spec = spec(Value::Array(blocks));
+        spec["page"] = json!({"width_mm":210,"height_mm":297,"margin_top_mm":11});
+        spec["styles"] = json!({"large": {"font_size_pt": 16, "line_height_percent": 100}});
+        spec
+    };
+    let args = [
+        "--set-format",
+        "X:size=16",
+        "--set-para",
+        "X=>line-spacing:100%",
+    ];
+    let args = [&args[..], &["--replace", "Z=>W"]].concat();
+    let lines = edit(&blocks(false, "Z"), &args, &blocks(true, "W"));
+    let tops = lines.map(|lines| {
+        lines[lines.len() - 3..]
+            .iter()
+            .map(|p| p[0].0)
+            .collect::<Vec<_>>()
+    });
+    let expected = [vec![66500, 0, 1900], vec![0, 1900, 3800]];
+    assert_eq!(tops, expected, "setup");
+
+    // X takes the same advance with a taller line, so the columns below it begin lower.
+    let blocks = |large: bool, last: &str| {
+        let mut x = para("X");
+        if large {
+            x["style"] = json!("large");
+        }
+        let mut blocks = vec![x, change(), para("Left"), end()];
+        blocks.extend((0..34).map(|_| para("R")));
+        blocks.push(para(last));
+        let mut spec = spec(Value::Array(blocks));
+        spec["page"] = json!({"width_mm":210,"height_mm":297,"margin_top_mm":18});
+        spec["styles"] = json!({"large": {"font_size_pt": 16, "line_height_percent": 100}});
+        spec
+    };
+    let lines = edit(&blocks(false, "Z"), &args, &blocks(true, "W"));
+    let tops = lines.map(|lines| [2, 1].map(|back| lines[lines.len() - back][0].0));
+    assert_eq!(tops, [[62700, 0], [0, 1900]], "setup");
+
+    // The first edit keeps the height of the object of the table.
+    let blocks = |rows: usize, last: &str| {
+        let mut grid = table(1, 40, 10);
+        grid["rows"] = json!(vec![grid["rows"][0].clone(); rows]);
+        spec(json!([change(), para("Left"), end(), grid, para(last)]))
+    };
+    let steps: [&[&str]; 2] = [&["--delete-row", "0:1"], &["--replace", "Last=>End"]];
+    edits(&blocks(2, "Last"), &steps, &blocks(1, "End"));
+
+    // On the landscape page the table is taller than the body, and its line as low as its row
+    // height.
+    let blocks = |orientation: &str, last: &str| {
+        let letters = (0..28).flat_map(|at| {
+            let text = json!({"type":"text","text":"a"});
+            [json!({"type":"line_break"}), text]
+                .into_iter()
+                .skip(usize::from(at == 0))
+        });
+        let mut grid = table(1, 40, 10);
+        grid["outer_margin_mm"] = json!(2);
+        let runs = letters.collect::<Vec<_>>();
+        grid["rows"][0]["cells"][0] = json!({"blocks":[{"type":"paragraph","runs":runs}]});
+        let mut blocks = vec![change(), para("Left"), end()];
+        blocks.extend((0..12).map(|_| para("R")));
+        blocks.extend([grid, para(last)]);
+        let mut spec = spec(Value::Array(blocks));
+        spec["page"] = json!({"width_mm":210,"height_mm":297,"orientation":orientation});
+        spec
+    };
+    for (from, to) in [("landscape", "portrait"), ("portrait", "landscape")] {
+        let to_arg = format!("orientation:{to}");
+        let args = ["--set-page", &to_arg, "--replace", "Last=>End"];
+        edit(&blocks(from, "Last"), &args, &blocks(to, "End"));
+    }
+}
+
+/// #985: an inline table in columns takes the same room in an edit as in a fresh compose, whether
+/// its rows fit their height, need more or need more than the body, with and without outer margins,
+/// and also where a version before #985 left its line as low as its object.
+#[test]
+fn an_edit_gives_every_table_the_room_of_a_fresh_compose() {
+    let dir = workspace("edit-tables");
+    let blocks = |letters: usize, margin: u32, spaced: bool, last: &str| {
+        let letters = (0..letters).flat_map(|at| {
+            let text = json!({"type":"text","text":"a"});
+            [json!({"type":"line_break"}), text]
+                .into_iter()
+                .skip(usize::from(at == 0))
+        });
+        let runs = letters.collect::<Vec<_>>();
+        let mut grid = table(1, 40, 10);
+        grid["outer_margin_mm"] = json!(margin);
+        grid["rows"][0]["cells"][0] = json!({"blocks":[{"type":"paragraph","runs":runs}]});
+        let mut first = para("First");
+        if spaced {
+            first["style"] = json!("spaced");
+        }
+        let end = json!({"type":"break","kind":"column"});
+        let mut spec = spec(json!([
+            change(),
+            para("Left"),
+            end,
+            first,
+            grid,
+            para(last)
+        ]));
+        spec["page"] = json!({"width_mm":210,"height_mm":297,"orientation":"landscape"});
+        spec["styles"] = json!({"spaced": {"spacing_after_pt": 36}});
+        spec
+    };
+    let mut wrong = vec![];
+    for margin in [0, 6] {
+        let low = compose(&dir, &blocks(1, margin, false, "Last"), "low.hwp");
+        for letters in [1, 4, 22, 25, 30] {
+            for spaced in [false, true] {
+                let want = compose(&dir, &blocks(letters, margin, spaced, "End"), "fresh.hwp");
+                let original = blocks(letters, margin, false, "Last");
+                let mut original = compose(&dir, &original, "original.hwp");
+                for old in [false, true] {
+                    if old {
+                        let at = original.sections[0].paragraphs.len() - 2;
+                        let line = |doc: &Document| doc.sections[0].paragraphs[at].line_segs[0];
+                        let (kept, short) = (line(&original).v_pos, line(&low));
+                        let lines = &mut original.sections[0].paragraphs[at].line_segs;
+                        lines[0] = short;
+                        lines[0].v_pos = kept;
+                        let options = hwp5::WriteOptions {
+                            preserve_linesegs: true,
+                            ..Default::default()
+                        };
+                        let path = dir.join("original.hwp");
+                        hwp5::write_document(&original, &path, &options).unwrap();
+                    }
+                    let mut args = vec!["edit", "original.hwp", "--replace", "Last=>End"];
+                    if spaced {
+                        args.extend(["--set-para", "First=>bottom:12.7"]);
+                    }
+                    args.extend(["-o", "edited.hwp"]);
+                    success(run(&dir, &args));
+                    let edited = hwp5::read_document(&dir.join("edited.hwp")).unwrap();
+                    let (got, want) = (saved_lines(&edited.document), saved_lines(&want));
+                    if got != want {
+                        let tops = |lines: &[Vec<(i32, i32, i32)>]| {
+                            let lines = &lines[lines.len() - 3..];
+                            lines.iter().map(|p| p[0].0).collect::<Vec<_>>()
+                        };
+                        wrong.push(format!(
+                            "margin {margin}, {letters} lines, spaced {spaced}, old {old}: {:?}, not {:?}",
+                            tops(&got),
+                            tops(&want)
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

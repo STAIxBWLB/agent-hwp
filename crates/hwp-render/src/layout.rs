@@ -1189,6 +1189,14 @@ pub fn column_paragraph_refusal(index: usize, para: &Paragraph, limit: i32) -> O
 /// visuals with either a complete saved body or no body cache. A partly
 /// missing cache is not a new layout. B20/B22/B23 retain their own tests.
 pub(crate) fn flowing_columns(section: &Section, body_width: f32) -> bool {
+    let mut saved = section.paragraphs.iter().map(|p| p.line_segs.is_empty());
+    let first = saved.next();
+    saved.all(|none| Some(none) == first) && supported_columns(section, body_width)
+}
+
+/// [`flowing_columns`] without its rule for the saved lines, for an edit, which drops the lines
+/// after it (#985).
+pub(crate) fn supported_columns(section: &Section, body_width: f32) -> bool {
     let Some(first) = section.paragraphs.first() else {
         return false;
     };
@@ -1202,9 +1210,6 @@ pub(crate) fn flowing_columns(section: &Section, body_width: f32) -> bool {
     }
     let mut multi = false;
     for (i, para) in section.paragraphs.iter().enumerate() {
-        if para.line_segs.is_empty() != first.line_segs.is_empty() {
-            return false;
-        }
         if let Some(def) = body_column_definition(para) {
             if !(1..=4).contains(&def.count)
                 || def.direction != 0
