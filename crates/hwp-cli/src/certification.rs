@@ -752,6 +752,13 @@ pub fn execute(
                 rules.push(value.font_rule);
             }
             Err(error) => {
+                // The report states a reason code only.
+                if crate::path_length::caused(&error) {
+                    let _ = writeln!(
+                        std::io::stderr(),
+                        "경고: 인증 작업공간의 경로가 너무 깁니다. --report에 더 짧은 이름이나 디렉터리를 지정하세요"
+                    );
+                }
                 let reason = render_failure_reason(&error);
                 render_report.status = CheckStatus::Failed;
                 render_report.reason_codes = vec![reason.to_string()];
@@ -3333,7 +3340,7 @@ impl AtomicCertificationDir {
                     break;
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(error) => return Err(error.into()),
+                Err(error) => return Err(hwpx::long_name::explain(error, &candidate).into()),
             }
         }
         Ok(Self {

@@ -107,6 +107,11 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- A command that fails because a path is too long, as with an output name that leaves no room for the
+  temporary directory beside it, now advises a shorter name or temporary directory (#1072).
+  `ahwp render` names the option that took the name, except for the files of page images, which the
+  message names by their path. `ahwp template` reports the code `output_name_too_long`. An export with
+  `--media-dir` that fails while it copies the existing directory leaves no temporary directory behind.
 - **An inline table that ends exactly at the page or column end stays there in the preview** (#987): a
   rounding difference could move the table to the next page or column although the line cache keeps it,
   or leave out a floating object in one of its cells. The fit is now decided in whole HWPUNIT, as in the

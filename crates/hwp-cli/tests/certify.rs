@@ -77,6 +77,34 @@ fn run(mode: &str) -> (std::process::ExitStatus, PathBuf, PathBuf) {
     (status, root, report)
 }
 
+/// #1072: the private directory has a longer name than the report directory.
+#[test]
+fn a_report_name_too_long_to_stage_gets_the_advice_to_shorten_it() {
+    let root = temp_dir("long-report");
+    write_empty_hwpx(&root.join("a.hwpx"));
+    let policy = serde_json::to_vec(&policy("optional")).unwrap();
+    fs::write(root.join("policy.json"), policy).unwrap();
+    let report = "n".repeat(220);
+    let run = Command::new(env!("CARGO_BIN_EXE_ahwp"))
+        .current_dir(&root)
+        .env("HWP_LANG", "en")
+        .args([
+            "certify",
+            "a.hwpx",
+            "--policy",
+            "policy.json",
+            "--report",
+            &report,
+        ])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(!run.status.success(), "{stderr}");
+    assert!(stderr.contains("The path is too long."), "{stderr}");
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn optional_unavailable_passes_native_only_but_required_is_partial() {
     let (optional_status, optional_root, optional_report) = run("optional");
@@ -361,5 +389,55 @@ fn certify_accepts_bare_policy_and_report_names() {
         String::from_utf8_lossy(&run.stderr)
     );
     assert!(root.join("report/report.json").is_file());
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// #1072: near the limit the directory of the report fits and a page image in it does not. The report
+/// names a reason code only, so the advice goes to the terminal.
+#[cfg(unix)]
+#[test]
+fn a_page_image_path_that_is_too_long_gets_the_advice() {
+    let root = temp_dir("long-pages").canonicalize().unwrap();
+    write_empty_hwpx(&root.join("a.hwpx"));
+    let policy = serde_json::to_vec(&policy("optional")).unwrap();
+    fs::write(root.join("policy.json"), policy).unwrap();
+    let limit = if cfg!(target_os = "macos") {
+        1024
+    } else {
+        4096
+    };
+    let mut reported = 0;
+    for room in (60..124).step_by(8) {
+        let mut parent = root.join(room.to_string());
+        while parent.as_os_str().len() + 1 < limit - room {
+            let left = limit - room - parent.as_os_str().len() - 1;
+            parent.push("d".repeat(left.min(200)));
+        }
+        fs::create_dir_all(&parent).unwrap();
+        let run = Command::new(env!("CARGO_BIN_EXE_ahwp"))
+            .current_dir(&root)
+            .env("HWP_LANG", "en")
+            .args(["certify", "a.hwpx", "--policy", "policy.json", "--report"])
+            .arg(parent.join("r"))
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        let report = fs::read_to_string(parent.join("r/report.json")).unwrap_or_default();
+        let advised = stderr.contains("The path is too long.")
+            || stderr.contains("--report에 더 짧은 이름이나 디렉터리");
+        let no_image = ["render_execution_failed", "render_page_scope_invalid"]
+            .iter()
+            .any(|reason| report.contains(reason));
+        if report.is_empty() || no_image {
+            assert!(advised, "{room}: {stderr}");
+            reported += usize::from(!report.is_empty());
+        } else {
+            assert!(!advised, "{room}: {stderr}");
+        }
+    }
+    assert!(
+        reported > 0,
+        "no report was published without its page image"
+    );
     fs::remove_dir_all(root).unwrap();
 }

@@ -47,6 +47,7 @@ impl Fixture {
     fn run(&self, args: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_ahwp"))
             .current_dir(&*self.0)
+            .env("HWP_LANG", "en")
             .args(args)
             .output()
             .unwrap()
@@ -732,6 +733,337 @@ fn a_pdf_that_cannot_be_written_is_named_with_the_missing_receipt() {
     assert!(stderr.contains(&output), "{stderr}");
     assert!(stderr.contains("영수증"), "{stderr}");
     assert!(!fixture.path("a-receipt.json").exists());
+}
+
+/// The advice that every command gives for a path the file system refuses for its length (#1072).
+const TOO_LONG: &str = "The path is too long. Use a shorter file name or directory.";
+
+/// #1072: the private directory beside an output has a longer name than the output itself, so a
+/// name the file system accepts can still be too long. The error names the option.
+#[test]
+fn a_name_too_long_to_stage_is_named_with_its_option() {
+    let fixture = Fixture::new("long-name");
+    let advice = |flag: &str| format!("{flag}에 더 짧은 파일 이름을 지정하세요");
+    let pdf = ["-o", "--layout-json", "--report", "--receipt"];
+    let png = ["-o", "--layout-json", "--report"];
+    for (format, flags) in [
+        ("pdf", &pdf[..]),
+        ("pdf", &pdf[..3]),
+        ("png", &png[..]),
+        ("svg", &png[..]),
+    ] {
+        for (position, flag) in flags.iter().enumerate() {
+            // The one file of a page image is named by the general message.
+            let named = format == "pdf" || *flag != "-o";
+            // The run with short names only is the same for every option.
+            for long in [true, false]
+                .into_iter()
+                .take(if position == 0 { 2 } else { 1 })
+            {
+                let before = fixture.names();
+                let files: Vec<String> = (flags.iter().enumerate())
+                    .map(|(at, _)| {
+                        let extension = if at == 0 { format } else { "json" };
+                        let stem = if long && at == position {
+                            "n".repeat(220)
+                        } else {
+                            format!("short{at}")
+                        };
+                        format!("{stem}.{extension}")
+                    })
+                    .collect();
+                let long_path = fixture.path(&files[position]);
+                std::fs::write(&long_path, b"").expect("the name itself is valid");
+                std::fs::remove_file(&long_path).unwrap();
+                let mut args = vec!["render", "a.hwpx", "--pages", "1"];
+                for (flag, file) in flags.iter().zip(&files) {
+                    args.extend([*flag, file.as_str()]);
+                }
+                let run = fixture.run(&args);
+                let stderr = String::from_utf8_lossy(&run.stderr);
+                let what = format!("{format} {flags:?} {flag} {long}: {stderr}");
+                assert_eq!(run.status.success(), !long, "{what}");
+                assert_eq!(stderr.contains(&advice(flag)), long && named, "{what}");
+                assert_eq!(stderr.contains(TOO_LONG), long, "{what}");
+                let path = format!(": {}", files[position]);
+                assert!(!long || named || stderr.contains(&path), "{what}");
+                assert!(!stderr.contains("남은 공간"), "{what}");
+                let made: Vec<String> = fixture.names().difference(&before).cloned().collect();
+                // The files of a run are published in this order, the receipt last. It is staged
+                // before the others, so its name stops the run before any of them.
+                let expected = match (long, *flag) {
+                    (false, _) => &files[..],
+                    (true, "--receipt") => &[],
+                    (true, _) => &files[..position],
+                };
+                assert_eq!(
+                    made,
+                    {
+                        let mut expected = expected.to_vec();
+                        expected.sort();
+                        expected
+                    },
+                    "{what}"
+                );
+                for name in made {
+                    std::fs::remove_file(fixture.path(&name)).unwrap();
+                }
+            }
+        }
+    }
+    // A file that already has the long name of the receipt is not replaced.
+    let receipt = format!("{}.json", "n".repeat(220));
+    std::fs::write(fixture.path(&receipt), b"kept").unwrap();
+    let before = fixture.names();
+    let args = |output: &'static str, receipt: &str| {
+        let mut args: Vec<String> = ["render", "a.hwpx", "--pages", "1", "-o", output]
+            .map(String::from)
+            .into();
+        for (flag, file) in [
+            ("--layout-json", "l.json"),
+            ("--report", "r.json"),
+            ("--receipt", receipt),
+        ] {
+            args.extend([flag.to_string(), file.to_string()]);
+        }
+        args
+    };
+    let run = |args: Vec<String>| fixture.run(&args.iter().map(String::as_str).collect::<Vec<_>>());
+    assert!(!run(args("a.pdf", &receipt)).status.success());
+    assert_eq!(std::fs::read(fixture.path(&receipt)).unwrap(), b"kept");
+    assert_eq!(fixture.names(), before);
+}
+
+/// #1072: the same advice in the commands that report their failures another way.
+#[test]
+fn other_commands_say_that_an_output_name_is_too_long() {
+    let fixture = Fixture::new("long-name-commands");
+    let long = "n".repeat(220);
+    std::fs::write(
+        fixture.path("t.json"),
+        r#"{"version":"1.0","variables":{},"source":{"mode":"compose","document":{"version":"1.0","sections":[{"blocks":[{"type":"paragraph","runs":[{"type":"text","text":"A"}]}]}]}}}"#,
+    )
+    .unwrap();
+    std::fs::write(fixture.path("d.json"), r#"{"version":"1.0","values":{}}"#).unwrap();
+    let before = fixture.names();
+    let output = format!("{long}.hwpx");
+    let run = fixture.run(&["template", "t.json", "--data", "d.json", "-o", &output]);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(!run.status.success());
+    assert!(stderr.contains("output_name_too_long"), "{stderr}");
+    assert!(!stderr.contains("nnnn"), "{stderr}");
+    let short = [
+        "template",
+        "t.json",
+        "--data",
+        "d.json",
+        "-o",
+        "t.hwpx",
+        "--dry-run",
+    ];
+    let run = fixture.run(&short);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let args = ["convert", "a.hwpx", "-o", "a.md", "--media-dir", &long];
+    let run = fixture.run(&args);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(!run.status.success());
+    assert!(stderr.contains(TOO_LONG), "{stderr}");
+    let args = ["redact", "a.hwpx", "--metadata-only", "-o", &output];
+    let run = fixture.run(&args);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(!run.status.success());
+    assert!(
+        stderr.contains("더 짧은 파일 이름이나 디렉터리"),
+        "{stderr}"
+    );
+    assert_eq!(fixture.names(), before);
+    // The document is written before its report.
+    let report = format!("{long}.json");
+    let args = [
+        "redact",
+        "a.hwpx",
+        "--metadata-only",
+        "-o",
+        "r.hwpx",
+        "--report",
+        &report,
+    ];
+    let run = fixture.run(&args);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(!run.status.success());
+    for text in [
+        "이미 게시했습니다",
+        "--report에 더 짧은 파일 이름이나 디렉터리",
+    ] {
+        assert!(stderr.contains(text), "{stderr}");
+    }
+    assert!(fixture.path("r.hwpx").exists());
+
+    let run = Command::new(env!("CARGO_BIN_EXE_ahwp"))
+        .current_dir(&*fixture.0)
+        .env("HWP_LANG", "ko")
+        .args(["convert", "a.hwpx", "-o", "a.md", "--media-dir", &long])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(
+        stderr.contains("경로가 너무 깁니다. 더 짧은 파일 이름"),
+        "{stderr}"
+    );
+}
+
+/// #1072: a command without an output name copies its input to the temporary directory. Where that copy
+/// does not fit, the advice names that directory. A path that is only planned is not checked.
+#[cfg(unix)]
+#[test]
+fn a_long_temporary_directory_is_told_where_the_copy_does_not_fit() {
+    let fixture = Fixture::new("long-tmpdir");
+    let root = fixture.path("t");
+    let limit = if cfg!(target_os = "macos") {
+        1024
+    } else {
+        4096
+    };
+    let slots = ["slots", "a.hwpx", "--forms", "--json", "--occurrences"];
+    // The table of contents is laid out from a temporary file, whatever the output is called.
+    std::fs::write(fixture.path("c.md"), "# A\n\n## B\n\nC\n").unwrap();
+    let contents = ["new", "--from", "c.md", "--toc", "-o", "c.hwpx"];
+    let mut results = [const { std::collections::BTreeSet::new() }; 3];
+    for room in [20, 60, 84, 88, 92, 96, 100, 104, 108, 112, 130, 200] {
+        let mut directory = root.join(room.to_string());
+        while directory.as_os_str().len() + 1 < limit - room {
+            let left = limit - room - directory.as_os_str().len() - 1;
+            directory.push("d".repeat(left.min(200)));
+        }
+        std::fs::create_dir_all(&directory).unwrap();
+        for (command, results) in [&["paper", "inspect", "a.hwpx"][..], &slots, &contents]
+            .into_iter()
+            .zip(&mut results)
+        {
+            let run = Command::new(env!("CARGO_BIN_EXE_ahwp"))
+                .current_dir(&*fixture.0)
+                .env("TMPDIR", &directory)
+                .env("HWP_LANG", "en")
+                .args(command)
+                .output()
+                .unwrap();
+            let stderr = String::from_utf8_lossy(&run.stderr);
+            let fits = run.status.success();
+            assert_eq!(
+                !fits,
+                stderr.contains("(TMPDIR, on Windows TMP)"),
+                "{command:?} {room}: {stderr}"
+            );
+            assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 0, "{room}");
+            results.insert(fits);
+            let _ = std::fs::remove_file(fixture.path("c.hwpx"));
+            // The name that `slots` plans is 88 characters long and the copy of its input 14. Here
+            // the copy fits, and the planned file, which is never written, would not.
+            if room == 200 {
+                assert!(fits, "{command:?}: {stderr}");
+            }
+        }
+    }
+    assert!(
+        results.iter().all(|results| results.len() == 2),
+        "{results:?}"
+    );
+}
+
+/// #1072: names up to the limit of the volume. A command writes other files beside its output, each
+/// with its own addition to the name, and some steps keep only the text of a failure.
+#[cfg(unix)]
+#[test]
+fn every_output_name_that_fails_for_its_length_gets_the_advice() {
+    let fixture = Fixture::new("long-name-sweep");
+    std::fs::write(fixture.path("f.md"), "# A\n\n{{name}}\n").unwrap();
+    let made = fixture.run(&["new", "--from", "f.md", "-o", "f.hwpx"]);
+    assert!(made.status.success(), "{made:?}");
+    let fill = ["fill", "f.hwpx", "--set", "name=Kim", "-o"];
+    let redact = ["redact", "a.hwpx", "--metadata-only", "-o"];
+    let edit = ["edit", "a.hwpx", "--replace", "first=>last", "-o"];
+    let short_report = ["--report", "r.json"];
+    let commands: [(&[&str], &[&str]); 4] = [
+        (&fill, &[]),
+        (&redact, &[]),
+        (&redact, &short_report),
+        (&edit, &short_report),
+    ];
+    for (command, more) in commands {
+        let mut results = std::collections::BTreeSet::new();
+        for length in [
+            100, 180, 188, 192, 196, 200, 204, 208, 212, 220, 250, 251, 260,
+        ] {
+            let output = format!("{}.hwpx", "n".repeat(length - 5));
+            let before = fixture.names();
+            let run = fixture.run(&[command, &[&output], more].concat());
+            let stderr = String::from_utf8_lossy(&run.stderr);
+            let fits = run.status.success();
+            results.insert(fits);
+            // A refused run writes its report too.
+            let _ = std::fs::remove_file(fixture.path("r.json"));
+            if fits {
+                std::fs::remove_file(fixture.path(&output)).unwrap();
+            } else {
+                let advised = stderr.contains(TOO_LONG) || stderr.contains("더 짧은 파일 이름");
+                assert!(advised, "{command:?} {length}: {stderr}");
+                // The report has a short name, so nothing may ask for another one.
+                assert!(!stderr.contains("--report"), "{length}: {stderr}");
+            }
+            assert_eq!(fixture.names(), before, "{command:?} {length}");
+        }
+        assert_eq!(results.len(), 2, "{command:?}");
+    }
+    // A refused edit keeps its refusal, and says why its report is missing.
+    let report = format!("{}.json", "n".repeat(215));
+    let run = fixture.run(&[
+        "edit",
+        "a.hwpx",
+        "--replace",
+        "missing=>last",
+        "-o",
+        "e.hwpx",
+        "--report",
+        &report,
+    ]);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(!run.status.success());
+    assert!(stderr.contains("더 짧은 파일 이름"), "{stderr}");
+    assert!(stderr.contains("missing"), "{stderr}");
+}
+
+/// #1072: a directory of an output can be too long to look up, which is not a missing directory.
+#[cfg(unix)]
+#[test]
+fn a_directory_too_long_to_look_up_is_named_with_its_option() {
+    let fixture = Fixture::new("long-parent");
+    let before = fixture.names();
+    let deep = format!("{}r.json", "d/".repeat(3000));
+    for (parent, want) in [
+        (&deep[..], "--receipt 경로가 너무 깁니다"),
+        ("no/r.json", "디렉터리가 없습니다"),
+    ] {
+        let run = fixture.run(&[
+            "render",
+            "a.hwpx",
+            "-o",
+            "a.pdf",
+            "--layout-json",
+            "l.json",
+            "--report",
+            "p.json",
+            "--receipt",
+            parent,
+        ]);
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(!run.status.success());
+        assert!(stderr.contains(want), "{stderr}");
+        assert_eq!(fixture.names(), before);
+    }
 }
 
 #[test]
