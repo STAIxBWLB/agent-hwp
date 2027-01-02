@@ -11045,7 +11045,8 @@ fn tab_leads(
     numbers: &PageNumberState,
     warnings: &mut RenderIssueAccumulator,
 ) -> Vec<bool> {
-    if !para.chars.iter().any(is_tab) || largest_text_size(doc, para, &[]).is_some() {
+    let seen = without_hidden_number(para, numbers);
+    if !para.chars.iter().any(is_tab) || largest_text_size(doc, &seen, &[]).is_some() {
         return Vec::new();
     }
     let tabs = crate::tab::tab_stops(doc, para);
@@ -13170,10 +13171,8 @@ mod cached_equation_flow_tests {
         }
     }
 
-    /// A page number that its page hides draws no text, so a line that holds only one is a blank
-    /// line, and shading behind it covers nothing (#1005).
-    #[test]
-    fn a_hidden_page_number_is_not_tight_text() {
+    /// Adds a PAGE field at the end of paragraph 1, and a control that hides it to paragraph 0.
+    fn page_field(doc: &mut Document, hidden: bool) {
         let control = |id: &[u8; 4], data: Vec<u8>| {
             let Control::Generic(mut control) = column_control(keep_columns(1)) else {
                 unreachable!()
@@ -13181,6 +13180,25 @@ mod cached_equation_flow_tests {
             (control.ctrl_id, control.column_def, control.data) = (*id, None, data);
             Control::Generic(control)
         };
+        let paras = &mut doc.sections[0].paragraphs;
+        if hidden {
+            (paras[0].controls).push(control(b"pghd", (1u32 << 5).to_le_bytes().to_vec()));
+        }
+        let index = paras[1].controls.len() as u32;
+        paras[1].chars.push(HwpChar::ExtCtrl {
+            code: 18,
+            ctrl_id: *b"atno",
+            payload: vec![0; 12],
+            ctrl_index: Some(index),
+        });
+        let number = vec![0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0];
+        paras[1].controls.push(control(b"atno", number));
+    }
+
+    /// A page number that its page hides draws no text, so a line that holds only one is a blank
+    /// line, and shading behind it covers nothing (#1005).
+    #[test]
+    fn a_hidden_page_number_is_not_tight_text() {
         for kept in [false, true] {
             let at = [(false, false), (true, false), (true, true)].map(|(field, hidden)| {
                 let mut doc = spaced_lines(5, 160, 500);
@@ -13190,22 +13208,9 @@ mod cached_equation_flow_tests {
                 }
                 restyle(&mut doc, 1, |shape| shape.base_size = 2400);
                 restyle(&mut doc, 2, |shape| shape.shade_color = 0x00CC_CCCC);
-                let paras = &mut doc.sections[0].paragraphs;
-                if hidden {
-                    paras[0]
-                        .controls
-                        .push(control(b"pghd", (1u32 << 5).to_le_bytes().to_vec()));
-                }
-                paras[1].chars.clear();
+                doc.sections[0].paragraphs[1].chars.clear();
                 if field {
-                    paras[1].chars.push(HwpChar::ExtCtrl {
-                        code: 18,
-                        ctrl_id: *b"atno",
-                        payload: vec![0; 12],
-                        ctrl_index: Some(0),
-                    });
-                    paras[1].controls =
-                        vec![control(b"atno", vec![0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0])];
+                    page_field(&mut doc, hidden);
                 }
                 let at = drawn_baselines(&mut doc);
                 at[1].1 - at[0].1
@@ -13587,8 +13592,12 @@ mod cached_equation_flow_tests {
     #[test]
     fn a_rule_without_letters_stays_below_a_tight_heading() {
         type Change = fn(&mut Document);
-        let changes: [Change; 3] = [
+        let changes: [Change; 4] = [
             |doc| lone_tab(doc, &[1]),
+            |doc| {
+                lone_tab(doc, &[1]);
+                page_field(doc, true);
+            },
             // The margin passes the first stop, which counts from the edge of the column.
             |doc| {
                 lone_tab(doc, &[0, 1]);
