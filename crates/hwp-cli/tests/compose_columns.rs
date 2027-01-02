@@ -4499,7 +4499,7 @@ fn an_edit_moves_the_lines_below_a_changed_space_or_table() {
 fn an_edit_moves_what_stands_below_it_to_the_right_place() {
     let dir = workspace("edit-below");
     let edit = |original: &Value, args: &[&str], fresh: &Value| {
-        compose(&dir, original, "original.hwp");
+        let original = compose(&dir, original, "original.hwp");
         let args = [&["edit", "original.hwp"], args, &["-o", "edited.hwp"]].concat();
         success(run(&dir, &args));
         let edited = hwp5::read_document(&dir.join("edited.hwp")).unwrap();
@@ -4509,6 +4509,7 @@ fn an_edit_moves_what_stands_below_it_to_the_right_place() {
             saved_lines(&fresh),
             "{args:?}"
         );
+        [original, fresh].map(|doc| saved_lines(&doc))
     };
     let end = || json!({"type":"break","kind":"column"});
 
@@ -4552,7 +4553,7 @@ fn an_edit_moves_what_stands_below_it_to_the_right_place() {
         }
         blocks.extend([x, para("Y"), para(last)]);
         let mut spec = spec(Value::Array(blocks));
-        spec["page"] = json!({"width_mm":210,"height_mm":297,"margin_top_mm":18});
+        spec["page"] = json!({"width_mm":210,"height_mm":297,"margin_top_mm":11});
         spec["styles"] = json!({"large": {"font_size_pt": 16, "line_height_percent": 100}});
         spec
     };
@@ -4563,5 +4564,13 @@ fn an_edit_moves_what_stands_below_it_to_the_right_place() {
         "X=>line-spacing:100%",
     ];
     let args = [&args[..], &["--replace", "Z=>W"]].concat();
-    edit(&blocks(false, "Z"), &args, &blocks(true, "W"));
+    let lines = edit(&blocks(false, "Z"), &args, &blocks(true, "W"));
+    let tops = lines.map(|lines| {
+        lines[lines.len() - 3..]
+            .iter()
+            .map(|p| p[0].0)
+            .collect::<Vec<_>>()
+    });
+    let expected = [vec![66500, 0, 1900], vec![0, 1900, 3800]];
+    assert_eq!(tops, expected, "setup");
 }
