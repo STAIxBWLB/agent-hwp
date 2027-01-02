@@ -337,8 +337,13 @@ fn execute_inner(request: &RedactRequest<'_>) -> anyhow::Result<Value> {
                 if scrub {
                     redact_metadata(&mut expected.metadata, opts);
                 }
-                crate::commands::edit::verify_loaded_output(staged, &reread, &expected)
-                    .map_err(|error| DocumentPhase::Verify.refusal(error))?;
+                crate::commands::edit::verify_loaded_output(
+                    staged,
+                    &reread,
+                    &expected,
+                    Some(&original),
+                )
+                .map_err(|error| DocumentPhase::Verify.refusal(error))?;
             }
             Ok(())
         };
@@ -1210,6 +1215,7 @@ Other paragraph",
             std::path::Path::new("staged.hwpx"),
             &actual,
             &expected,
+            None,
         )
         .unwrap_err();
         let diagnostic = super::DocumentPhase::Verify.refusal(mismatch).to_string();

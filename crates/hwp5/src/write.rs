@@ -845,6 +845,13 @@ fn merge_paragraph_node(
         .collect::<Vec<_>>();
     let control_matches = match_controls(&original.controls, &edited.controls);
     let mut merged = emitted.clone();
+    // A paragraph that is written again states its column definition as in every other document
+    // (#1007), also when the source did not (#1037). Byte 11 of PARA_HEADER is the break type.
+    if edited.defines_columns()
+        && let Some(break_type) = merged.data.get_mut(11)
+    {
+        *break_type |= 0x02;
+    }
     let mut edited_control_index = 0usize;
     for child in &mut merged.children {
         if child.tag != tag::CTRL_HEADER {

@@ -1679,7 +1679,7 @@ fn execute_with_policy(
         let writer = |staged: &Path| patch_replacements_staged(input, staged, output, &pairs, plan);
         let verifier = |staged: &Path, _: &_| {
             if plan.verify {
-                verify_output(staged, None)?;
+                verify_output(staged, None, None)?;
             }
             Ok(())
         };
@@ -2864,11 +2864,12 @@ fn execute_with_policy(
                 verify_output_projected(
                     staged,
                     Some(&doc),
+                    Some(&original_doc),
                     true,
                     Some(ReportedEvents::of(&writer_report.preservation)),
                 )?;
             } else {
-                verify_output(staged, Some(&doc))?;
+                verify_output(staged, Some(&doc), Some(&original_doc))?;
             }
         }
         Ok(())
@@ -7389,11 +7390,13 @@ fn semantic_mismatch_summary(expected: &SemanticSignature, actual: &SemanticSign
 }
 
 /// Self-verify by rereading after writing and checking the request's key semantic invariants.
+/// `original` is the document before an edit that keeps what it did not change.
 pub(crate) fn verify_output(
     output: &Path,
     expected: Option<&hwp_model::Document>,
+    original: Option<&hwp_model::Document>,
 ) -> anyhow::Result<()> {
-    verify_output_with_success_log(output, expected, true)
+    verify_output_projected(output, expected, original, true, None)
 }
 
 /// Typed phase marker for callers that must classify a mismatch without parsing diagnostics.
@@ -7527,7 +7530,7 @@ fn verify_output_with_success_log(
     expected: Option<&hwp_model::Document>,
     print_success: bool,
 ) -> anyhow::Result<()> {
-    verify_output_projected(output, expected, print_success, None)
+    verify_output_projected(output, expected, None, print_success, None)
 }
 
 /// [`verify_output_with_success_log`], with `reported` set for an HWP5 input written as `.hwpx`
@@ -7536,12 +7539,13 @@ fn verify_output_with_success_log(
 fn verify_output_projected(
     output: &Path,
     expected: Option<&hwp_model::Document>,
+    original: Option<&hwp_model::Document>,
     print_success: bool,
     reported: Option<ReportedEvents>,
 ) -> anyhow::Result<()> {
     let doc =
         load_document(output).with_context(|| format!("검증 재읽기 실패: {}", output.display()))?;
-    verify_loaded_output_projected(output, &doc, expected, print_success, reported)
+    verify_loaded_output_projected(output, &doc, expected, original, print_success, reported)
 }
 
 /// Verify an already loaded output without emitting reader diagnostics.
@@ -7549,8 +7553,9 @@ pub(super) fn verify_loaded_output(
     output: &Path,
     doc: &hwp_model::Document,
     expected: &hwp_model::Document,
+    original: Option<&hwp_model::Document>,
 ) -> anyhow::Result<()> {
-    verify_loaded_output_projected(output, doc, Some(expected), true, None)
+    verify_loaded_output_projected(output, doc, Some(expected), original, true, None)
 }
 
 /// The group a builder described completely and the HWPX writer therefore writes from the model.
@@ -7673,18 +7678,19 @@ fn match_authored_groups(expected: &[hwp_model::Paragraph], actual: &mut [hwp_mo
 }
 
 /// Sets the column bit the HWP5 writer adds to a body paragraph that carries a column definition
-/// (#1007). A definition read from an HWP5 file has its own payload, and its paragraph may be copied
-/// with the header it had, so there the bit is expected only when the file has it. Any other
-/// definition, also one merged into an HWP5 document, is written by this program and always has the
-/// bit. This changes the expected document alone: a bit that the expected document or the writer
-/// states and the reopened file lacks stays a difference. The first paragraph of a section is the
-/// exception when it holds the section definition: [`canonical_document`] sets its section and column
-/// bits on both sides of the comparison.
+/// (#1007). An edit of an HWP5 file copies a paragraph it did not change with the header it had, so
+/// there the bit is expected only when the file has it. `original` tells these paragraphs (#1037).
+/// Any other paragraph, also one that was edited or merged into the document, is written by this
+/// program and always has the bit. This changes the expected document alone: a bit that the expected
+/// document or the writer states and the reopened file lacks stays a difference. The first paragraph
+/// of a section is the exception when it holds the section definition: [`canonical_document`] sets
+/// its section and column bits on both sides of the comparison.
 fn state_column_definition_bits(
     expected: &mut std::borrow::Cow<'_, hwp_model::Document>,
     written: &hwp_model::Document,
+    original: Option<&hwp_model::Document>,
 ) {
-    let native = expected.meta.source_format == "hwp5";
+    let original = original.filter(|original| original.meta.source_format == "hwp5");
     let unstated = |paragraph: &hwp_model::Paragraph| {
         paragraph.defines_columns() && paragraph.header.break_type & 0x02 == 0
     };
@@ -7693,16 +7699,16 @@ fn state_column_definition_bits(
     }
     for (index, section) in expected.to_mut().sections.iter_mut().enumerate() {
         for (at, paragraph) in section.paragraphs.iter_mut().enumerate() {
-            let copied = native
-                && paragraph.controls.iter().any(|control| {
-                    matches!(control, hwp_model::Control::Generic(generic)
-                        if generic.column_def.is_some() && !generic.data.is_empty())
-                });
-            let kept = copied
-                && !(written.sections.get(index))
-                    .and_then(|section| section.paragraphs.get(at))
-                    .is_some_and(|paragraph| paragraph.header.break_type & 0x02 != 0);
-            if unstated(paragraph) && !kept {
+            if !unstated(paragraph) {
+                continue;
+            }
+            let has_bit = (written.sections.get(index))
+                .and_then(|section| section.paragraphs.get(at))
+                .is_some_and(|paragraph| paragraph.header.break_type & 0x02 != 0);
+            let copied = original.is_some_and(|original| {
+                (original.sections.iter()).any(|section| section.paragraphs.contains(paragraph))
+            });
+            if has_bit || !copied {
                 paragraph.header.break_type |= 0x02;
             }
         }
@@ -7713,6 +7719,7 @@ fn verify_loaded_output_projected(
     output: &Path,
     doc: &hwp_model::Document,
     expected: Option<&hwp_model::Document>,
+    original: Option<&hwp_model::Document>,
     print_success: bool,
     reported: Option<ReportedEvents>,
 ) -> anyhow::Result<()> {
@@ -7759,7 +7766,7 @@ fn verify_loaded_output_projected(
             }
         }
         if matches!(target, Some(SemanticTarget::Hwp)) {
-            state_column_definition_bits(&mut expected, doc);
+            state_column_definition_bits(&mut expected, doc, original);
         }
         let expected = expected.as_ref();
         if groups {
@@ -7838,7 +7845,7 @@ fn verify_ctrl_data_placement(output: &Path) -> anyhow::Result<()> {
 }
 
 pub fn verify_document(output: &Path, expected: &hwp_model::Document) -> anyhow::Result<()> {
-    verify_output(output, Some(expected))
+    verify_output(output, Some(expected), None)
 }
 
 pub(crate) fn verify_document_quiet(
@@ -8712,43 +8719,36 @@ mod tests {
             gaps: Vec::new(),
             divider: None,
         });
-        let mut copied = columns.clone();
-        for control in &mut copied.sections[0].paragraphs[0].controls {
-            if let hwp_model::Control::Generic(generic) = control
-                && generic.column_def.is_some()
-            {
-                generic.data = vec![0x04, 0x10, 0xdc, 0x08];
-            }
-        }
-        let expected_bit =
-            |source: &str, document: &hwp_model::Document, written: &hwp_model::Document| {
-                let mut document = document.clone();
-                document.meta.source_format = source.into();
-                document.sections[0].paragraphs[0].header.break_type &= !0x02;
-                let mut expected = std::borrow::Cow::Owned(document);
-                state_column_definition_bits(&mut expected, written);
-                expected.sections[0].paragraphs[0].header.break_type & 0x02 != 0
-            };
-        let stated =
-            |source: &str, written: &hwp_model::Document| expected_bit(source, &columns, written);
+        columns.sections[0].paragraphs[0].header.break_type &= !0x02;
         let mut with = columns.clone();
         with.sections[0].paragraphs[0].header.break_type |= 0x02;
-        let mut without = columns.clone();
-        without.sections[0].paragraphs[0].header.break_type &= !0x02;
-        assert!(stated("hwpx", &with));
+        let stated = |written: &hwp_model::Document, original: Option<&hwp_model::Document>| {
+            let mut expected = std::borrow::Cow::Borrowed(&columns);
+            state_column_definition_bits(&mut expected, written, original);
+            expected.sections[0].paragraphs[0].header.break_type & 0x02 != 0
+        };
+        assert!(stated(&with, None));
         assert!(
-            stated("hwpx", &without),
+            stated(&columns, None),
             "a file that lost the bit must differ from the expected document"
         );
-        assert!(stated("hwp5", &with));
+        let mut native = columns.clone();
+        native.meta.source_format = "hwp5".into();
+        assert!(stated(&with, Some(&native)));
         assert!(
-            stated("hwp5", &without),
-            "a definition merged into an HWP5 document is written with the bit"
-        );
-        assert!(expected_bit("hwp5", &copied, &with));
-        assert!(
-            !expected_bit("hwp5", &copied, &without),
+            !stated(&columns, Some(&native)),
             "a copied header keeps its own bit"
+        );
+        let mut before_edit = native.clone();
+        before_edit.sections[0].paragraphs[0].chars.pop();
+        assert!(
+            stated(&columns, Some(&before_edit)),
+            "an edited paragraph is written with the bit"
+        );
+        before_edit.sections[0].paragraphs.remove(0);
+        assert!(
+            stated(&columns, Some(&before_edit)),
+            "a definition merged into an HWP5 document is written with the bit"
         );
         // The comparison of a later definition sees the bit, in both directions.
         let mut later = base.clone();
@@ -8762,7 +8762,7 @@ mod tests {
         later.sections[0].paragraphs[1].header.break_type = 0;
         let differs = |written: &hwp_model::Document| {
             let mut expected = std::borrow::Cow::Borrowed(&later);
-            state_column_definition_bits(&mut expected, written);
+            state_column_definition_bits(&mut expected, written, None);
             let target = Some(SemanticTarget::Hwp);
             semantic_signature_for(&expected, target) != semantic_signature_for(written, target)
         };
@@ -8779,6 +8779,72 @@ mod tests {
             signature(&changed),
             "a legacy-only active underline that HWP5 cannot emit must remain a refusal"
         );
+    }
+
+    /// #1037: an `.hwp` can hold a column paragraph without the bit. An edit that changes the
+    /// paragraph writes the bit, and one that does not copies the paragraph as it was.
+    #[test]
+    fn an_edited_column_paragraph_must_state_its_bit() {
+        let spec = r#"{"version":"1.0","sections":[{"blocks":[
+            {"type":"paragraph","runs":[{"type":"text","text":"above"}]},
+            {"type":"columns","count":2,"gap_mm":8},
+            {"type":"paragraph","runs":[{"type":"text","text":"left"}]},
+            {"type":"paragraph","runs":[{"type":"text","text":"more"}]}]}]}"#;
+        let spec =
+            hwp_cli::document_spec::parse_spec(spec, hwp_cli::document_spec::SpecInputFormat::Json)
+                .unwrap();
+        let directory =
+            std::env::temp_dir().join(format!("hwp1037-column-bit-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let [composed, source, output] =
+            ["composed.hwp", "source.hwp", "output.hwp"].map(|name| directory.join(name));
+        let compiled =
+            hwp_cli::document_spec::compile_spec(&spec, &directory, &composed, false, false, &[])
+                .unwrap()
+                .document;
+        crate::commands::convert::write_hwp_structural(&compiled, &composed).unwrap();
+        let mut document = hwp5::read_document(&composed).unwrap().document;
+        let at = (document.sections[0].paragraphs.iter())
+            .rposition(hwp_model::Paragraph::defines_columns)
+            .unwrap();
+        assert!(at > 0, "setup: the first paragraph always has the bit");
+        document.sections[0].paragraphs[at].header.break_type &= !0x02;
+        hwp5::write_document(&document, &source, &hwp5::WriteOptions::default()).unwrap();
+        let original = hwp5::read_document(&source).unwrap().document;
+        let bit = |document: &hwp_model::Document| {
+            document.sections[0].paragraphs[at].header.break_type & 0x02
+        };
+        assert_eq!(bit(&original), 0, "setup: the source lacks the bit");
+
+        for (edited_at, text, written_bit) in [(at, "left", 0x02), (at + 1, "more", 0)] {
+            let mut edited = original.clone();
+            let paragraph = &mut edited.sections[0].paragraphs[edited_at];
+            let replaced = paragraph.chars.iter().filter_map(|c| match c {
+                hwp_model::HwpChar::Text(c) => Some(*c),
+                _ => None,
+            });
+            assert_eq!(replaced.collect::<String>(), text, "setup");
+            for c in &mut paragraph.chars {
+                if let hwp_model::HwpChar::Text(c) = c {
+                    *c = 'x';
+                }
+            }
+            crate::commands::convert::write_hwp_preserving_source(
+                &source, &original, &edited, &output, true, false,
+            )
+            .unwrap();
+            verify_output(&output, Some(&edited), Some(&original)).unwrap();
+            let mut written = hwp5::read_document(&output).unwrap().document;
+            assert_eq!(bit(&written), written_bit, "{text}");
+            written.sections[0].paragraphs[at].header.break_type &= !0x02;
+            let checked = verify_loaded_output(&output, &written, &edited, Some(&original));
+            assert_eq!(
+                checked.is_err(),
+                written_bit != 0,
+                "only the edited paragraph must have the bit: {text}"
+            );
+        }
+        std::fs::remove_dir_all(&directory).unwrap();
     }
 
     #[test]
@@ -9247,7 +9313,7 @@ mod tests {
         )
         .unwrap();
         crate::commands::convert::write_hwp_edited(&doc, &native).unwrap();
-        verify_output(&native, Some(&doc)).unwrap();
+        verify_output(&native, Some(&doc), None).unwrap();
         let actual = hwp5::read_document(&native).unwrap().document;
         std::fs::remove_file(&native).unwrap();
         assert!(!actual.header.styles[usize::from(id.0)].kind_unknown);
@@ -9758,7 +9824,7 @@ mod tests {
         let written = hwpx::read_document(&output).unwrap().document;
         std::fs::remove_file(&output).unwrap();
         let verify = |expected: &hwp_model::Document| {
-            verify_loaded_output(&output, &written, expected).map_err(|e| e.to_string())
+            verify_loaded_output(&output, &written, expected, None).map_err(|e| e.to_string())
         };
 
         assert_eq!(verify(&composed), Ok(()));
@@ -9969,7 +10035,7 @@ mod tests {
         let written = hwpx::read_document(&output).unwrap().document;
         std::fs::remove_file(&output).unwrap();
         let verify = |actual: &hwp_model::Document| {
-            verify_loaded_output(&output, actual, &expected).map_err(|e| e.to_string())
+            verify_loaded_output(&output, actual, &expected, None).map_err(|e| e.to_string())
         };
         assert_eq!(verify(&written), Ok(()));
         for shape in 0..shapes {
