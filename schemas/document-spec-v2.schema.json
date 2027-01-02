@@ -8,7 +8,7 @@
   "if": { "properties": { "version": { "const": "2.0" } } },
   "then": {
     "properties": {
-      "visuals": { "items": { "properties": { "content": { "not": {"properties": {"type": {"enum": ["chart", "shape", "group"]}}} }, "location": { "not": { "required": ["cell"] } }, "placement": { "const": "inline" } } } }
+      "visuals": { "items": { "properties": { "content": { "not": {"properties": {"type": {"enum": ["chart", "shape", "group"]}}} }, "location": { "properties": { "cell": false, "header": false, "footer": false } }, "placement": { "const": "inline" } } } }
     }
   },
   "properties": {
@@ -31,7 +31,7 @@
       "additionalProperties": false,
       "description": "Opt-in report blocks (#620). Headings are paragraphs whose style is named '개요 N'.",
       "properties": {
-        "toc": { "type": "boolean", "default": false, "description": "Front table of contents over the 개요 2/개요 3 headings; page numbers come from a layout pass and body pages restart at 1 after it." },
+        "toc": { "type": "boolean", "default": false, "description": "Front table of contents over the 개요 2/개요 3 headings; page numbers come from a layout pass and body pages restart at 1 after it. The option reserves body paragraph 0 of section 0, the empty paragraph before the first text, even in a document without a heading to list, so a floating visual cannot be placed there: use the first text paragraph." },
         "section_strips": { "type": "boolean", "default": false, "description": "Each 개요 3 heading of the form 'N. Title' becomes a 1x3 section strip table." }
       }
     }
@@ -50,9 +50,18 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["id", "location", "alt", "width_mm", "height_mm", "content"],
-      "if": { "properties": { "location": { "required": ["cell"] } } },
-      "then": { "properties": { "content": { "properties": { "type": { "const": "image" } } }, "placement": { "const": "inline" } } },
       "allOf": [
+        {
+          "if": { "properties": { "location": { "required": ["cell"] } } },
+          "then": { "properties": { "content": { "properties": { "type": { "const": "image" } } }, "placement": { "const": "inline" } } }
+        },
+        {
+          "if": { "properties": { "location": { "anyOf": [{ "required": ["header"] }, { "required": ["footer"] }] } } },
+          "then": {
+            "required": ["placement"],
+            "properties": { "placement": { "type": "object", "properties": { "anchor": { "enum": ["paper", "page"] }, "wrap": { "const": "behind_text" } } } }
+          }
+        },
         {
           "if": { "properties": { "content": { "properties": { "type": { "const": "text_box" } }, "required": ["type"] } } },
           "then": { "properties": { "placement": { "const": "inline" } } }
@@ -98,11 +107,13 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["section"],
-      "oneOf": [{ "required": ["paragraph"] }, { "required": ["cell"] }],
+      "oneOf": [{ "required": ["paragraph"] }, { "required": ["cell"] }, { "required": ["header"] }, { "required": ["footer"] }],
       "properties": {
         "section": { "type": "integer", "minimum": 0 },
         "paragraph": { "type": "integer", "minimum": 0 },
-        "cell": { "$ref": "#/$defs/cellLocation" }
+        "cell": { "$ref": "#/$defs/cellLocation" },
+        "header": { "$ref": "#/$defs/headerFooterLocation" },
+        "footer": { "$ref": "#/$defs/headerFooterLocation" }
       }
     },
     "floatingPlacement": {
@@ -121,9 +132,9 @@
         "horizontal": { "$ref": "#/$defs/horizontalPosition" },
         "vertical": { "$ref": "#/$defs/verticalPosition" },
         "wrap": { "enum": ["behind_text", "in_front_of_text", "square", "top_and_bottom"] },
-        "z_order": { "type": "integer", "minimum": 0, "maximum": 2147483647, "default": 0, "description": "A higher number is drawn above a lower one. Compared between visuals with the same wrap at the same paragraph only." },
+        "z_order": { "type": "integer", "minimum": 0, "maximum": 2147483647, "default": 0, "description": "A higher number is drawn above a lower one. In the body it is compared between visuals with the same wrap at the same paragraph only. Among header and footer pictures it decides within one header or one footer. The body's behind_text visuals are drawn below the header's pictures, those below the footer's, and the body's in_front_of_text visuals above all of them, whatever the number." },
         "outer_margin_mm": { "type": "number", "minimum": 0, "maximum": 100, "default": 0 },
-        "allow_overlap": { "type": "boolean", "default": false, "description": "Needed on both visuals when their boxes overlap at the same paragraph. Boxes at different paragraphs are not compared." }
+        "allow_overlap": { "type": "boolean", "default": false, "description": "Needed on both visuals when their boxes overlap. Body visuals are compared at the same paragraph only. A header or footer picture is compared with every header or footer picture that shares an odd or even page with it, and with the body visuals of its section anchored to the paper or page when its header or footer is shown on odd and even pages alike." }
       }
     },
     "horizontalPosition": {
@@ -144,6 +155,16 @@
       "properties": {
         "align": { "enum": ["top", "center", "bottom"] },
         "offset_mm": { "type": "number" }
+      }
+    },
+    "headerFooterLocation": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "A paragraph of the section's header or footer in 2.1, by the name the section gives it. The visual repeats on every page that shows it, under the body text.",
+      "required": ["paragraph"],
+      "properties": {
+        "pages": { "enum": ["default", "odd", "even"], "default": "default" },
+        "paragraph": { "type": "integer", "minimum": 0 }
       }
     },
     "cellLocation": {

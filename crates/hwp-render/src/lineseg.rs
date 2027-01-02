@@ -10,12 +10,11 @@
 //! Accurate wrapping requires the same font as Hangul (HCR Batang).
 
 use hwp_model::{CaptionSide, Control, Document, HwpChar, LineSeg, Paragraph, Section, Table};
-use std::collections::HashMap;
 
 use crate::fonts::FontStore;
 use crate::issues::RenderIssueAccumulator;
 use crate::layout::cached_tab_advance;
-use crate::shape::{InlineItem, glyph_source_sequences, source_has_no_break_space};
+use crate::shape::{InlineItem, glyph_source_sequences, shape_range, source_has_no_break_space};
 
 /// Contexts excluded from the plain-body section-start spacing rule.
 /// Hangul 12.30.0 saved a paragraph-anchored floating table host with no added space-before
@@ -347,7 +346,7 @@ fn store_uncached_object_height(para: &mut Paragraph, body_height: i32) {
 
 /// The table of a paragraph that holds nothing but one inline table, with its object extent
 /// ([`inline_table_object_extent`]).
-fn inline_table_anchor(para: &Paragraph) -> Option<(&Table, (i32, i32, i32))> {
+pub(crate) fn inline_table_anchor(para: &Paragraph) -> Option<(&Table, (i32, i32, i32))> {
     let mut tables = para.controls.iter().filter_map(|c| match c {
         Control::Table(t) => Some(t),
         _ => None,
@@ -919,27 +918,6 @@ impl ColumnPage {
 }
 
 fn synthesize_linesegs_inner(
-    doc: &mut Document,
-    store: &mut FontStore,
-    warnings: &mut RenderIssueAccumulator,
-    prepass_page_limit: Option<usize>,
-    flow: &BodyFlow<'_>,
-    native: Option<&mut NativeBodyWalk<'_, '_>>,
-) -> Option<crate::layout::BodyAnchors> {
-    // The renderer numbers the notes of each section on its own. The addresses hold only
-    // while this pass runs, so they never outlive it.
-    warnings.note_numbers = doc
-        .sections
-        .iter()
-        .flat_map(|section| crate::footnote::collect_notes(&section.paragraphs))
-        .map(|note| (std::ptr::from_ref(note.content).addr(), note.number))
-        .collect();
-    let anchors = synthesize_linesegs_pass(doc, store, warnings, prepass_page_limit, flow, native);
-    warnings.note_numbers.clear();
-    anchors
-}
-
-fn synthesize_linesegs_pass(
     doc: &mut Document,
     store: &mut FontStore,
     warnings: &mut RenderIssueAccumulator,
@@ -2270,14 +2248,12 @@ pub(crate) fn paragraph_advance(doc: &Document, para: &Paragraph, base: i32) -> 
 
 /// Temporary lines use the writer's measured box (#912). The caller
 /// advances the list cursor by the shared before and after values (#950).
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn compute_box_linesegs(
     store: &mut FontStore,
     doc: &Document,
     para: &Paragraph,
     width: i32,
     cell: bool,
-    marks: &HashMap<u32, u32>,
     v: &mut i32,
     warnings: &mut RenderIssueAccumulator,
 ) -> Vec<LineSeg> {
@@ -2293,7 +2269,6 @@ pub(crate) fn compute_box_linesegs(
         list_line_box(doc, para, width),
         area,
         None,
-        marks,
         v,
         warnings,
     )
@@ -2482,12 +2457,10 @@ fn measure_paragraph(
     line_box: LineBox,
     area: CacheArea,
     region: Option<&mut ColumnPage>,
-    marks: &HashMap<u32, u32>,
     v_pos: &mut i32,
     warnings: &mut RenderIssueAccumulator,
 ) -> (Vec<LineSeg>, Vec<HwpChar>, Vec<TabSegment>) {
-    let range = (0, para.wchar_len());
-    let items = crate::shape::shape_range_notes(store, doc, para, range, marks, warnings);
+    let items = shape_range(store, doc, para, (0, para.wchar_len()), warnings);
     let mut fields = if items.iter().any(|i| matches!(i, InlineItem::Tab)) {
         tab_segments(doc, para, area)
     } else {
@@ -2524,22 +2497,8 @@ fn synthesize_paragraph(
     v_pos: &mut i32,
     warnings: &mut RenderIssueAccumulator,
 ) -> Vec<LineSeg> {
-    // Reserve the numbers the renderer draws, keyed by control index.
-    let marks: HashMap<u32, u32> = para
-        .controls
-        .iter()
-        .enumerate()
-        .filter_map(|(index, control)| match control {
-            Control::Generic(note) => warnings
-                .note_numbers
-                .get(&std::ptr::from_ref(note).addr())
-                .map(|number| (index as u32, *number)),
-            _ => None,
-        })
-        .collect();
-    let (lines, tabs, fields) = measure_paragraph(
-        store, doc, para, line_box, area, region, &marks, v_pos, warnings,
-    );
+    let (lines, tabs, fields) =
+        measure_paragraph(store, doc, para, line_box, area, region, v_pos, warnings);
     // shape_range emits one Tab per inline tab in source order. Replacing
     // eight WCHARs with eight WCHARs leaves every text and style offset intact.
     if !tabs.is_empty() {
@@ -2874,12 +2833,6 @@ fn synthesized_line_starts(
                     let width = word_widths.as_ref().map_or(g.x_advance, |widths| {
                         widths[item_index].1[glyph_index].max(g.x_advance)
                     });
-                    // A generated number moves to the next line whole.
-                    let (width, break_allowed) = match (run.indivisible, glyph_index) {
-                        (true, 0) => (width.max(run.width_pt), break_allowed),
-                        (true, _) => (width, false),
-                        _ => (width, break_allowed),
-                    };
                     if content && acc + width > line_limit_pt(starts.len() - 1) && break_allowed {
                         // The provisional gap looked ahead to the end of the
                         // segment. Placement sees only this saved line.
@@ -3022,7 +2975,6 @@ mod advance_tests {
             super::LineBox::full(&doc, &para, (room * 100.0).floor() as i32),
             super::CacheArea::Body(i32::MAX),
             None,
-            &Default::default(),
             &mut v,
             &mut warns,
         )
@@ -3116,7 +3068,6 @@ mod advance_tests {
                 super::LineBox::full(&doc, &para, width),
                 super::CacheArea::Body(i32::MAX),
                 None,
-                &Default::default(),
                 &mut v,
                 &mut warns,
             )
@@ -3133,269 +3084,6 @@ mod advance_tests {
         // this narrow box, so only the second line start is asserted).
         assert_eq!(fw.get(1), Some(&2));
         let _ = &mut warns;
-    }
-
-    /// A note marker takes its width where its anchor stands, so the saved lines of the body and of
-    /// a cell break beside it as the drawn text does, and a marker of two digits stays whole.
-    #[test]
-    fn saved_lines_leave_room_for_a_note_marker() {
-        fn paragraph(doc: &hwp_model::Document, cell: bool) -> &hwp_model::Paragraph {
-            if !cell {
-                return doc.sections[0].paragraphs.last().unwrap();
-            }
-            (doc.sections[0].paragraphs.iter().flat_map(|p| &p.controls))
-                .find_map(|control| match control {
-                    hwp_model::Control::Table(table) => table.cells.last(),
-                    _ => None,
-                })
-                .map(|cell| &cell.paragraphs[0])
-                .unwrap()
-        }
-        let saved = |letters: usize, earlier: usize, marker: bool, cell: bool| {
-            let mut text = String::new();
-            for n in 0..earlier {
-                text.push_str(&format!("A[^{n}]\n\n"));
-            }
-            let line = format!(
-                "{}{}",
-                "A".repeat(letters),
-                if marker { "[^z]" } else { "" }
-            );
-            if cell {
-                text.push_str(&format!("| A | A |\n|---|---|\n| A | {line} |\n"));
-            } else {
-                text.push_str(&line);
-            }
-            text.push_str("\n\n");
-            for n in 0..earlier {
-                text.push_str(&format!("[^{n}]: A\n"));
-            }
-            text.push_str("[^z]: A\n");
-            let mut doc = hwp_convert::from_markdown(&text);
-            let mut store = crate::fonts::tests::isolated_layout_font(&mut doc);
-            let mut warnings = crate::RenderIssueAccumulator::new();
-            super::synthesize_linesegs(&mut doc, &mut store, &mut warnings);
-            let paragraph = paragraph(&doc, cell);
-            let starts: Vec<u32> = paragraph
-                .line_segs
-                .iter()
-                .map(|line| line.text_start)
-                .collect();
-            starts
-        };
-        for cell in [false, true] {
-            let full = (1..200)
-                .find(|n| saved(*n, 0, false, cell).len() > 1)
-                .unwrap()
-                - 1;
-            let starts = |back: usize, earlier| saved(full - back, earlier, true, cell);
-            // The marker does not fit after a full line and starts the next one, whole.
-            assert_eq!(starts(0, 11), [0, full as u32], "cell {cell}, two digits");
-            // Farther from the end it fits, and a line never starts inside it.
-            assert_eq!(starts(3, 11), [0], "cell {cell}, two digits");
-            assert_eq!(starts(3, 0), [0], "cell {cell}, one digit");
-            for back in 0..3 {
-                for earlier in [0, 11] {
-                    let lines = starts(back, earlier);
-                    let anchor = (full - back) as u32;
-                    assert!(
-                        lines == [0] || lines == [0, anchor],
-                        "cell {cell}, {earlier} earlier notes, {back} back: {lines:?}"
-                    );
-                }
-            }
-        }
-    }
-
-    /// A caption number (an atno with its stored number) stands at one anchor of eight WCHARs, as a
-    /// note marker does: a line never starts inside it.
-    #[test]
-    fn saved_lines_keep_an_automatic_number_whole() {
-        use hwp_model::{Control, GenericControl, HwpChar, ctrl_char};
-        let starts = |letters: usize, number: u16| {
-            let mut doc = hwp_convert::from_markdown(&format!("{}\n", "A".repeat(letters)));
-            let mut data = 4u32.to_le_bytes().to_vec(); // A table caption number in plain digits.
-            data.extend(number.to_le_bytes());
-            data.extend([0; 6]);
-            let paragraph = &mut doc.sections[0].paragraphs[0];
-            paragraph.line_segs.clear();
-            paragraph.chars.push(HwpChar::ExtCtrl {
-                code: ctrl_char::AUTO_NUMBER,
-                ctrl_id: *b"atno",
-                payload: vec![0; 12],
-                ctrl_index: Some(paragraph.controls.len() as u32),
-            });
-            paragraph.controls.push(Control::Generic(GenericControl {
-                ctrl_id: *b"atno",
-                data,
-                paragraph_lists: Vec::new(),
-                extras: Vec::new(),
-                raw_children: Vec::new(),
-                gso_shapes: Vec::new(),
-                equation: None,
-                column_def: None,
-                caption: None,
-                hwpx_raw_xml: None,
-                chart: None,
-                container_box: None,
-            }));
-            let anchor: u32 = (paragraph.chars.iter())
-                .take_while(
-                    |c| !matches!(c, HwpChar::ExtCtrl { ctrl_id, .. } if ctrl_id == b"atno"),
-                )
-                .map(|c| c.wchar_width())
-                .sum();
-            let mut store = crate::fonts::tests::isolated_layout_font(&mut doc);
-            let mut warnings = crate::RenderIssueAccumulator::new();
-            super::synthesize_linesegs(&mut doc, &mut store, &mut warnings);
-            let starts: Vec<u32> = (doc.sections[0].paragraphs[0].line_segs.iter())
-                .map(|line| line.text_start)
-                .collect();
-            (starts, anchor)
-        };
-        let full = (1..400).find(|n| starts(*n, 1).0.len() > 1).unwrap() - 1;
-        for back in 0..8 {
-            let (lines, anchor) = starts(full - back, 12345);
-            assert!(
-                lines == [0] || lines == [0, anchor],
-                "{back} back: {lines:?}, number at {anchor}"
-            );
-        }
-        // The number is on the next line at the end of a full line, and beside the text far from it.
-        assert_eq!(starts(full, 12345).0.len(), 2);
-        assert_eq!(starts(full - 7, 12345).0, [0]);
-    }
-
-    /// #1009: a line starts at the character the text itself breaks at, wherever fields stand. The
-    /// eight WCHARs of each field control have no glyph, so a run must not count across them.
-    #[test]
-    fn line_starts_count_the_controls_between_fields() {
-        use hwp_model::{HwpChar, Paragraph, ctrl_char, ids::CharShapeId};
-        let mut doc = hwp_convert::from_markdown("x\n");
-        let mut store = crate::fonts::tests::isolated_layout_font(&mut doc);
-        let small = doc.header.char_shapes[0].clone();
-        let large = hwp_model::CharShape {
-            base_size: small.base_size * 2,
-            ..small.clone()
-        };
-        doc.header.char_shapes = vec![small, large];
-        let shape = doc.sections[0].paragraphs[0].para_shape;
-        let begin = |id: &[u8; 4]| HwpChar::ExtCtrl {
-            code: ctrl_char::FIELD_START,
-            ctrl_id: *id,
-            payload: vec![0; 12],
-            ctrl_index: None,
-        };
-        let end = HwpChar::InlineCtrl {
-            code: ctrl_char::FIELD_END,
-            payload: vec![0; 12],
-        };
-        // `controls[k]` stand before character k of the text, and the ones past it at the end.
-        let paragraph = |text: &str, styled: usize, controls: &[Vec<HwpChar>]| {
-            let mut para = Paragraph {
-                para_shape: shape,
-                ..Paragraph::default()
-            };
-            let mut at = Vec::new();
-            for (k, c) in text.chars().enumerate() {
-                para.chars
-                    .extend(controls.get(k).into_iter().flatten().cloned());
-                at.push(para.wchar_len());
-                para.chars.push(HwpChar::Text(c));
-            }
-            let rest = controls.get(text.len()).into_iter().flatten();
-            para.chars.extend(rest.cloned());
-            para.char_shape_runs = vec![(0, CharShapeId(0))];
-            if let Some(&start) = at.get(styled) {
-                para.char_shape_runs.push((start, CharShapeId(1)));
-            }
-            (para, at)
-        };
-        let mut starts = |para: &Paragraph, width: i32| -> Vec<u32> {
-            let mut warns = crate::RenderIssueAccumulator::new();
-            super::measure_paragraph(
-                &mut store,
-                &doc,
-                para,
-                super::LineBox::full(&doc, para, width),
-                super::CacheArea::Body(i32::MAX),
-                None,
-                &Default::default(),
-                &mut 0,
-                &mut warns,
-            )
-            .0
-            .iter()
-            .map(|line| line.text_start)
-            .collect()
-        };
-        let mut check = |text: &str, styled: usize, controls: &[Vec<HwpChar>], width: i32| {
-            let plain = starts(&paragraph(text, styled, &[]).0, width);
-            let (para, at) = paragraph(text, styled, controls);
-            // The first line opens with the paragraph, controls included.
-            let expected: Vec<u32> = plain
-                .iter()
-                .map(|&k| if k == 0 { 0 } else { at[k as usize] })
-                .collect();
-            assert_eq!(
-                starts(&para, width),
-                expected,
-                "{text:?}, larger from {styled}, controls {:?}, width {width}",
-                controls.iter().map(Vec::len).collect::<Vec<_>>()
-            );
-            expected
-        };
-
-        // The two adjacent fields of the report: 4 and 150 characters.
-        let text = "A".repeat(154);
-        let mut controls = vec![Vec::new(); 155];
-        controls[0] = vec![begin(b"%clk")];
-        controls[4] = vec![end.clone(), begin(b"%clk")];
-        controls[154] = vec![end.clone()];
-        let wrapped = check(&text, 154, &controls, 40_000);
-        assert!(wrapped.len() > 2, "the second field wraps: {wrapped:?}");
-
-        // Two closed fields, then text that breaks after the last one.
-        let text = "A".repeat(160);
-        let mut controls = vec![Vec::new(); 161];
-        controls[0] = vec![begin(b"%hlk")];
-        controls[4] = vec![end.clone(), begin(b"%clk")];
-        controls[10] = vec![end.clone()];
-        let (_, at) = paragraph(&text, 160, &controls);
-        let wrapped = check(&text, 160, &controls, 40_000);
-        assert!(
-            wrapped.len() > 2 && wrapped[1..].iter().all(|&start| start > at[10]),
-            "the text after the fields wraps: {wrapped:?}"
-        );
-
-        // One closed field, then text of the same style that breaks: both of its controls count.
-        // The start is eight more than the one saved before #1009, which missed the end.
-        let mut controls = vec![Vec::new(); 161];
-        controls[0] = vec![begin(b"%clk")];
-        controls[4] = vec![end.clone()];
-        let plain = check(&text, 160, &[], 40_000);
-        let wrapped = check(&text, 160, &controls, 40_000);
-        assert!(plain.len() > 2 && plain[1] > 4, "the text wraps: {plain:?}");
-        assert_eq!(wrapped[1], plain[1] + 16);
-
-        // Every way to put none, one or two controls in the six gaps of a short text (a field with
-        // a hyperlink, three fields in a row, a wrap inside, at the edge of and after a field), with
-        // every style boundary and with spaces that move a break.
-        let choices = [vec![], vec![begin(b"%hlk")], vec![end, begin(b"%clk")]];
-        let mut wraps = std::collections::BTreeSet::new();
-        for text in ["AAAAA", "A AA ", " AA A"] {
-            for case in 0..3usize.pow(6) {
-                let controls: Vec<_> = (0..6)
-                    .map(|gap| choices[case / 3usize.pow(gap) % 3].clone())
-                    .collect();
-                for styled in 0..=5 {
-                    for width in [900, 1500, 2700] {
-                        wraps.insert(check(text, styled, &controls, width).len());
-                    }
-                }
-            }
-        }
-        assert!(wraps.contains(&2) && wraps.contains(&3), "{wraps:?}");
     }
 }
 

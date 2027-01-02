@@ -448,9 +448,8 @@ approach switched to **safe degradation** (`degrade_hwpx_gso`, write.rs:467):
   report, so `--strict` refuses publication.
 - **Purely decorative (no body or caption content)**: left for `strip_unwritable_pictures` to drop.
 
-When hoisting, `remove_chars_rebasing` deletes the ExtCtrl character of the removed control and moves
-the later character-shape and line starts with it, and the remaining `ctrl_index` values are remapped
-(the same logic as strip). A list that gains the paragraphs of a text box restates its paragraph count.
+When hoisting, the ExtCtrl character of the removed control is deleted with `chars.retain` and the
+remaining `ctrl_index` values are remapped (the same logic as strip).
 `글상자_hwpx출신_안전저하_텍스트보존` in `synth.rs` prevents a regression.
 
 ---

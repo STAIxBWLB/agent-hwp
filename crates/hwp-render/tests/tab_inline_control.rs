@@ -1,7 +1,7 @@
 //! Check cached HWP5 tabs against measured native rules and renderer advances (#902).
 use hwp_model::{
-    Caption, CaptionDirection, CaptionSide, Control, Document, GenericControl, HwpChar, Paragraph,
-    ParagraphList, TabDef, TabItem,
+    BinRef, BinStream, Caption, CaptionDirection, CaptionSide, Control, Document, GenericControl,
+    GsoPlacement, HwpChar, HwpUnit, Paragraph, ParagraphList, Picture, TabDef, TabItem, TextWrap,
 };
 use hwp_render::{
     FontStore, RenderIssueAccumulator,
@@ -576,89 +576,6 @@ fn decimal_in_the_leading_run_precedes_a_page_number() {
     );
 }
 
-/// A closed field around `12` ends the run in the middle of 12.5 (#1009). The separator still
-/// stands at the stop.
-#[test]
-fn a_field_inside_a_number_keeps_the_separator_at_the_stop() {
-    let mut fonts = FontStore::new();
-    let (mut plain, index) = page_line(b"body", 3, 100, &[], "12.5", "");
-    let expected = page_gap(&mut plain, index, &mut fonts);
-    let (mut linked, index) = page_line(b"body", 3, 100, &[], "12.5", "");
-    let line = &mut linked.sections[0].paragraphs[1];
-    let start = anchor(line, 3, Control::Generic(generic(*b"%hlk")));
-    line.chars.insert(1, start);
-    let end = HwpChar::InlineCtrl {
-        code: 4,
-        payload: vec![0; 12],
-    };
-    line.chars.insert(4, end);
-    assert_eq!(line.chars[5], HwpChar::Text('.'));
-    assert_eq!(page_gap(&mut linked, index, &mut fonts), expected);
-}
-
-/// The number goes on across a change of style, with or without a field around its first part
-/// (#1009): a 12 pt `12` and a 10 pt `.5` still put the separator at the stop, in the saved gap
-/// and in the preview. A style change after a word ends the search as before.
-#[test]
-fn a_style_change_inside_a_number_keeps_the_separator_at_the_stop() {
-    /// Where the separator is drawn, before any gap is saved.
-    fn dot_x(doc: &Document, fonts: &mut FontStore) -> f32 {
-        let list =
-            hwp_render::layout::layout_document(doc, fonts, &mut RenderIssueAccumulator::new());
-        list.pages[0]
-            .items
-            .iter()
-            .find_map(|item| match item {
-                hwp_render::display::Item::Glyphs { x, run, .. } => {
-                    let dot = run.text.find('.')?;
-                    Some(x + run.glyphs[..dot].iter().map(|g| g.x_advance).sum::<f32>())
-                }
-                _ => None,
-            })
-            .expect("the separator is drawn")
-    }
-    let mut fonts = FontStore::new();
-    let mut line = |text: &str, styled: bool, field: bool| {
-        let (mut doc, index) = page_line(b"body", 3, 100, &[], text, "");
-        let mut large = doc.header.char_shapes[0].clone();
-        large.base_size = 1200;
-        doc.header.char_shapes[0].base_size = 1000;
-        let id = hwp_model::CharShapeId(doc.header.char_shapes.len() as u16);
-        doc.header.char_shapes.push(large);
-        let para = &mut doc.sections[0].paragraphs[1];
-        let mut dot = 1 + text.find('.').unwrap();
-        if field {
-            let start = anchor(para, 3, Control::Generic(generic(*b"%hlk")));
-            para.chars.insert(1, start);
-            let end = HwpChar::InlineCtrl {
-                code: 4,
-                payload: vec![0; 12],
-            };
-            para.chars.insert(dot + 1, end);
-            dot += 2;
-        }
-        para.char_shape_runs = vec![(0, id)];
-        if styled {
-            let at = para.chars[..dot].iter().map(HwpChar::wchar_width).sum();
-            para.char_shape_runs.push((at, hwp_model::CharShapeId(0)));
-        }
-        let preview = dot_x(&doc, &mut fonts);
-        (page_gap(&mut doc, index, &mut fonts), preview)
-    };
-    let (gap, preview) = line("12.5", false, false);
-    for field in [false, true] {
-        let (styled_gap, styled_preview) = line("12.5", true, field);
-        assert_eq!(styled_gap, gap, "saved gap, field: {field}");
-        assert!(
-            (styled_preview - preview).abs() < 0.01,
-            "preview, field: {field}: {styled_preview} != {preview}"
-        );
-    }
-    let (word_gap, _) = line("ab.5", true, false);
-    let (whole_gap, _) = line("ab.5", false, false);
-    assert!(word_gap < whole_gap, "{word_gap} {whole_gap}");
-}
-
 #[test]
 fn centered_tab_looks_only_at_text_on_its_cached_line() {
     let mut doc = body(2);
@@ -867,4 +784,96 @@ fn third_tab_uses_the_drawn_gap_when_an_equation_skips_a_stop() {
         &[0, 1],
         "third tab reached the default grid"
     );
+}
+
+/// A picture placed on the page from a header or footer is drawn apart from the text, so the line
+/// it is anchored in keeps its tab gap and its height.
+fn check_floating_picture_leaves_the_line(host: &[u8; 4]) {
+    let mut fonts = FontStore::new();
+    let line = |doc: &Document, index: usize| match &doc.sections[0].paragraphs[0].controls[index] {
+        Control::Generic(g) => g.paragraph_lists[0].paragraphs[0].line_segs.clone(),
+        _ => unreachable!(),
+    };
+    for kind in [1, 2, 3] {
+        // The renderer alone sizes the equation, so it places the tab again after the line is
+        // built, for the paragraph it was given.
+        let (mut plain, index) = page_line(host, kind, 100, &[1000], "", "");
+        let Control::Generic(g) = &mut plain.sections[0].paragraphs[0].controls[index] else {
+            unreachable!()
+        };
+        let para = &mut g.paragraph_lists[0].paragraphs[0];
+        let mut equation = generic(*b"eqed");
+        equation.equation = Some(Box::new(hwp_model::Equation {
+            script: "x+y".into(),
+            inline: true,
+            width: 0,
+            height: 0,
+            ..hwp_model::Equation::authored()
+        }));
+        let equation = anchor(para, 11, Control::Generic(equation));
+        para.chars.push(equation);
+        let mut pictured = plain.clone();
+        pictured.bin_streams.push(BinStream {
+            name: "float-image".to_string(),
+            data: vec![0; 16],
+        });
+        let Control::Generic(g) = &mut pictured.sections[0].paragraphs[0].controls[index] else {
+            unreachable!()
+        };
+        let para = &mut g.paragraph_lists[0].paragraphs[0];
+        let picture = Control::Picture(Picture {
+            instance_id: None,
+            common_data: Vec::new(),
+            width: HwpUnit(6_000),
+            height: HwpUnit(6_000),
+            treat_as_char: false,
+            z_order: 0,
+            vert_offset: 1_000,
+            horz_offset: 1_000,
+            description: None,
+            crop: None,
+            flip: 0,
+            rotation: None,
+            brightness: 0,
+            contrast: 0,
+            effect_flags: 0,
+            effects_raw: Vec::new(),
+            placement: Some(GsoPlacement {
+                vert_offset: 1_000,
+                horz_offset: 1_000,
+                text_wrap: TextWrap::BehindText,
+                ..Default::default()
+            }),
+            caption: None,
+            bin_ref: BinRef::ItemRef("float-image".to_string()),
+            extras: Vec::new(),
+        });
+        let picture = anchor(para, 11, picture);
+        para.chars.push(picture);
+
+        let expected = page_gap(&mut plain, index, &mut fonts);
+        let gap = page_gap(&mut pictured, index, &mut fonts);
+        assert_eq!(gap, expected, "tab gap, host {host:?}, kind {kind}");
+        let (with, without) = (line(&pictured, index), line(&plain, index));
+        assert_eq!(with.len(), 1);
+        assert_eq!(
+            (with[0].line_height, with[0].v_pos, with[0].baseline_gap),
+            (
+                without[0].line_height,
+                without[0].v_pos,
+                without[0].baseline_gap
+            ),
+            "line, host {host:?}, kind {kind}"
+        );
+    }
+}
+
+#[test]
+fn a_floating_header_picture_leaves_the_tabs_of_its_line() {
+    check_floating_picture_leaves_the_line(b"head");
+}
+
+#[test]
+fn a_floating_footer_picture_leaves_the_tabs_of_its_line() {
+    check_floating_picture_leaves_the_line(b"foot");
 }

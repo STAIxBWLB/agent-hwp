@@ -434,12 +434,14 @@ MCP에서는 `hwp_slots`에 `path`, `forms: true`, `occurrences: true`를 주면
 
 보고서 경로가 입력이나 출력과 같은 파일이면 아무것도 쓰기 전에 거부한다. `--ops` 파일과 같을 때도
 마찬가지다. 상대 경로와 심볼릭 링크를 먼저 풀어 비교하며, `edit --report`와 MCP `report` 인자,
-`redact --report`, `render --report`와 `--layout-json`, `--loss-report`, `split --range-report`에
-적용된다. 이때는 보고서 파일도 남지 않고, 메시지가 두 인자의 이름을 알려 준다. 보고서에 다른
+`redact --report`, `render --report`와 `--layout-json`, `--receipt`, `--loss-report`,
+`split --range-report`에 적용된다. 이때는 보고서 파일도 남지 않고, 메시지가 두 인자의 이름을 알려 준다. 보고서에 다른
 경로를 지정해 다시 실행한다.
 macOS에서 NFC와 NFD로 쓴 `한글`처럼 볼륨이 두 이름을 같은 파일로 취급하면 한쪽 파일이 생긴
-뒤에야 충돌을 확인할 수 있다. 모의 실행이나 작업 거부로 보고서만 쓴 경우 해당 보고서를 지우고
-오류를 반환한다. 이미 게시한 문서는 그대로 둔다. Markdown 변환 중 이번에 추출한 그림과
+뒤에야 충돌을 확인할 수 있다. `edit`, `redact`, `convert`, `merge`가 모의 실행이나 작업 거부로
+보고서만 쓴 경우 해당 보고서를 지우고 오류를 반환하므로 보고서와 출력 문서 모두 남지 않는다.
+이미 게시한 문서는 그대로 둔다. `split --loss-report`는 예외다. 원장을 조각과 따로 쓰므로 거부된
+뒤에도 같은 파일에 JSON 보고서만 남아 있을 수 있다. 쓰기 전에 파일 내용을 확인한다. Markdown 변환 중 이번에 추출한 그림과
 `--loss-report` 경로가 같은 파일을 가리키면 보고서 저장을 거부하고 그림을 보존한다.
 `--media-dir`로 추출 위치를 지정한 경우도 같다.
 

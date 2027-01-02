@@ -58,3 +58,14 @@ edge. The tab is a shape stored as a picture, because floating shapes were not m
 ahwp compose examples/document-spec-v2/cover.json --report -o cover.hwpx
 ahwp compose examples/document-spec-v2/cover.json --report -o cover.hwp
 ```
+
+## Chapter tabs in the running header in 2.1
+
+`chapter-tabs.json` has a cover and two chapters, each its own section. The background shows on the cover
+only. Each chapter's header holds its running title and a colored tab at its own height, so the tab repeats
+on every page of that chapter, however many there are. Page numbers start at 1 after the cover.
+
+```bash
+ahwp compose examples/document-spec-v2/chapter-tabs.json --report -o chapter-tabs.hwpx
+ahwp compose examples/document-spec-v2/chapter-tabs.json --report -o chapter-tabs.hwp
+```

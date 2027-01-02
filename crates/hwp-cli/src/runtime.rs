@@ -399,6 +399,7 @@ fn dispatch(cli: Cli, policy: &OutputPolicy) -> anyhow::Result<()> {
             format,
             report,
             layout_json,
+            receipt,
             font_dir,
             password,
         } => commands::render::run_with_password(
@@ -410,6 +411,7 @@ fn dispatch(cli: Cli, policy: &OutputPolicy) -> anyhow::Result<()> {
             font_dir,
             report.as_deref(),
             layout_json.as_deref(),
+            receipt.as_deref(),
             password,
             policy,
         ),

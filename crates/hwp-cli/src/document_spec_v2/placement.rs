@@ -8,7 +8,10 @@ use std::collections::BTreeSet;
 use serde::de::value::MapAccessDeserializer;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use super::{SpecVersionV2, VisualSpec, hwp_to_mm, issue, mm_to_hwp, stated};
+use super::{
+    HeaderFooterPages, Place, ResolvedLocation, SpecVersionV2, VisualSpec, header_footer,
+    hwp_to_mm, issue, mm_to_hwp, stated,
+};
 use crate::document_spec::{self, SpecIssue};
 
 /// The bare string `"inline"`, or a [`FloatingPlacement`] object.
@@ -191,7 +194,18 @@ pub(super) fn validate(
              prefer_native policy, which places it as a picture",
         ));
     }
-    if !matches!(
+    if let Some((name, ..)) = visual.location.header_footer() {
+        // Hangul paints an in_front_of_text picture of a header below the body text as well.
+        if !matches!((floating.anchor, floating.wrap), (Paper | Page, BehindText)) {
+            issues.push(issue(
+                "unsupported_placement",
+                &path,
+                format!(
+                    "this anchor and wrap are not supported in a {name}. Supported there: paper or page with behind_text"
+                ),
+            ));
+        }
+    } else if !matches!(
         (floating.anchor, floating.wrap),
         (Paper | Page, BehindText | InFrontOfText) | (Paragraph, Square | TopAndBottom)
     ) {
@@ -255,10 +269,19 @@ pub(super) fn validate(
             "outer margin must be finite and within 0..=100 mm",
         ));
     } else if margin > 0.0 && (floating.anchor, floating.wrap) != (Paragraph, Square) {
+        // A header or footer takes no square wrap, so the body's advice would lead nowhere.
+        let message = match visual.location.header_footer() {
+            Some((name, ..)) => format!(
+                "an outer margin is not supported in a {name}. Remove outer_margin_mm or set it to 0."
+            ),
+            None => {
+                "an outer margin is supported for a paragraph anchor with square wrap only".into()
+            }
+        };
         issues.push(issue(
             "unsupported_placement",
             format!("{path}.outer_margin_mm"),
-            "an outer margin is supported for a paragraph anchor with square wrap only",
+            message,
         ));
     }
 }
@@ -266,7 +289,8 @@ pub(super) fn validate(
 /// A floating visual in HWPUNIT.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct FloatingBox {
-    /// Distance from the anchor's left and top edge, as the document stores it.
+    /// Distance from the anchor's left and top edge, as the document stores it. In a header or
+    /// footer that is the edge of the header or footer box, whatever the anchor (#880).
     pub(super) offset: (i32, i32),
     /// Top left corner on the paper, or in the column and from the anchor paragraph.
     origin: (i32, i32),
@@ -288,6 +312,7 @@ impl FloatingBox {
 pub(super) fn resolve(
     visual: &VisualSpec,
     section: &hwp_model::Section,
+    location: ResolvedLocation,
     path: &str,
     issues: &mut Vec<SpecIssue>,
 ) -> Option<FloatingBox> {
@@ -355,7 +380,7 @@ pub(super) fn resolve(
                 "layout_overflow",
                 format!("{path}.placement.{name}"),
                 format!(
-                    "the box runs from {:.2} to {:.2} mm and leaves {area_name}, which is {:.2} mm. Change the position or the size",
+                    "the box runs from {:.3} to {:.3} mm and leaves {area_name}, which is {:.3} mm. Change the position or the size",
                     hwp_to_mm(start),
                     hwp_to_mm(end),
                     hwp_to_mm(limit)
@@ -364,9 +389,23 @@ pub(super) fn resolve(
         }
     }
     // Only a box on the paper has an origin that is safe to add up.
-    inside.then(|| FloatingBox {
-        offset: (horizontal, vertical),
-        origin: (corner.0 + horizontal, corner.1 + vertical),
+    if !inside {
+        return None;
+    }
+    let origin = (corner.0 + horizontal, corner.1 + vertical);
+    let base = match location.place {
+        Place::HeaderFooter { ctrl_id, .. } if ctrl_id == *b"head" => {
+            (page.body_left(), page.margin_top.0)
+        }
+        Place::HeaderFooter { .. } => (
+            page.body_left(),
+            paper_height - page.margin_bottom.0 - page.margin_footer.0,
+        ),
+        Place::Body | Place::Cell(..) => corner,
+    };
+    Some(FloatingBox {
+        offset: (origin.0 - base.0, origin.1 - base.1),
+        origin,
         size,
     })
 }
@@ -408,13 +447,61 @@ pub(super) fn stored(visual: &VisualSpec) -> Option<hwp_model::GsoPlacement> {
     })
 }
 
-/// Overlap needs the consent of both visuals.
+/// Whether two visuals are on one page for certain, whatever the layout does, given the odd and
+/// even pages each is on.
 ///
-/// Only visuals at the same paragraph are compared: they are on one page for certain, while the
-/// pages of different paragraphs are known after layout only. A visual reports its first conflict
+/// Body visuals are when they share the anchor paragraph: the pages of different paragraphs are
+/// known after layout only. A header or footer meets one with a page in common, and a body visual
+/// only when it is on odd and even pages alike.
+fn share_a_page(
+    (this, this_pages): (ResolvedLocation, [bool; 2]),
+    (other, other_pages): (ResolvedLocation, [bool; 2]),
+) -> bool {
+    let story = |location: ResolvedLocation| matches!(location.place, Place::HeaderFooter { .. });
+    this.section == other.section
+        && match (story(this), story(other)) {
+            (true, true) => (0..2).any(|parity| this_pages[parity] && other_pages[parity]),
+            (true, false) => this_pages == [true; 2],
+            (false, true) => other_pages == [true; 2],
+            (false, false) => this.paragraph == other.paragraph,
+        }
+}
+
+/// The odd and even pages each visual's header or footer is shown on: the default one leaves the
+/// pages that have their own to that one. Body visuals count as on both.
+fn shown_pages(
+    document: &hwp_model::Document,
+    placed: &[(usize, &VisualSpec, ResolvedLocation, FloatingBox)],
+) -> Vec<[bool; 2]> {
+    let mut own = std::collections::BTreeMap::new();
+    placed
+        .iter()
+        .map(|(_, _, location, _)| match location.place {
+            Place::HeaderFooter { ctrl_id, pages, .. } => match pages {
+                HeaderFooterPages::Odd => [true, false],
+                HeaderFooterPages::Even => [false, true],
+                HeaderFooterPages::Default => {
+                    *own.entry((location.section, ctrl_id)).or_insert_with(|| {
+                        [HeaderFooterPages::Odd, HeaderFooterPages::Even].map(|pages| {
+                            document.sections[location.section]
+                                .paragraphs
+                                .iter()
+                                .flat_map(|paragraph| &paragraph.controls)
+                                .all(|control| header_footer(control, ctrl_id, pages).is_none())
+                        })
+                    })
+                }
+            },
+            _ => [true; 2],
+        })
+        .collect()
+}
+
+/// Overlap on a shared page needs the consent of both visuals. A visual reports its first conflict
 /// only, so the report stays linear in the number of visuals.
 pub(super) fn validate_overlap(
-    placed: &[(usize, &VisualSpec, (usize, usize), FloatingBox)],
+    document: &hwp_model::Document,
+    placed: &[(usize, &VisualSpec, ResolvedLocation, FloatingBox)],
     issues: &mut Vec<SpecIssue>,
 ) {
     let floating = |visual: &VisualSpec| match visual.placement {
@@ -422,12 +509,21 @@ pub(super) fn validate_overlap(
         VisualPlacement::Inline => None,
     };
     let by_paragraph = |f: &FloatingPlacement| f.anchor == PlacementAnchor::Paragraph;
-    for (position, (index, visual, paragraph, area)) in placed.iter().enumerate() {
-        for (_, earlier, earlier_paragraph, earlier_area) in &placed[..position] {
+    // Hangul paints the body's behind-text pictures, then the header's, then the footer's, so
+    // `z_order` decides only within one of them.
+    let story = |location: &ResolvedLocation| match location.place {
+        Place::HeaderFooter { ctrl_id, .. } => Some(ctrl_id),
+        _ => None,
+    };
+    let pages = shown_pages(document, placed);
+    for (position, (index, visual, location, area)) in placed.iter().enumerate() {
+        for (at, (_, earlier, earlier_location, earlier_area)) in
+            placed[..position].iter().enumerate()
+        {
             let (Some(this), Some(other)) = (floating(visual), floating(earlier)) else {
                 continue;
             };
-            if paragraph != earlier_paragraph
+            if !share_a_page((*location, pages[position]), (*earlier_location, pages[at]))
                 || by_paragraph(&this) != by_paragraph(&other)
                 || !area.overlaps(earlier_area)
             {
@@ -443,7 +539,10 @@ pub(super) fn validate_overlap(
                     ),
                 ));
                 break;
-            } else if this.wrap == other.wrap && this.z_order == other.z_order {
+            } else if story(location) == story(earlier_location)
+                && this.wrap == other.wrap
+                && this.z_order == other.z_order
+            {
                 issues.push(issue(
                     "ambiguous_z_order",
                     format!("$.visuals[{index}].placement.z_order"),
@@ -473,6 +572,7 @@ pub(super) fn validate_anchor_paragraphs(
     anchored: &[(usize, &VisualSpec, (usize, usize))],
     document: &hwp_model::Document,
     report_blocks: &super::ReportBlocksSpec,
+    in_columned_entry: &dyn Fn(usize) -> bool,
     issues: &mut Vec<SpecIssue>,
 ) {
     let anchor = |visual: &VisualSpec| match visual.placement {
@@ -498,9 +598,9 @@ pub(super) fn validate_anchor_paragraphs(
         {
             (
                 "placement",
-                // No paragraph of a section with several columns takes a floating visual, so
+                // No paragraph of an entry with several columns takes a floating visual, so
                 // another paragraph or a page break would not help there.
-                if super::has_columns(&document.sections[at.0]) {
+                if in_columned_entry(at.0) {
                     "a floating visual cannot stand in a section with several columns. Use an \
                      inline visual within the column width, or move it to a single-column section"
                 } else {
@@ -511,8 +611,8 @@ pub(super) fn validate_anchor_paragraphs(
         } else if report_blocks.toc && *at == (0, 0) {
             (
                 "placement",
-                "report_blocks.toc removes the empty paragraph 0 of section 0, so a floating visual \
-                 cannot be anchored to it. Name the first paragraph with text, or turn toc off",
+                "report_blocks.toc reserves the empty paragraph 0 of section 0, so a floating visual \
+                 cannot be anchored to it while the option is on. Name the first paragraph with text, or turn toc off",
             )
         } else if report_blocks.section_strips
             && hwp_convert::report_blocks::section_strip_heading(document, paragraph).is_some()
@@ -525,8 +625,15 @@ pub(super) fn validate_anchor_paragraphs(
         } else if from_page(visual) && (shared.contains(at) || holds_object(paragraph)) {
             (
                 "placement.anchor",
-                "a paper or page anchor needs a paragraph without a table, an inline object or a \
-                 visual anchored to the paragraph. Name another paragraph for one of them",
+                if in_columned_entry(at.0) {
+                    "a paper or page anchor needs a paragraph without a table, an inline object or \
+                     a visual anchored to the paragraph. No other paragraph of an entry with \
+                     several columns takes it, so move the visual to a separate sections[] entry \
+                     with one column"
+                } else {
+                    "a paper or page anchor needs a paragraph without a table, an inline object or \
+                     a visual anchored to the paragraph. Name another paragraph for one of them"
+                },
             )
         } else {
             continue;

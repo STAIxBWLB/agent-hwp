@@ -1239,7 +1239,6 @@ mod tests {
             })
             .collect();
         ShapedRun {
-            indivisible: false,
             font: Arc::new(LoadedFont {
                 data: Arc::new(Vec::new()),
                 index: 0,
@@ -1267,7 +1266,6 @@ mod tests {
             glyphs,
             text: text.to_string(),
             start_wchar: 0,
-            source_wchars: None,
             fw_space: false,
         }
     }

@@ -496,8 +496,8 @@
       "additionalProperties": false,
       "required": ["text"],
       "properties": {
-        "text": { "type": "string", "minLength": 1, "maxLength": 4096 },
-        "caption_en": { "type": "string", "minLength": 1, "maxLength": 4096 }
+        "text": { "type": "string", "minLength": 1, "maxLength": 4096, "description": "Single-line caption without line breaks, tabs, other characters below U+0020, U+FFFE or U+FFFF." },
+        "caption_en": { "type": "string", "minLength": 1, "maxLength": 4096, "description": "Single-line English caption without line breaks, tabs, other characters below U+0020, U+FFFE or U+FFFF." }
       }
     },
     "chartValues": {

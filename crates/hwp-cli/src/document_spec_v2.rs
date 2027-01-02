@@ -67,7 +67,8 @@ pub struct DocumentSpecV2 {
 #[serde(deny_unknown_fields)]
 pub struct ReportBlocksSpec {
     /// Front table of contents over the `개요 2`/`개요 3` headings, with page numbers from a
-    /// layout pass; body pages restart at 1 after it.
+    /// layout pass; body pages restart at 1 after it. Reserves the empty body paragraph 0 of
+    /// section 0, heading or not: a floating visual goes to the first text paragraph instead.
     #[serde(default)]
     pub toc: bool,
     /// Each `개요 3` heading of the form `N. Title` becomes a 1x3 section strip.
@@ -106,8 +107,9 @@ pub struct VisualSpec {
     pub content: VisualContent,
 }
 
-/// Where a visual goes: a body paragraph or, for an image in version 2.1, a paragraph of a table
-/// cell. Exactly one of `paragraph` and `cell` is set.
+/// Where a visual goes: a body paragraph or, in version 2.1, a paragraph of a table cell (images
+/// only) or of a header or footer (floating visuals only). Exactly one of `paragraph`, `cell`,
+/// `header` and `footer` is set.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VisualLocation {
@@ -126,6 +128,26 @@ pub struct VisualLocation {
         skip_serializing_if = "Option::is_none"
     )]
     pub cell: Option<CellLocation>,
+    #[serde(
+        default,
+        deserialize_with = "stated",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub header: Option<HeaderFooterLocation>,
+    #[serde(
+        default,
+        deserialize_with = "stated",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub footer: Option<HeaderFooterLocation>,
+}
+
+impl VisualLocation {
+    /// The stated header or footer: its field name, its control id and the target within it.
+    fn header_footer(&self) -> Option<(&'static str, [u8; 4], HeaderFooterLocation)> {
+        let header = self.header.map(|target| ("header", *b"head", target));
+        header.or_else(|| self.footer.map(|target| ("footer", *b"foot", target)))
+    }
 }
 
 /// Reads an optional field that may be left out but, as in the schema, may not be null.
@@ -149,15 +171,68 @@ pub struct CellLocation {
     pub paragraph: usize,
 }
 
+/// A paragraph of one of the section's headers or footers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HeaderFooterLocation {
+    #[serde(default)]
+    pub pages: HeaderFooterPages,
+    /// Zero-based paragraph of that header or footer.
+    pub paragraph: usize,
+}
+
+/// The pages a header or footer is shown on, by the name the section gives it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HeaderFooterPages {
+    #[default]
+    Default,
+    Odd,
+    Even,
+}
+
+impl HeaderFooterPages {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Odd => "odd",
+            Self::Even => "even",
+        }
+    }
+
+    /// The first four bytes of the header or footer control.
+    fn apply(self) -> [u8; 4] {
+        let value: u32 = match self {
+            Self::Default => 0,
+            Self::Even => 1,
+            Self::Odd => 2,
+        };
+        value.to_le_bytes()
+    }
+}
+
 /// A [`VisualLocation`] found in the compiled document.
 #[derive(Clone, Copy)]
 struct ResolvedLocation {
     section: usize,
+    /// The body paragraph, or the one that holds the table, header or footer.
     paragraph: usize,
-    /// Index into `Table::cells`, and the paragraph within that cell.
-    cell: Option<(usize, usize)>,
+    place: Place,
     /// Distance of a floating visual from its anchor's left and top edge, in HWPUNIT.
     offset: (i32, i32),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Place {
+    Body,
+    /// Index into `Table::cells`, and the paragraph within that cell.
+    Cell(usize, usize),
+    /// Named by its content, not by its control index: attaching a picture moves the indices.
+    HeaderFooter {
+        ctrl_id: [u8; 4],
+        pages: HeaderFooterPages,
+        paragraph: usize,
+    },
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -335,26 +410,41 @@ pub fn compile_spec_v2_with_fonts(
         false,
         roots,
         spec.tables.placement,
-    )?;
+        "$.document",
+    )
+    .map_err(under_document)?;
     // Every target is found before any visual or generated report block is added.
-    let locations = validate_v2(spec, base_dir, &document, &body_tables)?;
+    let sources = &spec.document.sections;
+    let spec_columned: Vec<bool> = sources.iter().map(|s| s.multi_column()).collect();
+    let in_columned_entry = |section: usize| {
+        body_sources
+            .spec_section(section, 0)
+            .is_some_and(|from| spec_columned[from])
+    };
+    let locations = validate_v2(spec, base_dir, &document, &body_tables, &in_columned_entry)?;
     refuse_report_blocks_in_columns(&spec.report_blocks, &document)?;
 
-    let mut warnings = base_report.warnings;
+    let mut warnings: Vec<String> = base_report
+        .warnings
+        .iter()
+        .map(|warning| {
+            // Only the path right after the lead. Any other `$` can be part of a name the author
+            // chose, so it stays.
+            let lead = document_spec::CHART_LABEL_POSITION;
+            warning.replacen(&format!("{lead}$."), &format!("{lead}$.document."), 1)
+        })
+        .collect();
     let mut chart_fonts = hwp_render::ChartFonts::new(font_files);
     let mut reports = Vec::with_capacity(spec.visuals.len());
     let mut assets = AssetStore::new(base_dir, roots);
-    // No visual adds a column definition, so this holds for every visual below.
-    let columned: Vec<bool> = document.sections.iter().map(has_columns).collect();
-    let sources = &spec.document.sections;
-    let spec_columned: Vec<bool> = sources.iter().map(|s| s.multi_column()).collect();
+    let mut checked = BTreeSet::new();
     for (index, (visual, location)) in spec.visuals.iter().zip(locations).enumerate() {
         let report = compile_visual(
             &mut document,
             &spec.document.styles,
             visual,
             location,
-            columned[location.section],
+            in_columned_entry(location.section),
             index,
             target,
             &mut assets,
@@ -364,10 +454,10 @@ pub fn compile_spec_v2_with_fonts(
         refuse_visual_in_columns(
             spec,
             &document,
-            (&columned, &spec_columned),
+            &spec_columned,
             &body_sources,
-            index,
-            location,
+            (index, location),
+            &mut checked,
         )?;
         reports.push(report);
     }
@@ -462,7 +552,7 @@ struct AssetStore<'a> {
     /// MCP sandbox allowed roots (canonicalized). When empty, asset paths get no extra check.
     roots: &'a [PathBuf],
     by_path: BTreeMap<PathBuf, Rc<[u8]>>,
-    unique_hashes: BTreeSet<[u8; 32]>,
+    by_hash: BTreeMap<[u8; 32], Rc<[u8]>>,
     total_bytes: u64,
     svg_render_work: u64,
 }
@@ -479,7 +569,7 @@ impl<'a> AssetStore<'a> {
             base_dir,
             roots,
             by_path: BTreeMap::new(),
-            unique_hashes: BTreeSet::new(),
+            by_hash: BTreeMap::new(),
             total_bytes: 0,
             svg_render_work: 0,
         }
@@ -526,7 +616,10 @@ impl<'a> AssetStore<'a> {
                 format!("asset_snapshot_{}: {error}", error.code.as_str()),
             )
         })?;
-        if self.unique_hashes.insert(snapshot.sha256) {
+        // Equal files under several names are held once, as the budget counts them.
+        let bytes = if let Some(held) = self.by_hash.get(&snapshot.sha256) {
+            Rc::clone(held)
+        } else {
             self.total_bytes = self.total_bytes.saturating_add(snapshot.data.len() as u64);
             if self.total_bytes > document_spec::MAX_TOTAL_ASSET_BYTES {
                 return Err(compile_error(
@@ -534,8 +627,10 @@ impl<'a> AssetStore<'a> {
                     "visual assets exceed the aggregate byte budget",
                 ));
             }
-        }
-        let bytes = Rc::<[u8]>::from(snapshot.data);
+            let bytes = Rc::<[u8]>::from(snapshot.data);
+            self.by_hash.insert(snapshot.sha256, Rc::clone(&bytes));
+            bytes
+        };
         self.by_path.insert(asset.to_path_buf(), Rc::clone(&bytes));
         Ok(bytes)
     }
@@ -643,27 +738,50 @@ fn refuse_report_blocks_in_columns(
     Ok(())
 }
 
+/// The path of a 1.0 compiler error starts at the root of its own document, which a 2.x spec holds
+/// under `document`. Its messages are right already (`root` of `compile_spec_with_placement`).
+fn under_document(mut error: ComposeError) -> ComposeError {
+    let place = |path: &mut String| {
+        if path.starts_with('$') {
+            path.insert_str(1, ".document");
+        }
+    };
+    match &mut error {
+        ComposeError::Validation { issues } => issues.iter_mut().for_each(|i| place(&mut i.path)),
+        ComposeError::Compile { path, .. } => place(path),
+        ComposeError::Parse { .. } | ComposeError::Asset { .. } => {}
+    }
+    error
+}
+
 /// The column checks of the 1.0 body for a visual just attached, which the body did not hold yet.
-/// The document passed them before, so only the paragraph of this visual is checked. `columned`
-/// tells which compiled sections, and which sections of the spec, have several columns.
+/// The document passed them before, so only the paragraph of this visual is checked.
+/// `columned` tells which `sections[]` entries of the spec have several columns; the checks apply to
+/// the whole entry, on both sides of a section break.
+/// `checked` holds the table paragraphs measured in this pass: a visual in a cell does not change
+/// the width of its table, so one look at the table answers for all of them.
 fn refuse_visual_in_columns(
     spec: &DocumentSpecV2,
     document: &hwp_model::Document,
-    (columned, spec_columned): (&[bool], &[bool]),
+    columned: &[bool],
     sources: &document_spec::BodySources,
-    index: usize,
-    location: ResolvedLocation,
+    (index, location): (usize, ResolvedLocation),
+    checked: &mut BTreeSet<(usize, usize)>,
 ) -> Result<(), ComposeError> {
+    // A header or footer is as wide as the body, whatever the columns.
+    if matches!(location.place, Place::HeaderFooter { .. }) {
+        return Ok(());
+    }
     let Some(from) = sources
         .spec_section(location.section, location.paragraph)
-        .filter(|&from| spec_columned[from])
+        .filter(|&from| columned[from])
     else {
         return Ok(());
     };
     let section = &document.sections[location.section];
     let id = &spec.visuals[index].id;
     let path = format!("$.visuals[{index}]");
-    if let Some((cell, paragraph)) = location.cell {
+    if let Place::Cell(cell, paragraph) = location.place {
         let refusal = section.paragraphs[location.paragraph]
             .controls
             .iter()
@@ -675,7 +793,7 @@ fn refuse_visual_in_columns(
                 document_spec::cell_object_refusal(&table.cells[cell].paragraphs[paragraph])
             });
         if let Some(refusal) = refusal {
-            let message = document_spec::column_refusal_message(from, refusal);
+            let message = document_spec::column_refusal_message("$.document", from, refusal);
             return Err(compile_error(
                 format!("{path}.location.cell"),
                 format!("visual {id:?}: {message}"),
@@ -683,7 +801,7 @@ fn refuse_visual_in_columns(
         }
     }
     let paragraph = location.paragraph;
-    if !columned[location.section] {
+    if matches!(location.place, Place::Cell(..)) && !checked.insert((location.section, paragraph)) {
         return Ok(());
     }
     let Some(width) = sources.column_paragraph_refusal(
@@ -701,7 +819,7 @@ fn refuse_visual_in_columns(
     };
     Err(compile_error(
         path,
-        format!("visual {id:?} in $.sections[{from}]: {reason}"),
+        format!("visual {id:?} in $.document.sections[{from}]: {reason}"),
     ))
 }
 
@@ -710,6 +828,7 @@ fn validate_v2(
     base_dir: &Path,
     document: &hwp_model::Document,
     body_tables: &[BodyTable],
+    in_columned_entry: &dyn Fn(usize) -> bool,
 ) -> Result<Vec<ResolvedLocation>, ComposeError> {
     let mut issues = Vec::new();
     let mut locations = Vec::with_capacity(spec.visuals.len());
@@ -793,23 +912,27 @@ fn validate_v2(
         if visual.location.cell.is_some() {
             validate_cell_use(spec.version, visual, &path, &mut issues);
         }
+        if let Some((name, ..)) = visual.location.header_footer() {
+            validate_header_footer_use(spec.version, visual, name, &path, &mut issues);
+        }
         placement::validate(spec.version, visual, &path, &mut issues);
         match resolve_location(&visual.location, document, body_tables, &path) {
             Ok(mut location) => {
                 validate_cell_width(visual, location, document, &path, &mut issues);
-                if location.cell.is_none() {
+                if location.place == Place::Body {
                     anchored.push((index, visual, (location.section, location.paragraph)));
                 }
                 if issues.len() == earlier_issues
                     && let Some(area) = placement::resolve(
                         visual,
                         &document.sections[location.section],
+                        location,
                         &path,
                         &mut issues,
                     )
                 {
                     location.offset = area.offset;
-                    placed.push((index, visual, (location.section, location.paragraph), area));
+                    placed.push((index, visual, location, area));
                 }
                 locations.push(location);
             }
@@ -859,8 +982,14 @@ fn validate_v2(
             total_raster_pixels = total_raster_pixels.saturating_add(pixels);
         }
     }
-    placement::validate_overlap(&placed, &mut issues);
-    placement::validate_anchor_paragraphs(&anchored, document, &spec.report_blocks, &mut issues);
+    placement::validate_overlap(document, &placed, &mut issues);
+    placement::validate_anchor_paragraphs(
+        &anchored,
+        document,
+        &spec.report_blocks,
+        in_columned_entry,
+        &mut issues,
+    );
     if total_raster_pixels > MAX_TOTAL_RASTER_PIXELS {
         issues.push(issue(
             "limit_exceeded",
@@ -897,8 +1026,68 @@ fn resolve_location(
             "section index is outside the compiled document".into(),
         )
     })?;
+    let stated = [
+        location.paragraph.is_some(),
+        location.cell.is_some(),
+        location.header.is_some(),
+        location.footer.is_some(),
+    ];
+    if stated.into_iter().filter(|stated| *stated).count() != 1 {
+        return Err(invalid(
+            "",
+            "a location names exactly one of paragraph, cell, header and footer".into(),
+        ));
+    }
+    if let Some((name, ctrl_id, target)) = location.header_footer() {
+        let pages = target.pages.name();
+        let (paragraph, list) = section
+            .paragraphs
+            .iter()
+            .enumerate()
+            .find_map(|(index, holder)| {
+                let list = holder
+                    .controls
+                    .iter()
+                    .find_map(|control| header_footer(control, ctrl_id, target.pages))?;
+                Some((index, list))
+            })
+            .ok_or_else(|| {
+                invalid(
+                    &format!(".{name}"),
+                    format!(
+                        "the section has no {pages} {name}. Add {name}.{pages} to the section, or name one it has"
+                    ),
+                )
+            })?;
+        if target.paragraph >= list.len() {
+            return Err(invalid(
+                &format!(".{name}.paragraph"),
+                match list.len() {
+                    1 => format!(
+                        "the {pages} {name} has one paragraph, and paragraphs count from 0. Use 0, \
+                         or add a paragraph to {name}.{pages}"
+                    ),
+                    count => format!(
+                        "the {pages} {name} has {count} paragraphs, counted from 0. Use 0 to {}, or \
+                         add a paragraph to {name}.{pages}",
+                        count.saturating_sub(1)
+                    ),
+                },
+            ));
+        }
+        return Ok(ResolvedLocation {
+            section: location.section,
+            paragraph,
+            place: Place::HeaderFooter {
+                ctrl_id,
+                pages: target.pages,
+                paragraph: target.paragraph,
+            },
+            offset: (0, 0),
+        });
+    }
     let target = match (location.paragraph, &location.cell) {
-        (Some(paragraph), None) => {
+        (Some(paragraph), _) => {
             if paragraph >= section.paragraphs.len() {
                 return Err(invalid(
                     ".paragraph",
@@ -908,17 +1097,12 @@ fn resolve_location(
             return Ok(ResolvedLocation {
                 section: location.section,
                 paragraph,
-                cell: None,
+                place: Place::Body,
                 offset: (0, 0),
             });
         }
         (None, Some(target)) => target,
-        _ => {
-            return Err(invalid(
-                "",
-                "a location names either paragraph or cell".into(),
-            ));
-        }
+        (None, None) => return Err(invalid("", "the location names no paragraph".into())),
     };
     let mut named = body_tables
         .iter()
@@ -988,9 +1172,25 @@ fn resolve_location(
     Ok(ResolvedLocation {
         section: anchor.section,
         paragraph: anchor.paragraph,
-        cell: Some((index, target.paragraph)),
+        place: Place::Cell(index, target.paragraph),
         offset: (0, 0),
     })
+}
+
+/// The paragraphs of `control` if it is the header or footer shown on `pages`.
+fn header_footer(
+    control: &hwp_model::Control,
+    ctrl_id: [u8; 4],
+    pages: HeaderFooterPages,
+) -> Option<&Vec<hwp_model::Paragraph>> {
+    match control {
+        hwp_model::Control::Generic(generic)
+            if generic.ctrl_id == ctrl_id && generic.data.starts_with(&pages.apply()) =>
+        {
+            generic.paragraph_lists.first().map(|list| &list.paragraphs)
+        }
+        _ => None,
+    }
 }
 
 /// The table a compiled body table block anchors in its paragraph.
@@ -1024,6 +1224,33 @@ fn validate_cell_use(
     }
 }
 
+/// The rules for a stated header or footer target that hold wherever it is: version 2.1 and a
+/// floating placement.
+fn validate_header_footer_use(
+    version: SpecVersionV2,
+    visual: &VisualSpec,
+    name: &str,
+    path: &str,
+    issues: &mut Vec<SpecIssue>,
+) {
+    if version == SpecVersionV2::V2 {
+        issues.push(issue(
+            "header_footer_location_requires_v2_1",
+            format!("{path}.location.{name}"),
+            "header and footer locations require version 2.1",
+        ));
+    }
+    if visual.placement == VisualPlacement::Inline {
+        issues.push(issue(
+            "unsupported_placement",
+            format!("{path}.placement"),
+            format!(
+                "a visual in a {name} needs a floating placement. Supported there: paper or page with behind_text. Write an inline image as a block of the {name} itself"
+            ),
+        ));
+    }
+}
+
 /// An image in a cell fits between the left and right padding the cell has, its own or the table's.
 fn validate_cell_width(
     visual: &VisualSpec,
@@ -1032,7 +1259,7 @@ fn validate_cell_width(
     path: &str,
     issues: &mut Vec<SpecIssue>,
 ) {
-    let Some((index, _)) = location.cell else {
+    let Place::Cell(index, _) = location.place else {
         return;
     };
     let Some(table) = table_of(&document.sections[location.section].paragraphs[location.paragraph])
@@ -1044,12 +1271,16 @@ fn validate_cell_width(
     };
     let [left, right, ..] = table.cell_margins(cell);
     let usable = (cell.width.0 - i32::from(left) - i32::from(right)).max(0);
-    if visual.width_mm.is_finite() && document_spec::mm_to_hwp(visual.width_mm) > usable {
+    // One unit more fits, as in a 1.0 cell: every column is rounded by itself, so the cell can be a
+    // unit narrower than the picture of the same length.
+    if visual.width_mm.is_finite()
+        && document_spec::mm_to_hwp(visual.width_mm) > usable.saturating_add(1)
+    {
         issues.push(issue(
             "layout_overflow",
             format!("{path}.width_mm"),
             format!(
-                "image width exceeds the {:.2} mm between the cell's left and right padding. Reduce width_mm or the padding, or widen the columns",
+                "image width exceeds the {:.3} mm between the cell's left and right padding. Reduce width_mm or the padding, or widen the columns",
                 hwp_to_mm(usable)
             ),
         ));
@@ -1569,20 +1800,23 @@ fn attach_picture(
 ) -> Result<(), ComposeError> {
     let hash = sha256_hex(&bytes);
     let extension = image_extension(&bytes)?;
-    let name = format!("v2-{:04}-{}.{}", index + 1, &hash[..16], extension);
-    if !document
+    // Visuals with equal bytes share the stream of the first one, as the asset budget counts them.
+    let shared = document
         .bin_streams
         .iter()
-        .any(|stream| stream.name == name)
-    {
+        .find(|stream| stream.name.starts_with("v2-") && stream.data == bytes)
+        .map(|stream| stream.name.clone());
+    let name = shared.unwrap_or_else(|| {
+        let name = format!("v2-{:04}-{}.{}", index + 1, &hash[..16], extension);
         document.bin_streams.push(hwp_model::BinStream {
             name: name.clone(),
             data: bytes,
         });
-    }
+        name
+    });
     // In a cell or a text column the width follows the conversion the width check measured it
     // with: a picture as wide as its column must not come out one unit wider.
-    let width = if location.cell.is_some() || columned {
+    let width = if matches!(location.place, Place::Cell(..)) || columned {
         document_spec::mm_to_hwp(dimensions.width_mm)
     } else {
         mm_to_hwp(dimensions.width_mm)
@@ -1722,9 +1956,22 @@ fn attach_control(
         .sections
         .get_mut(location.section)
         .and_then(|section| section.paragraphs.get_mut(location.paragraph))
-        .and_then(|anchor| match location.cell {
-            None => Some(anchor),
-            Some((cell, paragraph)) => anchor
+        .and_then(|anchor| match location.place {
+            Place::Body => Some(anchor),
+            Place::HeaderFooter {
+                ctrl_id,
+                pages,
+                paragraph,
+            } => anchor
+                .controls
+                .iter_mut()
+                .find(|control| header_footer(control, ctrl_id, pages).is_some())
+                .and_then(|control| match control {
+                    hwp_model::Control::Generic(generic) => generic.paragraph_lists.first_mut(),
+                    _ => None,
+                })
+                .and_then(|list| list.paragraphs.get_mut(paragraph)),
+            Place::Cell(cell, paragraph) => anchor
                 .controls
                 .iter_mut()
                 .find_map(|control| match control {
@@ -1874,6 +2121,22 @@ fn compile_error(path: impl Into<String>, message: impl Into<String>) -> Compose
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn equal_files_under_two_names_are_held_once() {
+        let dir = std::env::temp_dir().join(format!("ahwp-equal-assets-{}", std::process::id()));
+        // Not `create_dir_all`: a directory another program left there is not this test's to remove.
+        std::fs::create_dir(&dir).unwrap();
+        for name in ["one.png", "two.png"] {
+            std::fs::write(dir.join(name), b"equal bytes").unwrap();
+        }
+        let mut store = AssetStore::new(&dir, &[]);
+        let [one, two] =
+            ["one.png", "two.png"].map(|name| store.read_asset(Path::new(name), "$", 64).unwrap());
+        assert!(Rc::ptr_eq(&one, &two));
+        assert_eq!(store.total_bytes, one.len() as u64);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn unsafe_svg_is_rejected_fail_closed() {
@@ -2354,11 +2617,11 @@ mod tests {
         for (bytes, expected) in [
             (
                 include_bytes!("../../../schemas/document-spec-v1.schema.json").as_slice(),
-                "fa3d2f8ce43cabe28fad9f4e72818c89344d9e250c50fbceec8f5c5f473a5606",
+                "70166038d870f4644b4901d72555de000109e030b13664ff1c8a365eac5b986d",
             ),
             (
                 include_bytes!("../../../schemas/document-spec-v2.schema.json").as_slice(),
-                "33b73beb20f94e7f316bdf0a54e678c773248241d7e4ac0649f4c61a88a36609",
+                "b16ba721956e878c7be748b6e15a6a69042c28d2a4173695c894eca8a2b20597",
             ),
             (
                 include_bytes!("../../../schemas/document-report-v2.schema.json").as_slice(),

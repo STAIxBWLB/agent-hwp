@@ -48,7 +48,8 @@ block before the first paragraph of the two-column body.
 ```
 
 Choose `count` from 1 to 4. The gap defaults to 0 mm and accepts up to 115 mm
-as long as the gaps leave space for text. Omit `divider` for no line. A divider
+as long as the gaps leave space for text. The file stores lengths in steps of 1/7200 inch, so a gap that
+leaves a column narrower than 4 steps is refused too, and the message names the largest gap that fits. Omit `divider` for no line. A divider
 requires `solid`, a standard HWP line width in millimeters and a `#RRGGBB` color.
 Where the column count changes, the preview ends the divider at the last column that holds text.
 In a section with one column setting from start to end it draws the divider to the bottom of the body.
@@ -59,6 +60,10 @@ Use `{"type":"break","kind":"column"}` to start the next column. To return to
 full width below the longer column, insert `{"type":"columns","count":1}`.
 Compose checks tables, images and charts against the current column width, and an image or chart in
 a table cell against the width of its cell less the cell margins.
+Where the text runs in two or more columns, the widths of a table's columns are also added up as the file
+stores them, each rounded on its own. A table that fills the column exactly in millimeters can then be a few
+steps too wide and is refused: 15 columns of 5.4 mm do not fit in 81 mm. Make one column of the table
+slightly narrower. The left and right `outer_margin_mm` of the table count in this sum.
 In the [newsletter](../../examples/document-spec-v1/newsletter.json), a 170 mm
 body with an 8 mm gap leaves 81 mm per column. The 78 mm collection table fits
 on the right. The 168 mm calendar fits after the switch back to one column.
@@ -67,15 +72,21 @@ Text, hyperlinks, fields and standalone inline tables can flow through columns.
 Give an inline picture or HWPX chart its own paragraph and size it to fit the
 column. Leave off captions and outer margins. For a v2 visual, target an empty
 paragraph. HWP chart pictures still require the v2 fallback policy.
-Use a separate single-column section for floating objects and equations. A floating table is
+Use a separate single-column `sections[]` entry for floating objects and equations. A floating table is
 rejected in a table cell too; set its `placement` to `inline`.
 Compose rejects unsupported objects anywhere they would disable column layout.
+This and the rules below hold for the whole `sections[]` entry that uses more than
+one column at any point. A `{"type":"break","kind":"section"}` block does not end them: start a new
+`sections[]` entry for content that needs one column.
+In such an entry, the left and right margins and the indent of a paragraph must leave text width in its
+column or table cell. The message names the settings, also when they come from a style.
 It also rejects `keep_with_next` and `keep_lines` in a section that uses more than one column
 at any point, including a rule that comes from a style or from a block in a table cell. Set the rule
 to `false` on the block, or keep the section in one column.
 Such a section also needs a `line_height_percent` of 100 or more and takes no `caption` on a table
 or an image (#1004). Put the caption text in a paragraph above or below the block, or keep the
-section in one column.
+section in one column. A caption in one column is a single line of text: compose refuses line breaks, tabs,
+other characters below U+0020, U+FFFE and U+FFFF in `text` and `caption_en`.
 It also takes no tab character in its text, because a leader that runs past the line would cross the
 next column (#1006). Use a table for aligned entries, or keep the section in one column.
 All of these rules cover blocks in table cells.
@@ -90,10 +101,9 @@ A cell there also takes no text larger than the first character of its paragraph
 saved line of the table counts the first size only (#987). Put the larger text first or in a paragraph of its own.
 A `columns` block is allowed only among the body blocks of a section. Table cells, headers, footers and
 the `insert_blocks` operation of `edit` refuse it.
-In a `.hwp`, the first line of a list paragraph leaves out the width of the marker, so it can run past the
-edge of its column (#1008). The same happens at the right margin in one column.
-With `gap_mm` 0, `render --layout-json` can report the parts of one paragraph in two columns as one row
-(#1010). The drawn page is right.
+In a `.hwp`, the first line of a list paragraph leaves out the width of the marker (#1008), and the lines
+after two adjacent fields start too early (#1009). In both cases a line can run past the edge of its
+column. The same happens at the right margin in one column.
 An inline picture or chart that fits an empty page moves to the next column or page when the space left
 is too small. One taller than the page body is placed like a line of text: it moves only when the space
 left cannot hold a text line, and it runs past the page bottom. The render report lists it as
@@ -112,8 +122,9 @@ character, also a line that holds only larger text. In the saved lines and the `
 follows larger text, such as the next region and its divider, therefore starts too high, in one column
 too (#1014). Start the paragraph with its largest text or keep one size.
 In the `.hwpx` preview, an empty paragraph right after a `columns` block counts as 10 pt whatever its
-style (#1000). Keep such a paragraph at 10 pt, and add space with a `style` that sets
-`spacing_before_pt` on the first paragraph with text after it.
+style (#1000). Keep such a paragraph at 10 pt. To add space, give the text paragraph that comes next a
+`style` that sets `spacing_before_pt`. If a table comes next, put a second empty paragraph with that
+`style` before the table; the space on a paragraph after the table goes below the table.
 In a `.hwp`, text that wraps in a table cell less than about 5 mm wide inside its padding can make the
 next paragraph start inside the table, in one column too (#1013). Make such a cell wider.
 The preview draws an inline picture that opens a list paragraph over the number or bullet, in one
@@ -211,7 +222,32 @@ remaining space is too small.
 ahwp compose examples/document-spec-v1/official-reply.json -o reply.hwp
 ahwp compose examples/document-spec-v1/minutes.json -o minutes.hwpx
 ahwp render minutes.hwpx -o minutes.pdf --layout-json minutes-layout.json
+ahwp render minutes.hwpx -o minutes.pdf --layout-json minutes-layout.json \
+  --report minutes-report.json --receipt minutes-receipt.json
 ```
+
+Add `--receipt` when the PDF, its layout and its report travel together. It needs a PDF output,
+`--layout-json` and `--report`. The receipt records the length and SHA-256 of the input and of all
+three files, the selected pages, the DPI and the renderer version. `font_coverage` repeats the
+report's verdict on the document's fonts; `font_outcomes` counts the font records of the report by
+outcome, including fallbacks for single characters that `font_coverage` can leave out. It counts
+records, not characters, and covers only part of them when `font_resolution_complete` is false.
+
+To check a set, hash each file and compare it with the receipt. A layout from another render fails
+when its bytes differ, even if the page count is the same. The same pages rendered at another DPI
+have the same layout bytes, so that layout still matches.
+
+The receipt path must be free. An earlier receipt, any other file, an empty file, a directory or a
+link there is refused before the document is read, and the run changes no file. To render again,
+give the receipt a new name or delete the old one yourself. The PDF, layout and report are replaced
+as in any other render. An earlier receipt stops matching them only when their bytes change: a run
+that writes the same bytes again still matches it, and the two runs cannot be told apart.
+
+The receipt is written last, and appears at its path only when it is complete. A run that fails
+leaves none there. Give each run its own output paths, and check the files when you use them: the receipt cannot stop another process from replacing
+a file later. It says which files belong together, not how closely the PDF matches Hangul. The
+format is
+[`render-receipt-v1.schema.json`](../../schemas/render-receipt-v1.schema.json).
 
 ### Native table formatting
 
@@ -299,15 +335,26 @@ in the line. A full-page picture behind the cover title:
 
 Use `paper` or `page` with `behind_text` or `in_front_of_text`, and `paragraph` with `square` or
 `top_and_bottom`. Give each direction an `offset_mm` or an `align`. Compose refuses a box that leaves
-the paper or the column, and boxes at one paragraph that overlap without `allow_overlap` on both. When
+the paper or the column, and boxes at one body paragraph that overlap without `allow_overlap` on both. When
 two with the same `wrap` do overlap, the higher `z_order` is on top; `in_front_of_text` is always above
-`behind_text`. A picture at the paper or page needs a paragraph without a table or an inline object.
+`behind_text`. A body picture at the paper or page needs a paragraph without a table or an inline object.
 Choose a short one near the top of its page: `ahwp render` draws the picture in the text when its
 paragraph crosses a page or moves to the next one.
 Floating shapes are stored as pictures with a white background only, so set
 their policy to `prefer_native` or `force_visual_fallback`. A text box does not float; use a rectangle
 shape with text. See the
 [DocumentSpec v2 rules](../design/15-document-spec-v2.md#floating-visuals-in-21).
+
+To repeat a picture on every page of a chapter, such as a colored tab at the edge, put it in the chapter's
+header. Make each chapter its own section, give the section a header, and point the visual at it:
+
+```json
+"location": {"section": 1, "header": {"paragraph": 0}}
+```
+
+Use the `paper` or `page` anchor with `behind_text`. The place is still measured from the paper or the
+body. The cover keeps its own section without a header, so no tab, running header or page number shows on
+it. [chapter-tabs.json](../../examples/document-spec-v2/chapter-tabs.json) has a cover and two chapters.
 
 ## Write an official document (공문서)
 

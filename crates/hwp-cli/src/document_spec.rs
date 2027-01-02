@@ -302,6 +302,14 @@ impl ColumnsSpec {
         (body_width_mm - self.gap_mm * (count - 1.0)) / count
     }
 
+    /// The width in HWPUNIT that line synthesis gives a line in each column of a stored body: the
+    /// gaps as stored, and the column rounded down to 4 (`lineseg.rs`, #881).
+    fn stored_line_width(&self, stored_body_width: i32) -> i32 {
+        let count = i32::from(self.count.max(1));
+        let gaps = mm_to_hwp(self.gap_mm).saturating_mul(count - 1);
+        (stored_body_width.saturating_sub(gaps) / count).div_euclid(4) * 4
+    }
+
     fn control(&self) -> hwp_model::Control {
         let mut control = generic_control(*b"cold", Vec::new());
         if let hwp_model::Control::Generic(generic) = &mut control {
@@ -862,6 +870,8 @@ struct BodySource {
     /// `None` for the paragraph that opens a section.
     block: Option<usize>,
     column_mm: f32,
+    /// The width line synthesis starts from in this column, in HWPUNIT.
+    line_width: i32,
 }
 
 impl BodySources {
@@ -883,27 +893,10 @@ impl BodySources {
         Some(self.0.get(section)?.get(paragraph)?.section)
     }
 
-    /// The first paragraph the column layout does not support. A visual that is only too wide
-    /// comes with the width of its column in millimetres. The limit is the one [`is_wider`] uses,
-    /// so a spec gets the same answer before and after its visuals are attached.
-    pub(crate) fn unsupported_column_paragraph(
-        &self,
-        section: usize,
-        body: &hwp_model::Section,
-    ) -> Option<(usize, Option<f32>)> {
-        let column_mm = |paragraph: usize| {
-            let source = self.0.get(section)?.get(paragraph)?;
-            Some(source.column_mm)
-        };
-        let (paragraph, too_wide) =
-            hwp_render::layout::unsupported_column_paragraph(body, |paragraph, width| {
-                column_mm(paragraph).map_or(width, width_limit)
-            })?;
-        Some((paragraph, column_mm(paragraph).filter(|_| too_wide)))
-    }
-
-    /// The same check for one paragraph of a compiled section that has several columns: the
-    /// refusal, with the column width for a visual that is only too wide.
+    /// What the column layout does not support in one paragraph of a `sections[]` entry with
+    /// several columns. A visual that is only too wide comes with the width of its column in
+    /// millimetres. The limit is the one [`is_wider`] uses, so a spec gets the same answer before
+    /// and after its visuals are attached.
     pub(crate) fn column_paragraph_refusal(
         &self,
         section: usize,
@@ -920,9 +913,14 @@ impl BodySources {
 /// What a section with several columns refuses, and what to do about it.
 type ColumnRefusal = (&'static str, &'static str);
 
-pub(crate) fn column_refusal_message(section: usize, (what, remedy): ColumnRefusal) -> String {
+/// `root` is where the spec holds the body: `$` in 1.0 and `$.document` in 2.x.
+pub(crate) fn column_refusal_message(
+    root: &str,
+    section: usize,
+    (what, remedy): ColumnRefusal,
+) -> String {
     format!(
-        "{what} cannot be combined with the multi-column layout of $.sections[{section}] yet. {remedy}, or make the section single-column"
+        "{what} cannot be combined with the multi-column layout of {root}.sections[{section}] yet. {remedy}, or make the section single-column"
     )
 }
 
@@ -1087,8 +1085,10 @@ static V2_RULES: std::sync::LazyLock<serde_json::Value> = std::sync::LazyLock::n
     let index = json!({"type": "integer", "minimum": 0, "maximum": i64::MAX});
     let cell = json!({"type": "object", "properties": {"row": index, "column": index,
         "paragraph": index}, "additionalProperties": true});
+    let story = json!({"type": "object", "properties": {"paragraph": index},
+        "additionalProperties": true});
     let location = json!({"type": "object", "properties": {"section": index, "paragraph": index,
-        "cell": cell}, "additionalProperties": true});
+        "cell": cell, "header": story, "footer": story}, "additionalProperties": true});
     let placement = json!({"properties": {"z_order": index}, "additionalProperties": true});
     let visual = json!({"type": ["object", "null"],
         "properties": {"location": location, "placement": placement, "content": content},
@@ -1377,17 +1377,42 @@ fn parse_issue<E: fmt::Display>(
     let Some(serde_path_to_error::Segment::Map { key }) = error.path().iter().next_back() else {
         return parse_error();
     };
+    let place: Vec<&str> = error
+        .path()
+        .iter()
+        .map(|segment| match segment {
+            serde_path_to_error::Segment::Map { key } => key.as_str(),
+            _ => "",
+        })
+        .collect();
     let (code, message) = match key.as_str() {
         "char_width_percent" | "letter_spacing_percent" => (
             "invalid_value",
             format!("{key} must be an integer in the supported range"),
         ),
-        // Only the location of a v2 visual has fields of these names.
-        "section" | "paragraph" | "row" | "column" => (
-            "invalid_value",
-            "Expected an integer. Use a whole number, without quotes, that counts from 0.".into(),
-        ),
-        "indent_first_line_mm" | "position_mm" => {
+        // The indices of a v2 visual's location.
+        "section" | "paragraph" | "row" | "column"
+            if matches!(
+                place[..],
+                ["visuals", "", "location", "section" | "paragraph"]
+                    | [
+                        "visuals",
+                        "",
+                        "location",
+                        "cell",
+                        "row" | "column" | "paragraph"
+                    ]
+                    | ["visuals", "", "location", "header" | "footer", "paragraph"]
+            ) =>
+        {
+            (
+                "invalid_value",
+                "Expected an integer. Use a whole number, without quotes, that counts from 0."
+                    .into(),
+            )
+        }
+        // The same names elsewhere: a misplaced index, or a list the author named so.
+        "section" | "paragraph" | "row" | "column" | "indent_first_line_mm" | "position_mm" => {
             ("parse_error", format!("{format:?}: {}", error.inner()))
         }
         _ => return parse_error(),
@@ -1461,6 +1486,8 @@ fn validate_with(
         text_chars: 0,
         body_width_override: body_width_mm,
         in_columns: false,
+        beside_a_column: false,
+        stored_body_width: 0,
         styles_checked,
     };
     validator.validate();
@@ -1483,6 +1510,11 @@ struct Validator<'a> {
     body_width_override: Option<f32>,
     /// The blocks belong to the body of a section with several columns anywhere.
     in_columns: bool,
+    /// The block being checked stands where the body runs in two or more columns, also inside a
+    /// table cell there.
+    beside_a_column: bool,
+    /// The body width the file stores for the section being checked, in HWPUNIT.
+    stored_body_width: i32,
     styles_checked: bool,
 }
 
@@ -1655,6 +1687,9 @@ impl Validator<'_> {
                 self.validate_header_footer(footer, &format!("{path}.footer"), 0, body_width_mm);
             }
             self.in_columns = section.multi_column();
+            self.stored_body_width = self
+                .body_width_override
+                .map_or_else(|| page_def(*page).body_width(), mm_to_hwp);
             self.validate_blocks(
                 &section.blocks,
                 &format!("{path}.blocks"),
@@ -1663,6 +1698,7 @@ impl Validator<'_> {
                 body_width_mm,
             );
             self.in_columns = false;
+            self.beside_a_column = false;
         }
         if self.blocks > MAX_BLOCKS {
             self.issue(
@@ -1993,13 +2029,43 @@ impl Validator<'_> {
                 "choose a column count from 1 to 4",
             );
         }
-        let width = columns.column_width_mm(full_width_mm);
+        // A gap that leaves no column is refused below. The blocks in it are still checked, against no
+        // width and not against a negative one.
+        let width = columns.column_width_mm(full_width_mm).max(0.0);
         if !(0.0..=115.0).contains(&columns.gap_mm)
             || (columns.count == 1 && columns.gap_mm != 0.0)
-            || mm_to_hwp(width) <= 0
+            || (columns.count <= 1 && mm_to_hwp(width) <= 0)
         {
             self.issue("invalid_value", format!("{path}.gap_mm"),
                 "choose a gap of 0 to 115 mm that leaves room for every column, or zero for one column");
+        } else if columns.count > 1 && columns.stored_line_width(self.stored_body_width) < 4 {
+            // Widths and gaps are rounded one by one when they are stored, so a gap that leaves
+            // a sliver in millimetres can still leave nothing in the file. A stored line is
+            // rounded down to 4 HWPUNIT, so a narrower column has no line either.
+            let count = i32::from(columns.count);
+            let body_mm = hwpunit_to_mm_f32(self.stored_body_width);
+            let largest = self
+                .stored_body_width
+                .saturating_sub(4 * count)
+                .div_euclid(count - 1);
+            let message = if largest < 0 {
+                format!(
+                    "the {body_mm:.3} mm body has no room for {count} columns, even without a gap; reduce the page margins or the column count"
+                )
+            } else {
+                // The largest gap in thousandths of a millimetre that is stored as `largest`.
+                let mut thousandths = (hwpunit_to_mm_f32(largest) * 1000.0).ceil() + 3.0;
+                while thousandths > 0.0 && mm_to_hwp(thousandths / 1000.0) > largest {
+                    thousandths -= 1.0;
+                }
+                format!(
+                    "gap_mm {} leaves no room for {count} columns: the gaps take {:.3} mm of the {body_mm:.3} mm body; choose a gap of at most {:.3} mm",
+                    columns.gap_mm,
+                    hwpunit_to_mm_f32(mm_to_hwp(columns.gap_mm).saturating_mul(count - 1)),
+                    thousandths / 1000.0
+                )
+            };
+            self.issue("invalid_value", format!("{path}.gap_mm"), message);
         }
         if let Some(edge) = &columns.divider {
             if columns.count == 1 {
@@ -2058,6 +2124,12 @@ impl Validator<'_> {
                     self.validate_columns(columns, &format!("{at}.columns"), full_width_mm)
                 });
         let mut body_width_mm = initial_width;
+        // A cell keeps the columns of the body block that holds it.
+        let initial_beside =
+            section.is_some_and(|s| s.columns.as_ref().is_some_and(|columns| columns.count > 1));
+        if section.is_some() {
+            self.beside_a_column = initial_beside;
+        }
         self.blocks = self.blocks.saturating_add(blocks.len());
         for (index, block) in blocks.iter().enumerate() {
             let block_path = format!("{path}[{index}]");
@@ -2155,7 +2227,7 @@ impl Validator<'_> {
                             format!("{block_path}.width_mm"),
                             *width_mm,
                             format!(
-                                "image width exceeds available column width {body_width_mm:.2} mm; reduce width_mm to fit or place the image in a wider column"
+                                "image width exceeds available column width {body_width_mm:.3} mm; reduce width_mm to fit or place the image in a wider column"
                             ),
                         );
                     }
@@ -2201,7 +2273,7 @@ impl Validator<'_> {
                             format!("{block_path}.width_mm"),
                             *width_mm,
                             format!(
-                                "chart exceeds the available column width {body_width_mm:.2} mm; reduce width_mm to fit or place the chart in a wider column"
+                                "chart exceeds the available column width {body_width_mm:.3} mm; reduce width_mm to fit or place the chart in a wider column"
                             ),
                         );
                     }
@@ -2304,7 +2376,10 @@ impl Validator<'_> {
                 ),
                 BlockSpec::Break {
                     kind: BreakKind::Section,
-                } => body_width_mm = initial_width,
+                } => {
+                    body_width_mm = initial_width;
+                    self.beside_a_column = initial_beside;
+                }
                 BlockSpec::Break { .. } => {}
                 BlockSpec::Columns(columns) => {
                     if section.is_none() {
@@ -2325,6 +2400,9 @@ impl Validator<'_> {
                         );
                     }
                     body_width_mm = self.validate_columns(columns, &block_path, full_width_mm);
+                    if section.is_some() {
+                        self.beside_a_column = columns.count > 1;
+                    }
                 }
             }
         }
@@ -2436,7 +2514,7 @@ impl Validator<'_> {
                     self.overflow(
                         format!("{path}.width_mm"),
                         *width_mm,
-                        format!("image width exceeds available column width {body_width_mm:.2} mm; reduce width_mm to fit or place the image in a wider column"),
+                        format!("image width exceeds available column width {body_width_mm:.3} mm; reduce width_mm to fit or place the image in a wider column"),
                     );
                 }
                 if let Some(height) = height_mm {
@@ -2608,7 +2686,7 @@ impl Validator<'_> {
                 format!("{source} padding (left {left_mm:.3} mm, right {right_mm:.3} mm) leaves no writable width. Please widen the column or set a smaller padding_mm"),
             );
         }
-        hwpunit_to_mm_f32(usable)
+        hwpunit_to_mm_f32(usable.max(0))
     }
 
     fn validate_table_rows(&mut self, rows: &[TableRowSpec], headers: usize, path: &str) {
@@ -2712,42 +2790,92 @@ impl Validator<'_> {
             );
             column_sum += column.width_mm;
         }
+        // The file stores each column rounded by itself, so a table of many columns can be stored
+        // wider than its lengths add up to. In a text column it would reach into the next one.
+        // Across the full body the difference stays in the page margin, and an exact fit is common.
+        let stored_sum = columns_width(columns);
+        let beside_a_column = self.beside_a_column;
+        let too_wide = is_wider(column_sum, body_width_mm)
+            || beside_a_column && stored_sum > width_limit(body_width_mm);
+        // Lengths that look equal need the numbers that differ: each total that is over the limit, the
+        // converted one and, where the check above reads it, the stored one. The limit is the nominal one:
+        // the page can store its columns a unit wider or narrower. It is not given as the value of the
+        // width in mm, which the message rounds.
+        let compared = |length_mm: f32, stored: i32| {
+            let limit = width_limit(body_width_mm);
+            let converted = mm_to_hwp(length_mm);
+            let total = if !beside_a_column || stored <= limit {
+                format!("the total is {converted}")
+            } else if converted > limit && converted != stored {
+                format!("the total is {converted} HWPUNIT, the file stores the total as {stored}")
+            } else {
+                format!("the file stores the total as {stored}")
+            };
+            format!("{total} HWPUNIT, and at most {limit} HWPUNIT fits")
+        };
         if let Some(margins) = outer_margin_mm {
             let [left, right, ..] = margins.sides();
-            if !is_wider(column_sum, body_width_mm)
-                && is_wider(column_sum + left + right, body_width_mm)
+            let [stored_left, stored_right, ..] = margins.units().map(i32::from);
+            let outer = column_sum + left + right;
+            let stored_outer = stored_sum
+                .saturating_add(stored_left)
+                .saturating_add(stored_right);
+            if !too_wide
+                && (is_wider(outer, body_width_mm)
+                    || beside_a_column && stored_outer > width_limit(body_width_mm))
             {
                 self.overflow(
                     format!("{path}.outer_margin_mm"),
-                    column_sum + left + right,
-                    format!("table and outer margins exceed available column width {body_width_mm:.2} mm; reduce the left and right margins or the column widths, or place the table in a wider column"),
+                    outer,
+                    format!(
+                        "table and outer margins total {outer:.3} mm; available column width is {body_width_mm:.3} mm; reduce the left and right margins or the column widths, or place the table in a wider column ({})",
+                        compared(outer, stored_outer)
+                    ),
                 );
             }
         }
-        if is_wider(column_sum, body_width_mm) {
+        if too_wide {
+            // The sum is not rounded: the message about `width_mm` below gives the same number (#1039).
             self.overflow(
                 format!("{path}.columns"),
                 column_sum,
                 format!(
-                    "column widths total {column_sum:.2} mm; available column width is {body_width_mm:.2} mm; reduce the column widths to fit or place the table in a wider column"
+                    "column widths total {column_sum} mm; available column width is {body_width_mm:.3} mm; reduce the column widths to fit or place the table in a wider column ({})",
+                    compared(column_sum, stored_sum)
                 ),
             );
         }
         if let Some(width) = *width_mm {
             self.validate_positive_dimension(width, &format!("{path}.width_mm"));
+            // Three decimals can round to a width that passes, so both messages show enough digits to
+            // give the same number back.
             if is_wider(width, body_width_mm) {
                 self.overflow(
                     format!("{path}.width_mm"),
                     width,
-                    format!("table width exceeds available column width {body_width_mm:.2} mm; reduce width_mm and the column widths to fit or place the table in a wider column"),
+                    format!(
+                        "table width {width} mm ({} HWPUNIT) exceeds available column width {body_width_mm:.3} mm (at most {} HWPUNIT); reduce width_mm and the column widths to fit or place the table in a wider column",
+                        mm_to_hwp(width),
+                        width_limit(body_width_mm)
+                    ),
                 );
             }
             if (width - column_sum).abs() > 0.01 {
-                self.issue(
-                    "inconsistent_width",
-                    format!("{path}.width_mm"),
-                    format!("table width {width:.2} mm must equal column sum {column_sum:.2} mm"),
-                );
+                // Not rounded: the rounded sum can be a HWPUNIT wider and be refused itself (#1039).
+                // A dimension is at most 2000 mm, and columns can add up to more than that.
+                let usable = column_sum.min(2000.0);
+                let message = if (usable - column_sum).abs() > 0.01 {
+                    format!(
+                        "table width {width} mm must equal column sum {column_sum} mm, which is more than a width may be (2000 mm); reduce the column widths"
+                    )
+                } else if usable < column_sum {
+                    format!(
+                        "table width {width} mm must equal column sum {column_sum} mm (less than 0.01 mm apart); a width may be at most {usable} mm"
+                    )
+                } else {
+                    format!("table width {width} mm must equal column sum {column_sum} mm")
+                };
+                self.issue("inconsistent_width", format!("{path}.width_mm"), message);
             }
         }
         let mut occupied = vec![vec![false; columns.len()]; rows.len()];
@@ -2852,7 +2980,9 @@ impl Validator<'_> {
                     let [left, right, ..] = cell.margins(row, cell_defaults.as_deref());
                     hwpunit_to_mm_f32(writable_cell_width(span, left, right).max(0))
                 } else if self.body_width_override.is_some() {
-                    // Preserve the original insertion threshold for specs without formatting.
+                    // Preserve the original insertion threshold for specs without formatting. The
+                    // branch below does so in a body of one column: a plain table there holds an
+                    // image up to the body width, unlike a 2.1 visual in the same cell.
                     let span_mm: f32 = span.iter().map(|c| c.width_mm).sum();
                     let margin = i32::from(hwp_model::control::DEFAULT_CELL_MARGINS[0]);
                     (span_mm - 2.0 * hwpunit_to_mm_f32(margin)).max(0.0)
@@ -2927,6 +3057,22 @@ impl Validator<'_> {
                 format!("{path}.caption_en"),
                 format!("English caption must contain 1..={MAX_SHORT_TEXT_CHARS} characters"),
             );
+        }
+        // A caption is written as plain text. U+0000 to U+001F read back as something else, and
+        // the HWPX writer drops U+FFFE and U+FFFF, which XML does not allow.
+        for (field, text) in [
+            ("text", Some(&caption.text)),
+            ("caption_en", caption.caption_en.as_ref()),
+        ] {
+            let refused = |c| matches!(c, '\0'..='\u{1f}' | '\u{fffe}' | '\u{ffff}');
+            if text.is_some_and(|text| text.chars().any(refused)) {
+                self.issue(
+                    "invalid_value",
+                    format!("{path}.{field}"),
+                    "a caption cannot store control characters; remove the line breaks, tabs, \
+                     other characters below U+0020, U+FFFE and U+FFFF",
+                );
+            }
         }
     }
 
@@ -3083,9 +3229,13 @@ pub fn compile_spec(
         allow_visual_fallback,
         roots,
         None,
+        "$",
     )
 }
 
+/// `root` is where the spec holds the body: `$` in 1.0 and `$.document` in 2.x. Messages use it; the
+/// paths of the errors start at `$`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn compile_spec_with_placement(
     spec: &DocumentSpec,
     base_dir: &Path,
@@ -3094,6 +3244,7 @@ pub(crate) fn compile_spec_with_placement(
     allow_visual_fallback: bool,
     roots: &[PathBuf],
     placement: Option<TablePlacementSpec>,
+    root: &'static str,
 ) -> Result<CompiledSpec, ComposeError> {
     validate_spec(spec, base_dir)?;
     let hwp_target = output
@@ -3130,6 +3281,7 @@ pub(crate) fn compile_spec_with_placement(
     )?;
     compiler.blocks.hwp_target = hwp_target;
     compiler.blocks.table_default = placement;
+    compiler.blocks.root = root;
     compiler.compile()
 }
 
@@ -3295,6 +3447,8 @@ pub(crate) struct BlockCompiler<'a> {
     defaults: BlockDefaults,
     hwp_target: bool,
     table_default: Option<TablePlacementSpec>,
+    /// Where the spec holds the body, for a message that names a section.
+    root: &'static str,
     styles: BTreeMap<String, CompiledStyle>,
     lists: BTreeMap<String, CompiledList>,
     list_para_shapes: BTreeMap<(u16, String, u8), hwp_model::ParaShapeId>,
@@ -3329,6 +3483,7 @@ impl<'a> BlockCompiler<'a> {
             defaults,
             hwp_target: false,
             table_default: None,
+            root: "$",
             styles: BTreeMap::new(),
             lists: BTreeMap::new(),
             list_para_shapes: BTreeMap::new(),
@@ -3593,7 +3748,7 @@ impl<'a> BlockCompiler<'a> {
         {
             return Err(ComposeError::Compile {
                 path: path.into(),
-                message: column_refusal_message(section, refusal),
+                message: column_refusal_message(self.root, section, refusal),
             });
         }
         Ok(paragraphs)
@@ -4454,6 +4609,9 @@ impl<'a> BlockCompiler<'a> {
     }
 }
 
+/// The start of a chart label warning, in front of the spec path it names.
+pub(crate) const CHART_LABEL_POSITION: &str = "chart_label_position: ";
+
 /// Report the actual placement before normalization loses the authored position.
 pub(crate) fn report_chart_positions(
     data: &hwp_model::ChartData,
@@ -4465,7 +4623,7 @@ pub(crate) fn report_chart_positions(
         if position != labels.position {
             let field = series.map(|i| format!(".series[{i}]")).unwrap_or_default();
             warnings.push(format!(
-                "chart_label_position: {path}{field}.data_labels.position {} -> {}",
+                "{CHART_LABEL_POSITION}{path}{field}.data_labels.position {} -> {}",
                 serde_json::json!(labels.position),
                 serde_json::json!(position)
             ));
@@ -4621,6 +4779,8 @@ impl<'a> Compiler<'a> {
         let mut output = Vec::new();
         let mut paragraphs = vec![self.compile_section_anchor(section, page, section_index)?];
         let full_width_mm = writable_page_width(page);
+        let stored_body_width = page_def(page).body_width();
+        let full_line_width = stored_body_width.div_euclid(4) * 4;
         let opening = BodySource {
             section: section_index,
             block: None,
@@ -4628,8 +4788,12 @@ impl<'a> Compiler<'a> {
                 .columns
                 .as_ref()
                 .map_or(full_width_mm, |cols| cols.column_width_mm(full_width_mm)),
+            line_width: section.columns.as_ref().map_or(full_line_width, |cols| {
+                cols.stored_line_width(stored_body_width)
+            }),
         };
         let mut column_mm = opening.column_mm;
+        let mut line_width = opening.line_width;
         let mut sources = vec![opening];
         let mut pending = None;
         let initial_multi = section.columns.as_ref().is_some_and(|cols| cols.count > 1);
@@ -4656,6 +4820,7 @@ impl<'a> Compiler<'a> {
             if let BlockSpec::Columns(columns) = block {
                 multi = columns.count > 1;
                 column_mm = columns.column_width_mm(full_width_mm);
+                line_width = columns.stored_line_width(stored_body_width);
                 pending = Some(columns);
                 continue;
             }
@@ -4674,6 +4839,7 @@ impl<'a> Compiler<'a> {
                     .push(std::mem::replace(&mut sources, vec![opening]));
                 multi = initial_multi;
                 column_mm = opening.column_mm;
+                line_width = opening.line_width;
                 // Repeated headers and footers share the original source paths.
                 let reported = self.blocks.chart_warnings.len();
                 paragraphs = vec![self.compile_section_anchor(section, page, section_index)?];
@@ -4712,6 +4878,7 @@ impl<'a> Compiler<'a> {
             let source = BodySource {
                 block: Some(block_index),
                 column_mm,
+                line_width,
                 ..opening
             };
             sources.extend(emitted.iter().map(|_| source));
@@ -4722,10 +4889,41 @@ impl<'a> Compiler<'a> {
             extras: Vec::new(),
         });
         self.body_sources.0.push(sources);
+        // The checks apply to the whole `sections[]` entry, on both sides of a section break.
+        if !section.multi_column() {
+            return Ok(output);
+        }
         let first = self.blocks.document.sections.len();
         for (offset, part) in output.iter().enumerate() {
             let at = first + offset;
-            if let Some((index, width)) = self.body_sources.unsupported_column_paragraph(at, part) {
+            for (index, paragraph) in part.paragraphs.iter().enumerate() {
+                let width = self.body_sources.0[at][index].line_width;
+                let place = format!("paragraph {index}");
+                if let Some(message) = without_text_width(
+                    &self.blocks.document,
+                    paragraph,
+                    &place,
+                    width,
+                    "column",
+                    "",
+                ) {
+                    return Err(ComposeError::Compile {
+                        path: self.body_sources.path(at, index),
+                        message,
+                    });
+                }
+            }
+            let refusal = part
+                .paragraphs
+                .iter()
+                .enumerate()
+                .find_map(|(index, paragraph)| {
+                    let width = self
+                        .body_sources
+                        .column_paragraph_refusal(at, index, paragraph)?;
+                    Some((index, width))
+                });
+            if let Some((index, width)) = refusal {
                 return Err(ComposeError::Compile {
                     path: self.body_sources.path(at, index),
                     message: match width {
@@ -4798,8 +4996,12 @@ impl<'a> Compiler<'a> {
             )?;
         }
         if let Some(page_number) = &section.page_number {
-            self.blocks.document.header.properties.start_numbers[0] =
-                u16::try_from(page_number.start).expect("validated page number");
+            // The document starts at the first section's number; a later one restarts with its own
+            // control.
+            if section_index == 0 {
+                self.blocks.document.header.properties.start_numbers[0] =
+                    u16::try_from(page_number.start).expect("validated page number");
+            }
             let mut new_number = Vec::with_capacity(6);
             new_number.extend_from_slice(&0_u32.to_le_bytes());
             new_number.extend_from_slice(
@@ -5186,7 +5388,7 @@ fn width_limit(available_mm: f32) -> i32 {
 /// The error for a visual that is wider than its column.
 pub(crate) fn column_width_message(paragraph: usize, column_mm: f32) -> String {
     format!(
-        "the visual at paragraph {paragraph} is wider than its {column_mm:.2} mm column layout. Reduce width_mm to fit or place the visual in a wider column"
+        "the visual at paragraph {paragraph} is wider than its {column_mm:.3} mm column layout. Reduce width_mm to fit or place the visual in a wider column"
     )
 }
 
@@ -5371,6 +5573,87 @@ fn page_number_position_code(position: PageNumberPosition) -> u8 {
 
 fn hwpunit_to_mm_f32(value: i32) -> f32 {
     (f64::from(value) * 25.4 / f64::from(hwp_model::HwpUnit::PER_INCH)) as f32
+}
+
+/// Why a paragraph has no room for text: the body column or the table cell that holds it has no
+/// width for a line, or the margins and indent take all of it. `at` says which paragraph it is, and
+/// `width` and `place` describe that column or cell; `parts` says what the width is left from.
+/// A paragraph without text, margins or indent passes whatever the width is.
+/// Every length is the stored one: 20 mm is stored as 19.999 mm. Those that the spec sets are shown in
+/// HWPUNIT too, and the line width that is left is shown in mm only.
+fn without_text_width(
+    document: &hwp_model::Document,
+    paragraph: &hwp_model::Paragraph,
+    at: &str,
+    width: i32,
+    place: &str,
+    parts: &str,
+) -> Option<String> {
+    if let Some(shape) = document
+        .header
+        .para_shapes
+        .get(paragraph.para_shape.0 as usize)
+    {
+        // A paragraph shape stores twice the length.
+        let settings = [
+            ("margin_left_mm", shape.margin_left / 2),
+            ("margin_right_mm", shape.margin_right / 2),
+            ("indent_first_line_mm", shape.indent / 2),
+        ];
+        let taken: i32 = settings.iter().map(|(_, value)| value.abs()).sum();
+        let has_text = paragraph
+            .chars
+            .iter()
+            .any(|c| matches!(c, hwp_model::HwpChar::Text(_)));
+        // A stored line is rounded down to 4 HWPUNIT, so less than that is no width.
+        if (taken > 0 || has_text) && width - taken < 4 {
+            let named = settings
+                .iter()
+                .filter(|(_, value)| *value != 0)
+                .map(|(name, value)| {
+                    format!("{name} {:.3}, {value} HWPUNIT", hwpunit_to_mm_f32(*value))
+                })
+                .collect::<Vec<_>>()
+                .join("; ");
+            let (named, reduce) = if named.is_empty() {
+                (named, "")
+            } else {
+                (
+                    format!(" ({named})"),
+                    "reduce the margins or the indent, or ",
+                )
+            };
+            return Some(format!(
+                "{at} has no room for text in the {:.3} mm width of its {place}{parts}{named}; {reduce}use a wider {place}",
+                hwpunit_to_mm_f32(width.max(0))
+            ));
+        }
+    }
+    paragraph.controls.iter().find_map(|control| {
+        let hwp_model::Control::Table(table) = control else {
+            return None;
+        };
+        table.cells.iter().find_map(|cell| {
+            let [left, right, ..] = table.cell_margins(cell);
+            // Line synthesis rounds the inner width down to 4 before it takes the margins off.
+            let inner = cell.width.0 - i32::from(left) - i32::from(right);
+            let width = inner.div_euclid(4) * 4;
+            // The rounding can take a width that the lengths in mm do not show.
+            let [cell_width, left, right] = [cell.width.0, left.into(), right.into()]
+                .map(|value| format!("{:.3} mm ({value} HWPUNIT)", hwpunit_to_mm_f32(value)));
+            let parts = format!(", {cell_width} wide with padding of {left} left and {right} right");
+            cell.paragraphs
+                .iter()
+                .enumerate()
+                .find_map(|(index, paragraph)| {
+                    let at = format!(
+                        "paragraph {index} of the table cell at row {}, column {} (counted from 0) in {at}",
+                        cell.row, cell.col
+                    );
+                    without_text_width(document, paragraph, &at, width, "table cell", &parts)
+                })
+        })
+    })
 }
 
 pub(crate) fn mm_to_hwp(value: f32) -> i32 {
@@ -6367,7 +6650,7 @@ sections:
             .collect::<String>();
         assert_eq!(
             actual,
-            "fa3d2f8ce43cabe28fad9f4e72818c89344d9e250c50fbceec8f5c5f473a5606"
+            "70166038d870f4644b4901d72555de000109e030b13664ff1c8a365eac5b986d"
         );
     }
 }

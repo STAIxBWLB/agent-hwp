@@ -1154,7 +1154,7 @@ fn body_roles(
 }
 
 /// The width a table at `paragraph` is fitted to: `None` when the template states no page, an
-/// error when it states one whose margins and gutter leave no body.
+/// error when it states one whose margins and gutter leave no body or whose columns have no width.
 fn column_width_at(
     map: &PaperMap,
     section: usize,
@@ -1176,7 +1176,14 @@ fn column_width_at(
                 section.section + 1
             )
         })?;
-    Ok(column_width_in(section, body_width, paragraph))
+    column_width_in(section, body_width, paragraph)
+        .map(Some)
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "템플릿 {}번째 구역의 단 폭을 알 수 없습니다. 단 개수와 단 간격이 본문 폭 안에 들어가는지 확인하세요",
+                section.section + 1
+            )
+        })
 }
 
 fn column_width_in(
@@ -2316,6 +2323,21 @@ mod tests {
         definition.gaps = vec![0, 0];
         let width = column_width_at(&map, section, paragraph).unwrap().unwrap();
         assert!((width - body / 4).abs() <= 1, "{width} of a {body} body");
+
+        // Columns whose gap takes the whole body have no width to fit a table to.
+        let mut full = map.clone();
+        let definition = &mut full
+            .sections
+            .iter_mut()
+            .find(|entry| entry.section == section)
+            .and_then(|entry| entry.columns.last_mut())
+            .unwrap()
+            .definition;
+        definition.count = 2;
+        definition.same_width = true;
+        definition.gap = body;
+        let error = column_width_at(&full, section, paragraph).unwrap_err();
+        assert!(error.to_string().contains("단 폭"), "{error}");
 
         // One column is the body, whatever the definition says about equal widths.
         for (same_width, widths) in [(true, vec![]), (false, vec![]), (false, vec![8192])] {

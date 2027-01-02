@@ -2150,7 +2150,7 @@ fn pretty_json_bounded(value: &impl Serialize, max_bytes: u64) -> Result<Vec<u8>
     Ok(bytes)
 }
 
-fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(super) fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
     let mut file = OpenOptions::new().create_new(true).write(true).open(path)?;
     file.write_all(bytes)?;
     file.sync_all()?;
@@ -2353,7 +2353,7 @@ impl AtomicCorpusDir {
         if fs::symlink_metadata(&self.destination).is_ok() {
             anyhow::bail!("corpus report destination appeared during execution")
         }
-        rename_directory_noreplace(&self.root, &self.destination)?;
+        rename_noreplace(&self.root, &self.destination)?;
         sync_parent_directory(&self.parent)?;
         self.published = true;
         Ok(())
@@ -2403,8 +2403,9 @@ fn sync_parent_directory(_parent: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Renames a file or a directory within one volume, and fails when anything is at `destination`.
 #[cfg(any(target_os = "macos", target_os = "ios"))]
-fn rename_directory_noreplace(source: &Path, destination: &Path) -> Result<()> {
+pub(super) fn rename_noreplace(source: &Path, destination: &Path) -> Result<()> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt as _;
     let source = CString::new(source.as_os_str().as_bytes())?;
@@ -2418,7 +2419,7 @@ fn rename_directory_noreplace(source: &Path, destination: &Path) -> Result<()> {
 }
 
 #[cfg(target_os = "linux")]
-fn rename_directory_noreplace(source: &Path, destination: &Path) -> Result<()> {
+pub(super) fn rename_noreplace(source: &Path, destination: &Path) -> Result<()> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt as _;
     let source = CString::new(source.as_os_str().as_bytes())?;
@@ -2440,7 +2441,7 @@ fn rename_directory_noreplace(source: &Path, destination: &Path) -> Result<()> {
 }
 
 #[cfg(windows)]
-fn rename_directory_noreplace(source: &Path, destination: &Path) -> Result<()> {
+pub(super) fn rename_noreplace(source: &Path, destination: &Path) -> Result<()> {
     use std::os::windows::ffi::OsStrExt as _;
     use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
     let source: Vec<u16> = source.as_os_str().encode_wide().chain(Some(0)).collect();
@@ -2456,8 +2457,8 @@ fn rename_directory_noreplace(source: &Path, destination: &Path) -> Result<()> {
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux", windows)))]
-fn rename_directory_noreplace(_source: &Path, _destination: &Path) -> Result<()> {
-    anyhow::bail!("atomic no-replace corpus publish is unsupported on this platform")
+pub(super) fn rename_noreplace(_source: &Path, _destination: &Path) -> Result<()> {
+    anyhow::bail!("atomic no-replace publish is unsupported on this platform")
 }
 
 #[cfg(unix)]

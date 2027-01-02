@@ -19,13 +19,30 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   same paragraph that overlap without consent and any other combination are refused. Shapes, groups and charts float as pictures
   only, and a text box does not float. A visual at the paper or page needs a paragraph without a
   table, an inline object or a visual anchored to the paragraph. No visual floats at or after a column
-  break, at a heading that `section_strips` replaces, or at the empty first paragraph that `toc`
-  removes. Table
-  cells, headers, footers and sections with several columns take inline visuals only, and
-  `ahwp render` does not lay text out around a `square` or `top_and_bottom` picture yet.
+  break, at a heading that `section_strips` replaces, or, whenever `toc` is on, at the empty first
+  paragraph it reserves. Table
+  cells and the body of a section with several columns take inline visuals only, and `ahwp render`
+  does not lay text out around a `square` or `top_and_bottom` picture yet.
+- Put a DocumentSpec 2.1 picture in a section's header or footer with `location.header` or
+  `location.footer` (#880), for example a chapter tab that repeats on every page of its chapter.
+  Supported are the paper and the page with `behind_text`. `ahwp render` now draws such pictures at
+  their stated place, above the body's behind-text pictures and below the text, instead of stacking
+  them at the left margin. `examples/document-spec-v2/chapter-tabs.json` has a cover and two chapters.
+  The page-hiding control does not hide them yet, and the order of pictures with different wraps in
+  one header is not verified against Hangul (#1032).
+- `ahwp render --receipt <path>` binds one PDF to its `--layout-json` and `--report` files (#971).
+  The receipt records the length and SHA-256 of the input and the three files, with the page
+  selection, DPI, renderer version, font coverage and font outcomes. A layout from another render is
+  detected when its bytes differ, even if the page count is equal. The receipt path must be free.
+  An existing entry is refused before reading the document. The run never deletes or replaces a
+  file there. It writes and syncs the receipt last, then publishes it in one step. If the directory
+  cannot be synced afterwards, the run still succeeds even if the warning cannot be displayed.
+  The receipt uses `render-receipt-v1.schema.json`. The layout and report formats are unchanged.
 
 **Changed**
 
+- The `ahwp render` report takes `input.format` from the file's content instead of its extension
+  (#971).
 - The JSON document model keeps `placement.picture_settings` for pictures in those six
   combinations, not only for paragraph-anchored `square` ones (#880). `ahwp cat --format json` shows the
   group on more pictures, and a conversion between HWP and HWPX keeps their text-flow and overlap
@@ -33,16 +50,77 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   run `ahwp slots --forms --json --occurrences` again and make a new plan.
 - `ahwp render` keeps the height of an empty paragraph that holds only pictures in front of or behind
   the text (#880). It used the height of a text line, so the text after such a paragraph could move in
-  a file without saved line positions. Numbered paragraphs are laid out as before, and so are those
+  a file without saved line positions. In a header or footer this also holds with saved line positions. Numbered paragraphs are laid out as before, and so are those
   that follow a column break or several columns in the middle of a section. The same holds in the
   first of two columns that start in the middle of a section, unless the pictures are placed
   relative to the paragraph.
 - `ahwp paper build` sizes tables and pictures in a template with columns of unequal width to the
   narrowest column. Before, it left them at their own size in that layout
   ([#935](https://github.com/STAIxBWLB/agent-hwp/issues/935)).
+- `ahwp compose` applies its rules for several columns to the whole `sections[]` entry that uses them
+  (#1003). Equations and floating pictures on the other side of a section break from the columns
+  composed before and are refused now. Captions, keep rules, tabs and line spacing under 100 percent
+  were already refused there. Start a new `sections[]` entry for content that needs one column.
+- `ahwp compose` refuses a table beside another text column when its columns are wider than that column
+  in the units the file stores (#1003). Some tables that fill the column exactly in millimeters, such as
+  15 columns of 5.4 mm in 81 mm, composed before and are refused now. The left and right outer margins
+  of the table count too. Tables across the full body are
+  checked as before.
+- A DocumentSpec 2.x inline picture that just fits can be stored one HWP unit (1/7200 inch) narrower in a
+  one-column part that follows a section break in an entry with several columns (#1003). A 128.24 mm
+  picture there is stored as 36351 instead of 36352.
+- In an entry with several columns, `ahwp compose` also refuses text in a column or table cell whose
+  usable width is under 4 HWP units (0.014 mm), without any margin or indent (#1039). It composed
+  before.
 
 **Fixed**
 
+- **An inline table that ends exactly at the page or column end stays there in the preview** (#987): a
+  rounding difference could move the table to the next page or column although the line cache keeps it,
+  or leave out a floating object in one of its cells. The fit is now decided in whole HWPUNIT, as in the
+  cache, with or without a saved line, also for a table with hundreds of rows. A table whose own
+  line is saved at the top of a page starts that page also when the paragraph before it is saved at the
+  top of a page. It was drawn below that paragraph, for two full-page tables in a row outside the page.
+- `ahwp render` paints the shading of a paragraph above every picture behind the text, as Hangul does
+  (#992). A page with such a picture in its body used to move the shading of all its paragraphs below
+  the behind-text pictures, those of the header and footer included, so the picture hid the shading.
+  A page on which a behind-text table continued from the page before draws something keeps that
+  order. So do a picture that draws a caption and the behind-text pictures after it, while the ones
+  before it are below the shading. Hangul's order for these is not measured.
+- **Empty paragraphs, 2.x error paths and cell pictures (#1016)**: The marker of a paragraph without
+  text has the size of that paragraph, with and without saved lines, instead of 10 pt. Issues that
+  `ahwp compose` reports for the body of a DocumentSpec 2.x file have paths that start with
+  `$.document`, where the body is; 1.0 paths stay. A refusal of the layout check of a 2.x file, such
+  as `keep_group_too_tall`, names the block of the spec and gives the composed paragraph in its
+  message. A picture as wide as its cell is accepted alike as an image block and as a 2.x visual, with
+  one HWP unit (1/7200 inch) for rounding. An image block of a table without any formatting, in a body
+  of one column, keeps its older limit, the body width.
+- `ahwp compose` writes a `.hwp` file that has a header or footer together with a picture, chart or
+  shape (#880). It failed its own check of the finished file ("합성 문서 의미 검증 실패"): the
+  writer gives the header or footer a box size when the document has a picture, and the check
+  counted that size as a change of content.
+- `ahwp compose` starts the document at the page number of its first section (#880). A `page_number` in
+  a later section replaced the document's start number, so an earlier section could show the header or
+  footer of the wrong odd or even pages.
+- `ahwp compose` refuses a column gap that leaves no width in the stored columns, and, in an entry with
+  several columns, paragraph margins and indents that leave no text width in the column or the table
+  cell (#1002). Both composed before, with lines one unit wide or past the edge of the column. The
+  messages name the setting and the space available.
+- **Clearer width and location refusals in `ahwp compose` (#1039)**: A table refused for its `width_mm`,
+  or for a total that is too wide only before it is rounded for the file, gets a message with the two
+  numbers that differ. Beside a text column, where the total before and after that rounding
+  are both too wide, both are given. A refused table `width_mm` is shown with enough digits to give the
+  same refusal when it is entered again, and when the gap leaves no column, no message
+  gives a negative width for it. A `width_mm` more than 0.01 mm away from the sum of the columns is
+  refused with that sum unrounded, so a sum that fits the column and is at most 2000 mm can be entered as it is shown. When the
+  sum is just above the 2000 mm a width may be, the message also names that limit and the 0.01 mm; when
+  no allowed width matches the sum, it asks for narrower columns. The refusal of columns that are too
+  wide gives the same unrounded sum. A 2.x picture placed on the paper or page beside several columns is pointed to a
+  separate one-column `sections[]` entry. A list name keeps the words the author wrote. The hint about
+  cell indices appears only for `visuals[].location.cell`, not for a `header`, a `footer` or a list
+  named `cell`.
+- `ahwp compose` names the caption when it holds a line break, a tab, another control character,
+  U+FFFE or U+FFFF (#1003). The dry run accepted such a caption and the real run failed without saying where.
 - **Hard line breaks at spacing below 100% keep the saved pitch in one-column sections** (#994):
   `ahwp render` moved each line after a break down by a full line, so a composed page broke
   earlier in the preview than in the saved `.hwp`.
@@ -66,6 +144,17 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   merged cells determine together was drawn in the wrong place, and an image as wide as its merged
   cell could cross it. Tables whose stored cell widths contradict each other, or leave a border
   open, are drawn as before.
+- `ahwp render --layout-json` reports one row per column for a paragraph that continues in the next
+  column, each with the characters drawn there (#1010). Without a gap between the columns, or when a
+  file has no saved lines and the text moves to the next column inside a paragraph, it could report
+  one box over both columns. A picture or table anchored in the paragraph belongs to the row of the
+  column it is anchored in, and the letters of its caption, of a chart or of an equation are not
+  counted as characters of a paragraph in columns. `source_chars` of a list item in the body no
+  longer counts the characters of its number or bullet. A paragraph that holds only a chart now has
+  a `para` segment in the segments output, so its layout row has an id to join to. The drawn page
+  does not change.
+- The segment schema says that a paragraph holding only a chart has a point segment, and that its layout
+  row has no box when the chart is not drawn and the paragraph draws nothing else (#1039).
 - Columns of unequal width keep their widths, the gaps between them and the divider when a document
   is converted between `.hwpx` and `.hwp` or a `.hwpx` file is saved again. Before, the output had
   equal columns. `ahwp render` draws saved lines, paragraph backgrounds and the divider at those
@@ -77,31 +166,23 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   [#1028](https://github.com/STAIxBWLB/agent-hwp/issues/1028)).
 - Writing `.hwp` now warns about a column kind or direction the format cannot hold instead of
   changing it silently ([#935](https://github.com/STAIxBWLB/agent-hwp/issues/935)).
-- A header or footer of an `.hwp` written from an `.hwpx` states the text width and height of its box
-  also when the document has no picture. Before, the box was written without them unless a picture or
-  other embedded data was in the document ([#995](https://github.com/STAIxBWLB/agent-hwp/issues/995)).
-- When an `.hwp` is written from an `.hwpx` with a text box, whose paragraphs move into the text around
-  it, the styles and lines after the box in its paragraph start at the right character, and a header
-  or footer that held the box states the right number of paragraphs. An empty header, footer or note
-  gets the one blank paragraph its box states
-  ([#995](https://github.com/STAIxBWLB/agent-hwp/issues/995)).
-- Lines after two or more adjacent fields, such as a field next to a hyperlink, start where the text
-  breaks. So do lines that wrap inside one field when text of the same style stands before it, and
-  lines that wrap in the text of the same style after one closed field or a bookmark. Before, `ahwp`
-  saved starts that were too early in an `.hwp`, so a line could run past the right margin or its
-  column. The saved lines also leave room for footnote and endnote numbers, and no line starts inside
-  an automatic number such as a caption number
-  ([#1009](https://github.com/STAIxBWLB/agent-hwp/issues/1009)).
-- `ahwp render` draws a footnote on the page of the saved line that holds its number when a paragraph
-  runs over a page break. Before, all its footnotes stood on the page where the paragraph starts
-  ([#1009](https://github.com/STAIxBWLB/agent-hwp/issues/1009)).
-- `ahwp render` draws a footnote or endnote number where its anchor stands. Before, text of the same
-  style that followed the anchor was drawn in front of the number
-  ([#1009](https://github.com/STAIxBWLB/agent-hwp/issues/1009)).
-- A decimal tab aligns a number whose digits change style before the decimal point. Before, such a
-  number was aligned at its right edge ([#1009](https://github.com/STAIxBWLB/agent-hwp/issues/1009)).
-- In `ahwp render --layout-json`, a range that ends with a note number ends after the note's anchor,
-  not inside it ([#1009](https://github.com/STAIxBWLB/agent-hwp/issues/1009)).
+- The Hancom checklist script (`scripts/hancom-regression.sh`) switches `current` to the new
+  generation on every run; a second run used to leave it on the old one. It removes a generation only
+  when `current` demonstrably serves another, refuses a destination another run is using, exits 4
+  when it cannot confirm what `current` serves, and parses under the bash 3.2 of macOS
+  ([#1040](https://github.com/STAIxBWLB/agent-hwp/issues/1040)).
+- Reading `.hwpx` skips elements inside a table's `hp:inMargin`, and keeps an empty paragraph that a
+  table cell writes as a self-closing `hp:p`
+  ([#991](https://github.com/STAIxBWLB/agent-hwp/issues/991)).
+- Converting to `.hwp` reports `text_wrap_unrepresentable` once for a table that has a text wrap but
+  whose stored object data is too short to hold it, also when `.hwp` has no code for that wrap
+  ([#981](https://github.com/STAIxBWLB/agent-hwp/issues/981)).
+- `ahwp compose` stores one copy of a picture that several DocumentSpec v2 visuals use (#983). It stored
+  one for each visual.
+- `ahwp compose` refuses a `.` segment anywhere in an asset path, as documented (#983). `photo.png/.`
+  embedded `photo.png`. The same check covers the paths that `certify` and `corpus` manifests name.
+- `ahwp compose` names an unknown `section`, `paragraph`, `row` or `column` field and the fields allowed
+  in its place (#983). It asked for an integer, even when the value was one.
 - An `.hwp` converted from an `.hwpx` marks every body paragraph that defines columns, as Hangul and
   `ahwp compose` do. Before, only the first paragraph of a section had the mark
   ([#1007](https://github.com/STAIxBWLB/agent-hwp/issues/1007)).
@@ -137,12 +218,17 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - A report path that names the input or the output document makes `edit`, `redact`, `render`,
   `convert`, `split` and MCP `hwp_edit` fail instead of replacing that document. Most such runs stop
   before anything is written. When only the volume makes two names one file (NFC and NFD on macOS),
-  or the report names a picture that a Markdown export extracts, some files can already be written:
-  check which files exist before running again with another report path
+  or the report names a picture that a Markdown export extracts, some files can already be written.
+  Check what those files hold before running again with another report path, not only that they
+  exist: after `split --loss-report` the shared file can hold only the JSON report, and after an
+  `edit --report` that had already published its output it holds the edited document. An
+  `edit --report --dry-run` and a refused edit write no document, and the colliding report is
+  removed, so neither file is there
   ([#900](https://github.com/STAIxBWLB/agent-hwp/issues/900)).
 - A table row that only merged cells cover is now sized from those cells, as Hangul does. This
   applies when the table's cells hold only text and inline pictures, each picture alone in its
-  paragraph without a caption or outer margins; #1013 lists what still keeps the old height. Such a
+  paragraph without a caption or outer margins and with its affect-line-spacing setting off; #1013
+  lists what still keeps the old height. Such a
   table can get shorter or taller in the preview, and the line height written for an inline one
   without a saved line can change, so page counts can change. When a merged cell covers such a row
   and none of its rows states `height_mm`, `compose` now stores at least the height of all its rows
@@ -249,11 +335,13 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - Draw a table row that no single-row cell sizes at the height its merged cells leave it, as Hangul
   does (#1011). The preview gave such a row the average height of the other rows, so the table came
   out too tall or too short and could overlap the text after it. The line that `ahwp` writes for an
-  inline table without a saved line now uses the same row height instead of one line of text. When
+  inline table without a saved line now uses the same row height; for a table that stores no height
+  it used one line of text before. When
   the rows state no `height_mm`, `ahwp compose` now stores at least the height of all its rows on a
   merged cell that covers such a row; it stored one row's height per paragraph before. All of this
   applies to tables whose cells hold only text and inline pictures, each picture alone in its
-  paragraph without a caption or outer margins. A table with a nested table, an equation, a shape, a
+  paragraph without a caption or outer margins and with its affect-line-spacing setting off. A table
+  with a nested table, an equation, a shape, a
   chart, any other picture, or text that ends in a line break keeps the row heights it had (#1013).
   With line spacing below 100 percent or mixed font sizes in a line, the line written to `.hwp` can
   still be shorter than the drawn table (#987). A cell that starts outside the table's columns,
@@ -309,7 +397,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   IN_FRONT_OF_TEXT 3, as measured on Hancom 12.30.0). Hangul saved TIGHT and THROUGH with SQUARE's
   code there, and the writer does the same, so a `.hwp` round trip turns those two into SQUARE
   (#802). The default wrap is TOP_AND_BOTTOM, as in every fixture: a table without a placement, and
-  a `hp:tbl` without `textWrap`, keep the 0x082A high half. When a `.hwp` table's placement wrap is
+  a `hp:tbl` without `textWrap`, keep the 0x082A high half (0x282A with a caption, which sets bit
+  29) in a header that the writer builds. A table that still has its stored object-common data
+  keeps the high half stored there, so without a placement a stored SQUARE stays SQUARE. When a `.hwp` table's placement wrap is
   edited after the read, only bits 21-23 of its stored object-common attributes are patched; an
   unedited table stays byte-identical. A TIGHT or THROUGH table written to `.hwp`, and an HWP5-code
   table written to HWPX, is reported as `text_wrap_unrepresentable` instead of changing silently. A
