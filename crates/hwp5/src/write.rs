@@ -2185,8 +2185,9 @@ fn needs_normalize(doc: &Document) -> bool {
 // pictures from being stripped.
 
 /// 34-byte header/footer (head/foot) LIST_HEADER template from the genuine work_report.hwp footer.
-/// Patch only paraCount at offset 0 (u16) to the actual count. HWPX-origin headers have no
-/// LIST_HEADER; this template lets Hangul draw the header and its logo.
+/// The paragraph count takes the first four bytes, and [`synthesized_head_foot_list_header`] states
+/// the attribute, the width and the height too. HWPX-origin headers have no LIST_HEADER; this
+/// template lets Hangul draw the header and its logo.
 const HEADER_LIST_HEADER_TEMPLATE: &str =
     "01000000400000003ebc0000130b0000000000000000000000000000000000000000";
 /// SHAPE_COMPONENT 196B. width@20/28, height@24/32.
@@ -3190,13 +3191,53 @@ pub fn synthesized_head_foot_list_header(
     Some(header)
 }
 
+/// Gives a header, footer or note whose list has neither a LIST_HEADER nor a paragraph a blank one,
+/// so the count of 1 that its LIST_HEADER will state is the number of paragraph records behind it
+/// (#995). A caller that lays out the lines itself does this first: the last paragraph of every list
+/// needs a line too (rule B3). A paragraph without a character shape, as `<hp:p/>` is read, gets the
+/// first one (rule A7); the paragraphs of an HWP5 source stay as they are.
+pub fn fill_empty_head_foot_lists(doc: &mut Document) {
+    fn fill(para: &mut Paragraph, native: bool) {
+        if !native && para.char_shape_runs.is_empty() {
+            para.char_shape_runs = vec![(0, hwp_model::CharShapeId(0))];
+        }
+        for control in &mut para.controls {
+            if let Some(caption) = semantic_caption_mut(control) {
+                (caption.paragraphs.iter_mut()).for_each(|para| fill(para, native));
+            }
+            match control {
+                Control::Table(table) => {
+                    let cells = table.cells.iter_mut();
+                    (cells.flat_map(|cell| &mut cell.paragraphs))
+                        .for_each(|para| fill(para, native));
+                }
+                Control::Generic(g) if g.raw_children.is_empty() => {
+                    let holds_text = matches!(&g.ctrl_id, b"head" | b"foot" | b"fn  " | b"en  ");
+                    for list in &mut g.paragraph_lists {
+                        let new = holds_text && list.header_data.is_empty();
+                        let native = native && !new;
+                        if new && list.paragraphs.is_empty() {
+                            list.paragraphs.push(Paragraph::default());
+                        }
+                        (list.paragraphs.iter_mut()).for_each(|para| fill(para, native));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let sections = doc.sections.iter_mut();
+    let native = doc.meta.source_format == "hwp5";
+    (sections.flat_map(|s| &mut s.paragraphs)).for_each(|para| fill(para, native));
+}
+
 /// Fills the empty list headers of an HWPX-origin header or footer, with or without pictures in the
 /// document (#995): [`synthesized_head_foot_list_header`], or the plain template for a section that
-/// states no page, where no size is known. One that already holds values stays as it is. A header,
-/// footer or note whose list has neither a header nor a paragraph gets a blank paragraph, so the
-/// count of 1 in its LIST_HEADER is the number of paragraph records behind it. The caller's semantic
-/// check applies the same projection.
+/// states no page, where no size is known. One that already holds values stays as it is. An empty list
+/// gets its paragraph first ([`fill_empty_head_foot_lists`]). The caller's semantic check applies the
+/// same projection.
 pub fn fill_section_head_foot(doc: &mut Document) {
+    fill_empty_head_foot_lists(doc);
     for section in &mut doc.sections {
         let page = section_page_def(section);
         for para in &mut section.paragraphs {
@@ -3225,16 +3266,6 @@ fn fill_head_foot_list_header(para: &mut Paragraph, page: Option<&hwp_model::Pag
             Control::Generic(g) if g.raw_children.is_empty() => g,
             _ => continue,
         };
-        if matches!(&g.ctrl_id, b"head" | b"foot" | b"fn  " | b"en  ") {
-            for list in &mut g.paragraph_lists {
-                if list.header_data.is_empty() && list.paragraphs.is_empty() {
-                    list.paragraphs.push(Paragraph {
-                        char_shape_runs: vec![(0, hwp_model::CharShapeId(0))],
-                        ..Paragraph::default()
-                    });
-                }
-            }
-        }
         for para in g.paragraph_lists.iter_mut().flat_map(|l| &mut l.paragraphs) {
             fill_head_foot_list_header(para, page);
         }
@@ -8690,8 +8721,13 @@ mod tests {
                     chart: None,
                     container_box: None,
                 }));
-            fill_head_foot_list_header(&mut host, None);
-            let Control::Generic(head) = &host.controls[0] else {
+            let mut doc = Document::default();
+            doc.sections.push(Section {
+                paragraphs: vec![host],
+                ..Section::default()
+            });
+            fill_section_head_foot(&mut doc);
+            let Control::Generic(head) = &doc.sections[0].paragraphs[0].controls[0] else {
                 unreachable!()
             };
             assert_eq!(count(&head.paragraph_lists[0].header_data), stated);

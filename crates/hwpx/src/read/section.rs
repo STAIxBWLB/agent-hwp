@@ -1788,18 +1788,6 @@ fn collect_sub_lists(
             _ => {}
         }
     }
-    // Every list of an HWP5 header, footer or note holds a paragraph with a line, so a list without
-    // one gets it here, before anything lays out its lines (#995).
-    if [&b"header"[..], b"footer", b"footNote", b"endNote"].contains(&end_name) {
-        for list in &mut generic.paragraph_lists {
-            if list.paragraphs.is_empty() {
-                list.paragraphs.push(Paragraph {
-                    char_shape_runs: vec![(0, CharShapeId(0))],
-                    ..Paragraph::default()
-                });
-            }
-        }
-    }
     Ok(())
 }
 
@@ -3122,18 +3110,18 @@ mod image_fill_tests {
         assert_eq!(shape.text_margins, Some([1417, 567, 283, 141]));
     }
 
-    /// #995: a header or note whose list names no paragraph gets a blank one, with one tag or two.
-    /// One written `<hp:p/>` is a paragraph with its own style. The text after the list is read.
+    /// #995: a header or note whose list names no paragraph is read as an empty list, with one tag or
+    /// two. One written `<hp:p/>` is a paragraph with its own style. The text after the list is read.
     #[test]
-    fn a_list_without_a_paragraph_gets_a_blank_one() {
+    fn self_closing_lists_and_paragraphs_are_read() {
         for (open, close) in [
             (r#"<hp:header id="0" applyPageType="BOTH">"#, "</hp:header>"),
             (r#"<hp:footNote number="1">"#, "</hp:footNote>"),
         ] {
             let text = r#"<hp:p styleIDRef="2"><hp:run><hp:t>b</hp:t></hp:run></hp:p>"#;
             for (list, styles) in [
-                ("<hp:subList/>".to_string(), &[0][..]),
-                ("<hp:subList></hp:subList>".to_string(), &[0]),
+                ("<hp:subList/>".to_string(), &[][..]),
+                ("<hp:subList></hp:subList>".to_string(), &[]),
                 (
                     format!(r#"<hp:subList><hp:p styleIDRef="3"/>{text}</hp:subList>"#),
                     &[3, 2],

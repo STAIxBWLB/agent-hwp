@@ -79,7 +79,7 @@ fn a_merge_of_both_formats_sizes_every_header_and_footer_list() {
     }
 }
 
-/// A header, footer or note whose list is empty in the `.hwpx` has a paragraph with a line in the
+/// A header, footer or note whose list is empty in the `.hwpx`, or in the JSON of one, has a paragraph with a line in the
 /// `.hwp`, as every list of Hangul has (#995).
 #[test]
 fn an_empty_list_has_a_paragraph_with_a_line() {
@@ -109,20 +109,25 @@ fn an_empty_list_has_a_paragraph_with_a_line() {
         assert_eq!(emptied, count, "{input}");
         hwpx::write_document(&document, &dir.join("empty.hwpx")).unwrap();
         ahwp(&dir, &["convert", "empty.hwpx", "-o", "empty.hwp"]);
-        let document = hwp5::read_document(&dir.join("empty.hwp"))
-            .unwrap()
-            .document;
-        let lists: Vec<_> = (document.sections[0].paragraphs.iter())
-            .flat_map(|para| &para.controls)
-            .filter_map(|control| match control {
-                Control::Generic(generic) => generic.paragraph_lists.first(),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(lists.len(), count, "{input}");
-        for list in lists {
-            let lines: Vec<_> = list.paragraphs.iter().map(|p| p.line_segs.len()).collect();
-            assert_eq!(lines, [1], "{input}");
+        ahwp(&dir, &["convert", "empty.hwpx", "-o", "empty.json"]);
+        ahwp(&dir, &["new", "--from", "empty.json", "-o", "json.hwp"]);
+        for output in ["empty.hwp", "json.hwp"] {
+            let document = hwp5::read_document(&dir.join(output)).unwrap().document;
+            let lists: Vec<_> = (document.sections[0].paragraphs.iter())
+                .flat_map(|para| &para.controls)
+                .filter_map(|control| match control {
+                    Control::Generic(generic) => generic.paragraph_lists.first(),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(lists.len(), count, "{input} {output}");
+            for list in lists {
+                let made = list.paragraphs.iter();
+                let made: Vec<_> = made
+                    .map(|p| (p.line_segs.len(), p.char_shape_runs.len()))
+                    .collect();
+                assert_eq!(made, [(1, 1)], "{input} {output}");
+            }
         }
     }
 }

@@ -1186,7 +1186,8 @@ fn a_header_without_a_page_definition_is_kept() {
 }
 
 /// A header, footer or note without a paragraph is written with a blank one: its LIST_HEADER
-/// states one paragraph, and one paragraph record stands behind it.
+/// states one paragraph, and one paragraph record stands behind it. One that is read from `<hp:p/>`
+/// has no character shape, and is written with one (rule A7), in an `.hwp` that took it over too.
 #[test]
 fn an_empty_header_footer_or_note_gets_the_paragraph_its_list_states() {
     use hwp_model::{Control, HwpChar, ParagraphList};
@@ -1201,65 +1202,75 @@ fn an_empty_header_footer_or_note_gets_the_paragraph_its_list_states() {
         (*b"fn  ", 17),
         (*b"en  ", 17),
     ] {
-        let name = String::from_utf8_lossy(&ctrl_id).trim().to_owned();
-        let mut doc = hwp_convert::from_markdown("body");
-        let mut control = text_box(Vec::new());
-        control.ctrl_id = ctrl_id;
-        control.gso_shapes.clear();
-        control.paragraph_lists = vec![ParagraphList {
-            header_data: Vec::new(),
-            paragraphs: Vec::new(),
-        }];
-        let para = &mut doc.sections[0].paragraphs[0];
-        para.chars.push(HwpChar::ExtCtrl {
-            code,
-            ctrl_id,
-            payload: vec![0; 12],
-            ctrl_index: Some(para.controls.len() as u32),
-        });
-        para.controls.push(Control::Generic(control));
-        let out = tmp(&format!("empty_list_{name}.hwp"));
-        hwp5::write_document(&doc, &out, &hwp5::WriteOptions::default()).unwrap();
+        for (paragraphs, source) in [(0, "hwpx"), (1, "hwpx"), (0, "hwp5"), (1, "hwp5")] {
+            let name = String::from_utf8_lossy(&ctrl_id).trim().to_owned();
+            let name = format!("{name}_{paragraphs}_{source}");
+            let mut doc = hwp_convert::from_markdown("body");
+            doc.meta.source_format = source.to_string();
+            let mut control = text_box(Vec::new());
+            control.ctrl_id = ctrl_id;
+            control.gso_shapes.clear();
+            control.paragraph_lists = vec![ParagraphList {
+                header_data: Vec::new(),
+                paragraphs: vec![Default::default(); paragraphs],
+            }];
+            let para = &mut doc.sections[0].paragraphs[0];
+            para.chars.push(HwpChar::ExtCtrl {
+                code,
+                ctrl_id,
+                payload: vec![0; 12],
+                ctrl_index: Some(para.controls.len() as u32),
+            });
+            para.controls.push(Control::Generic(control));
+            let out = tmp(&format!("empty_list_{name}.hwp"));
+            let options = hwp5::WriteOptions {
+                edited: true,
+                ..Default::default()
+            };
+            hwp5::write_document(&doc, &out, &options).unwrap();
 
-        let mut file = hwp5::Hwp5Container::open(&out).unwrap();
-        let section = file.read_record_stream("/BodyText/Section0").unwrap();
-        let id: Vec<u8> = ctrl_id.iter().rev().copied().collect();
-        // (tag, level, data) of the control's record and of every record below it.
-        let mut below = Vec::new();
-        let (mut at, mut control_level) = (0, None);
-        while at + 4 <= section.len() {
-            let header = u32::from_le_bytes(section[at..at + 4].try_into().unwrap());
-            let (tag, level) = ((header & 0x3FF) as u16, (header >> 10) & 0x3FF);
-            let mut size = (header >> 20) as usize;
-            at += 4;
-            if size == 0xFFF {
-                size = u32::from_le_bytes(section[at..at + 4].try_into().unwrap()) as usize;
+            let mut file = hwp5::Hwp5Container::open(&out).unwrap();
+            let section = file.read_record_stream("/BodyText/Section0").unwrap();
+            let id: Vec<u8> = ctrl_id.iter().rev().copied().collect();
+            // (tag, level, data) of the control's record and of every record below it.
+            let mut below = Vec::new();
+            let (mut at, mut control_level) = (0, None);
+            while at + 4 <= section.len() {
+                let header = u32::from_le_bytes(section[at..at + 4].try_into().unwrap());
+                let (tag, level) = ((header & 0x3FF) as u16, (header >> 10) & 0x3FF);
+                let mut size = (header >> 20) as usize;
                 at += 4;
+                if size == 0xFFF {
+                    size = u32::from_le_bytes(section[at..at + 4].try_into().unwrap()) as usize;
+                    at += 4;
+                }
+                let data = &section[at..at + size];
+                at += size;
+                match control_level {
+                    None if tag == CTRL_HEADER && data.starts_with(&id) => {
+                        control_level = Some(level)
+                    }
+                    Some(top) if level <= top => break,
+                    Some(_) => below.push((tag, data)),
+                    None => {}
+                }
             }
-            let data = &section[at..at + size];
-            at += size;
-            match control_level {
-                None if tag == CTRL_HEADER && data.starts_with(&id) => control_level = Some(level),
-                Some(top) if level <= top => break,
-                Some(_) => below.push((tag, data)),
-                None => {}
-            }
+            let list = (below.iter())
+                .find(|(tag, _)| *tag == LIST_HEADER)
+                .unwrap_or_else(|| panic!("{name}: a list header"));
+            let stated = i32::from_le_bytes(list.1[..4].try_into().unwrap());
+            let paragraphs: Vec<_> = (below.iter())
+                .filter(|(tag, _)| *tag == PARA_HEADER)
+                .collect();
+            assert_eq!((stated, paragraphs.len()), (1, 1), "{name}");
+            let shapes = below.iter().filter(|(tag, _)| *tag == PARA_CHAR_SHAPE);
+            let counted = u16::from_le_bytes(paragraphs[0].1[12..14].try_into().unwrap());
+            assert_eq!(
+                (counted, shapes.count()),
+                (1, 1),
+                "{name}: character shapes"
+            );
         }
-        let list = (below.iter())
-            .find(|(tag, _)| *tag == LIST_HEADER)
-            .unwrap_or_else(|| panic!("{name}: a list header"));
-        let stated = i32::from_le_bytes(list.1[..4].try_into().unwrap());
-        let paragraphs: Vec<_> = (below.iter())
-            .filter(|(tag, _)| *tag == PARA_HEADER)
-            .collect();
-        assert_eq!((stated, paragraphs.len()), (1, 1), "{name}");
-        let shapes = below.iter().filter(|(tag, _)| *tag == PARA_CHAR_SHAPE);
-        let counted = u16::from_le_bytes(paragraphs[0].1[12..14].try_into().unwrap());
-        assert_eq!(
-            (counted, shapes.count()),
-            (1, 1),
-            "{name}: character shapes"
-        );
     }
 }
 

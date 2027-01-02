@@ -1636,6 +1636,7 @@ fn write_hwp_impl_with_dirs(
     } else {
         // Sources without line caches, such as Markdown: synthesize through font shaping.
         let mut d = doc.clone();
+        hwp5::write::fill_empty_head_foot_lists(&mut d);
         let mut store = if isolated_font_files.is_some() {
             hwp_render::FontStore::new_isolated()
         } else {
