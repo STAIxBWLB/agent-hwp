@@ -95,7 +95,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   so the next paragraph started lower in the preview than in the converted `.hwp`, and a table that
   fits at the page end moved to the next page. So did the columns after a page area that ends with
   such a table. This holds for a table whose rows all have a stated height that adds up to that of its
-  object, with at least 1440 HWPUNIT (about 5 mm) for the text of each cell. Beside a list number or a visible control character, after a column break, in a section with
+  object, with at least 1440 HWPUNIT (about 5 mm) for the text of each cell and no line spacing below the
+  letter height in it. Beside a list number or a visible control character, after a column break, in a section with
   notes and in a document with a keep rule, the line keeps the height of its text.
 - **An inline table that ends exactly at the page or column end stays there in the preview** (#987): a
   rounding difference could move the table to the next page or column although the line cache keeps it,

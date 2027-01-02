@@ -210,8 +210,8 @@ pub(crate) fn known_inline_table_line(
 }
 
 /// Whether `para` holds an inline table and nothing else that draws, the object of the table is as
-/// tall as the stated heights of its rows, and every cell is wide enough for the line that synthesis
-/// breaks its text at. The preview gives the line of any other table the height of a text line
+/// tall as the stated heights of its rows, every cell is wide enough for the line that synthesis
+/// breaks its text at, and no text in it is set closer than its letters are tall. The preview gives the line of any other table the height of a text line
 /// (#1079).
 pub(crate) fn is_plain_inline_table(doc: &Document, para: &Paragraph) -> bool {
     let Some((table, _)) = inline_table_anchor(para) else {
@@ -224,12 +224,17 @@ pub(crate) fn is_plain_inline_table(doc: &Document, para: &Paragraph) -> bool {
             *row = i64::from(cell.height.0).max(*row);
         }
     }
-    // The text of a narrower cell is drawn on more lines than the height of the table counts.
-    let wide = |cell: &hwp_model::Cell| {
+    // The text of a narrower cell is drawn on more lines than the height of the table counts, and
+    // lines set closer than their letters are drawn further apart.
+    let roomy = |cell: &hwp_model::Cell| {
         let [left, right, ..] = table.cell_margins(cell).map(i32::from);
         let width = cell.width.0 - left - right;
         let mut paragraphs = cell.paragraphs.iter();
-        paragraphs.all(|para| list_line_width(doc, para, width) >= NARROW_LIST_LINE)
+        paragraphs.all(|para| {
+            let metrics = paragraph_metrics(doc, para);
+            list_line_width(doc, para, width) >= NARROW_LIST_LINE
+                && metrics.advance >= metrics.height
+        })
     };
     let stated = |cell: &hwp_model::Cell| {
         let covered = rows.iter().skip(cell.row.into()).take(cell.row_span.into());
@@ -237,7 +242,7 @@ pub(crate) fn is_plain_inline_table(doc: &Document, para: &Paragraph) -> bool {
     };
     para.chars.iter().all(silent)
         && rows.iter().all(|row| *row > 0)
-        && table.cells.iter().all(|cell| stated(cell) && wide(cell))
+        && table.cells.iter().all(|cell| stated(cell) && roomy(cell))
         && table
             .placement
             .as_ref()
@@ -880,6 +885,9 @@ struct ColumnPage {
     column: u16,
     top: i32,
     bottom: i32,
+    /// A line stands in the current column. Without one only the space before a paragraph can have
+    /// moved the cursor.
+    filled: bool,
 }
 
 impl ColumnPage {
@@ -891,6 +899,7 @@ impl ColumnPage {
         self.bottom = self.top;
         self.count = count;
         self.column = 0;
+        self.filled = false;
     }
 
     // A retained line does not go through fit(). Its flags or a restart
@@ -929,16 +938,19 @@ impl ColumnPage {
         self.bottom = self
             .bottom
             .max(self.top.saturating_add(line.v_pos).saturating_add(extent));
+        self.filled = true;
     }
 
     fn next_page(&mut self) {
         self.column = 0;
         self.top = 0;
         self.bottom = 0;
+        self.filled = false;
     }
 
     fn next_column(&mut self) -> bool {
         self.column += 1;
+        self.filled = false;
         if self.column < self.count {
             return false;
         }
@@ -960,7 +972,8 @@ impl ColumnPage {
         }
         if *v > 0 {
             *v = 0;
-            return self.next_column();
+            // The first line of a column stays in it without the space before it (#987).
+            return self.filled && self.next_column();
         }
         false
     }
@@ -4430,11 +4443,13 @@ fn column_fit_reports_only_actual_page_changes() {
     let mut page = ColumnPage {
         count: 2,
         top: 1000,
+        filled: true,
         ..Default::default()
     };
     let mut v = 8000;
     assert!(!page.fit(&mut v, 2000, 10000));
     assert_eq!((page.column, v), (1, 0));
+    page.filled = true;
     v = 8000;
     assert!(
         page.fit(&mut v, 2000, 10000),
@@ -4442,6 +4457,13 @@ fn column_fit_reports_only_actual_page_changes() {
     );
     assert_eq!((page.column, page.top, v), (0, 0, 0));
     page.start_region(1);
+    page.filled = true;
     v = 8000;
     assert!(page.fit(&mut v, 3000, 10000), "single column also wraps");
+    // The space before the first line of a column takes no column and no page.
+    page.start_region(1);
+    page.top = 1000;
+    v = 8000;
+    assert!(!page.fit(&mut v, 2000, 10000));
+    assert_eq!((page.column, page.top, v), (0, 1000, 0));
 }

@@ -2380,8 +2380,7 @@ fn layout_document_pages(
             };
             // At the top of a page a plain one stays there without that space, where it does not
             // fit below it: no page has more room (#987).
-            let opens_page = (explicit_page
-                || (!flowing && paras_on_page == 0 && content_bottom <= body_top))
+            let opens_page = (explicit_page || (paras_on_page == 0 && content_bottom <= body_top))
                 && plain_line.is_some_and(|line| {
                     let line = line.max(letters) as f32 / 100.0;
                     let space_before = para_geometry(doc, para).spacing_top;
@@ -18850,11 +18849,12 @@ mod inline_table_anchor_cursor_tests {
                 .into_iter()
                 .flat_map(move |rows| [0, 700, 2200].map(|space| (size, rows, space)))
         }) {
-            for (room, broken) in (700..5000)
+            // The table follows a line, a page break, or nothing in its section.
+            for (room, broken, filler) in (700..5000)
                 .step_by(150)
-                .flat_map(|r| [(r, false), (r, true)])
+                .flat_map(|r| [(r, false, 1), (r, true, 1), (r, false, 0)])
             {
-                let (mut doc, strip) = short_table_document(1);
+                let (mut doc, strip) = short_table_document(filler);
                 let table = strip_table(&mut doc, strip);
                 table.cells[0].height.0 = rows;
                 table.placement.as_mut().expect("placement").height = rows;
@@ -18901,7 +18901,7 @@ mod inline_table_anchor_cursor_tests {
                 places.insert((drawn.0, drawn.1));
                 if drawn != saved {
                     wrong.push(format!(
-                        "{size} {rows} {space} {broken} {room}: {drawn:?}, saved {saved:?}"
+                        "{size} {rows} {space} {broken} {filler} {room}: {drawn:?}, saved {saved:?}"
                     ));
                 }
             }
@@ -18930,9 +18930,78 @@ mod inline_table_anchor_cursor_tests {
         }
     }
 
+    /// Two lines of 7 pt text set 4.2 pt apart. They are drawn 7 pt apart, so the cell is 14 pt tall
+    /// and not the 11.2 pt that its lines count.
+    fn tight_cell(doc: &mut Document, strip: usize) {
+        let mut shape = doc.header.para_shapes[0].clone();
+        (shape.line_spacing_type, shape.line_spacing) = (0, 60);
+        doc.header.para_shapes.push(shape);
+        let id = hwp_model::ParaShapeId(doc.header.para_shapes.len() as u16 - 1);
+        let cell = &mut strip_table(doc, strip).cells[0];
+        cell.paragraphs[0].para_shape = id;
+        cell.paragraphs.push(cell.paragraphs[0].clone());
+    }
+
+    /// #987: a table drawn taller than its lines count goes to the free right column, not to the next
+    /// page, where the left one has room for the lines only.
+    #[test]
+    fn a_table_drawn_taller_than_its_lines_goes_to_the_free_column() {
+        // A line of 16 pt stands above the table, and its paragraph's text line needs as much.
+        let place = |room: i32, change: fn(&mut Document, usize)| {
+            let case = (false, 1000, 0, 1600 + room);
+            short_table_places(case, |doc, strip| {
+                let above = doc.sections[0].paragraphs[strip - 1].char_shape_runs[0].1;
+                doc.header.char_shapes[usize::from(above.0)].base_size = 1000;
+                change(doc, strip);
+            })[0][0]
+        };
+        for room in [1150, 1200, 1300] {
+            let (page, left, _) = place(room, |_, _| {});
+            let (tight_page, x, _) = place(room, tight_cell);
+            assert_eq!((page, tight_page), (0, 0), "{room}");
+            assert!(x > left + 100.0, "{room}: {x}, plain {left}");
+        }
+    }
+
+    /// #987: a short table alone in a region of one column, between two regions of two: where the
+    /// space before it leaves no room it stands at the top of its region, and the next region starts
+    /// below it in the preview and in the synthesized lines.
+    #[test]
+    fn a_region_starts_below_a_short_inline_table_that_opens_the_one_before() {
+        let (mut wrong, mut places) = (Vec::new(), std::collections::BTreeSet::new());
+        for size in [500, 1000] {
+            for (space, room) in [0, 700, 1400, 2200]
+                .into_iter()
+                .flat_map(|space| (700..4000).step_by(200).map(move |room| (space, room)))
+            {
+                let [drawn, saved] = short_table_places((true, size, space, room), |doc, strip| {
+                    for (at, count) in [(0, 2), (strip, 1), (strip + 1, 2)] {
+                        let columns = super::cached_equation_flow_tests::keep_columns(count);
+                        let columns = super::cached_equation_flow_tests::column_control(columns);
+                        let controls = &mut doc.sections[0].paragraphs[at].controls;
+                        if at != strip + 1 {
+                            controls.pop();
+                        }
+                        controls.push(columns);
+                    }
+                });
+                places.insert((drawn[0].0, drawn[1].0));
+                let same = |at: usize, lower: f32| {
+                    let (a, b): ((usize, f32, f32), _) = (drawn[at], saved[at]);
+                    (a.0, a.1) == (b.0, b.1) && (a.2 - b.2 - lower).abs() < 0.01
+                };
+                if !same(0, 0.0) || !same(1, 0.35) {
+                    wrong.push(format!("{size} {space} {room}: {drawn:?}, saved {saved:?}"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}\n{}", wrong.len(), wrong.join("\n"));
+        assert!(places.len() > 1, "{places:?}");
+    }
+
     /// #1079: a table beside a list number, after a column break, with a cell without a height, in an
     /// object taller than its rows, beside a visible control character or with a cell narrower than the
-    /// shortest line of its text keeps the text line: the next
+    /// shortest line of its text or with text closer than its letters keeps the text line: the next
     /// paragraph starts below it. A plain table does not.
     #[test]
     fn a_table_that_is_not_plain_keeps_its_text_line() {
@@ -18940,7 +19009,7 @@ mod inline_table_anchor_cursor_tests {
             short_table_places((false, 1000, 0, 4500), change)[0].map(|(_, _, top)| top)
         };
         let plain = place(|_, _| {});
-        let others: [fn(&mut Document, usize); 5] = [
+        let others: [fn(&mut Document, usize); 6] = [
             |doc, strip| {
                 let id = doc.sections[0].paragraphs[strip].para_shape.0;
                 doc.header.para_shapes[usize::from(id)].attr1 |= 2 << 23;
@@ -18956,6 +19025,7 @@ mod inline_table_anchor_cursor_tests {
                 table.cells[0].width.0 = 1400;
                 table.placement.as_mut().unwrap().width = 1400;
             },
+            tight_cell,
         ];
         for (at, change) in others.into_iter().enumerate() {
             let lower = place(change)[1] - plain[1];
