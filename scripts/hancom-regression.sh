@@ -71,7 +71,7 @@ trap '' PIPE
 # point at the real checkout. It does not widen any gate.
 # With CDPATH set, `cd` would look elsewhere and print the directory.
 unset CDPATH
-REPO="${HWP_REGRESSION_REPO:-$(cd "$(dirname "$0")/.." && pwd -P)}"
+REPO="${HWP_REGRESSION_REPO:-$(cd "$(dirname "$0")/.." && pwd)}"
 
 NO_BUILD=false
 declare -a POSITIONAL=()
@@ -169,6 +169,9 @@ refuse() {
 # it, so that the repository is rejected before anything can be written, moved or
 # deleted there. The comparison is by directory and not by name: a volume that
 # ignores case takes the repository in any spelling.
+if [[ -z "${HWP_REGRESSION_REPO:-}" && ! "$REPO" -ef "$(dirname "$0")/.." ]]; then
+  refuse "the repository root ends with a line break or cannot be read: $REPO" "Rename the checkout."
+fi
 command -v python3 >/dev/null 2>&1 || {
   echo "python3 is required to resolve a private regression destination" >&2
   exit 2
@@ -192,11 +195,16 @@ def resolve(given):
     missing = []
     while True:
         try:
+            # Older versions of resolve() accept ".." after a file; the system does not.
+            os.stat(path)
             return Path(path).resolve(strict=True).joinpath(*missing)
         except FileNotFoundError:
             path, name = os.path.split(path.rstrip("/"))
-            if os.path.lexists(os.path.join(path, name)):
+            try:
+                os.lstat(os.path.join(path, name))
                 raise ValueError("a link leads nowhere: " + repr(os.path.join(path, name)))
+            except FileNotFoundError:
+                pass
             if name == "..":
                 raise ValueError("a missing directory is followed by ..")
             if name != ".":
@@ -222,9 +230,22 @@ except (OSError, RuntimeError, ValueError) as error:
            "outside the repository that you can use.")
 if any(os.path.samestat(folder, repo) for folder in above):
     refuse("regression destination must be outside the repository: %s" % dest)
-# The shell drops line breaks at the end of what this prints, and would use another directory.
-if str(dest).endswith("\n"):
-    refuse("the destination name ends with a line break: %r" % str(dest), "Choose another name.")
+# The shell drops line breaks at the end of what this prints, and would use another directory. The
+# rows of the index are split at tabs and line breaks.
+if any(ch in str(dest) for ch in "\t\r\n"):
+    refuse("the destination name has a tab or a line break: %r" % str(dest), "Choose another name.")
+# A refusal leaves nothing behind, so the directories made before the one that fails go again.
+made = []
+for folder in reversed((dest, *dest.parents)):
+    try:
+        if not folder.is_dir():
+            folder.mkdir()
+            made.append(folder)
+    except OSError as error:
+        for folder in reversed(made):
+            folder.rmdir()
+        refuse("the destination is not a directory this run can create or use: %s" % error,
+               "Choose a directory you can write to.")
 sys.stdout.buffer.write(os.fsencode(str(dest)))
 ' "$REPO" "$DEST")" || exit 2
 # BASHOPTS or BASH_ENV can turn these on. The generation names below need exact matches and a
@@ -240,10 +261,6 @@ progress() {
 warn() {
   env printf '%s\n' "$@" >&2 || true
 }
-if ! mkdir -p "$DEST" || [[ ! -d "$DEST" ]]; then
-  refuse "the destination is not a directory this run can create or use: $DEST" \
-    "Choose a directory you can write to."
-fi
 
 # --- binary resolution -------------------------------------------------------
 # The release binary, or an executable the caller took explicit responsibility

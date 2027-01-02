@@ -20,6 +20,8 @@ set -uo pipefail
 # A caller's POSIX mode would keep bash from reading BASH_ENV in the cases that set it.
 unset POSIXLY_CORRECT
 
+# With CDPATH set, `cd` would print the directory.
+unset CDPATH
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 GATE="$REPO/scripts/hancom-regression.sh"
 STUB_HWP="$REPO/scripts/tests/stub-hwp.sh"
@@ -735,7 +737,7 @@ if [[ "$ROOT/case-repo" -ef "$ROOT/CASE-REPO" ]]; then
   else
     fail 'repository in another case' "expected exit 2, got $status"
   fi
-elif [[ "$refused" == no && -d "$ROOT/CASE-REPO/out" ]]; then
+elif [[ "$refused" == no && "$status" != '2' && -d "$ROOT/CASE-REPO/out" ]]; then
   pass 'nocasematch does not refuse another directory whose name differs in case'
 else
   fail 'directory whose name differs in case' "refused=$refused status=$status"
@@ -1003,6 +1005,10 @@ refused_destination 'a link to itself' "$inside" "$ROOT/to-itself" "$unchecked"
 refused_destination 'a parent of a missing directory' "$inside" "$ROOT/missing/../CheckOut" "$unchecked"
 refused_destination 'an unknown home directory' "$inside" '~no-such-user-here/set' "$unchecked"
 refused_destination 'a name that is too long' "$inside" "$ROOT/$(printf '%0300d' 0)" "$unchecked"
+refused_destination 'a name that is too long in a new directory' "$inside" \
+  "$ROOT/new/set/$(printf '%0300d' 0)" 'not a directory this run can create or use'
+refused_destination 'a parent of a file' "$inside" "$ROOT/refused.log/../new" "$unchecked"
+refused_destination 'a name with a tab' "$inside" "$ROOT/a"$'\t'"b/set" 'tab or a line break'
 chmod 000 "$ROOT/locked"
 if ls "$ROOT/locked/" >/dev/null 2>&1; then
   echo 'skip a link that cannot be looked up: this user can read every directory'
@@ -1018,11 +1024,24 @@ cp "$GATE" "$inside/scripts/gate.sh"
 status=0
 (cd "$inside" && env -u HWP_REGRESSION_REPO HWP_BIN="$STUB_HWP" \
   HWP_REGRESSION_GENERATOR="$STUB_GEN" CDPATH=. \
-  bash scripts/gate.sh "$inside/new") >"$ROOT/refused.log" 2>&1 || status=$?
+  bash scripts/gate.sh ./new) >"$ROOT/refused.log" 2>&1 || status=$?
 if [[ "$status" == '2' && ! -e "$inside/new" ]] && grep -F "$outside" "$ROOT/refused.log" >/dev/null; then
   pass 'the repository is refused with CDPATH set'
 else
   fail 'CDPATH' "status=$status $(tail -1 "$ROOT/refused.log")"
+fi
+
+# The checkout whose name ends with a line break is not the one without it.
+mkdir "$inside$newline/scripts"
+cp "$GATE" "$inside$newline/scripts/gate.sh"
+status=0
+env -u HWP_REGRESSION_REPO HWP_BIN="$STUB_HWP" HWP_REGRESSION_GENERATOR="$STUB_GEN" \
+  bash "$inside$newline/scripts/gate.sh" "$inside$newline/new" >"$ROOT/refused.log" 2>&1 || status=$?
+if [[ "$status" == '2' && ! -e "$inside$newline/new" ]] \
+  && grep -F 'repository root ends with a line break' "$ROOT/refused.log" >/dev/null; then
+  pass 'a checkout whose name ends with a line break is refused'
+else
+  fail 'checkout with a line break' "status=$status $(tail -1 "$ROOT/refused.log")"
 fi
 
 # --- 8. the certification font manifest --------------------------------------

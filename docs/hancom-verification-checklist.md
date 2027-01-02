@@ -20,7 +20,7 @@ Run `scripts/hancom-regression.sh /private/directory` to regenerate every artifa
 still verifies, from the release binary, in one command. Per-series manual commands are no longer
 the procedure. The destination must be outside this repository: the script refuses the repository
 root and any path under it in any spelling: through a symlink, as a relative path and, on a volume
-that ignores case, in another case. It also refuses a name that ends with a line break and a path it
+that ignores case, in another case. It also refuses a name with a tab or a line break and a path it
 cannot check, such as one through a link that leads nowhere. The run writes nothing into the working
 tree.
 
