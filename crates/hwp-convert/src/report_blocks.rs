@@ -271,18 +271,14 @@ pub fn section_strip_heading(doc: &Document, para: &Paragraph) -> Option<(String
     Some((number.to_string(), title.to_string()))
 }
 
-/// The number of letters in the longest part of `title` that no line can break: a line never breaks
-/// beside a no-break space.
-pub fn longest_unbroken_part(title: &str) -> usize {
-    let mut before = None;
-    let (mut longest, mut part) = (0, 0);
-    for letter in title.chars() {
-        let joined = letter == '\u{a0}' || before == Some('\u{a0}');
-        part = if joined { part + 1 } else { 1 };
-        longest = longest.max(part);
-        before = Some(letter);
-    }
-    longest
+/// The number of letters of `title` through the last one that a no-break space joins, 0 without
+/// such a space. A line never breaks beside one and does not go back to an earlier break either, so
+/// only a line that holds all of these is sure to end inside its cell.
+pub fn letters_through_last_joint(title: &str) -> usize {
+    title.rfind('\u{a0}').map_or(0, |at| {
+        let after = title[at..].chars().take(2).count();
+        title[..at].chars().count() + after
+    })
 }
 
 /// The least width of a section strip whose title cell holds `letters` letters as wide as they are

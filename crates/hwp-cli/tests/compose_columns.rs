@@ -1711,8 +1711,8 @@ fn a_section_strip_without_room_for_its_title_is_refused() {
     }
 }
 
-/// #984: a line never breaks beside a no-break space, so letters that such spaces join would reach
-/// into the next column. A document without columns keeps its strip of 150 mm.
+/// #984: a line never breaks beside a no-break space, so letters that such spaces join can reach
+/// into the next column, also after a part of the title that breaks. A document without columns keeps its strip of 150 mm.
 #[test]
 fn a_section_strip_title_joined_by_no_break_spaces_is_refused_in_a_narrow_column() {
     let dir = workspace("strip-joined");
@@ -1739,6 +1739,10 @@ fn a_section_strip_title_joined_by_no_break_spaces_is_refused_in_a_narrow_column
         }
         compose(&dir, &input(2, 105, "1. 사 업 개 요"), file);
         compose(&dir, &input(2, 148, joined), file);
+        let late = "1. 사업추진계획수립\u{a0}및\u{a0}평가";
+        refused(&dir, &input(2, 148, late), file, "Use ordinary spaces");
+        compose(&dir, &input(2, 210, late), file);
+        compose(&dir, &input(2, 148, "1. 사업추진계획수립 및 평가"), file);
         for (width, strip) in [(210, 42520), (105, 18424)] {
             let doc = compose(&dir, &input(1, width, joined), file);
             let widths: Vec<i32> = (doc.sections[0].paragraphs.iter())

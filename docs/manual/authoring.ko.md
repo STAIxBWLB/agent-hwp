@@ -470,7 +470,7 @@ ahwp new --from report.md -o report.hwpx --preset report --toc --section-strips 
 - DocumentSpec v2에서는 `"report_blocks": {"toc": true, "section_strips": true}`. 제목은 스타일
   이름이 `개요 2` 또는 `개요 3`인 문단이다. 목차는 아직 다단 구역과 함께 쓸 수 없어
   조합을 거부한다. `toc`를 끄거나 모든 구역을 1단으로 둔다. 띠 너비는 150mm이고, 본문 폭이 그보다 좁은
-  쪽에서는 본문 폭에, 다단 구역에서는 단 너비에 맞춘다. 본문이나 단이 띠를 담지 못할 만큼 좁으면 거부한다. 다단 구역에서는 줄바꿈 없는 공백으로 이어진 글자가 단에 들어가지 않는 제목도 거부한다. `toc`를 켜면 쪽과 관계없이 150mm로 둔다.
+  쪽에서는 본문 폭에, 다단 구역에서는 단 너비에 맞춘다. 본문이나 단이 띠를 담지 못할 만큼 좁으면 거부한다. 다단 구역에서는 줄바꿈 없는 공백이 있는 제목도, 처음부터 마지막 줄바꿈 없는 공백 뒤 글자까지 한 줄에 들어가지 않으면 거부한다. `toc`를 켜면 쪽과 관계없이 150mm로 둔다.
 - 표지 뒤의 목차(DocumentSpec 2.1): `toc` 대신 본문의 첫 구역과 마지막 구역 id를 적는다. 예:
   `"report_blocks": {"body_toc": {"first_section": "chapter-1", "last_section": "chapter-2"}}`.
   목차는 `first_section` 앞 구역의 끝에서 새 쪽으로 시작하고, 본문 구역의 제목만 문서 순서대로

@@ -811,8 +811,8 @@ fn refuse_report_blocks_in_columns(
 }
 
 /// A strip has a number cell of a fixed width, so a narrow page or column leaves its title no room.
-/// Beside a column the letters that no-break spaces join have to fit on one line too: they would
-/// reach into the next column (#984).
+/// Beside a column a title through the last letter that a no-break space joins has to fit on one
+/// line too: the joined letters could reach into the next column (#984).
 fn refuse_strips_without_room(
     document: &hwp_model::Document,
     sources: &document_spec::BodySources,
@@ -820,7 +820,7 @@ fn refuse_strips_without_room(
     in_columns: &impl Fn(usize) -> bool,
 ) -> Result<(), ComposeError> {
     use hwp_convert::report_blocks::{
-        longest_unbroken_part, min_strip_width, section_strip_heading,
+        letters_through_last_joint, min_strip_width, section_strip_heading,
     };
     for (at, section) in document.sections.iter().enumerate() {
         for (index, paragraph) in section.paragraphs.iter().enumerate() {
@@ -828,7 +828,7 @@ fn refuse_strips_without_room(
                 continue;
             };
             let joined = if in_columns(at) {
-                longest_unbroken_part(&title).max(1)
+                letters_through_last_joint(&title).max(1)
             } else {
                 1
             };
