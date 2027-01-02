@@ -1901,6 +1901,7 @@ fn kept_extent(
             } else {
                 saved_end(doc, store, para, &[], top, band.column.1, warnings) - bottom
             };
+            past_band = past_band_or_none(past_band);
             if past_band < 0.0 {
                 tight_size = wrap.max_size;
             }
@@ -1950,6 +1951,7 @@ fn kept_extent(
         };
         bottom = bottom.max(top + line);
     }
+    let past_band = past_band_or_none(past_band);
     let next = next_paragraph_top(doc, para, text_end, bottom, past_band, keep_clear);
     (bottom - start, next - start, tight_size)
 }
@@ -3273,6 +3275,7 @@ fn layout_document_pages(
                 }
                 // The objects and the shading above keep the text band; only the next paragraph
                 // moves (#1005).
+                let past_band = past_band_or_none(past_band);
                 let spaced = (past_band != 0.0 || !keep_clear) && !objects_split;
                 let next_top = if spaced {
                     next_paragraph_top(doc, para, band_end, content_bottom, past_band, keep_clear)
@@ -10684,6 +10687,16 @@ fn line_spacing_past_band(lines: &[WrappedLine], line_advance: f32, max_size: f3
     }
 }
 
+/// `past_band` without the rounding of its two sides: less than half a HWPUNIT is no step. At 160
+/// percent a text size such as 36 points would otherwise count as set tight.
+fn past_band_or_none(past_band: f32) -> f32 {
+    if past_band.abs() < 0.005 {
+        0.0
+    } else {
+        past_band
+    }
+}
+
 /// Where the line spacing ends the saved lines of a paragraph, in the pass that decides saved
 /// positions. The lines start at `top` in a column of `width`; after a page or column break inside
 /// the paragraph, `before` holds the lines drawn ahead of it. Each saved line takes its step from
@@ -12976,6 +12989,30 @@ mod cached_equation_flow_tests {
             assert_eq!(at[0], at[1], "{shaded:?}");
             assert_eq!(at[0], at[2], "{shaded:?}");
         }
+    }
+
+    /// At 160 percent no text size is set tight, whatever its rounding: a column region below a heading
+    /// opens where it does at 200 percent (#1005).
+    #[test]
+    fn no_text_size_at_160_percent_counts_as_tight() {
+        let mut off = Vec::new();
+        for size in (1000..=8000).step_by(100) {
+            let at = [160, 200].map(|percent| {
+                let mut doc = spaced_lines(4, 160, 500);
+                reshape(&mut doc, 0..1, |shape| shape.line_spacing = percent);
+                restyle(&mut doc, 0, |shape| shape.base_size = size);
+                restyle(&mut doc, 1, |shape| shape.shade_color = 0x00CC_CCCC);
+                let paras = &mut doc.sections[0].paragraphs;
+                paras[0].controls.push(column_control(keep_columns(1)));
+                paras[1].controls.push(column_control(keep_columns(2)));
+                paras[3].header.break_type |= 0x08;
+                drawn_baselines(&mut doc)
+            });
+            if at[0] != at[1] {
+                off.push((size, at[0][1], at[1][1]));
+            }
+        }
+        assert!(off.is_empty(), "{off:?}");
     }
 
     /// A kept group that opens a column region is measured as it is drawn: the tight
