@@ -209,10 +209,11 @@ pub(crate) fn known_inline_table_line(
     region_table_height(doc, para, width, height, store, warnings).map(|line| line.max(stored))
 }
 
-/// Whether `para` holds an inline table and nothing else that draws, and the object of the table is as
-/// tall as the stated heights of its rows. The preview gives the line of any other table the height of
-/// a text line (#1079).
-pub(crate) fn is_plain_inline_table(para: &Paragraph) -> bool {
+/// Whether `para` holds an inline table and nothing else that draws, the object of the table is as
+/// tall as the stated heights of its rows, and every cell is wide enough for the line that synthesis
+/// breaks its text at. The preview gives the line of any other table the height of a text line
+/// (#1079).
+pub(crate) fn is_plain_inline_table(doc: &Document, para: &Paragraph) -> bool {
     let Some((table, _)) = inline_table_anchor(para) else {
         return false;
     };
@@ -223,13 +224,20 @@ pub(crate) fn is_plain_inline_table(para: &Paragraph) -> bool {
             *row = i64::from(cell.height.0).max(*row);
         }
     }
+    // The text of a narrower cell is drawn on more lines than the height of the table counts.
+    let wide = |cell: &hwp_model::Cell| {
+        let [left, right, ..] = table.cell_margins(cell).map(i32::from);
+        let width = cell.width.0 - left - right;
+        let mut paragraphs = cell.paragraphs.iter();
+        paragraphs.all(|para| list_line_width(doc, para, width) >= NARROW_LIST_LINE)
+    };
     let stated = |cell: &hwp_model::Cell| {
         let covered = rows.iter().skip(cell.row.into()).take(cell.row_span.into());
         cell.height.0 > 0 && (cell.row_span <= 1 || i64::from(cell.height.0) <= covered.sum())
     };
     para.chars.iter().all(silent)
         && rows.iter().all(|row| *row > 0)
-        && table.cells.iter().all(stated)
+        && table.cells.iter().all(|cell| stated(cell) && wide(cell))
         && table
             .placement
             .as_ref()
@@ -1004,9 +1012,9 @@ fn synthesize_linesegs_inner(
         }
         Some(match prepass_page_limit {
             Some(limit) => crate::layout::synthesized_body_anchors_with_page_limit(
-                &flow, store, warnings, limit,
+                &flow, doc, store, warnings, limit,
             ),
-            None => crate::layout::synthesized_body_anchors(&flow, store, warnings),
+            None => crate::layout::synthesized_body_anchors(&flow, doc, store, warnings),
         })
     } else {
         None
@@ -1576,14 +1584,7 @@ const NARROW_LIST_LINE: i32 = 1440;
 /// (`corpus/hancom-repro/issue-912/`).
 fn list_line_box(doc: &Document, para: &Paragraph, container: i32) -> LineBox {
     let left = paragraph_left_margin(doc, para);
-    let right = doc
-        .header
-        .para_shapes
-        .get(para.para_shape.0 as usize)
-        .map_or(0, |shape| (shape.margin_right / 2).max(0));
-    let width = (container.div_euclid(4) * 4)
-        .saturating_sub(left)
-        .saturating_sub(right);
+    let width = list_line_width(doc, para, container);
     if width < NARROW_LIST_LINE {
         return LineBox {
             col_start: 0,
@@ -1594,6 +1595,18 @@ fn list_line_box(doc: &Document, para: &Paragraph, container: i32) -> LineBox {
         col_start: left,
         width,
     }
+}
+
+/// The width that the margins of a list paragraph leave of its container.
+fn list_line_width(doc: &Document, para: &Paragraph, container: i32) -> i32 {
+    let right = doc
+        .header
+        .para_shapes
+        .get(para.para_shape.0 as usize)
+        .map_or(0, |shape| (shape.margin_right / 2).max(0));
+    (container.div_euclid(4) * 4)
+        .saturating_sub(paragraph_left_margin(doc, para))
+        .saturating_sub(right)
 }
 
 /// Space before a header, footer or table-cell paragraph (#912). The first paragraph of the list

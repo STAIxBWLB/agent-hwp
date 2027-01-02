@@ -975,7 +975,9 @@ impl BodyAnchors {
 }
 
 /// Obtain body anchors from the same flow that plans floating-table fragments.
-/// The caller supplies cell caches and clears body caches before this measurement.
+/// The caller supplies cell caches and clears body caches before this measurement. `source` is the
+/// document before the caller changed its copy for it: the stored table heights are read there
+/// ([`crate::lineseg::is_plain_inline_table`]).
 ///
 /// The prepass gets its own accumulator, so it neither spends the caller's page/display-item
 /// budget nor returns the document's warnings a second time - the real layout pass reports those
@@ -985,25 +987,28 @@ impl BodyAnchors {
 /// the same refusal signal [`layout_document_bounded`] reads.
 pub(crate) fn synthesized_body_anchors(
     doc: &Document,
+    source: &Document,
     store: &mut FontStore,
     warnings: &mut RenderIssueAccumulator,
 ) -> BodyAnchors {
-    synthesized_body_anchors_with_limit(doc, store, warnings, None)
+    synthesized_body_anchors_with_limit(doc, source, store, warnings, None)
 }
 
 /// [`synthesized_body_anchors`] with an explicit page budget, so a caller can prove how the
 /// prepass behaves when it stops early. Production paths pass no limit.
 pub(crate) fn synthesized_body_anchors_with_page_limit(
     doc: &Document,
+    source: &Document,
     store: &mut FontStore,
     warnings: &mut RenderIssueAccumulator,
     page_limit: usize,
 ) -> BodyAnchors {
-    synthesized_body_anchors_with_limit(doc, store, warnings, Some(page_limit))
+    synthesized_body_anchors_with_limit(doc, source, store, warnings, Some(page_limit))
 }
 
 fn synthesized_body_anchors_with_limit(
     doc: &Document,
+    source: &Document,
     store: &mut FontStore,
     warnings: &mut RenderIssueAccumulator,
     page_limit: Option<usize>,
@@ -1022,7 +1027,7 @@ fn synthesized_body_anchors_with_limit(
         store,
         &mut prepass,
         &mut SegmentRecorder::disabled(),
-        BodyPass::Anchors(&mut slots),
+        BodyPass::Anchors(&mut slots, source),
     );
     // Every early return inside the layout is a refused page transition (a body overflow, an
     // explicit break, a paragraph's own line pagination, a table continuation or the section
@@ -1916,7 +1921,8 @@ pub fn oversized_keep_group(doc: &Document, store: &mut FontStore) -> Option<(us
 
 enum BodyPass<'a> {
     Draw,
-    Anchors(&'a mut [Vec<Option<BodyAnchor>>]),
+    /// The anchors to fill, and the document before its copy for this pass was changed.
+    Anchors(&'a mut [Vec<Option<BodyAnchor>>], &'a Document),
     CheckKeeps(&'a mut Option<(usize, usize)>),
 }
 
@@ -1927,10 +1933,10 @@ fn layout_document_pages(
     rec: &mut SegmentRecorder,
     pass: BodyPass<'_>,
 ) -> DisplayList {
-    let (mut anchors, mut check) = match pass {
-        BodyPass::Draw => (None, None),
-        BodyPass::Anchors(slots) => (Some(slots), None),
-        BodyPass::CheckKeeps(result) => (None, Some(result)),
+    let (mut anchors, mut check, source) = match pass {
+        BodyPass::Draw => (None, None, doc),
+        BodyPass::Anchors(slots, source) => (Some(slots), None, source),
+        BodyPass::CheckKeeps(result) => (None, Some(result), doc),
     };
     let mut pages = Vec::new();
     let mut page_numbers = PageNumberState::new(doc.header.properties.start_numbers[0]);
@@ -2337,19 +2343,22 @@ fn layout_document_pages(
             // table keeps the line it had (#1079).
             let plain_line = known_line.filter(|_| {
                 para.header.break_type & 0x08 == 0
-                    && crate::lineseg::is_plain_inline_table(para)
+                    && crate::lineseg::is_plain_inline_table(
+                        doc,
+                        &source.sections[section_index].paragraphs[para_index],
+                    )
                     && body_marker(&mut list_state.clone(), doc, para).is_none()
             });
             let lone_inline_table = crate::lineseg::inline_table_anchor(para).is_some();
             // A lone inline table is counted in HWPUNIT, a kept group as it is drawn.
             let mut exceeds: fn(f32, f32) -> bool = |value, limit| value > limit;
+            // The line of a short table has room for the letters of its paragraph.
+            let letters =
+                plain_line.map_or(0, |_| crate::lineseg::paragraph_metrics(doc, para).height);
             let needed = if para.line_segs.is_empty()
                 && let Some(height) = region_object
             {
-                // The line of a short table has room for the letters of its paragraph.
-                let letters = plain_line.map_or(0.0, |_| {
-                    crate::lineseg::paragraph_metrics(doc, para).height as f32 / 100.0
-                });
+                let letters = letters as f32 / 100.0;
                 let height = height.max(letters) + para_geometry(doc, para).spacing_top;
                 if lone_inline_table && height >= needed {
                     exceeds = exceeds_in_units;
@@ -2360,11 +2369,16 @@ fn layout_document_pages(
             };
             // Rule B11: a table that moves by itself starts at the top of its page or column,
             // without the space before its paragraph.
-            let dropped = if plain_line.is_some() && !explicit_page {
-                para_geometry(doc, para).spacing_top
-            } else {
-                0.0
-            };
+            let space_before = plain_line.map_or(0.0, |_| para_geometry(doc, para).spacing_top);
+            let dropped = if explicit_page { 0.0 } else { space_before };
+            // At the top of a page it stays there without that space, where it does not fit below
+            // it: no page has more room.
+            let opens_page = !flowing
+                && (explicit_page || (paras_on_page == 0 && content_bottom <= body_top))
+                && plain_line.is_some_and(|line| {
+                    let line = line.max(letters) as f32 / 100.0;
+                    exceeds_in_units(space_before + line, body_bottom - body_top)
+                });
             // One that opens a region of columns stays there without that space, where it fits.
             let opens_region = dropped > 0.0
                 && flowing
@@ -2557,7 +2571,7 @@ fn layout_document_pages(
                 // Table-relative host-line placement and wrap mode are outside #570.
                 geom.spacing_top = 0.0;
             }
-            if (body_overflow || opens_region) && dropped > 0.0 {
+            if opens_page || ((body_overflow || opens_region) && dropped > 0.0) {
                 geom.spacing_top = 0.0;
             }
             let marker = body_marker(&mut list_state, doc, para);
@@ -2716,10 +2730,15 @@ fn layout_document_pages(
                     // A line taller than the body box itself cannot be rescued by any break.
                     // It is still drawn, so this is a geometry deviation rather than lost
                     // content - the same contract `TableCellContentOverflow` carries.
-                    let tallest_line = lines
-                        .iter()
-                        .map(|line| line.ascent(max_size) + line.descent(max_size))
-                        .fold(line_advance, f32::max);
+                    // A plain table is as tall as its own line, whose grid is checked where it is
+                    // drawn.
+                    let tallest_line = match table_line {
+                        Some(height) => height as f32 / 100.0,
+                        None => lines
+                            .iter()
+                            .map(|line| line.ascent(max_size) + line.descent(max_size))
+                            .fold(line_advance, f32::max),
+                    };
                     if tallest_line > body_bottom - body_top {
                         warnings.push_once(
                             RenderIssueCode::ParagraphLineContentOverflow,
@@ -11771,7 +11790,7 @@ mod cached_equation_flow_tests {
                     _ => None,
                 })
                 .collect();
-            let anchors = synthesized_body_anchors(doc, &mut fonts, &mut warnings);
+            let anchors = synthesized_body_anchors(doc, doc, &mut fonts, &mut warnings);
             assert!(anchors.section_complete(0));
             let slots: Vec<_> = (0..doc.sections[0].paragraphs.len())
                 .map(|i| {
@@ -17237,7 +17256,7 @@ mod empty_paragraph_advance_tests {
     fn anchors_of(doc: &Document) -> BodyAnchors {
         let mut store = crate::FontStore::new_isolated();
         let mut warnings = crate::RenderIssueAccumulator::new();
-        synthesized_body_anchors(doc, &mut store, &mut warnings)
+        synthesized_body_anchors(doc, doc, &mut store, &mut warnings)
     }
 
     /// The empty paragraph's recorded anchor must be consumed by the paragraph's own flow
@@ -17337,7 +17356,7 @@ mod inline_table_anchor_cursor_tests {
         let mut doc = doc.clone();
         let mut store = crate::fonts::tests::isolated_layout_font(&mut doc);
         let mut warnings = crate::RenderIssueAccumulator::new();
-        synthesized_body_anchors(&doc, &mut store, &mut warnings)
+        synthesized_body_anchors(&doc, &doc, &mut store, &mut warnings)
     }
 
     /// Rule B11 (#644) on the cacheless layout cursor, for a strip that stays on its page: the
@@ -18672,8 +18691,74 @@ mod inline_table_anchor_cursor_tests {
         assert!(wrong.is_empty(), "{}\n{}", wrong.len(), wrong.join("\n"));
     }
 
+    /// #987: a short table that opens the page stands at its top without the space before it where that
+    /// space leaves no room, as its synthesized line does, also after a page break.
+    #[test]
+    fn a_short_inline_table_that_opens_a_page_stands_where_its_synthesized_line_does() {
+        let mut wrong = Vec::new();
+        for (rows, space, broken) in [500, 1500]
+            .into_iter()
+            .flat_map(|rows| [0, 700, 2200].map(|space| (rows, space, false)))
+            .flat_map(|(rows, space, _)| [false, true].map(|broken| (rows, space, broken)))
+        {
+            for room in (1700..5000).step_by(150) {
+                let (mut doc, strip) = short_table_document(usize::from(broken));
+                let table = strip_table(&mut doc, strip);
+                table.cells[0].height.0 = rows;
+                table.placement.as_mut().expect("placement").height = rows;
+                for shape in &mut doc.header.para_shapes {
+                    (shape.spacing_top, shape.spacing_bottom) = (0, 0);
+                }
+                let (mut doc, _) = with_space_before((doc, strip), space);
+                if broken {
+                    doc.sections[0].paragraphs[strip].header.break_type |= 0x04;
+                }
+                let (body, _) = synthesized_lines(&doc);
+                for control in &mut doc.sections[0].paragraphs[0].controls {
+                    if let Control::SectionDef(def) = control {
+                        def.page.as_mut().expect("page").margin_bottom.0 += body - room;
+                    }
+                }
+                let mut store = crate::fonts::tests::isolated_layout_font(&mut doc);
+                let mut warnings = crate::RenderIssueAccumulator::new();
+                let mut saved = doc.clone();
+                crate::lineseg::synthesize_linesegs(&mut saved, &mut store, &mut warnings);
+                let [drawn, saved] = [doc, saved].map(|doc| {
+                    let (_, map) = layout_document_with_segments(&doc, &mut store, &mut warnings);
+                    let table = map.rows.iter().find(|row| row.kind == "table");
+                    let table = table.expect("a table");
+                    (table.page, table.bbox.expect("a box").y0)
+                });
+                if drawn != saved {
+                    wrong.push(format!(
+                        "{rows} {space} {broken} {room}: {drawn:?}, saved {saved:?}"
+                    ));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}\n{}", wrong.len(), wrong.join("\n"));
+    }
+
+    /// #987: a floating table later in the section makes synthesis lay the body out first. The short
+    /// table keeps its line there, and so does one whose cells are too narrow for their text, which is
+    /// not plain and stays in the next column with room for its text line.
+    #[test]
+    fn a_floating_table_after_it_leaves_the_line_of_a_short_table() {
+        for rows in [500, 800] {
+            let (mut doc, strip) = short_table_document(1);
+            let table = strip_table(&mut doc, strip);
+            table.cells[0].height.0 = rows;
+            table.placement.as_mut().expect("placement").height = rows;
+            let alone = synthesized_lines(&doc).1[strip + 1].v_pos;
+            let floating = floating_copy(&(doc.clone(), strip));
+            doc.sections[0].paragraphs.push(floating);
+            assert_eq!(synthesized_lines(&doc).1[strip + 1].v_pos, alone, "{rows}");
+        }
+    }
+
     /// #1079: a table beside a list number, after a column break, with a cell without a height, in an
-    /// object taller than its rows or beside a visible control character keeps the text line: the next
+    /// object taller than its rows, beside a visible control character or with a cell narrower than the
+    /// shortest line of its text keeps the text line: the next
     /// paragraph starts below it. A plain table does not.
     #[test]
     fn a_table_that_is_not_plain_keeps_its_text_line() {
@@ -18681,7 +18766,7 @@ mod inline_table_anchor_cursor_tests {
             short_table_places((false, 1000, 0, 4500), change)[0].map(|(_, _, top)| top)
         };
         let plain = place(|_, _| {});
-        let others: [fn(&mut Document, usize); 4] = [
+        let others: [fn(&mut Document, usize); 5] = [
             |doc, strip| {
                 let id = doc.sections[0].paragraphs[strip].para_shape.0;
                 doc.header.para_shapes[usize::from(id)].attr1 |= 2 << 23;
@@ -18691,6 +18776,11 @@ mod inline_table_anchor_cursor_tests {
             |doc, strip| {
                 let chars = &mut doc.sections[0].paragraphs[strip].chars;
                 chars.insert(0, HwpChar::CharCtrl(24));
+            },
+            |doc, strip| {
+                let table = strip_table(doc, strip);
+                table.cells[0].width.0 = 1400;
+                table.placement.as_mut().unwrap().width = 1400;
             },
         ];
         for (at, change) in others.into_iter().enumerate() {
@@ -18781,9 +18871,11 @@ mod inline_table_anchor_cursor_tests {
     /// the two, in the preview as with the synthesized lines.
     #[test]
     fn a_column_region_after_a_short_inline_table_starts_below_the_table() {
-        for (rows, line) in [(500, 700), (1000, 1000), (1500, 1500)] {
+        for (rows, line) in [(500, 700), (800, 800), (1000, 1000), (1500, 1500)] {
             let (mut doc, strip) = short_table_document(1);
-            strip_table(&mut doc, strip).cells[0].height.0 = rows;
+            let table = strip_table(&mut doc, strip);
+            table.cells[0].height.0 = rows;
+            table.placement.as_mut().expect("placement").height = rows;
             for (at, count) in [(0, 2), (strip + 1, 1)] {
                 let columns = super::cached_equation_flow_tests::keep_columns(count);
                 doc.sections[0].paragraphs[at]
