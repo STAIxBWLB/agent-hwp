@@ -2202,15 +2202,18 @@ fn para_line_block(para: &Paragraph) -> i32 {
 // it look the same here; `fill_list` would have to say which paragraphs it laid out.
 fn stacked_line_block(paragraphs: &[Paragraph]) -> i32 {
     let (mut shift, mut cursor, mut end) = (0i32, 0i32, 1000i32);
+    let mut above = None;
     for para in paragraphs {
         let (Some(first), Some(last)) = (para.line_segs.first(), para.line_segs.last()) else {
             continue;
         };
         if first.v_pos >= cursor {
             shift = 0;
-        } else if first.v_pos.saturating_add(shift) < cursor {
-            shift = cursor.saturating_sub(first.v_pos);
+        } else if above.is_some_and(|above| first.v_pos <= above) {
+            // Close lines can start above the end of the line before them, but not above its top.
+            shift = cursor;
         }
+        above = Some(last.v_pos);
         end = para_line_block(para).saturating_add(shift);
         cursor = end.saturating_add(last.line_spacing);
     }
@@ -3387,6 +3390,9 @@ mod tests {
             (&[0, 0, 1600], 4200),
             (&[0, 1600, 0, 1600], 5800),
             (&[0, 0, 3200], 4200),
+            // Lines closer than they are high.
+            (&[0, 800, 2400], 3400),
+            (&[0, 1600, 0, 800], 5000),
         ] {
             let paragraphs: Vec<_> = starts
                 .iter()

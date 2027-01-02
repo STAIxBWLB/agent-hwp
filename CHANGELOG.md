@@ -211,7 +211,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   gets the one blank paragraph its box states, with a line when `ahwp` lays the document out. A blank
   paragraph written with a single tag (`<hp:p/>`) is read everywhere. The text of a box that moves has
   lines at its new place when `ahwp` lays the document out, so the preview does not start a page there.
-  A caption of which only some paragraphs have saved lines counts with its whole height. A table cell
+  A caption below an inline table of which only some paragraphs have saved lines counts with its whole
+  height when `ahwp` lays out the line of the table. A table cell
   without a paragraph gets a blank one, as Hangul needs.
   `ahwp merge` with an `.hwp` first keeps the text of a text box in a caption of the `.hwpx` and the
   plain caption of a group it cannot write, and gives its blank cells a character shape
